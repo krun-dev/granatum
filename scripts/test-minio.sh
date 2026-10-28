@@ -1,8 +1,8 @@
 #!/bin/sh
 set -eu
 
-if [ -z "${MINIO_BIN:-}" ]; then
-  printf '%s\n' 'MINIO_BIN must point to a MinIO server binary' >&2
+if [ -z "${MINIO_BIN:-}" ] && [ -z "${MINIO_ENDPOINT:-}" ]; then
+  printf '%s\n' 'MINIO_BIN or MINIO_ENDPOINT must select a MinIO server' >&2
   exit 2
 fi
 
@@ -11,11 +11,19 @@ base="${GRANATUM_MINIO_TEST_ROOT:-$project/.minio-test}"
 source_root="$base/source"
 restore_one="$base/restore-r1"
 restore_two="$base/restore-r2"
+restore_after_objects="$base/restore-after-objects"
+restore_after_manifest="$base/restore-after-manifest"
+restore_after_delta="$base/restore-after-delta"
+restore_after_commit="$base/restore-after-commit"
+restore_after_current="$base/restore-after-current"
 data_root="$base/minio-data"
 log_path="$base/minio.log"
 address="${MINIO_ADDRESS:-127.0.0.1:19100}"
 console_address="${MINIO_CONSOLE_ADDRESS:-127.0.0.1:19101}"
 endpoint="http://$address"
+if [ -n "${MINIO_ENDPOINT:-}" ]; then
+  endpoint=$MINIO_ENDPOINT
+fi
 access_key="${MINIO_ROOT_USER:-granatum-test-access}"
 secret_key="${MINIO_ROOT_PASSWORD:-granatum-test-secret}"
 bucket="${MINIO_BUCKET:-granatum-test}"
@@ -32,12 +40,31 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
+expect_archive_crash() {
+  point=$1
+  output="$base/$point.log"
+  set +e
+  GRANATUM_FAILPOINT="$point" "$bin" archive "$restore_one" 2 1 \
+    >"$output" 2>&1
+  result=$?
+  set -e
+  if [ "$result" -ne 86 ]; then
+    printf '%s\n' "archive failpoint $point returned $result instead of 86" >&2
+    sed -n '1,160p' "$output" >&2
+    exit 2
+  fi
+  grep -F "crashing at failpoint $point" "$output" >/dev/null
+}
+
 rm -rf "$base"
 mkdir -p "$data_root"
-MINIO_ROOT_USER="$access_key" MINIO_ROOT_PASSWORD="$secret_key" \
-  "$MINIO_BIN" server "$data_root" --address "$address" \
-  --console-address "$console_address" >"$log_path" 2>&1 &
-minio_pid=$!
+: >"$log_path"
+if [ -n "${MINIO_BIN:-}" ]; then
+  MINIO_ROOT_USER="$access_key" MINIO_ROOT_PASSWORD="$secret_key" \
+    "$MINIO_BIN" server "$data_root" --address "$address" \
+    --console-address "$console_address" >"$log_path" 2>&1 &
+  minio_pid=$!
+fi
 
 ready=0
 i=0
@@ -46,7 +73,7 @@ while [ "$i" -lt 60 ]; do
     ready=1
     break
   fi
-  if ! kill -0 "$minio_pid" 2>/dev/null; then
+  if [ -n "$minio_pid" ] && ! kill -0 "$minio_pid" 2>/dev/null; then
     printf '%s\n' 'MinIO exited before becoming ready:' >&2
     sed -n '1,200p' "$log_path" >&2
     exit 2
@@ -79,6 +106,31 @@ GRANATUM_TEST_ROOT="$source_root" "$project/scripts/test-integration.sh"
 "$bin" run "$restore_one" "$tests/final-check.sql"
 "$bin" run "$restore_one" "$tests/after-s3-restore.sql"
 "$bin" rollover "$restore_one"
+
+# Exercise every publication boundary in order. Before the immutable catalog
+# commit exists, a restore must stay at revision 1. Once the commit exists,
+# revision 2 is authoritative even if CURRENT is still a stale hint.
+expect_archive_crash archive-after-objects
+"$bin" restore "$restore_after_objects"
+"$bin" run "$restore_after_objects" "$tests/final-check.sql"
+
+expect_archive_crash archive-after-manifest
+"$bin" restore "$restore_after_manifest"
+"$bin" run "$restore_after_manifest" "$tests/final-check.sql"
+
+expect_archive_crash archive-after-delta
+"$bin" restore "$restore_after_delta"
+"$bin" run "$restore_after_delta" "$tests/final-check.sql"
+
+expect_archive_crash archive-after-commit
+"$bin" restore "$restore_after_commit"
+"$bin" run "$restore_after_commit" "$tests/after-s3-final-check.sql"
+
+expect_archive_crash archive-after-current
+"$bin" restore "$restore_after_current"
+"$bin" run "$restore_after_current" "$tests/after-s3-final-check.sql"
+
+# Retrying the exact same archive after any ambiguous response is idempotent.
 "$bin" archive "$restore_one" 2 1
 
 # CURRENT is deliberately made stale. Restore must probe deterministic rN+1
@@ -89,9 +141,10 @@ GRANATUM_TEST_ROOT="$source_root" "$project/scripts/test-integration.sh"
 "$bin" status "$restore_two"
 test ! -s "$restore_two/compute/main.anchor"
 
-if grep -E "list-type=|ListObjects|GET /$bucket/[^ ]*\\?" "$log_path" >/dev/null 2>&1; then
+if [ -n "$minio_pid" ] && \
+  grep -E "list-type=|ListObjects|GET /$bucket/[^ ]*\\?" "$log_path" >/dev/null 2>&1; then
   printf '%s\n' 'unexpected S3 LIST request observed' >&2
   exit 2
 fi
 
-printf '%s\n' 'granatum: OpenDAL/MinIO archive and restore checks passed'
+printf '%s\n' 'granatum: OpenDAL/MinIO archive, restore, and 5 publication failpoints passed'

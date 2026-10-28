@@ -1,3 +1,4 @@
+use crate::failpoint;
 use crate::protocol::{
     command_framed_len, RaftCommandV1, WalIdentityV1, WalTxnRecordV1, ENVELOPE_SIZE,
 };
@@ -249,8 +250,10 @@ impl Runtime {
         file.write_all(bytes.as_bytes())
             .map_err(|error| error.to_string())?;
         file.sync_all().map_err(|error| error.to_string())?;
+        failpoint::crash("state-after-temp-sync");
         drop(file);
         fs::rename(&temporary, path).map_err(|error| error.to_string())?;
+        failpoint::crash("state-after-rename");
         sync_dir(parent)
     }
 
@@ -379,11 +382,20 @@ impl Runtime {
             .append(true)
             .open(&self.log_path)
             .map_err(|error| error.to_string())?;
+        if failpoint::active("command-log-after-partial-write") {
+            let split = ENVELOPE_SIZE + (encoded.len() - ENVELOPE_SIZE) / 2;
+            file.write_all(&encoded[..split])
+                .map_err(|error| error.to_string())?;
+            failpoint::crash("command-log-after-partial-write");
+        }
         file.write_all(&encoded)
             .map_err(|error| error.to_string())?;
+        failpoint::crash("command-log-after-write");
         file.sync_all().map_err(|error| error.to_string())?;
+        failpoint::crash("command-log-after-file-sync");
         drop(file);
         sync_dir(self.log_path.parent().ok_or("log has no parent")?)?;
+        failpoint::crash("command-log-after-directory-sync");
         state.commit_lsn = lsn;
         state.last_frame = end_frame;
         state.wal_salt = record.wal_salt;
@@ -529,6 +541,7 @@ impl Runtime {
         if let Some(page) = page {
             if applied > state.applied_lsn {
                 page.sync_all().map_err(|error| error.to_string())?;
+                failpoint::crash("page-replay-after-file-sync");
                 state.applied_lsn = applied;
             }
         }

@@ -4,6 +4,7 @@
 /.test-state/
 /.test-state.wal-limit/
 /.chaos-state/
+/.failpoint-state/
 /.minio-test/
 /.upstream-sqlite-test/
 *.granatum/

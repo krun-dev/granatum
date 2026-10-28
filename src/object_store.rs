@@ -1,3 +1,4 @@
+use crate::failpoint;
 use crate::store::Runtime;
 use opendal::blocking::Operator as BlockingOperator;
 use opendal::options::{ReadOptions, WriteOptions};
@@ -260,6 +261,7 @@ pub fn archive(root: &Path, revision: u64, previous_revision: Option<u64>) -> Re
     store.put_immutable(&image_ref.key, &image, "application/octet-stream")?;
     store.put_immutable(&wal_ref.key, &wal, "application/octet-stream")?;
     store.put_immutable(&state_ref.key, &state, "text/plain")?;
+    failpoint::crash("archive-after-objects");
 
     let manifest = Manifest {
         format_version: 1,
@@ -277,6 +279,7 @@ pub fn archive(root: &Path, revision: u64, previous_revision: Option<u64>) -> Re
     let manifest_bytes = json_bytes(&manifest)?;
     let manifest_key = format!("manifests/{db_id}/r{revision:020}.json");
     store.put_immutable(&manifest_key, &manifest_bytes, "application/json")?;
+    failpoint::crash("archive-after-manifest");
 
     let delta = Delta {
         format_version: 1,
@@ -290,6 +293,7 @@ pub fn archive(root: &Path, revision: u64, previous_revision: Option<u64>) -> Re
     let delta_bytes = json_bytes(&delta)?;
     let delta_key = format!("catalog/deltas/r{revision:020}.json");
     store.put_immutable(&delta_key, &delta_bytes, "application/json")?;
+    failpoint::crash("archive-after-delta");
 
     let (previous_commit_key, previous_commit_sha256) = match previous_revision {
         Some(previous) => {
@@ -319,6 +323,7 @@ pub fn archive(root: &Path, revision: u64, previous_revision: Option<u64>) -> Re
     store.put_immutable(&commit_key, &commit_bytes, "application/json")?;
     // Deliberately repeat the conditional PUT to verify idempotency.
     store.put_immutable(&commit_key, &commit_bytes, "application/json")?;
+    failpoint::crash("archive-after-commit");
     let current = Current {
         format_version: 1,
         revision,
@@ -330,6 +335,7 @@ pub fn archive(root: &Path, revision: u64, previous_revision: Option<u64>) -> Re
         &json_bytes(&current)?,
         "application/json",
     )?;
+    failpoint::crash("archive-after-current");
     println!(
         "{}",
         serde_json::json!({

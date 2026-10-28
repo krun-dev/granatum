@@ -1,4 +1,5 @@
 mod database;
+mod failpoint;
 mod ffi;
 mod object_store;
 pub mod protocol;

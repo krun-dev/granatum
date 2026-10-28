@@ -37,6 +37,32 @@ jobs:
       - name: Run storage, recovery, and chaos tests
         run: make test-all
 
+  minio-storage:
+    name: MinIO publication recovery
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-granatum-minio-${{ hashFiles('Cargo.lock') }}
+      - name: Fetch pinned MinIO
+        run: |
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/minio/minio/releases/download/RELEASE.2025-09-07T16-13-09Z/minio.linux-amd64.RELEASE.2025-09-07T16-13-09Z \
+            --output "$RUNNER_TEMP/minio"
+          echo '7c5bd8512c6e966455b1d198209358b2d191c77a83ab377c4073281065fb855f  '"$RUNNER_TEMP/minio" | sha256sum --check
+          chmod 0755 "$RUNNER_TEMP/minio"
+      - name: Run S3 publication crash tests
+        env:
+          MINIO_BIN: ${{ runner.temp }}/minio
+        run: make test-minio
+
   sqlite-sqltests:
     name: SQLite SQLTest compatibility
     runs-on: ubuntu-24.04
