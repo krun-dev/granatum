@@ -29,6 +29,7 @@ fn print_status(runtime: &Runtime) {
             "compute_anchor_bytes": anchor,
             "compute_wal_bytes": wal,
             "compute_shm_bytes": shm,
+            "replayed_frames": status.replayed_frames,
         })
     );
 }
@@ -46,7 +47,21 @@ fn command_run(root: &str, sql_path: &str) -> Result<(), String> {
             "commit_lsn": status.commit_lsn,
             "generation": status.generation,
             "remote_reads": status.remote_reads,
+            "remote_read_bytes": status.remote_read_bytes,
             "bootstrap_main_writes": status.bootstrap_main_writes,
+            "bootstrap_main_write_bytes": status.bootstrap_main_write_bytes,
+            "wal_writes": status.wal_writes,
+            "wal_write_bytes": status.wal_write_bytes,
+            "wal_syncs": status.wal_syncs,
+            "wal_truncates": status.wal_truncates,
+            "temp_opens": status.temp_opens,
+            "temp_reads": status.temp_reads,
+            "temp_read_bytes": status.temp_read_bytes,
+            "temp_writes": status.temp_writes,
+            "temp_write_bytes": status.temp_write_bytes,
+            "durable_log_appends": status.durable_log_appends,
+            "committed_frames": status.committed_frames,
+            "replayed_frames": status.replayed_frames,
         })
     );
     Ok(())

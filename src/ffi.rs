@@ -145,6 +145,10 @@ pub const SQLITE_IOERR_DATA: c_int = 8202;
 pub const SQLITE_OPEN_READWRITE: c_int = 2;
 pub const SQLITE_OPEN_CREATE: c_int = 4;
 pub const SQLITE_OPEN_MAIN_DB: c_int = 256;
+pub const SQLITE_OPEN_TEMP_DB: c_int = 512;
+pub const SQLITE_OPEN_TRANSIENT_DB: c_int = 1024;
+pub const SQLITE_OPEN_TEMP_JOURNAL: c_int = 4096;
+pub const SQLITE_OPEN_SUBJOURNAL: c_int = 8192;
 pub const SQLITE_OPEN_NOMUTEX: c_int = 32768;
 pub const SQLITE_OPEN_WAL: c_int = 524288;
 

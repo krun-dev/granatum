@@ -22,7 +22,21 @@ pub struct RuntimeState {
     pub bootstrapping: bool,
     pub poisoned: bool,
     pub remote_reads: u64,
+    pub remote_read_bytes: u64,
     pub bootstrap_main_writes: u64,
+    pub bootstrap_main_write_bytes: u64,
+    pub wal_writes: u64,
+    pub wal_write_bytes: u64,
+    pub wal_syncs: u64,
+    pub wal_truncates: u64,
+    pub temp_opens: u64,
+    pub temp_reads: u64,
+    pub temp_read_bytes: u64,
+    pub temp_writes: u64,
+    pub temp_write_bytes: u64,
+    pub durable_log_appends: u64,
+    pub committed_frames: u64,
+    pub replayed_frames: u64,
 }
 
 #[derive(Debug)]
@@ -43,7 +57,21 @@ pub struct Status {
     pub commit_lsn: u64,
     pub applied_lsn: u64,
     pub remote_reads: u64,
+    pub remote_read_bytes: u64,
     pub bootstrap_main_writes: u64,
+    pub bootstrap_main_write_bytes: u64,
+    pub wal_writes: u64,
+    pub wal_write_bytes: u64,
+    pub wal_syncs: u64,
+    pub wal_truncates: u64,
+    pub temp_opens: u64,
+    pub temp_reads: u64,
+    pub temp_read_bytes: u64,
+    pub temp_writes: u64,
+    pub temp_write_bytes: u64,
+    pub durable_log_appends: u64,
+    pub committed_frames: u64,
+    pub replayed_frames: u64,
 }
 
 fn read_u32_be(bytes: &[u8], offset: usize) -> Result<u32, String> {
@@ -148,7 +176,21 @@ impl Runtime {
             bootstrapping: false,
             poisoned: false,
             remote_reads: 0,
+            remote_read_bytes: 0,
             bootstrap_main_writes: 0,
+            bootstrap_main_write_bytes: 0,
+            wal_writes: 0,
+            wal_write_bytes: 0,
+            wal_syncs: 0,
+            wal_truncates: 0,
+            temp_opens: 0,
+            temp_reads: 0,
+            temp_read_bytes: 0,
+            temp_writes: 0,
+            temp_write_bytes: 0,
+            durable_log_appends: 0,
+            committed_frames: 0,
+            replayed_frames: 0,
         };
         if !path.exists() {
             Self::save_state_path(path, &state)?;
@@ -226,8 +268,45 @@ impl Runtime {
             commit_lsn: state.commit_lsn,
             applied_lsn: state.applied_lsn,
             remote_reads: state.remote_reads,
+            remote_read_bytes: state.remote_read_bytes,
             bootstrap_main_writes: state.bootstrap_main_writes,
+            bootstrap_main_write_bytes: state.bootstrap_main_write_bytes,
+            wal_writes: state.wal_writes,
+            wal_write_bytes: state.wal_write_bytes,
+            wal_syncs: state.wal_syncs,
+            wal_truncates: state.wal_truncates,
+            temp_opens: state.temp_opens,
+            temp_reads: state.temp_reads,
+            temp_read_bytes: state.temp_read_bytes,
+            temp_writes: state.temp_writes,
+            temp_write_bytes: state.temp_write_bytes,
+            durable_log_appends: state.durable_log_appends,
+            committed_frames: state.committed_frames,
+            replayed_frames: state.replayed_frames,
         }
+    }
+
+    pub fn storage_stat(&self, name: &str) -> Option<u64> {
+        let state = self.lock_state();
+        Some(match name {
+            "main_reads" => state.remote_reads,
+            "main_read_bytes" => state.remote_read_bytes,
+            "bootstrap_main_writes" => state.bootstrap_main_writes,
+            "bootstrap_main_write_bytes" => state.bootstrap_main_write_bytes,
+            "wal_writes" => state.wal_writes,
+            "wal_write_bytes" => state.wal_write_bytes,
+            "wal_syncs" => state.wal_syncs,
+            "wal_truncates" => state.wal_truncates,
+            "temp_opens" => state.temp_opens,
+            "temp_reads" => state.temp_reads,
+            "temp_read_bytes" => state.temp_read_bytes,
+            "temp_writes" => state.temp_writes,
+            "temp_write_bytes" => state.temp_write_bytes,
+            "durable_log_appends" => state.durable_log_appends,
+            "committed_frames" => state.committed_frames,
+            "replayed_frames" => state.replayed_frames,
+            _ => return None,
+        })
     }
 
     pub fn local_file_sizes(&self) -> (u64, u64, u64, u64) {
@@ -309,6 +388,8 @@ impl Runtime {
         state.last_frame = end_frame;
         state.wal_salt = record.wal_salt;
         state.checksum_end = record.checksum_end;
+        state.durable_log_appends += 1;
+        state.committed_frames += u64::from(end_frame - start_frame + 1);
         Ok(())
     }
 
@@ -423,6 +504,7 @@ impl Runtime {
             if apply && record.commit_lsn > state.applied_lsn {
                 Self::apply_record(page.as_ref().unwrap(), &record)?;
                 applied = record.commit_lsn;
+                state.replayed_frames += record.frames.len() as u64;
             }
             generation_last_frame = record.end_frame;
             generation_checksum = record.checksum_end;

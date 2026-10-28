@@ -2,6 +2,7 @@
 /third_party/
 /database/
 /.test-state/
+/.test-state.wal-limit/
 /.chaos-state/
 /.minio-test/
 /.upstream-sqlite-test/

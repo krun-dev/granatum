@@ -69,6 +69,37 @@ unsafe extern "C" fn commit_lsn_function(
     unsafe { ffi::sqlite3_result_int64(context, runtime.lock_state().commit_lsn as i64) };
 }
 
+unsafe extern "C" fn storage_stat_function(
+    context: *mut ffi::sqlite3_context,
+    argc: c_int,
+    argv: *mut *mut ffi::sqlite3_value,
+) {
+    if argc != 1 {
+        unsafe {
+            ffi::sqlite3_result_error(context, c"poc_storage_stat expects 1 argument".as_ptr(), -1)
+        };
+        return;
+    }
+    let value = unsafe { *argv };
+    let name = unsafe { ffi::sqlite3_value_text(value) };
+    if name.is_null() {
+        unsafe { ffi::sqlite3_result_error(context, c"unknown storage statistic".as_ptr(), -1) };
+        return;
+    }
+    let Ok(name) = unsafe { CStr::from_ptr(name.cast()) }.to_str() else {
+        unsafe { ffi::sqlite3_result_error(context, c"invalid storage statistic".as_ptr(), -1) };
+        return;
+    };
+    let runtime = unsafe { &*(ffi::sqlite3_user_data(context).cast::<Runtime>()) };
+    let Some(value) = runtime.storage_stat(name) else {
+        unsafe { ffi::sqlite3_result_error(context, c"unknown storage statistic".as_ptr(), -1) };
+        return;
+    };
+    unsafe {
+        ffi::sqlite3_result_int64(context, i64::try_from(value).unwrap_or(i64::MAX));
+    }
+}
+
 unsafe extern "C" fn storage_pragma_authorizer(
     _: *mut c_void,
     action: c_int,
@@ -104,8 +135,8 @@ unsafe extern "C" fn storage_pragma_authorizer(
 unsafe extern "C" fn capture_text(
     context: *mut c_void,
     count: c_int,
-    values: *mut *mut i8,
-    _: *mut *mut i8,
+    values: *mut *mut c_char,
+    _: *mut *mut c_char,
 ) -> c_int {
     if count > 0 {
         let value = unsafe { *values };
@@ -124,8 +155,8 @@ unsafe extern "C" fn capture_text(
 unsafe extern "C" fn print_rows(
     _: *mut c_void,
     count: c_int,
-    values: *mut *mut i8,
-    _: *mut *mut i8,
+    values: *mut *mut c_char,
+    _: *mut *mut c_char,
 ) -> c_int {
     let result = std::panic::catch_unwind(|| {
         let values = unsafe { std::slice::from_raw_parts(values, count as usize) };
@@ -241,6 +272,23 @@ impl Database {
             },
             "register poc_commit_lsn",
         )?;
+        check(
+            raw,
+            unsafe {
+                ffi::sqlite3_create_function_v2(
+                    raw,
+                    c"poc_storage_stat".as_ptr(),
+                    1,
+                    ffi::SQLITE_UTF8,
+                    Arc::as_ptr(runtime).cast_mut().cast::<c_void>(),
+                    Some(storage_stat_function),
+                    None,
+                    None,
+                    None,
+                )
+            },
+            "register poc_storage_stat",
+        )?;
         Ok(database)
     }
 
@@ -252,7 +300,7 @@ impl Database {
         &self,
         sql: &str,
         callback: Option<
-            unsafe extern "C" fn(*mut c_void, c_int, *mut *mut i8, *mut *mut i8) -> c_int,
+            unsafe extern "C" fn(*mut c_void, c_int, *mut *mut c_char, *mut *mut c_char) -> c_int,
         >,
     ) -> Result<(), String> {
         let sql = CString::new(sql).map_err(|_| "SQL contains NUL".to_string())?;

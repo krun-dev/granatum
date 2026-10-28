@@ -4,11 +4,13 @@ set -eu
 project=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 root="${GRANATUM_TEST_ROOT:-$project/.test-state}"
 corrupt_root="${root}.corrupt"
+limit_root="${root}.wal-limit"
 bin="${GRANATUM_BIN:-$project/target/debug/granatum}"
 tests="$project/tests/integration"
 
 rm -rf "$root"
 rm -rf "$corrupt_root"
+rm -rf "$limit_root"
 "$bin" run "$root" "$tests/compat.sql"
 
 # The WAL xSync boundary is only a transaction durability boundary while the
@@ -60,4 +62,29 @@ rm -f "$root/compute/main.anchor" "$root/compute/main.anchor-wal" "$root/compute
 "$bin" run "$root" "$project/tests/vfs-stress-verify.sql"
 "$bin" status "$root"
 test ! -s "$root/compute/main.anchor"
+
+# A transaction that would grow the Compute WAL beyond the hard limit must
+# fail before durability, preserve the previous log prefix, and remain clean
+# after the disposable Compute files are lost.
+"$bin" run "$limit_root" "$project/tests/storage-limit-setup.sql"
+limit_log="$limit_root/wal-service/commits.log"
+limit_log_size=$(wc -c <"$limit_log")
+limit_error="$limit_root/overflow.err"
+if "$bin" run "$limit_root" "$project/tests/storage-limit-overflow.sql" \
+  >"$limit_root/overflow.out" 2>"$limit_error"; then
+  printf '%s\n' 'oversize WAL transaction unexpectedly committed' >&2
+  exit 2
+fi
+if ! grep -Eq 'rc=13|database or disk is full' "$limit_error"; then
+  printf '%s\n' 'oversize WAL transaction returned the wrong error:' >&2
+  sed -n '1,80p' "$limit_error" >&2
+  exit 2
+fi
+test "$(wc -c <"$limit_log")" -eq "$limit_log_size"
+rm -f "$limit_root/compute/main.anchor" \
+  "$limit_root/compute/main.anchor-wal" \
+  "$limit_root/compute/main.anchor-shm"
+"$bin" run "$limit_root" "$project/tests/storage-limit-verify.sql"
+"$bin" rollover "$limit_root"
+"$bin" run "$limit_root" "$project/tests/storage-limit-verify.sql"
 printf '%s\n' 'granatum: Rust VFS compatibility checks passed'

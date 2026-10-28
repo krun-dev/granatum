@@ -38,4 +38,4 @@ clippy:
 
 clean:
 	$(CARGO) clean
-	rm -rf .test-state .chaos-state .minio-test .upstream-sqlite-test
+	rm -rf .test-state .test-state.wal-limit .chaos-state .minio-test .upstream-sqlite-test
