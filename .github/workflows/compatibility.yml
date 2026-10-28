@@ -1,0 +1,93 @@
+name: Compatibility
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compatibility-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+  TURSO_REVISION: 5c168be5ef6a32ac966daf5983502a4f694b37ad
+  SQLITE_REVISION: b0db2db98870acc7917329bc904ee1265e906bf6
+
+jobs:
+  storage-core:
+    name: Storage core
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-granatum-${{ hashFiles('Cargo.lock') }}
+      - name: Run storage, recovery, and chaos tests
+        run: make test-all
+
+  sqlite-sqltests:
+    name: SQLite SQLTest compatibility
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            third_party/turso/target
+          key: ${{ runner.os }}-sqltest-${{ hashFiles('Cargo.lock') }}-${{ env.TURSO_REVISION }}
+      - name: Fetch pinned SQLTest runner and corpus
+        run: |
+          git init third_party/turso
+          git -C third_party/turso remote add origin https://github.com/tursodatabase/turso.git
+          git -C third_party/turso fetch --depth=1 origin "$TURSO_REVISION"
+          git -C third_party/turso checkout --detach FETCH_HEAD
+      - name: Build SQLTest runner
+        run: cargo build --locked --manifest-path third_party/turso/testing/sqltest/Cargo.toml
+      - name: Run SQLite compatibility corpus
+        env:
+          SQLTEST_ROOT: ${{ github.workspace }}/third_party/turso
+          SQLTEST_OUTPUT: pretty
+        run: make test-sqltests
+
+  sqlite-upstream:
+    name: SQLite upstream veryquick
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install SQLite test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes build-essential tcl-dev libtommath-dev
+      - uses: actions/cache@v4
+        with:
+          path: .upstream-sqlite-test
+          key: ${{ runner.os }}-sqlite-veryquick-${{ env.SQLITE_REVISION }}
+      - name: Fetch matching SQLite source tree
+        run: |
+          git init third_party/sqlite-src
+          git -C third_party/sqlite-src remote add origin https://github.com/sqlite/sqlite.git
+          git -C third_party/sqlite-src fetch --depth=1 origin "$SQLITE_REVISION"
+          git -C third_party/sqlite-src checkout --detach FETCH_HEAD
+      - name: Verify SQLite source identity and run official tests
+        run: |
+          tcl_config=$(find /usr/lib -name tclConfig.sh -print -quit)
+          test -n "$tcl_config"
+          TCL_CONFIG_DIR=$(dirname "$tcl_config") make test-upstream-sqlite
