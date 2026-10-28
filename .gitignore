@@ -1,0 +1,9 @@
+/target/
+/database/
+/.test-state/
+/.chaos-state/
+/.minio-test/
+/.upstream-sqlite-test/
+*.granatum/
+__pycache__/
+*.py[cod]

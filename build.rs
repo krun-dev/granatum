@@ -1,0 +1,25 @@
+use std::env;
+use std::path::PathBuf;
+
+fn main() {
+    let sqlite_dir = env::var_os("SQLITE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("vendor/sqlite"));
+    let source = sqlite_dir.join("sqlite3.c");
+    let header = sqlite_dir.join("sqlite3.h");
+    assert!(source.is_file(), "missing {}", source.display());
+    assert!(header.is_file(), "missing {}", header.display());
+    println!("cargo:rerun-if-changed={}", source.display());
+    println!("cargo:rerun-if-changed={}", header.display());
+    cc::Build::new()
+        .file(source)
+        .include(sqlite_dir)
+        .define("SQLITE_THREADSAFE", "1")
+        .define("SQLITE_ENABLE_FTS5", None)
+        .define("SQLITE_ENABLE_RTREE", None)
+        .define("SQLITE_ENABLE_MATH_FUNCTIONS", None)
+        .define("SQLITE_USE_URI", None)
+        .warnings(false)
+        .compile("granatum_sqlite3");
+    println!("cargo:rustc-link-lib=m");
+}

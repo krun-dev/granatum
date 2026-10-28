@@ -1,0 +1,548 @@
+use crate::protocol::{
+    command_framed_len, RaftCommandV1, WalIdentityV1, WalTxnRecordV1, ENVELOPE_SIZE,
+};
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::FileExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const MAX_WAL_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Debug, Clone)]
+pub struct RuntimeState {
+    pub writer_epoch: u64,
+    pub generation: u64,
+    pub commit_lsn: u64,
+    pub applied_lsn: u64,
+    pub last_frame: u32,
+    pub wal_salt: [u8; 8],
+    pub checksum_end: [u32; 2],
+    pub bootstrapping: bool,
+    pub poisoned: bool,
+    pub remote_reads: u64,
+    pub bootstrap_main_writes: u64,
+}
+
+#[derive(Debug)]
+pub struct Runtime {
+    pub compute_dir: PathBuf,
+    pub anchor_path: PathBuf,
+    pub page_path: PathBuf,
+    pub log_path: PathBuf,
+    pub state_path: PathBuf,
+    pub identity: WalIdentityV1,
+    state: Mutex<RuntimeState>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Status {
+    pub writer_epoch: u64,
+    pub generation: u64,
+    pub commit_lsn: u64,
+    pub applied_lsn: u64,
+    pub remote_reads: u64,
+    pub bootstrap_main_writes: u64,
+}
+
+fn read_u32_be(bytes: &[u8], offset: usize) -> Result<u32, String> {
+    bytes
+        .get(offset..offset + 4)
+        .ok_or_else(|| "short be u32".to_string())?
+        .try_into()
+        .map(u32::from_be_bytes)
+        .map_err(|_| "invalid be u32".to_string())
+}
+
+fn sync_dir(path: &Path) -> Result<(), String> {
+    File::open(path)
+        .and_then(|file| file.sync_all())
+        .map_err(|error| format!("sync directory {}: {error}", path.display()))
+}
+
+fn file_size(path: &Path) -> u64 {
+    fs::metadata(path)
+        .map(|metadata| metadata.len())
+        .unwrap_or(0)
+}
+
+fn env_id(name: &str, default: &str) -> Result<String, String> {
+    let value = std::env::var(name).unwrap_or_else(|_| default.to_string());
+    if value.is_empty() || value.len() > u16::MAX as usize {
+        return Err(format!("invalid {name}"));
+    }
+    Ok(value)
+}
+
+fn env_epoch(name: &str, default: u64) -> Result<u64, String> {
+    match std::env::var(name) {
+        Ok(value) => value
+            .parse::<u64>()
+            .ok()
+            .filter(|value| *value > 0)
+            .ok_or_else(|| format!("{name} must be a positive integer")),
+        Err(_) => Ok(default),
+    }
+}
+
+fn runtime_identity() -> Result<WalIdentityV1, String> {
+    let identity = WalIdentityV1 {
+        tenant_id: env_id("TENANT_ID", "tenant-default")?,
+        db_id: env_id("DB_ID", "db-000001")?,
+        timeline_id: env_id("TIMELINE_ID", "main")?,
+        storage_shard_id: env_epoch("STORAGE_SHARD_ID", 1)?,
+        shard_incarnation: env_epoch("SHARD_INCARNATION", 1)?,
+        placement_epoch: env_epoch("PLACEMENT_EPOCH", 1)?,
+    };
+    identity.validate()?;
+    Ok(identity)
+}
+
+impl Runtime {
+    pub fn open(root: impl AsRef<Path>) -> Result<Self, String> {
+        let root = root.as_ref().to_path_buf();
+        let identity = runtime_identity()?;
+        let compute_dir = root.join("compute");
+        let page_dir = root.join("page-server");
+        let wal_dir = root.join("wal-service");
+        fs::create_dir_all(&compute_dir).map_err(|error| error.to_string())?;
+        fs::create_dir_all(&page_dir).map_err(|error| error.to_string())?;
+        fs::create_dir_all(&wal_dir).map_err(|error| error.to_string())?;
+        let anchor_path = compute_dir.join("main.anchor");
+        let page_path = page_dir.join("main.db");
+        let log_path = wal_dir.join("commits.log");
+        let state_path = wal_dir.join("state");
+        let mut state = Self::load_state(&state_path)?;
+        Self::scan_log_inner(&log_path, &page_path, &identity, &mut state, false)?;
+        Self::reconcile_compute_wal(
+            &compute_dir,
+            &anchor_path,
+            &log_path,
+            &page_path,
+            &state_path,
+            &identity,
+            &mut state,
+        )?;
+        state.bootstrapping = file_size(&page_path) == 0;
+        Ok(Self {
+            compute_dir,
+            anchor_path,
+            page_path,
+            log_path,
+            state_path,
+            identity,
+            state: Mutex::new(state),
+        })
+    }
+
+    fn load_state(path: &Path) -> Result<RuntimeState, String> {
+        let mut state = RuntimeState {
+            writer_epoch: 1,
+            generation: 1,
+            commit_lsn: 0,
+            applied_lsn: 0,
+            last_frame: 0,
+            wal_salt: [0; 8],
+            checksum_end: [0; 2],
+            bootstrapping: false,
+            poisoned: false,
+            remote_reads: 0,
+            bootstrap_main_writes: 0,
+        };
+        if !path.exists() {
+            Self::save_state_path(path, &state)?;
+            return Ok(state);
+        }
+        let text = fs::read_to_string(path).map_err(|error| error.to_string())?;
+        let mut version = None;
+        let mut epoch = None;
+        let mut generation = None;
+        let mut applied = None;
+        for line in text.lines() {
+            let mut fields = line.split_whitespace();
+            let key = fields
+                .next()
+                .ok_or_else(|| "empty state line".to_string())?;
+            let value: u64 = fields
+                .next()
+                .ok_or_else(|| "missing state value".to_string())?
+                .parse()
+                .map_err(|_| "invalid state value".to_string())?;
+            if fields.next().is_some() {
+                return Err("extra state fields".to_string());
+            }
+            match key {
+                "version" => version = Some(value),
+                "writer_epoch" => epoch = Some(value),
+                "generation" => generation = Some(value),
+                "applied_lsn" => applied = Some(value),
+                _ => return Err(format!("unknown state key {key}")),
+            }
+        }
+        if version != Some(1) {
+            return Err("unsupported state version".to_string());
+        }
+        state.writer_epoch = epoch.filter(|value| *value > 0).ok_or("invalid epoch")?;
+        state.generation = generation
+            .filter(|value| *value > 0)
+            .ok_or("invalid generation")?;
+        state.applied_lsn = applied.ok_or("missing applied_lsn")?;
+        Ok(state)
+    }
+
+    fn save_state_path(path: &Path, state: &RuntimeState) -> Result<(), String> {
+        let parent = path.parent().ok_or("state has no parent")?;
+        let temporary = parent.join("state.tmp");
+        let bytes = format!(
+            "version 1\nwriter_epoch {}\ngeneration {}\napplied_lsn {}\n",
+            state.writer_epoch, state.generation, state.applied_lsn
+        );
+        let mut file = OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(&temporary)
+            .map_err(|error| error.to_string())?;
+        file.write_all(bytes.as_bytes())
+            .map_err(|error| error.to_string())?;
+        file.sync_all().map_err(|error| error.to_string())?;
+        drop(file);
+        fs::rename(&temporary, path).map_err(|error| error.to_string())?;
+        sync_dir(parent)
+    }
+
+    pub fn lock_state(&self) -> MutexGuard<'_, RuntimeState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn status(&self) -> Status {
+        let state = self.lock_state();
+        Status {
+            writer_epoch: state.writer_epoch,
+            generation: state.generation,
+            commit_lsn: state.commit_lsn,
+            applied_lsn: state.applied_lsn,
+            remote_reads: state.remote_reads,
+            bootstrap_main_writes: state.bootstrap_main_writes,
+        }
+    }
+
+    pub fn local_file_sizes(&self) -> (u64, u64, u64, u64) {
+        (
+            file_size(&self.page_path),
+            file_size(&self.anchor_path),
+            file_size(&PathBuf::from(format!(
+                "{}-wal",
+                self.anchor_path.display()
+            ))),
+            file_size(&PathBuf::from(format!(
+                "{}-shm",
+                self.anchor_path.display()
+            ))),
+        )
+    }
+
+    pub fn append_record(
+        &self,
+        start_frame: u32,
+        end_frame: u32,
+        page_size: u32,
+        db_pages: u32,
+        payload: &[u8],
+    ) -> Result<(), String> {
+        if payload.len() > MAX_WAL_BYTES {
+            return Err("WAL payload exceeds limit".to_string());
+        }
+        let mut state = self.lock_state();
+        if (state.last_frame == 0 && start_frame != 1)
+            || (state.last_frame > 0 && start_frame != state.last_frame + 1)
+        {
+            return Err("WAL transaction does not continue the runtime frame chain".to_string());
+        }
+        let lsn = state.commit_lsn + 1;
+        let checksum_start = if start_frame == 1 {
+            if payload.len() < 32 {
+                return Err("captured WAL is missing its header".to_string());
+            }
+            [
+                u32::from_be_bytes(payload[24..28].try_into().unwrap()),
+                u32::from_be_bytes(payload[28..32].try_into().unwrap()),
+            ]
+        } else {
+            state.checksum_end
+        };
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| "system clock is before UNIX epoch".to_string())?
+            .as_micros();
+        let timestamp = i64::try_from(timestamp)
+            .map_err(|_| "commit timestamp does not fit in i64".to_string())?;
+        let record = WalTxnRecordV1::from_capture(
+            self.identity.clone(),
+            state.writer_epoch,
+            state.generation,
+            state.commit_lsn,
+            lsn,
+            timestamp,
+            start_frame,
+            end_frame,
+            page_size,
+            db_pages,
+            checksum_start,
+            payload,
+        )?;
+        let encoded = RaftCommandV1::CommitWal(Box::new(record.clone())).encode()?;
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.log_path)
+            .map_err(|error| error.to_string())?;
+        file.write_all(&encoded)
+            .map_err(|error| error.to_string())?;
+        file.sync_all().map_err(|error| error.to_string())?;
+        drop(file);
+        sync_dir(self.log_path.parent().ok_or("log has no parent")?)?;
+        state.commit_lsn = lsn;
+        state.last_frame = end_frame;
+        state.wal_salt = record.wal_salt;
+        state.checksum_end = record.checksum_end;
+        Ok(())
+    }
+
+    fn apply_record(file: &File, record: &WalTxnRecordV1) -> Result<(), String> {
+        record.validate()?;
+        for frame in &record.frames {
+            file.write_all_at(
+                &frame.page_bytes,
+                u64::from(frame.page_no - 1) * u64::from(record.page_size),
+            )
+            .map_err(|error| error.to_string())?;
+        }
+        file.set_len(u64::from(record.db_size_after_commit) * u64::from(record.page_size))
+            .map_err(|error| error.to_string())
+    }
+
+    fn scan_log_inner(
+        log_path: &Path,
+        page_path: &Path,
+        identity: &WalIdentityV1,
+        state: &mut RuntimeState,
+        apply: bool,
+    ) -> Result<(), String> {
+        state.commit_lsn = 0;
+        state.last_frame = 0;
+        state.wal_salt = [0; 8];
+        state.checksum_end = [0; 2];
+        if !log_path.exists() {
+            return Ok(());
+        }
+        let mut log = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(log_path)
+            .map_err(|error| error.to_string())?;
+        let size = log.metadata().map_err(|error| error.to_string())?.len();
+        let page = if apply {
+            Some(
+                OpenOptions::new()
+                    .create(true)
+                    .truncate(false)
+                    .read(true)
+                    .write(true)
+                    .open(page_path)
+                    .map_err(|error| error.to_string())?,
+            )
+        } else {
+            None
+        };
+        let mut offset = 0_u64;
+        let mut previous_lsn = 0_u64;
+        let mut applied = state.applied_lsn;
+        let mut log_generation = 0_u64;
+        let mut generation_last_frame = 0_u32;
+        let mut generation_salt = [0_u8; 8];
+        let mut generation_checksum = [0_u32; 2];
+        while offset < size {
+            if size - offset < ENVELOPE_SIZE as u64 {
+                log.set_len(offset).map_err(|error| error.to_string())?;
+                break;
+            }
+            let mut header = [0_u8; ENVELOPE_SIZE];
+            log.seek(SeekFrom::Start(offset))
+                .map_err(|error| error.to_string())?;
+            log.read_exact(&mut header)
+                .map_err(|error| error.to_string())?;
+            let total = command_framed_len(&header)?;
+            if size - offset < total as u64 {
+                log.set_len(offset).map_err(|error| error.to_string())?;
+                break;
+            }
+            let mut encoded = vec![0_u8; total];
+            encoded[..ENVELOPE_SIZE].copy_from_slice(&header);
+            log.read_exact(&mut encoded[ENVELOPE_SIZE..])
+                .map_err(|error| error.to_string())?;
+            let command = RaftCommandV1::decode(&encoded)?;
+            let RaftCommandV1::CommitWal(record) = command else {
+                return Err("PoC command log contains an unsupported non-WAL command".to_string());
+            };
+            if &record.identity != identity {
+                return Err("durable WAL record belongs to a different database stream".to_string());
+            }
+            if record.writer_epoch != state.writer_epoch {
+                return Err("durable WAL record has an unexpected writer epoch".to_string());
+            }
+            if record.commit_lsn != previous_lsn + 1 || record.previous_lsn != previous_lsn {
+                return Err("non-contiguous durable WAL".to_string());
+            }
+            if log_generation == 0 && record.wal_generation != 1 {
+                return Err("durable WAL log is missing its first generation".to_string());
+            }
+            if log_generation == 0 || record.wal_generation == log_generation + 1 {
+                if log_generation != 0 && generation_last_frame == 0 {
+                    return Err("empty WAL generation in durable command log".to_string());
+                }
+                if record.start_frame != 1 {
+                    return Err("new WAL generation does not start at frame 1".to_string());
+                }
+                log_generation = record.wal_generation;
+                generation_last_frame = 0;
+                generation_salt = record.wal_salt;
+                generation_checksum = record.checksum_start;
+            } else if record.wal_generation != log_generation {
+                return Err("non-contiguous WAL generation in durable command log".to_string());
+            }
+            if record.start_frame != generation_last_frame + 1
+                || record.wal_salt != generation_salt
+                || record.checksum_start != generation_checksum
+            {
+                return Err("durable WAL record breaks its generation checksum chain".to_string());
+            }
+            if apply && record.commit_lsn > state.applied_lsn {
+                Self::apply_record(page.as_ref().unwrap(), &record)?;
+                applied = record.commit_lsn;
+            }
+            generation_last_frame = record.end_frame;
+            generation_checksum = record.checksum_end;
+            if record.wal_generation == state.generation {
+                state.last_frame = record.end_frame;
+                state.wal_salt = record.wal_salt;
+                state.checksum_end = record.checksum_end;
+            }
+            previous_lsn = record.commit_lsn;
+            offset += total as u64;
+        }
+        if state.applied_lsn > previous_lsn {
+            return Err("materialized page state is ahead of the durable WAL log".to_string());
+        }
+        if log_generation > 0
+            && state.generation != log_generation
+            && state.generation != log_generation + 1
+        {
+            return Err("runtime generation disagrees with the durable WAL log".to_string());
+        }
+        state.commit_lsn = previous_lsn;
+        if let Some(page) = page {
+            if applied > state.applied_lsn {
+                page.sync_all().map_err(|error| error.to_string())?;
+                state.applied_lsn = applied;
+            }
+        }
+        Ok(())
+    }
+
+    fn reconcile_compute_wal(
+        compute_dir: &Path,
+        anchor: &Path,
+        log: &Path,
+        page: &Path,
+        state_path: &Path,
+        identity: &WalIdentityV1,
+        state: &mut RuntimeState,
+    ) -> Result<(), String> {
+        let wal_path = PathBuf::from(format!("{}-wal", anchor.display()));
+        let shm_path = PathBuf::from(format!("{}-shm", anchor.display()));
+        let mut wal_is_durable = false;
+        if wal_path.exists() && state.last_frame > 0 {
+            let mut header = [0_u8; 32];
+            if let Ok(mut wal) = OpenOptions::new().read(true).write(true).open(&wal_path) {
+                if wal.read_exact(&mut header).is_ok() {
+                    let magic = read_u32_be(&header, 0)?;
+                    let raw_page_size = read_u32_be(&header, 8)?;
+                    let page_size = if raw_page_size == 1 {
+                        65_536_u64
+                    } else {
+                        u64::from(raw_page_size)
+                    };
+                    let expected_size = 32_u64
+                        + u64::from(state.last_frame)
+                            .saturating_mul(24_u64.saturating_add(page_size));
+                    let actual_size = wal.metadata().map_err(|error| error.to_string())?.len();
+                    wal_is_durable = matches!(magic, 0x377f_0682 | 0x377f_0683)
+                        && (512..=65_536).contains(&page_size)
+                        && page_size.is_power_of_two()
+                        && header[16..24] == state.wal_salt
+                        && actual_size >= expected_size;
+                    if wal_is_durable && actual_size != expected_size {
+                        wal.set_len(expected_size)
+                            .map_err(|error| error.to_string())?;
+                        wal.sync_all().map_err(|error| error.to_string())?;
+                    }
+                }
+            }
+        }
+        if wal_is_durable {
+            if shm_path.exists() {
+                fs::remove_file(&shm_path).map_err(|error| error.to_string())?;
+                sync_dir(compute_dir)?;
+            }
+            return Ok(());
+        }
+        if wal_path.exists() {
+            fs::remove_file(&wal_path).map_err(|error| error.to_string())?;
+        }
+        if state.applied_lsn < state.commit_lsn {
+            Self::scan_log_inner(log, page, identity, state, true)?;
+        }
+        if state.last_frame > 0 {
+            state.generation += 1;
+            state.last_frame = 0;
+            state.wal_salt = [0; 8];
+            state.checksum_end = [0; 2];
+            Self::save_state_path(state_path, state)?;
+        }
+        if shm_path.exists() {
+            fs::remove_file(&shm_path).map_err(|error| error.to_string())?;
+        }
+        sync_dir(compute_dir)?;
+        Ok(())
+    }
+
+    pub fn rollover(&self) -> Result<(), String> {
+        let mut state = self.lock_state();
+        Self::scan_log_inner(
+            &self.log_path,
+            &self.page_path,
+            &self.identity,
+            &mut state,
+            true,
+        )?;
+        if state.last_frame == 0 {
+            return Ok(());
+        }
+        state.generation += 1;
+        state.last_frame = 0;
+        state.wal_salt = [0; 8];
+        state.checksum_end = [0; 2];
+        Self::save_state_path(&self.state_path, &state)?;
+        for suffix in ["-wal", "-shm"] {
+            let path = PathBuf::from(format!("{}{}", self.anchor_path.display(), suffix));
+            if path.exists() {
+                fs::remove_file(path).map_err(|error| error.to_string())?;
+            }
+        }
+        sync_dir(&self.compute_dir)
+    }
+}
