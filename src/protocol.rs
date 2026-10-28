@@ -262,7 +262,63 @@ impl WalTxnRecordV1 {
         if self.committed_wal_end_offset != expected_end {
             return Err("committed WAL end offset mismatch".to_string());
         }
+        match (self.request_id == [0; 16], self.request_digest == [0; 32]) {
+            (true, true) => {}
+            (true, false) | (false, true) => {
+                return Err("incomplete WAL request identity".to_string())
+            }
+            (false, false) => {
+                if self.request_id != self.expected_request_id()
+                    || self.request_digest != self.content_digest()?
+                {
+                    return Err("invalid WAL request identity or digest".to_string());
+                }
+            }
+        }
         Ok(())
+    }
+
+    pub fn assign_request_identity(&mut self) -> Result<(), String> {
+        self.request_id = [0; 16];
+        self.request_digest = [0; 32];
+        self.request_id = self.expected_request_id();
+        self.request_digest = self.content_digest()?;
+        self.validate()
+    }
+
+    fn expected_request_id(&self) -> [u8; 16] {
+        let mut hasher = Sha256::new();
+        hasher.update(b"granatum-commit-request-v1\0");
+        for value in [
+            self.identity.tenant_id.as_str(),
+            self.identity.db_id.as_str(),
+            self.identity.timeline_id.as_str(),
+        ] {
+            hasher.update((value.len() as u64).to_be_bytes());
+            hasher.update(value.as_bytes());
+        }
+        for value in [
+            self.identity.storage_shard_id,
+            self.identity.shard_incarnation,
+            self.writer_epoch,
+            self.wal_generation,
+            self.commit_lsn,
+        ] {
+            hasher.update(value.to_be_bytes());
+        }
+        hasher.finalize()[..16].try_into().unwrap()
+    }
+
+    fn content_digest(&self) -> Result<[u8; 32], String> {
+        let mut canonical = self.clone();
+        // Routing placement and wall-clock observation may change while the
+        // same logical WAL commit is retried. They must not change its
+        // idempotency digest.
+        canonical.identity.placement_epoch = 1;
+        canonical.commit_timestamp_micros = 0;
+        canonical.request_id = [0; 16];
+        canonical.request_digest = [0; 32];
+        Ok(Sha256::digest(canonical.encode()?).into())
     }
 
     pub fn encode(&self) -> Result<Vec<u8>, String> {
@@ -877,7 +933,7 @@ impl<'a> Cursor<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn identity() -> WalIdentityV1 {
@@ -891,7 +947,7 @@ mod tests {
         }
     }
 
-    fn record(previous_lsn: u64, generation: u64, start_frame: u32) -> WalTxnRecordV1 {
+    pub(crate) fn record(previous_lsn: u64, generation: u64, start_frame: u32) -> WalTxnRecordV1 {
         let page_size = 512_u32;
         let end_frame = start_frame;
         let mut header = [0_u8; 32];
@@ -990,6 +1046,27 @@ mod tests {
         invalid_chain.frames[0].page_bytes[0] ^= 1;
         assert!(invalid_chain.validate().is_err());
         assert!(invalid_chain.encode().is_err());
+
+        let mut identified = record(0, 1, 1);
+        identified.assign_request_identity().unwrap();
+        assert_ne!(identified.request_id, [0; 16]);
+        assert_ne!(identified.request_digest, [0; 32]);
+        assert!(identified.validate().is_ok());
+
+        let mut retried = identified.clone();
+        retried.identity.placement_epoch += 1;
+        retried.commit_timestamp_micros += 10_000;
+        retried.assign_request_identity().unwrap();
+        assert_eq!(retried.request_id, identified.request_id);
+        assert_eq!(retried.request_digest, identified.request_digest);
+
+        let mut recreated = identified.clone();
+        recreated.identity.shard_incarnation += 1;
+        recreated.assign_request_identity().unwrap();
+        assert_ne!(recreated.request_id, identified.request_id);
+
+        identified.request_digest[0] ^= 1;
+        assert!(identified.validate().is_err());
     }
 
     #[test]
