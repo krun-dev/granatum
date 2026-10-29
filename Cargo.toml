@@ -12,12 +12,15 @@ default = []
 test-failpoints = []
 
 [dependencies]
+bincode = "1.3.3"
 hex = "0.4.3"
+openraft = { version = "=0.9.25", features = ["serde", "storage-v2"] }
 opendal = { version = "=0.59.1", default-features = false, features = ["blocking", "executors-tokio", "http-transport-reqwest", "services-s3"] }
+redb = "=4.3.0"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
 sha2 = "0.10.9"
-tokio = { version = "1.48.0", features = ["net", "rt-multi-thread", "time"] }
+tokio = { version = "1.48.0", features = ["net", "rt-multi-thread", "sync", "time"] }
 
 [build-dependencies]
 cc = "1.2.44"

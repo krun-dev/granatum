@@ -9,6 +9,10 @@ fi
 project=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 base="${GRANATUM_MINIO_TEST_ROOT:-$project/.minio-test}"
 source_root="$base/source"
+chain_root="$base/raft-s3-chain"
+chain_restore="$base/raft-s3-restore"
+chain_run_output="$base/raft-s3-run.out"
+chain_rollover_output="$base/raft-s3-rollover.out"
 restore_one="$base/restore-r1"
 restore_two="$base/restore-r2"
 restore_after_objects="$base/restore-after-objects"
@@ -97,8 +101,69 @@ export S3_BUCKET="$bucket"
 export S3_ACCESS_KEY_ID="$access_key"
 export S3_SECRET_ACCESS_KEY="$secret_key"
 export S3_REGION=us-east-1
-export S3_ROOT=granatum
+
+# Prove the normal write path, rather than the archive CLI, crosses every
+# boundary: TCP Keeper RPC, Meta/Region Raft, PageServer materialization and
+# automatic S3 publication.  This namespace is kept separate from the crash
+# tests below so their explicit revision numbers remain deterministic.
+export S3_ROOT=granatum-raft-chain
+export DB_ID=raft-s3-chain
+unset GRANATUM_AUTO_PUBLISH
+"$bin" run "$chain_root" "$tests/compat.sql" >"$chain_run_output"
+test -s "$chain_root/keeper/meta/raft.redb"
+test -s "$chain_root/keeper/regions/1/raft.redb"
+test -s "$chain_root/page-server/main.db"
+test -s "$chain_root/wal-service/commits.log"
+
+python3 - "$chain_run_output" <<'PY'
+import json
+import sys
+
+lines = [line for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
+result = json.loads(lines[-1])
+assert result["command"] == "run", result
+assert result["commit_lsn"] > 0, result
+assert result["pageserver_applied_lsn"] == result["commit_lsn"], result
+assert result["s3_archived_lsn"] == result["commit_lsn"], result
+assert result["s3_revision"] == 1, result
+assert result["s3_published"] is True, result
+assert result["embedded_transport"] is False, result
+assert result["keeper_client_writes"] > 0, result
+assert result["keeper_rpc_requests"] > result["keeper_client_writes"], result
+assert result["meta_raft_applied_index"] > 0, result
+assert result["raft_last_log_index"] == result["raft_committed_index"], result
+assert result["raft_committed_index"] == result["raft_applied_index"], result
+PY
+
+"$bin" rollover "$chain_root" >"$chain_rollover_output"
+python3 - "$chain_run_output" "$chain_rollover_output" <<'PY'
+import json
+import sys
+
+def last_json(path):
+    lines = [line for line in open(path, encoding="utf-8") if line.strip()]
+    return json.loads(lines[-1])
+
+before = last_json(sys.argv[1])
+after = last_json(sys.argv[2])
+assert after["generation"] == before["generation"] + 1, (before, after)
+assert after["commit_lsn"] == before["commit_lsn"], (before, after)
+assert after["region_base_lsn"] == before["commit_lsn"], (before, after)
+assert after["s3_archived_lsn"] == before["commit_lsn"], (before, after)
+assert after["embedded_transport"] is False, after
+assert after["raft_last_log_index"] == after["raft_committed_index"], after
+assert after["raft_committed_index"] == after["raft_applied_index"], after
+PY
+
+"$bin" restore "$chain_restore"
+"$bin" run "$chain_restore" "$tests/raft-s3-chain-check.sql"
+
+# Keep the existing explicit archive/failpoint checks isolated from automatic
+# publication. They continue to test exact r1/r2 crash boundaries.
+export S3_ROOT=granatum-manual-archive
 export DB_ID=db-000001
+export GRANATUM_AUTO_PUBLISH=0
+export GRANATUM_ALLOW_LOCAL_CHECKPOINT=1
 
 GRANATUM_TEST_ROOT="$source_root" "$project/scripts/test-integration.sh"
 "$bin" archive "$source_root" 1
@@ -147,4 +212,4 @@ if [ -n "$minio_pid" ] && \
   exit 2
 fi
 
-printf '%s\n' 'granatum: OpenDAL/MinIO archive, restore, and 5 publication failpoints passed'
+printf '%s\n' 'granatum: full Raft-to-S3 chain, restore, and 5 publication failpoints passed'

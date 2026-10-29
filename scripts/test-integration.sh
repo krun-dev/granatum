@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 
+export GRANATUM_ALLOW_LOCAL_CHECKPOINT=1
+
 project=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 root="${GRANATUM_TEST_ROOT:-$project/.test-state}"
 corrupt_root="${root}.corrupt"

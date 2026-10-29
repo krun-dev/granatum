@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 
+export GRANATUM_ALLOW_LOCAL_CHECKPOINT=1
+
 project=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 base="${GRANATUM_FAILPOINT_TEST_ROOT:-$project/.failpoint-state}"
 bin="${GRANATUM_BIN:-$project/target/debug/granatum}"
@@ -54,22 +56,33 @@ run_rollover_case() {
   DB_ID="failpoint-$point" "$bin" run "$root" "$tests/verify-commit.sql" >/dev/null
 }
 
+run_page_replay_case() {
+  point=page-replay-after-file-sync
+  root="$base/$point"
+  DB_ID="failpoint-$point" "$bin" run "$root" "$tests/setup.sql" >/dev/null
+  DB_ID="failpoint-$point" "$bin" run "$root" "$tests/commit.sql" >/dev/null
+  rm -f "$root/page-server/main.db"
+  expect_crash "$point" env DB_ID="failpoint-$point" "$bin" status "$root"
+  drop_compute "$root"
+  DB_ID="failpoint-$point" "$bin" run "$root" "$tests/verify-commit.sql" >/dev/null
+}
+
 rm -rf "$base"
 mkdir -p "$base"
 
-# An incomplete framed command must be discarded. A complete but unsynced
-# command is in the normal commit-ambiguity window and may be present or absent.
-# Once the command file has been synced, recovery must retain it even though the
-# client never received an acknowledgement.
-run_commit_case command-log-after-partial-write verify-base.sql
-run_commit_case command-log-after-write verify-either.sql
+# These failures happen while PageServer is materializing its disposable local
+# replay cache, after Region Raft has already committed the transaction.  A
+# partial or unsynced cache record must be discarded and fetched again from the
+# authoritative Region; the committed row may never disappear.
+run_commit_case command-log-after-partial-write verify-commit.sql
+run_commit_case command-log-after-write verify-commit.sql
 run_commit_case command-log-after-file-sync verify-commit.sql
 run_commit_case command-log-after-directory-sync verify-commit.sql
 
 # Page replay and atomic state replacement are independently restartable. The
-# materialized page file can be written twice, while the durable command log
-# remains the authority.
-run_rollover_case page-replay-after-file-sync
+# materialized page file can be written twice, while Region Raft remains the
+# authority.
+run_page_replay_case
 run_rollover_case state-after-temp-sync
 run_rollover_case state-after-rename
 

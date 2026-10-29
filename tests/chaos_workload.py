@@ -116,6 +116,7 @@ def main() -> int:
 
     environment = os.environ.copy()
     environment["DB_ID"] = "chaos-db"
+    environment["GRANATUM_ALLOW_LOCAL_CHECKPOINT"] = "1"
     model: dict[int, tuple[int, int]] = {}
     blobs: dict[int, tuple[int, int]] = {}
     audit_count = 0

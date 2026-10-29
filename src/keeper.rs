@@ -33,6 +33,7 @@ pub struct ClusterMap {
 }
 
 impl ClusterMap {
+    #[cfg(test)]
     pub fn single_node(
         cluster_id: String,
         node_id: NodeId,
@@ -161,7 +162,7 @@ fn validate_endpoint(endpoint: &str) -> Result<(), String> {
     Ok(())
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AppendCommitRequest {
     pub region_id: RegionId,
     pub placement_epoch: u64,
@@ -171,7 +172,7 @@ pub struct AppendCommitRequest {
     pub request_id: RequestId,
     pub request_digest: RequestDigest,
     pub command_digest: RequestDigest,
-    pub command: Arc<[u8]>,
+    pub command: Vec<u8>,
 }
 
 impl AppendCommitRequest {
@@ -196,7 +197,7 @@ impl AppendCommitRequest {
             request_id,
             request_digest,
             command_digest,
-            command: command.into(),
+            command,
         };
         request.validate()?;
         Ok(request)
@@ -223,7 +224,7 @@ impl AppendCommitRequest {
         Ok(())
     }
 
-    fn validate_command(&self) -> Result<(), String> {
+    pub(crate) fn validate_command(&self) -> Result<(), String> {
         let command = RaftCommandV1::decode(&self.command)?;
         let RaftCommandV1::CommitWal(record) = command else {
             return Err("AppendCommit does not contain CommitWal".to_string());
@@ -242,7 +243,7 @@ impl AppendCommitRequest {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CommitReceipt {
     pub region_id: RegionId,
     pub commit_lsn: u64,
@@ -253,7 +254,7 @@ pub struct CommitReceipt {
 }
 
 impl CommitReceipt {
-    fn validate_for(&self, request: &AppendCommitRequest) -> Result<(), ClientError> {
+    pub(crate) fn validate_for(&self, request: &AppendCommitRequest) -> Result<(), ClientError> {
         if self.region_id != request.region_id
             || self.commit_lsn != request.commit_lsn
             || self.request_id != request.request_id
@@ -269,7 +270,7 @@ impl CommitReceipt {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CommitStatus {
     Committed(CommitReceipt),
     /// The current leader has performed a linearizable check and has not seen
@@ -282,7 +283,7 @@ pub enum CommitStatus {
     Unknown,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RpcError {
     /// The request was not accepted by the remote endpoint and is safe to send
     /// to another member.
@@ -814,9 +815,12 @@ impl KeeperClient {
     }
 }
 
+#[cfg(test)]
 type CommitHandler = dyn Fn(&AppendCommitRequest) -> Result<(), RpcError> + Send + Sync;
+#[cfg(test)]
 type StatusHandler = dyn Fn(&AppendCommitRequest) -> Result<CommitStatus, RpcError> + Send + Sync;
 
+#[cfg(test)]
 pub struct EmbeddedKeeperTransport {
     cluster_map: ClusterMap,
     handler: Arc<CommitHandler>,
@@ -824,6 +828,7 @@ pub struct EmbeddedKeeperTransport {
     committed: Mutex<HashMap<RequestId, CommitReceipt>>,
 }
 
+#[cfg(test)]
 impl fmt::Debug for EmbeddedKeeperTransport {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -833,6 +838,7 @@ impl fmt::Debug for EmbeddedKeeperTransport {
     }
 }
 
+#[cfg(test)]
 impl EmbeddedKeeperTransport {
     pub fn new_with_history_and_status(
         cluster_map: ClusterMap,
@@ -890,6 +896,7 @@ impl EmbeddedKeeperTransport {
     }
 }
 
+#[cfg(test)]
 impl KeeperTransport for EmbeddedKeeperTransport {
     fn get_cluster_map(&self, endpoint: &str, cluster_id: &str) -> Result<ClusterMap, RpcError> {
         if cluster_id != self.cluster_map.cluster_id {

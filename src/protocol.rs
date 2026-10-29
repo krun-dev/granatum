@@ -8,7 +8,7 @@ const COMMAND_MAGIC: [u8; 8] = *b"RAFTCMD1";
 const SNAPSHOT_MAGIC: [u8; 8] = *b"SHARDSN1";
 const FORMAT_VERSION: u32 = 1;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WalIdentityV1 {
     pub tenant_id: String,
     pub db_id: String,
@@ -36,7 +36,7 @@ impl WalIdentityV1 {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WalFrameV1 {
     pub frame_no: u32,
     pub page_no: u32,
@@ -44,7 +44,7 @@ pub struct WalFrameV1 {
     pub page_bytes: Vec<u8>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WalTxnRecordV1 {
     pub identity: WalIdentityV1,
     pub writer_epoch: u64,
@@ -422,7 +422,7 @@ impl WalTxnRecordV1 {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RaftCommandV1 {
     CommitWal(Box<WalTxnRecordV1>),
     ConfirmArchive {
@@ -487,14 +487,14 @@ impl RaftCommandV1 {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct UnarchivedRecordV1 {
     pub lsn: u64,
     pub record_digest: [u8; 32],
     pub logical_bytes: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ShardStateV1 {
     pub identity: WalIdentityV1,
     pub base_lsn: u64,
@@ -550,15 +550,28 @@ impl ShardStateV1 {
 
     fn commit_wal(&mut self, record: &WalTxnRecordV1) -> Result<(), String> {
         record.validate()?;
-        if record.identity != self.identity
-            || record.writer_epoch != self.writer_epoch
-            || record.wal_generation != self.wal_generation
-            || record.previous_lsn != self.commit_lsn
-            || record.commit_lsn != self.commit_lsn + 1
+        if record.identity != self.identity {
+            return Err("CommitWal stream identity mismatch".to_string());
+        }
+        if record.writer_epoch != self.writer_epoch {
+            return Err(format!(
+                "CommitWal writer epoch {} does not match {}",
+                record.writer_epoch, self.writer_epoch
+            ));
+        }
+        if record.wal_generation != self.wal_generation {
+            return Err(format!(
+                "CommitWal generation {} does not match {}",
+                record.wal_generation, self.wal_generation
+            ));
+        }
+        if record.previous_lsn != self.commit_lsn
+            || record.commit_lsn != self.commit_lsn.saturating_add(1)
         {
-            return Err(
-                "CommitWal identity, epoch, generation or predecessor mismatch".to_string(),
-            );
+            return Err(format!(
+                "CommitWal LSN {} -> {} does not follow Region head {}",
+                record.previous_lsn, record.commit_lsn, self.commit_lsn
+            ));
         }
         if self.last_frame == 0 {
             if record.start_frame != 1 {
