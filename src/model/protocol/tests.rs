@@ -1,0 +1,326 @@
+use super::*;
+
+fn identity() -> WalIdentityV1 {
+    WalIdentityV1 {
+        tenant_id: "tenant-a".to_string(),
+        db_id: "db-1".to_string(),
+        timeline_id: "main".to_string(),
+        storage_shard_id: 7,
+        shard_incarnation: 3,
+        placement_epoch: 2,
+    }
+}
+
+pub(crate) fn record(previous_lsn: u64, generation: u64, start_frame: u32) -> WalTxnRecordV1 {
+    record_with_page_size(previous_lsn, generation, start_frame, 512)
+}
+
+pub(crate) fn record_with_page_size(
+    previous_lsn: u64,
+    generation: u64,
+    start_frame: u32,
+    page_size: u32,
+) -> WalTxnRecordV1 {
+    let end_frame = start_frame;
+    let mut header = [0_u8; 32];
+    header[0..4].copy_from_slice(&0x377f_0682_u32.to_be_bytes());
+    header[8..12].copy_from_slice(&page_size.to_be_bytes());
+    header[16..24].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+    let mut checksum = (0_u32, 0_u32);
+    wal_checksum_update(&header[..24], false, &mut checksum).unwrap();
+    header[24..28].copy_from_slice(&checksum.0.to_be_bytes());
+    header[28..32].copy_from_slice(&checksum.1.to_be_bytes());
+
+    let mut checksum_start = checksum;
+    let mut selected_header = [0_u8; 24];
+    let mut selected_page = Vec::new();
+    for frame_no in 1..=start_frame {
+        let mut frame_header = [0_u8; 24];
+        frame_header[0..4].copy_from_slice(&1_u32.to_be_bytes());
+        frame_header[4..8].copy_from_slice(&1_u32.to_be_bytes());
+        frame_header[8..16].copy_from_slice(&header[16..24]);
+        let page = vec![frame_no as u8; page_size as usize];
+        if frame_no == start_frame {
+            checksum_start = checksum;
+        }
+        wal_checksum_update(&frame_header[..8], false, &mut checksum).unwrap();
+        wal_checksum_update(&page, false, &mut checksum).unwrap();
+        frame_header[16..20].copy_from_slice(&checksum.0.to_be_bytes());
+        frame_header[20..24].copy_from_slice(&checksum.1.to_be_bytes());
+        if frame_no == start_frame {
+            selected_header = frame_header;
+            selected_page = page;
+        }
+    }
+    WalTxnRecordV1 {
+        identity: identity(),
+        writer_epoch: 1,
+        wal_generation: generation,
+        previous_lsn,
+        commit_lsn: previous_lsn + 1,
+        commit_timestamp_micros: 123_456,
+        page_size,
+        start_frame,
+        end_frame,
+        db_size_after_commit: 1,
+        committed_wal_end_offset: 32 + u64::from(end_frame) * (24 + u64::from(page_size)),
+        wal_magic: 0x377f_0682,
+        wal_salt: [1, 2, 3, 4, 5, 6, 7, 8],
+        checksum_start: [checksum_start.0, checksum_start.1],
+        checksum_end: [checksum.0, checksum.1],
+        wal_header: header,
+        frames: vec![WalFrameV1 {
+            frame_no: start_frame,
+            page_no: 1,
+            frame_header: selected_header,
+            page_bytes: selected_page,
+        }],
+        request_id: [0; 16],
+        request_digest: [0; 32],
+    }
+}
+
+pub(crate) fn page_record(
+    identity: WalIdentityV1,
+    previous_lsn: u64,
+    generation: u64,
+    page_no: u32,
+    db_size: u32,
+    value: u8,
+) -> WalTxnRecordV1 {
+    let mut record = record_with_page_size(previous_lsn, generation, 1, 4096);
+    record.identity = identity;
+    record.db_size_after_commit = db_size;
+    let frame = &mut record.frames[0];
+    frame.page_no = page_no;
+    frame.page_bytes = vec![value; 4096];
+    frame.frame_header[0..4].copy_from_slice(&page_no.to_be_bytes());
+    frame.frame_header[4..8].copy_from_slice(&db_size.to_be_bytes());
+    let mut checksum = (record.checksum_start[0], record.checksum_start[1]);
+    wal_checksum_update(&frame.frame_header[..8], false, &mut checksum).unwrap();
+    wal_checksum_update(&frame.page_bytes, false, &mut checksum).unwrap();
+    frame.frame_header[16..20].copy_from_slice(&checksum.0.to_be_bytes());
+    frame.frame_header[20..24].copy_from_slice(&checksum.1.to_be_bytes());
+    record.checksum_end = [checksum.0, checksum.1];
+    record.assign_request_identity().unwrap();
+    record
+}
+
+pub(crate) fn page_batch_record(identity: WalIdentityV1, count: u32) -> WalTxnRecordV1 {
+    let mut record = record_with_page_size(0, 1, 1, 4096);
+    record.identity = identity;
+    record.end_frame = count;
+    record.db_size_after_commit = count;
+    record.committed_wal_end_offset = 32 + count as u64 * (24 + 4096);
+    record.frames.clear();
+    let mut checksum = (record.checksum_start[0], record.checksum_start[1]);
+    for page in 1..=count {
+        let mut header = [0; 24];
+        header[..4].copy_from_slice(&page.to_be_bytes());
+        header[4..8].copy_from_slice(&(if page == count { count } else { 0 }).to_be_bytes());
+        header[8..16].copy_from_slice(&record.wal_salt);
+        let bytes = vec![page as u8; 4096];
+        wal_checksum_update(&header[..8], false, &mut checksum).unwrap();
+        wal_checksum_update(&bytes, false, &mut checksum).unwrap();
+        header[16..20].copy_from_slice(&checksum.0.to_be_bytes());
+        header[20..24].copy_from_slice(&checksum.1.to_be_bytes());
+        record.frames.push(WalFrameV1 {
+            frame_no: page,
+            page_no: page,
+            frame_header: header,
+            page_bytes: bytes,
+        });
+    }
+    record.checksum_end = [checksum.0, checksum.1];
+    record.assign_request_identity().unwrap();
+    record
+}
+
+#[test]
+fn wal_record_and_command_round_trip_are_stable() {
+    let record = record(0, 1, 1);
+    let encoded = record.encode().unwrap();
+    assert_eq!(
+        hex::encode(Sha256::digest(&encoded)),
+        "0e8221b0b2d87b5ea4e4f8b7493936157ce6ace833f9e065c8e25ea1a40856dc"
+    );
+    assert_eq!(WalTxnRecordV1::decode(&encoded).unwrap(), record);
+    assert_eq!(
+        WalTxnRecordV1::decode(&encoded).unwrap().encode().unwrap(),
+        encoded
+    );
+
+    let command = RaftCommandV1::CommitWal(Box::new(record));
+    let bytes = command.encode().unwrap();
+    assert_eq!(RaftCommandV1::decode(&bytes).unwrap(), command);
+    assert_eq!(
+        command_framed_len(&bytes[..ENVELOPE_SIZE]).unwrap(),
+        bytes.len()
+    );
+}
+
+#[test]
+fn logical_database_size_is_capped_at_one_hundred_gibibytes() {
+    let page_size = 4096_u32;
+    let max_pages = (MAX_LOGICAL_DATABASE_BYTES / u64::from(page_size)) as u32;
+    validate_logical_database_size(page_size, max_pages).unwrap();
+    let error = validate_logical_database_size(page_size, max_pages + 1).unwrap_err();
+    assert!(error.contains("product limit"), "unexpected error: {error}");
+}
+
+#[test]
+fn corruption_and_unknown_trailing_bytes_fail_closed() {
+    let mut encoded = record(0, 1, 1).encode().unwrap();
+    let last = encoded.len() - 1;
+    encoded[last] ^= 0x80;
+    assert!(WalTxnRecordV1::decode(&encoded).is_err());
+
+    let mut encoded = record(0, 1, 1).encode().unwrap();
+    encoded.push(0);
+    assert!(WalTxnRecordV1::decode(&encoded).is_err());
+
+    let mut invalid_chain = record(0, 1, 1);
+    invalid_chain.frames[0].page_bytes[0] ^= 1;
+    assert!(invalid_chain.validate().is_err());
+    assert!(invalid_chain.encode().is_err());
+
+    let mut identified = record(0, 1, 1);
+    identified.assign_request_identity().unwrap();
+    assert_ne!(identified.request_id, [0; 16]);
+    assert_ne!(identified.request_digest, [0; 32]);
+    assert_ne!(identified.request_digest, identified.digest().unwrap());
+    assert!(identified.validate().is_ok());
+
+    let mut retried = identified.clone();
+    retried.identity.placement_epoch += 1;
+    retried.commit_timestamp_micros += 10_000;
+    retried.assign_request_identity().unwrap();
+    assert_eq!(retried.request_id, identified.request_id);
+    assert_eq!(retried.request_digest, identified.request_digest);
+
+    let mut recreated = identified.clone();
+    recreated.identity.shard_incarnation += 1;
+    recreated.assign_request_identity().unwrap();
+    assert_ne!(recreated.request_id, identified.request_id);
+
+    identified.request_digest[0] ^= 1;
+    assert!(identified.validate().is_err());
+}
+
+#[test]
+fn shard_state_requires_and_idempotently_initializes_empty_base() {
+    let mut state = ShardStateV1::new(identity()).unwrap();
+    assert!(state
+        .apply(&RaftCommandV1::CommitWal(Box::new(record(0, 1, 1))))
+        .unwrap_err()
+        .contains("EmptyBase"));
+    state.initialize_base([8; 32], 512, 1).unwrap();
+    state.initialize_base([8; 32], 512, 1).unwrap();
+    assert!(state.initialize_base([9; 32], 512, 1).is_err());
+    assert_eq!(state.commit_lsn, 0);
+    assert_eq!(state.wal_generation, 1);
+    assert_eq!(state.page_size, 512);
+}
+
+#[test]
+fn wal_session_rotation_is_independent_from_archive_and_base_watermarks() {
+    let mut state = ShardStateV1::new(identity()).unwrap();
+    state.initialize_base([8; 32], 512, 1).unwrap();
+    state
+        .apply(&RaftCommandV1::CommitWal(Box::new(record(0, 1, 1))))
+        .unwrap();
+    let first_digest = state.commit_digest;
+
+    assert_eq!(state.rotate_wal_session(1, first_digest).unwrap(), 1);
+    assert_eq!(state.base_lsn, 0);
+    assert_eq!(state.archived_lsn, 0);
+    assert_eq!(state.commit_lsn, 1);
+    assert_eq!(state.generation_start_lsn, 1);
+    assert_eq!(state.last_frame, 0);
+
+    state
+        .apply(&RaftCommandV1::CommitWal(Box::new(record(1, 1, 1))))
+        .unwrap();
+    assert_eq!(state.commit_lsn, 2);
+    assert_eq!(state.wal_generation, 1);
+    assert!(state.generation_command_bytes > state.wal_session_command_bytes);
+    assert_eq!(state.base_lsn, 0);
+    assert_eq!(state.archived_lsn, 0);
+    state.validate().unwrap();
+}
+
+#[test]
+fn shard_state_rejects_commit_before_checkpoint_budget_can_be_exceeded() {
+    let mut state = ShardStateV1::new(identity()).unwrap();
+    state.initialize_base([8; 32], 512, 1).unwrap();
+    state
+        .apply(&RaftCommandV1::CommitWal(Box::new(record(0, 1, 1))))
+        .unwrap();
+
+    let next = RaftCommandV1::CommitWal(Box::new(record(1, 1, 2)));
+    let encoded_len = next.encode().unwrap().len() as u64;
+    state.wal_session_command_bytes = MAX_CHECKPOINT_GENERATION_BYTES - encoded_len + 1;
+    let before = state.clone();
+    let error = state.apply(&next).unwrap_err();
+    assert!(error.contains("session requires rotation"));
+    assert_eq!(
+        state, before,
+        "rejected commit must not advance Region state"
+    );
+
+    state.wal_session_command_bytes = MAX_CHECKPOINT_GENERATION_BYTES - encoded_len;
+    let prior_generation_bytes = state.generation_command_bytes;
+    state.apply(&next).unwrap();
+    assert_eq!(
+        state.wal_session_command_bytes,
+        MAX_CHECKPOINT_GENERATION_BYTES
+    );
+    assert_eq!(
+        state.generation_command_bytes,
+        prior_generation_bytes + encoded_len
+    );
+}
+
+#[test]
+fn stream_key_components_are_bounded() {
+    let valid = StreamKeyV1 {
+        tenant_id: "t".repeat(255),
+        db_id: "d".repeat(255),
+        timeline_id: "l".repeat(255),
+    };
+    valid.validate().unwrap();
+    let mut oversized = valid.clone();
+    oversized.db_id.push('x');
+    assert!(oversized.validate().unwrap_err().contains("db_id"));
+    let mut empty = valid;
+    empty.timeline_id.clear();
+    assert!(empty.validate().unwrap_err().contains("timeline_id"));
+}
+
+#[test]
+fn object_namespace_is_fixed_length_and_isolates_every_stream_component() {
+    let mut longest = identity();
+    longest.tenant_id = "t".repeat(255);
+    longest.db_id = "d".repeat(255);
+    longest.timeline_id = "l".repeat(255);
+    longest.validate().unwrap();
+    let namespace = stream_object_namespace(&longest);
+    assert!(namespace.len() < 256);
+    assert!(catalog_commit_object_key(&longest, u64::MAX).len() < 512);
+    assert!(manifest_object_key(&longest, [0xff; 32]).len() < 512);
+
+    let mut changed_tenant = longest.clone();
+    changed_tenant.tenant_id.replace_range(..1, "x");
+    let mut changed_database = longest.clone();
+    changed_database.db_id.replace_range(..1, "x");
+    let mut changed_timeline = longest.clone();
+    changed_timeline.timeline_id.replace_range(..1, "x");
+    let namespaces = [
+        namespace,
+        stream_object_namespace(&changed_tenant),
+        stream_object_namespace(&changed_database),
+        stream_object_namespace(&changed_timeline),
+    ];
+    let unique = namespaces.iter().collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(unique.len(), namespaces.len());
+}

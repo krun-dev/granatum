@@ -1,0 +1,126 @@
+use super::*;
+use openraft::{CommittedLeaderId, EntryPayload};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_PATH: AtomicU64 = AtomicU64::new(1);
+
+fn test_path(label: &str) -> std::path::PathBuf {
+    let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "granatum-raft-log-store-{label}-{}-{sequence}.redb",
+        std::process::id()
+    ))
+}
+
+fn log_id(index: u64) -> LogId<NodeId> {
+    LogId::new(CommittedLeaderId::new(3, 1), index)
+}
+
+fn entry(index: u64) -> Entry<RaftTypeConfig> {
+    Entry {
+        log_id: log_id(index),
+        payload: EntryPayload::Normal(vec![index as u8]),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn raft_store_rejects_file_and_parent_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    let target = test_path("symlink-target");
+    std::fs::write(&target, b"sentinel").unwrap();
+    let file_link = test_path("symlink-file");
+    symlink(&target, &file_link).unwrap();
+    assert!(RedbLogStore::open(&file_link).is_err());
+    assert_eq!(std::fs::read(&target).unwrap(), b"sentinel");
+
+    let parent_target = std::env::temp_dir().join(format!(
+        "granatum-raft-parent-target-{}-{}",
+        std::process::id(),
+        NEXT_PATH.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir(&parent_target).unwrap();
+    let parent_link = std::env::temp_dir().join(format!(
+        "granatum-raft-parent-link-{}-{}",
+        std::process::id(),
+        NEXT_PATH.fetch_add(1, Ordering::Relaxed)
+    ));
+    symlink(&parent_target, &parent_link).unwrap();
+    assert!(RedbLogStore::open(parent_link.join("raft.redb")).is_err());
+    assert!(!parent_target.join("raft.redb").exists());
+
+    std::fs::remove_file(file_link).unwrap();
+    std::fs::remove_file(target).unwrap();
+    std::fs::remove_file(parent_link).unwrap();
+    std::fs::remove_dir(parent_target).unwrap();
+}
+
+#[test]
+fn vote_is_durable_across_reopen() {
+    let path = test_path("vote");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let vote = Vote::new_committed(7, 1);
+
+    {
+        let mut store = RedbLogStore::open(&path).unwrap();
+        runtime.block_on(store.save_vote(&vote)).unwrap();
+    }
+    {
+        let mut reopened = RedbLogStore::open(&path).unwrap();
+        assert_eq!(runtime.block_on(reopened.read_vote()).unwrap(), Some(vote));
+    }
+
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn logs_committed_truncate_and_purge_are_durable() {
+    let path = test_path("logs");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    {
+        let mut store = RedbLogStore::open(&path).unwrap();
+        store
+            .append_transaction(&[entry(1), entry(2), entry(3)])
+            .unwrap();
+        runtime
+            .block_on(store.save_committed(Some(log_id(2))))
+            .unwrap();
+        runtime.block_on(store.truncate(log_id(3))).unwrap();
+    }
+    {
+        let mut reopened = RedbLogStore::open(&path).unwrap();
+        assert_eq!(
+            runtime.block_on(reopened.read_committed()).unwrap(),
+            Some(log_id(2))
+        );
+        assert_eq!(
+            runtime.block_on(reopened.try_get_log_entries(0..)).unwrap(),
+            vec![entry(1), entry(2)]
+        );
+        runtime.block_on(reopened.purge(log_id(1))).unwrap();
+    }
+    {
+        let mut reopened = RedbLogStore::open(&path).unwrap();
+        assert_eq!(
+            runtime.block_on(reopened.get_log_state()).unwrap(),
+            LogState {
+                last_purged_log_id: Some(log_id(1)),
+                last_log_id: Some(log_id(2)),
+            }
+        );
+        assert_eq!(
+            runtime.block_on(reopened.try_get_log_entries(0..)).unwrap(),
+            vec![entry(2)]
+        );
+    }
+
+    let _ = std::fs::remove_file(path);
+}

@@ -1,0 +1,89 @@
+//! Raft application command/response wire types.
+use super::*;
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum RaftAppRequest {
+    PlanCompaction {
+        plan: CompactionPlan,
+    },
+    InstallBase {
+        request: InstallBaseRequest,
+        manifest_bytes: Vec<u8>,
+    },
+    RegisterRegion {
+        identity: WalIdentityV1,
+        map: ClusterMap,
+    },
+    DecideArchive {
+        commit_bytes: Vec<u8>,
+    },
+    ConfirmArchiveCommit {
+        decision_digest: [u8; 32],
+    },
+    SetClusterMap {
+        map: ClusterMap,
+    },
+    Commit {
+        request: AppendCommitRequest,
+    },
+    FreezeGeneration {
+        identity: WalIdentityV1,
+        expected_head_lsn: u64,
+        expected_head_commit_digest: [u8; 32],
+        new_generation: u64,
+    },
+    RotateWalSession {
+        identity: WalIdentityV1,
+        expected_head_lsn: u64,
+        expected_head_commit_digest: [u8; 32],
+    },
+    DecideCheckpoint {
+        identity: WalIdentityV1,
+        decision_id: [u8; 32],
+        catalog_commit_bytes: Vec<u8>,
+        revision: u64,
+        head_lsn: u64,
+        head_commit_digest: [u8; 32],
+        manifest_digest: [u8; 32],
+    },
+    ConfirmPublished {
+        identity: WalIdentityV1,
+        decision_id: [u8; 32],
+    },
+    InitializeBase {
+        identity: WalIdentityV1,
+        decision_id: [u8; 32],
+        catalog_commit_bytes: Vec<u8>,
+        manifest_digest: [u8; 32],
+        page_size: u32,
+        logical_page_count: u32,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum RaftAppResponse {
+    Compaction(Result<[u8; 32], RpcError>),
+    ArchiveDecision(Result<[u8; 32], RpcError>),
+    ArchiveConfirmed(Result<[u8; 32], RpcError>),
+    Empty,
+    MetaRevision(Result<u64, RpcError>),
+    Commit(Result<CommitReceipt, RpcError>),
+    GenerationFrozen(Result<FrozenGenerationV1, RpcError>),
+    WalSessionRotated(Result<u64, RpcError>),
+    Decision(Result<[u8; 32], RpcError>),
+    Published(Result<[u8; 32], RpcError>),
+    Base(Result<[u8; 32], RpcError>),
+}
+
+pub fn encode_request(request: &RaftAppRequest) -> Result<Vec<u8>, String> {
+    bincode::serialize(request).map_err(|error| format!("encode Raft application request: {error}"))
+}
+
+pub fn decode_response(bytes: &[u8]) -> Result<RaftAppResponse, String> {
+    bincode::deserialize(bytes)
+        .map_err(|error| format!("decode Raft application response: {error}"))
+}
+
+pub(super) fn encode_response(response: &RaftAppResponse) -> Result<Vec<u8>, String> {
+    bincode::serialize(response)
+        .map_err(|error| format!("encode Raft application response: {error}"))
+}

@@ -1,0 +1,301 @@
+//! Resolve a fixed page view from a local tail and immutable per-stream Segment indexes.
+use crate::formats::journal::{self, ArchiveExtent, StreamPageIndex};
+use crate::model::protocol::WalIdentityV1;
+use crate::storage::objects::ObjectStore;
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+const INDEX_CACHE_BYTES: usize = 8 * 1024 * 1024;
+const INDEX_CACHE_ENTRIES: usize = 128;
+
+pub trait ExtentCursor: Send {
+    fn next_batch(&mut self) -> Result<Vec<ArchiveExtent>, String>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PageLookup {
+    Found {
+        page: Vec<u8>,
+        source_lsn: u64,
+    },
+    /// A retained commit truncated the database below this page. Callers must
+    /// not fall back to an older tail record or the S3 base, which would
+    /// resurrect bytes that SQLite had already discarded.
+    PageAbsent,
+    NotInTail,
+}
+
+pub struct PageReadPlan {
+    pub identity: WalIdentityV1,
+    pub base_lsn: u64,
+    pub at_lsn: u64,
+    pub page_nos: Vec<u32>,
+    pub local: Vec<Option<PageLookup>>,
+    pub extents: Vec<ArchiveExtent>,
+    pub archive_cursor: Option<Box<dyn ExtentCursor>>,
+    pub page_base: Option<crate::formats::page_base::InstalledBase>,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct ReadStats {
+    pub range_requests: u64,
+    pub range_bytes: u64,
+    pub index_cache_hits: u64,
+    pub summary_skips: u64,
+    pub base_cache_hits: u64,
+    pub base_range_requests: u64,
+}
+
+struct CacheEntry {
+    extent: ArchiveExtent,
+    index: Arc<StreamPageIndex>,
+    bytes: usize,
+}
+
+#[derive(Default)]
+struct Cache {
+    entries: VecDeque<CacheEntry>,
+    bytes: usize,
+}
+
+pub struct ArchiveReader {
+    store: Arc<dyn ObjectStore>,
+    pub(crate) bases: crate::storage::base_reader::BaseReader,
+    cache: Mutex<Cache>,
+    requests: AtomicU64,
+    bytes: AtomicU64,
+    hits: AtomicU64,
+    skips: AtomicU64,
+}
+
+impl ArchiveReader {
+    pub fn new(store: Arc<dyn ObjectStore>) -> Self {
+        Self {
+            bases: crate::storage::base_reader::BaseReader::new(store.clone()),
+            store,
+            cache: Mutex::new(Cache::default()),
+            requests: AtomicU64::new(0),
+            bytes: AtomicU64::new(0),
+            hits: AtomicU64::new(0),
+            skips: AtomicU64::new(0),
+        }
+    }
+    pub(crate) fn object_store(&self) -> Arc<dyn ObjectStore> {
+        self.store.clone()
+    }
+    pub fn stats(&self) -> ReadStats {
+        let (base_requests, base_bytes, base_hits) = self.bases.stats();
+        ReadStats {
+            base_cache_hits: base_hits,
+            base_range_requests: base_requests,
+            range_requests: self.requests.load(Ordering::Relaxed) + base_requests,
+            range_bytes: self.bytes.load(Ordering::Relaxed) + base_bytes,
+            index_cache_hits: self.hits.load(Ordering::Relaxed),
+            summary_skips: self.skips.load(Ordering::Relaxed),
+        }
+    }
+    fn range(&self, extent: &ArchiveExtent, offset: u64, length: u64) -> Result<Vec<u8>, String> {
+        let bytes =
+            self.store
+                .read_range(&extent.segment.key, extent.segment.size, offset, length)?;
+        self.requests.fetch_add(1, Ordering::Relaxed);
+        self.bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        if bytes.len() as u64 != length {
+            return Err("short archive range response".into());
+        }
+        Ok(bytes)
+    }
+    pub(crate) fn index(
+        &self,
+        extent: &ArchiveExtent,
+        identity: &WalIdentityV1,
+    ) -> Result<Arc<StreamPageIndex>, String> {
+        {
+            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(position) = cache
+                .entries
+                .iter()
+                .position(|e| e.extent == *extent && e.index.identity == *identity)
+            {
+                let entry = cache.entries.remove(position).expect("cache entry exists");
+                let index = entry.index.clone();
+                cache.entries.push_back(entry);
+                self.hits.fetch_add(1, Ordering::Relaxed);
+                return Ok(index);
+            }
+        }
+        let bytes = self.range(extent, extent.index.offset, extent.index.length)?;
+        let index = Arc::new(StreamPageIndex::decode(&bytes, extent, identity)?);
+        let cached_bytes = std::mem::size_of::<CacheEntry>()
+            + extent.segment.key.len()
+            + std::mem::size_of::<StreamPageIndex>()
+            + index.identity.tenant_id.len()
+            + index.identity.db_id.len()
+            + index.identity.timeline_id.len()
+            + index.transactions.capacity() * std::mem::size_of::<journal::IndexedTxn>()
+            + index
+                .transactions
+                .iter()
+                .map(|tx| tx.frames.capacity() * std::mem::size_of::<journal::IndexedFrame>())
+                .sum::<usize>();
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        // Concurrent misses may have fetched the same immutable index; keep one copy.
+        if !cache.entries.iter().any(|entry| entry.extent == *extent) {
+            while cache.bytes.saturating_add(cached_bytes) > INDEX_CACHE_BYTES
+                || cache.entries.len() >= INDEX_CACHE_ENTRIES
+            {
+                let Some(entry) = cache.entries.pop_front() else {
+                    break;
+                };
+                cache.bytes -= entry.bytes;
+            }
+            if cached_bytes <= INDEX_CACHE_BYTES {
+                cache.bytes += cached_bytes;
+                cache.entries.push_back(CacheEntry {
+                    extent: extent.clone(),
+                    index: index.clone(),
+                    bytes: cached_bytes,
+                });
+            }
+        }
+        Ok(index)
+    }
+    pub fn resolve(&self, plan: PageReadPlan) -> Result<Vec<PageLookup>, String> {
+        self.resolve_cancellable(plan, || false)
+    }
+    pub(crate) fn resolve_cancellable(
+        &self,
+        mut plan: PageReadPlan,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Vec<PageLookup>, String> {
+        let mut extents = std::mem::take(&mut plan.extents);
+        loop {
+            if cancelled() {
+                return Err("page reconstruction cancelled".into());
+            }
+            if plan.local.iter().all(Option::is_some) {
+                break;
+            }
+            for extent in &extents {
+                if plan.local.iter().all(Option::is_some) {
+                    break;
+                }
+                if !plan
+                    .page_nos
+                    .iter()
+                    .enumerate()
+                    .any(|(i, &page)| plan.local[i].is_none() && extent.pages.may_affect(page))
+                {
+                    self.skips.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+                if cancelled() {
+                    return Err("page reconstruction cancelled".into());
+                }
+                let index = self.index(extent, &plan.identity)?;
+                for tx in index
+                    .transactions
+                    .iter()
+                    .rev()
+                    .filter(|tx| tx.lsn > plan.base_lsn && tx.lsn <= plan.at_lsn)
+                {
+                    let mut frames = Vec::new();
+                    for (position, &page_no) in plan.page_nos.iter().enumerate() {
+                        if plan.local[position].is_some() {
+                            continue;
+                        }
+                        if tx.db_size < page_no {
+                            plan.local[position] = Some(PageLookup::PageAbsent);
+                        } else if let Ok(i) = tx
+                            .frames
+                            .binary_search_by_key(&page_no, |frame| frame.page_no)
+                        {
+                            frames.push((position, &tx.frames[i]));
+                        }
+                    }
+                    frames.sort_by_key(|(_, frame)| frame.offset);
+                    let mut first = 0;
+                    while first < frames.len() {
+                        if cancelled() {
+                            return Err("page reconstruction cancelled".into());
+                        }
+                        let start = frames[first].1.offset;
+                        let mut end = start + index.page_size as u64;
+                        let mut last = first + 1;
+                        // Read adjacent WAL frames together, including their small
+                        // record headers. This keeps bulk compaction from issuing
+                        // one object-store request per 4 KiB page.
+                        while last < frames.len() {
+                            let next = frames[last].1.offset;
+                            if next > end + 128
+                                || next + index.page_size as u64 - start > 1024 * 1024
+                            {
+                                break;
+                            }
+                            end = next + index.page_size as u64;
+                            last += 1;
+                        }
+                        let bytes = self.range(extent, start, end - start)?;
+                        for (position, frame) in &frames[first..last] {
+                            let offset = (frame.offset - start) as usize;
+                            let page = &bytes[offset..offset + index.page_size as usize];
+                            if crate::model::objects::digest(page) != frame.digest {
+                                return Err("indexed page digest disagrees with range bytes".into());
+                            }
+                            plan.local[*position] = Some(PageLookup::Found {
+                                page: page.to_vec(),
+                                source_lsn: tx.lsn,
+                            });
+                        }
+                        first = last;
+                    }
+                }
+            }
+            if plan.local.iter().all(Option::is_some) {
+                break;
+            }
+            extents = match plan.archive_cursor.as_mut() {
+                Some(cursor) => cursor.next_batch()?,
+                None => break,
+            };
+            if extents.is_empty() {
+                break;
+            }
+        }
+        if let Some(installed) = &plan.page_base {
+            let manifest = installed.manifest()?;
+            if manifest.position.lsn != plan.base_lsn
+                || manifest.position.lsn > plan.at_lsn
+                || crate::model::protocol::StreamKeyV1::from(&manifest.identity)
+                    != crate::model::protocol::StreamKeyV1::from(&plan.identity)
+            {
+                return Err("Page Base read plan has a foreign identity/cut".into());
+            }
+            for (i, page) in plan.page_nos.iter().copied().enumerate() {
+                if cancelled() {
+                    return Err("page reconstruction cancelled".into());
+                }
+                if plan.local[i].is_none() {
+                    plan.local[i] = Some(if page > manifest.logical_page_count {
+                        PageLookup::PageAbsent
+                    } else {
+                        PageLookup::Found {
+                            page: self.bases.read_page(&manifest, page)?,
+                            source_lsn: manifest.position.lsn,
+                        }
+                    });
+                }
+            }
+        }
+        Ok(plan
+            .local
+            .into_iter()
+            .map(|page| page.unwrap_or(PageLookup::NotInTail))
+            .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests;

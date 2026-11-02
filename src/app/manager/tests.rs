@@ -1,0 +1,1008 @@
+use super::*;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Barrier};
+use std::thread;
+
+struct TestRoot(PathBuf);
+
+impl TestRoot {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let root = std::env::temp_dir().join(format!(
+            "granatum-runtime-manager-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&root).unwrap();
+        Self(root)
+    }
+}
+
+impl Drop for TestRoot {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn identity(db: &str) -> WalIdentityV1 {
+    WalIdentityV1 {
+        tenant_id: "manager-tests".to_string(),
+        db_id: db.to_string(),
+        timeline_id: "main".to_string(),
+        storage_shard_id: 71,
+        shard_incarnation: 1,
+        placement_epoch: 1,
+    }
+}
+
+fn config(max_active: usize) -> RuntimeManagerConfig {
+    let active = u64::try_from(max_active).unwrap();
+    RuntimeManagerConfig {
+        cluster_id: "manager-test-cluster".to_string(),
+        storage_policy: StoragePolicy::UnsafeLocal,
+        archive: crate::keeper::node::ArchiveConfig {
+            compaction_interval: std::time::Duration::ZERO,
+            interval: std::time::Duration::ZERO,
+            ..Default::default()
+        },
+        max_active_runtimes: max_active,
+        wal_session_rotation_bytes: DEFAULT_WAL_SESSION_ROTATION_BYTES,
+        node_page_cache_bytes: active * 4096 * 4,
+        node_page_cache_pages: max_active * 4,
+        node_compute_wal_bytes: active * 128 * 1024,
+        node_temp_file_bytes: active * 1024 * 1024,
+        node_temp_bytes: active * 2 * 1024 * 1024,
+    }
+}
+
+#[test]
+fn multiple_regions_register_concurrently_run_sql_and_reopen_together() {
+    let root = TestRoot::new();
+    let first = identity("region-first");
+    let mut second = identity("region-second");
+    second.storage_shard_id = 72;
+    second.shard_incarnation = 3;
+    let manager = RuntimeManager::open(&root.0, config(4), first.clone()).unwrap();
+    manager
+        .acquire(first.clone())
+        .unwrap()
+        .open_database()
+        .unwrap()
+        .exec("CREATE TABLE data(value INTEGER); INSERT INTO data VALUES(100)")
+        .unwrap();
+    assert!(manager.acquire(second.clone()).is_err());
+    assert!(!root.0.join("keeper/regions/72").exists());
+    let barrier = Arc::new(Barrier::new(5));
+    let workers = (0..4)
+        .map(|_| {
+            let manager = manager.clone();
+            let identity = second.clone();
+            let barrier = barrier.clone();
+            thread::spawn(move || {
+                barrier.wait();
+                manager.register_region(identity).unwrap();
+            })
+        })
+        .collect::<Vec<_>>();
+    barrier.wait();
+    for worker in workers {
+        worker.join().unwrap();
+    }
+    assert_eq!(manager.hosted_regions(), vec![71, 72]);
+    manager
+        .acquire(second.clone())
+        .unwrap()
+        .open_database()
+        .unwrap()
+        .exec("CREATE TABLE data(value INTEGER); INSERT INTO data VALUES(200)")
+        .unwrap();
+    let workers = [first.clone(), second.clone()]
+        .into_iter()
+        .map(|identity| {
+            let manager = manager.clone();
+            thread::spawn(move || {
+                let database = manager.acquire(identity).unwrap().open_database().unwrap();
+                for _ in 0..8 {
+                    database.exec("UPDATE data SET value=value+1").unwrap();
+                }
+            })
+        })
+        .collect::<Vec<_>>();
+    for worker in workers {
+        worker.join().unwrap();
+    }
+    assert_eq!(manager.active_runtimes(), 2);
+    for region in [71, 72] {
+        assert!(root
+            .0
+            .join(format!("keeper/regions/{region}/raft.redb"))
+            .is_file());
+    }
+    drop(manager);
+    // Either Region can bootstrap the node; every registered group is recovered.
+    let manager = RuntimeManager::open(&root.0, config(4), second.clone()).unwrap();
+    assert_eq!(manager.hosted_regions(), vec![71, 72]);
+    for (id, expected) in [(first, "108"), (second, "208")] {
+        assert_eq!(
+            manager
+                .acquire(id)
+                .unwrap()
+                .open_database()
+                .unwrap()
+                .query_text("SELECT value FROM data")
+                .unwrap(),
+            Some(expected.into())
+        );
+    }
+}
+
+#[test]
+fn runtime_budget_and_eviction_are_shared_across_regions() {
+    let root = TestRoot::new();
+    let first = identity("budget-first");
+    let mut second = identity("budget-second");
+    second.storage_shard_id = 72;
+    let manager = RuntimeManager::open(&root.0, config(1), first.clone()).unwrap();
+    manager.register_region(second.clone()).unwrap();
+    let lease = manager.acquire(first.clone()).unwrap();
+    lease
+        .open_database()
+        .unwrap()
+        .exec("CREATE TABLE saved(value); INSERT INTO saved VALUES(7)")
+        .unwrap();
+    assert!(matches!(
+        manager.acquire(second.clone()),
+        Err(RuntimeManagerError::ResourceExhausted)
+    ));
+    drop(lease);
+    let other = manager.acquire(second).unwrap();
+    assert_eq!(manager.active_runtimes(), 1);
+    assert!(matches!(
+        manager.acquire(first.clone()),
+        Err(RuntimeManagerError::ResourceExhausted)
+    ));
+    drop(other);
+    assert_eq!(
+        manager
+            .acquire(first)
+            .unwrap()
+            .open_database()
+            .unwrap()
+            .query_text("SELECT value FROM saved")
+            .unwrap(),
+        Some("7".into())
+    );
+    assert_eq!(manager.hosted_regions(), vec![71, 72]);
+}
+
+#[test]
+fn region_incarnation_and_database_placement_cannot_be_changed_by_acquire() {
+    let root = TestRoot::new();
+    let first = identity("placement");
+    let mut second = identity("second");
+    second.storage_shard_id = 72;
+    let manager = RuntimeManager::open(&root.0, config(1), first.clone()).unwrap();
+    manager.register_region(second.clone()).unwrap();
+    let mut stale = second.clone();
+    stale.shard_incarnation = 2;
+    assert!(manager.register_region(stale.clone()).is_err());
+    assert!(manager.acquire(stale).is_err());
+    // Evict the first Runtime, then reject moving the same logical stream to another Region.
+    drop(manager.acquire(second).unwrap());
+    let mut moved = first.clone();
+    moved.storage_shard_id = 72;
+    assert!(matches!(
+        manager.acquire(moved),
+        Err(RuntimeManagerError::IdentityConflict(_))
+    ));
+    assert_eq!(
+        manager.acquire(first).unwrap().identity().storage_shard_id,
+        71
+    );
+}
+
+#[test]
+fn missing_registered_region_store_is_not_recreated_on_restart() {
+    let root = TestRoot::new();
+    let first = identity("missing-first");
+    let mut second = identity("missing-second");
+    second.storage_shard_id = 72;
+    let manager = RuntimeManager::open(&root.0, config(2), first.clone()).unwrap();
+    manager.register_region(second.clone()).unwrap();
+    manager
+        .acquire(second.clone())
+        .unwrap()
+        .open_database()
+        .unwrap()
+        .exec("CREATE TABLE saved(value); INSERT INTO saved VALUES(9)")
+        .unwrap();
+    drop(manager);
+    let path = root.0.join("keeper/regions/72/raft.redb");
+    let parked = path.with_extension("parked");
+    fs::rename(&path, &parked).unwrap();
+    let error = RuntimeManager::open(&root.0, config(2), first.clone()).unwrap_err();
+    assert!(
+        error.to_string().contains("missing its durable Raft store"),
+        "{error}"
+    );
+    assert!(!path.exists());
+    assert!(parked.is_file());
+    fs::rename(parked, path).unwrap();
+    let manager = RuntimeManager::open(&root.0, config(2), first).unwrap();
+    assert_eq!(
+        manager
+            .acquire(second)
+            .unwrap()
+            .open_database()
+            .unwrap()
+            .query_text("SELECT value FROM saved")
+            .unwrap(),
+        Some("9".into())
+    );
+}
+
+#[test]
+fn concurrent_same_stream_opens_one_runtime() {
+    let root = TestRoot::new();
+    let stream = identity("same");
+    let manager = RuntimeManager::open(&root.0, config(4), stream.clone()).unwrap();
+    let barrier = Arc::new(Barrier::new(5));
+    let (sender, receiver) = mpsc::channel();
+    let mut threads = Vec::new();
+    for _ in 0..4 {
+        let manager = manager.clone();
+        let stream = stream.clone();
+        let barrier = barrier.clone();
+        let sender = sender.clone();
+        threads.push(thread::spawn(move || {
+            barrier.wait();
+            let lease = manager.acquire(stream).unwrap();
+            sender.send(lease).unwrap();
+        }));
+    }
+    barrier.wait();
+    let leases: Vec<_> = (0..4).map(|_| receiver.recv().unwrap()).collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    assert!(leases.iter().all(|lease| lease.same_instance(&leases[0])));
+    assert_eq!(manager.active_runtimes(), 1);
+}
+
+#[test]
+fn streams_share_keeper_but_keep_sqlite_state_isolated() {
+    let root = TestRoot::new();
+    let first = identity("first");
+    let mut second = identity("second");
+    second.placement_epoch = 2;
+    let manager = RuntimeManager::open(&root.0, config(2), first.clone()).unwrap();
+    let first = manager.acquire(first).unwrap();
+    let second = manager.acquire(second).unwrap();
+    first
+        .open_database()
+        .unwrap()
+        .exec("CREATE TABLE isolated(value); INSERT INTO isolated VALUES('first')")
+        .unwrap();
+    second
+        .open_database()
+        .unwrap()
+        .exec("CREATE TABLE isolated(value); INSERT INTO isolated VALUES('second')")
+        .unwrap();
+    assert_eq!(
+        first
+            .open_database()
+            .unwrap()
+            .query_text("SELECT value FROM isolated")
+            .unwrap(),
+        Some("first".to_string())
+    );
+    assert_eq!(
+        second
+            .open_database()
+            .unwrap()
+            .query_text("SELECT value FROM isolated")
+            .unwrap(),
+        Some("second".to_string())
+    );
+    assert_eq!(
+        first.runtime().region_view().unwrap().identity,
+        *first.identity()
+    );
+    assert_eq!(
+        second.runtime().region_view().unwrap().identity,
+        *second.identity()
+    );
+}
+
+#[test]
+fn capacity_evicts_only_idle_runtime_and_lease_blocks_eviction() {
+    let root = TestRoot::new();
+    let first = identity("first");
+    let second = identity("second");
+    let manager = RuntimeManager::open(&root.0, config(1), first.clone()).unwrap();
+    let live = manager.acquire(first.clone()).unwrap();
+    live.open_database()
+        .unwrap()
+        .exec("CREATE TABLE durable(value); INSERT INTO durable VALUES(42)")
+        .unwrap();
+    assert_eq!(
+        manager.acquire(second.clone()).unwrap_err(),
+        RuntimeManagerError::ResourceExhausted
+    );
+    let first_digest = hex::encode(StreamKeyV1::from(&first).digest());
+    let first_scratch = root
+        .0
+        .join("scratch/v1")
+        .join(&first_digest[..2])
+        .join(first_digest);
+    drop(live);
+    let second_lease = manager.acquire(second).unwrap();
+    assert_eq!(manager.active_runtimes(), 1);
+    assert!(!first_scratch.join("compute").exists());
+    assert!(!first_scratch.join("page-server").exists());
+    assert!(!first_scratch.join("wal-service").exists());
+    drop(second_lease);
+    let reopened = manager.acquire(first).unwrap();
+    assert_eq!(reopened.identity().db_id, "first");
+    assert_eq!(
+        reopened
+            .open_database()
+            .unwrap()
+            .query_text("SELECT value FROM durable")
+            .unwrap(),
+        Some("42".to_string())
+    );
+}
+
+#[test]
+fn static_slices_never_exceed_node_budgets() {
+    let root = TestRoot::new();
+    let bootstrap = identity("budget");
+    let configuration = config(4);
+    let manager = RuntimeManager::open(&root.0, configuration.clone(), bootstrap.clone()).unwrap();
+    let lease = manager.acquire(bootstrap).unwrap();
+    let status = lease.runtime().status();
+    assert!(status.page_cache_max_bytes * 4 <= configuration.node_page_cache_bytes);
+    assert!(status.page_cache_max_pages * 4 <= configuration.node_page_cache_pages as u64);
+    assert!(status.max_compute_wal_bytes * 4 <= configuration.node_compute_wal_bytes);
+    assert!(status.max_temp_file_bytes * 4 <= configuration.node_temp_file_bytes);
+    assert!(status.max_temp_bytes * 4 <= configuration.node_temp_bytes);
+}
+
+#[test]
+fn invalid_or_oversized_node_budgets_fail_before_allocation() {
+    let mut configuration = config(1);
+    configuration.node_page_cache_pages = MAX_PAGE_CACHE_PAGES + 1;
+    assert!(matches!(
+        configuration.per_runtime_limits(),
+        Err(RuntimeManagerError::Invalid(_))
+    ));
+
+    let mut configuration = config(1);
+    configuration.node_page_cache_bytes = MAX_PAGE_CACHE_BYTES + 1;
+    assert!(matches!(
+        configuration.per_runtime_limits(),
+        Err(RuntimeManagerError::Invalid(_))
+    ));
+
+    let mut configuration = config(MAX_ACTIVE_RUNTIMES);
+    configuration.max_active_runtimes = MAX_ACTIVE_RUNTIMES + 1;
+    assert!(matches!(
+        configuration.per_runtime_limits(),
+        Err(RuntimeManagerError::Invalid(_))
+    ));
+}
+
+#[test]
+fn marker_conflict_and_second_node_owner_fail_closed() {
+    let root = TestRoot::new();
+    let bootstrap = identity("owner");
+    let manager = RuntimeManager::open(&root.0, config(2), bootstrap.clone()).unwrap();
+    let second = RuntimeManager::open(&root.0, config(2), bootstrap.clone()).unwrap_err();
+    assert!(second.to_string().contains("live RuntimeManager"));
+
+    let lease = manager.acquire(bootstrap.clone()).unwrap();
+    let digest = hex::encode(StreamKeyV1::from(&bootstrap).digest());
+    let marker = root
+        .0
+        .join("scratch/v1")
+        .join(&digest[..2])
+        .join(digest)
+        .join("identity.json");
+    drop(manager);
+    let while_lease = RuntimeManager::open(&root.0, config(2), bootstrap.clone()).unwrap_err();
+    assert!(while_lease.to_string().contains("live RuntimeManager"));
+    drop(lease);
+    let mut wrong = bootstrap.clone();
+    wrong.placement_epoch = 2;
+    fs::write(
+        marker,
+        serde_json::to_vec(&IdentityMarkerV1 {
+            format_version: IDENTITY_MARKER_VERSION,
+            identity: wrong,
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    let error = RuntimeManager::open(&root.0, config(2), bootstrap).unwrap_err();
+    assert!(matches!(error, RuntimeManagerError::IdentityConflict(_)));
+}
+
+#[cfg(unix)]
+#[test]
+fn scratch_prefix_symlink_is_rejected_without_touching_target() {
+    use std::os::unix::fs::symlink;
+
+    let root = TestRoot::new();
+    let external = TestRoot::new();
+    let bootstrap = identity("symlink");
+    let digest = hex::encode(StreamKeyV1::from(&bootstrap).digest());
+    fs::create_dir_all(root.0.join("scratch/v1")).unwrap();
+    fs::write(external.0.join("sentinel"), b"keep").unwrap();
+    symlink(&external.0, root.0.join("scratch/v1").join(&digest[..2])).unwrap();
+
+    let error = RuntimeManager::open(&root.0, config(1), bootstrap).unwrap_err();
+    assert!(error.to_string().contains("real directory"));
+    assert_eq!(fs::read(external.0.join("sentinel")).unwrap(), b"keep");
+}
+
+#[cfg(unix)]
+#[test]
+fn eviction_does_not_follow_nested_scratch_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    let database_root = TestRoot::new();
+    let external = TestRoot::new();
+    fs::write(database_root.0.join("identity.json"), b"marker").unwrap();
+    fs::create_dir(database_root.0.join("compute")).unwrap();
+    fs::write(external.0.join("sentinel"), b"keep").unwrap();
+    symlink(
+        &external.0,
+        database_root.0.join("compute").join("external"),
+    )
+    .unwrap();
+
+    purge_disposable_scratch(&database_root.0).unwrap();
+    assert_eq!(fs::read(external.0.join("sentinel")).unwrap(), b"keep");
+    assert!(!database_root.0.join("compute").exists());
+    assert!(database_root.0.join("identity.json").exists());
+}
+#[test]
+fn region_journal_archives_two_databases_resumes_exact_pending_and_recovers_sql() {
+    journal_roundtrip(
+        Box::new(crate::storage::objects::TestStore::default()),
+        StoragePolicy::UnsafeLocal,
+    );
+}
+
+#[test]
+#[ignore = "requires configured S3 endpoint and an isolated S3_ROOT"]
+fn region_journal_s3_roundtrip_recovers_two_databases() {
+    journal_roundtrip(
+        Box::new(crate::storage::s3::S3Store::from_env().unwrap()),
+        StoragePolicy::S3Required,
+    );
+}
+
+#[test]
+#[ignore = "requires configured S3 endpoint and an isolated S3_ROOT"]
+fn region_journal_s3_roundtrip_recovers_multiple_regions() {
+    use crate::formats::journal;
+    let store = crate::storage::s3::S3Store::from_env().unwrap();
+    let configuration = || {
+        let mut settings = config(2);
+        settings.cluster_id = "manager-multi-region-s3".into();
+        settings.storage_policy = StoragePolicy::S3Required;
+        settings
+    };
+    let first = identity("wire-first-region");
+    let mut second = identity("wire-second-region");
+    second.storage_shard_id = 72;
+    second.shard_incarnation = 2;
+    let source = TestRoot::new();
+    let destination = TestRoot::new();
+    let manager = RuntimeManager::open(&source.0, configuration(), first.clone()).unwrap();
+    manager.register_region(second.clone()).unwrap();
+    for (id, value) in [(&first, 11), (&second, 22)] {
+        manager
+            .acquire(id.clone())
+            .unwrap()
+            .open_database()
+            .unwrap()
+            .exec(&format!(
+                "BEGIN; CREATE TABLE data(value INTEGER); INSERT INTO data VALUES({value}); COMMIT"
+            ))
+            .unwrap();
+    }
+    assert_eq!(manager.archive_journal(71).unwrap().unwrap().revision, 1);
+    assert_eq!(
+        manager
+            .acquire(second.clone())
+            .unwrap()
+            .runtime()
+            .region_view()
+            .unwrap()
+            .archived_lsn,
+        0
+    );
+    assert_eq!(manager.archive_journal(72).unwrap().unwrap().revision, 1);
+    for id in [&first, &second] {
+        let lease = manager.acquire(id.clone()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while lease.runtime().journal_local_bytes().unwrap() != 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "confirmed Region Journal not pruned"
+            );
+            thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let view = lease.runtime().region_view().unwrap();
+        assert_eq!(view.archived_lsn, view.commit_lsn);
+    }
+    drop(manager);
+    fs::remove_dir_all(&source.0).unwrap();
+    let recovered = RuntimeManager::open(&destination.0, configuration(), first.clone()).unwrap();
+    recovered.register_region(second.clone()).unwrap();
+    for id in [&first, &second] {
+        let namespace = journal::Namespace {
+            cluster_id: configuration().cluster_id,
+            region_id: id.storage_shard_id,
+            incarnation: id.shard_incarnation,
+        };
+        assert_eq!(
+            crate::storage::replay::replay_archive(&store, &namespace, |event| recovered
+                .inner
+                .connection
+                .replay_journal_event(event))
+            .unwrap()
+            .0,
+            1
+        );
+    }
+    drop(recovered);
+    let recovered = RuntimeManager::open(&destination.0, configuration(), second.clone()).unwrap();
+    assert_eq!(recovered.hosted_regions(), vec![71, 72]);
+    for (id, expected) in [(first, "11"), (second, "22")] {
+        assert_eq!(
+            recovered
+                .acquire(id)
+                .unwrap()
+                .open_database()
+                .unwrap()
+                .query_text("SELECT value FROM data")
+                .unwrap(),
+            Some(expected.into())
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires configured S3 endpoint and an isolated S3_ROOT"]
+fn region_journal_s3_roundtrip_three_layer_background_reads_survive_restart() {
+    let configuration = || {
+        let mut settings = config(2);
+        settings.cluster_id = "manager-three-layer-s3".into();
+        settings.storage_policy = StoragePolicy::S3Required;
+        settings.wal_session_rotation_bytes = 1;
+        settings.archive = crate::keeper::node::ArchiveConfig {
+            compaction_interval: std::time::Duration::ZERO,
+            interval: std::time::Duration::from_millis(50),
+            target_bytes: 64 * 1024,
+        };
+        settings
+    };
+    let root = TestRoot::new();
+    let first = identity("three-layer-first");
+    let mut second = identity("three-layer-second");
+    second.storage_shard_id = 72;
+    let manager = RuntimeManager::open(&root.0, configuration(), first.clone()).unwrap();
+    manager.register_region(second.clone()).unwrap();
+    for id in [&first, &second] {
+        manager.acquire(id.clone()).unwrap().open_database().unwrap().exec(
+                "BEGIN; CREATE TABLE data(value TEXT); INSERT INTO data VALUES('initial'); CREATE TABLE payload(value BLOB); INSERT INTO payload VALUES(zeroblob(16384)); COMMIT"
+            ).unwrap();
+    }
+    let wait = |manager: &RuntimeManager, id: &WalIdentityV1| {
+        let lease = manager.acquire(id.clone()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let view = lease.runtime().region_view().unwrap();
+            if view.archived_lsn == view.commit_lsn && view.commit_lsn > 0 {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "background archive stalled: {:?}",
+                lease.runtime().archive_status()
+            );
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    for id in [&first, &second] {
+        wait(&manager, id);
+    }
+    let lease = manager.acquire(first.clone()).unwrap();
+    let reader = lease.open_database().unwrap(); // rotates into an archived fixed MAIN view.
+    reader.exec("BEGIN").unwrap();
+    assert_eq!(
+        reader.query_text("SELECT value FROM data").unwrap(),
+        Some("initial".into())
+    );
+    let writer = lease.open_database().unwrap();
+    writer.exec("UPDATE data SET value='later'").unwrap();
+    wait(&manager, &first);
+    assert_eq!(
+        reader.query_text("SELECT value FROM data").unwrap(),
+        Some("initial".into())
+    );
+    reader.exec("COMMIT").unwrap();
+    drop(reader);
+    drop(writer);
+    drop(lease);
+    for id in [&first, &second] {
+        let lease = manager.acquire(id.clone()).unwrap();
+        let database = lease.open_database().unwrap(); // releases the archived previous local WAL session.
+        assert_eq!(
+            database
+                .query_text("SELECT length(value) FROM payload")
+                .unwrap(),
+            Some("16384".into())
+        );
+        drop(database);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while lease.runtime().keeper_metrics().unwrap().retained_records != 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "archived local WAL was not pruned"
+            );
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(lease.runtime().archive_read_stats().range_requests > 0);
+    }
+    drop(manager);
+    // Lose disposable Compute state and cached pages; Region contains only the directory/metadata.
+    fs::remove_dir_all(root.0.join("scratch")).unwrap();
+    let manager = RuntimeManager::open(&root.0, configuration(), second.clone()).unwrap();
+    for (id, expected) in [(first, "later"), (second, "initial")] {
+        let lease = manager.acquire(id).unwrap();
+        assert_eq!(
+            lease.runtime().keeper_metrics().unwrap().retained_records,
+            0
+        );
+        assert_eq!(
+            lease
+                .open_database()
+                .unwrap()
+                .query_text("SELECT value FROM data")
+                .unwrap(),
+            Some(expected.into())
+        );
+    }
+}
+
+fn journal_roundtrip(
+    objects: Box<dyn crate::storage::objects::ObjectStore>,
+    storage_policy: StoragePolicy,
+) {
+    use crate::formats::journal::{self};
+    use crate::storage::objects::ObjectStore;
+    use std::sync::atomic::AtomicBool;
+    struct LoseCommitResponse {
+        store: Box<dyn ObjectStore>,
+        fail: AtomicBool,
+    }
+    impl ObjectStore for LoseCommitResponse {
+        fn read_range(
+            &self,
+            key: &str,
+            size: u64,
+            offset: u64,
+            length: u64,
+        ) -> Result<Vec<u8>, String> {
+            self.store.read_range(key, size, offset, length)
+        }
+        fn put_immutable(&self, key: &str, bytes: &[u8]) -> Result<(), String> {
+            self.store.put_immutable(key, bytes)?;
+            if key.contains("/archive-commits/") && self.fail.swap(false, Ordering::SeqCst) {
+                return Err("injected lost commit PUT response".into());
+            }
+            Ok(())
+        }
+        fn read_optional(&self, key: &str, limit: usize) -> Result<Option<Vec<u8>>, String> {
+            self.store.read_optional(key, limit)
+        }
+    }
+    let configuration = || {
+        let mut c = config(2);
+        c.storage_policy = storage_policy;
+        c
+    };
+    let source = TestRoot::new();
+    let destination = TestRoot::new();
+    let first = identity("journal-first");
+    let second = identity("journal-second");
+    let store = LoseCommitResponse {
+        store: objects,
+        fail: AtomicBool::new(true),
+    };
+    let manager = RuntimeManager::open(&source.0, configuration(), first.clone()).unwrap();
+    for (id, value) in [(&first, "first"), (&second, "second")] {
+        manager
+            .acquire(id.clone())
+            .unwrap()
+            .open_database()
+            .unwrap()
+            .exec(&format!(
+                "CREATE TABLE data(value TEXT); INSERT INTO data VALUES('{value}')"
+            ))
+            .unwrap();
+    }
+    let before = manager
+        .acquire(first.clone())
+        .unwrap()
+        .runtime()
+        .region_view()
+        .unwrap();
+    assert!(manager
+        .inner
+        .connection
+        .archive_journal_to(&store)
+        .unwrap_err()
+        .contains("lost commit"));
+    assert_eq!(
+        manager
+            .acquire(first.clone())
+            .unwrap()
+            .runtime()
+            .region_view()
+            .unwrap()
+            .archived_lsn,
+        0
+    );
+    // S3 already has the commit even though online Raft confirmation has not happened.
+    let namespace = journal::Namespace {
+        cluster_id: "manager-test-cluster".into(),
+        region_id: 71,
+        incarnation: 1,
+    };
+    let decided = store
+        .read_optional(&namespace.commit_key(1).unwrap(), journal::MAX_COMMIT_BYTES)
+        .unwrap()
+        .unwrap();
+    let mut recovered_before_confirm = 0;
+    crate::storage::replay::replay_archive(&store, &namespace, |_| {
+        recovered_before_confirm += 1;
+        Ok(())
+    })
+    .unwrap();
+    assert!(recovered_before_confirm >= 4);
+    // Foreground commits continue while the precise older archive decision remains pending.
+    manager
+        .acquire(first.clone())
+        .unwrap()
+        .open_database()
+        .unwrap()
+        .exec("INSERT INTO data VALUES('later')")
+        .unwrap();
+    drop(manager);
+    let manager = RuntimeManager::open(&source.0, configuration(), first.clone()).unwrap();
+    assert_eq!(
+        manager
+            .inner
+            .connection
+            .archive_journal_to(&store)
+            .unwrap()
+            .unwrap()
+            .revision,
+        1
+    );
+    assert_eq!(
+        store
+            .read_optional(&namespace.commit_key(1).unwrap(), journal::MAX_COMMIT_BYTES)
+            .unwrap()
+            .unwrap(),
+        decided
+    );
+    let view = manager
+        .acquire(first.clone())
+        .unwrap()
+        .runtime()
+        .region_view()
+        .unwrap();
+    assert_eq!(view.base_lsn, 0);
+    assert_eq!(view.archived_lsn, before.commit_lsn);
+    assert!(view.commit_lsn > view.archived_lsn);
+    assert_eq!(
+        manager
+            .inner
+            .connection
+            .archive_journal_to(&store)
+            .unwrap()
+            .unwrap()
+            .revision,
+        2
+    );
+    assert!(manager
+        .inner
+        .connection
+        .archive_journal_to(&store)
+        .unwrap()
+        .is_none());
+    let expected = manager
+        .acquire(first.clone())
+        .unwrap()
+        .runtime()
+        .region_view()
+        .unwrap();
+    assert_eq!(expected.base_lsn, 0);
+    assert_eq!(expected.archived_lsn, expected.commit_lsn);
+    {
+        let first_live = manager.acquire(first.clone()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while first_live.runtime().journal_local_bytes().unwrap() != 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "confirmed journal was not pruned"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(
+            first_live
+                .runtime()
+                .journal_state()
+                .unwrap()
+                .unarchived_bytes,
+            0
+        );
+        assert_eq!(
+            first_live
+                .open_database()
+                .unwrap()
+                .query_text("SELECT count(*) FROM data")
+                .unwrap(),
+            Some("2".into())
+        );
+    }
+    drop(manager);
+    // Lose every local source file. The only remaining recovery material is immutable OSS.
+    std::fs::remove_dir_all(&source.0).unwrap();
+    let recovered = RuntimeManager::open(&destination.0, configuration(), first.clone()).unwrap();
+    let (revision, _) = crate::storage::replay::replay_archive(&store, &namespace, |event| {
+        recovered.inner.connection.replay_journal_event(event)
+    })
+    .unwrap();
+    assert_eq!(revision, 2);
+    // Recovery completes before exposing Compute: discard the bootstrap Runtime view.
+    drop(recovered);
+    let recovered = RuntimeManager::open(&destination.0, configuration(), first.clone()).unwrap();
+    assert_eq!(
+        recovered
+            .acquire(first.clone())
+            .unwrap()
+            .open_database()
+            .unwrap()
+            .query_text("SELECT group_concat(value, ',') FROM data")
+            .unwrap(),
+        Some("first,later".into())
+    );
+    assert_eq!(
+        recovered
+            .acquire(second)
+            .unwrap()
+            .open_database()
+            .unwrap()
+            .query_text("SELECT value FROM data")
+            .unwrap(),
+        Some("second".into())
+    );
+    let actual = recovered
+        .acquire(first)
+        .unwrap()
+        .runtime()
+        .region_view()
+        .unwrap();
+    assert_eq!(actual.commit_lsn, expected.commit_lsn);
+    assert_eq!(actual.commit_digest, expected.commit_digest);
+}
+
+#[test]
+#[ignore = "requires configured S3 endpoint and an isolated S3_ROOT"]
+fn region_journal_s3_roundtrip_compaction_keeps_old_readers_and_reopens_from_bundles() {
+    let configuration = || {
+        let mut settings = config(2);
+        settings.cluster_id = "manager-compaction-s3".into();
+        settings.storage_policy = StoragePolicy::S3Required;
+        settings.wal_session_rotation_bytes = 1;
+        settings.node_compute_wal_bytes = 64 * 1024 * 1024;
+        settings
+    };
+    let root = TestRoot::new();
+    let first = identity("compaction-first");
+    let mut second = identity("compaction-second");
+    second.storage_shard_id = 72;
+    let manager = RuntimeManager::open(&root.0, configuration(), first.clone()).unwrap();
+    manager.register_region(second.clone()).unwrap();
+    for id in [&first, &second] {
+        manager.acquire(id.clone()).unwrap().open_database().unwrap().exec("BEGIN;CREATE TABLE data(id INTEGER PRIMARY KEY,value INTEGER,payload BLOB);WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM rows WHERE n<150) INSERT INTO data SELECT n,1,zeroblob(6000) FROM rows;COMMIT").unwrap();
+        while manager
+            .archive_journal(id.storage_shard_id)
+            .unwrap()
+            .is_some()
+        {}
+    }
+    let lease = manager.acquire(first.clone()).unwrap();
+    let reader = lease.open_database().unwrap();
+    reader.exec("BEGIN").unwrap();
+    assert_eq!(
+        reader.query_text("SELECT sum(value) FROM data").unwrap(),
+        Some("150".into())
+    );
+    let writer = lease.open_database().unwrap();
+    writer
+        .exec("UPDATE data SET value=value+1 WHERE id=1")
+        .unwrap();
+    while manager
+        .archive_journal(first.storage_shard_id)
+        .unwrap()
+        .is_some()
+    {}
+    let before = lease.runtime().region_view().unwrap();
+    let installed = manager.compact(&first).unwrap().unwrap();
+    assert_eq!(installed.base_lsn, before.archived_lsn);
+    assert!(installed.base_lsn > before.generation_start_lsn);
+    assert_eq!(
+        reader.query_text("SELECT sum(value) FROM data").unwrap(),
+        Some("150".into())
+    );
+    assert_eq!(
+        writer.query_text("SELECT sum(value) FROM data").unwrap(),
+        Some("151".into())
+    );
+    writer
+        .exec("UPDATE data SET value=value+1 WHERE id=2")
+        .unwrap();
+    while manager
+        .archive_journal(first.storage_shard_id)
+        .unwrap()
+        .is_some()
+    {}
+    let next = manager.compact(&first).unwrap().unwrap();
+    assert!(next.base_lsn > installed.base_lsn);
+    assert!(manager.compact(&first).unwrap().is_none());
+    assert_eq!(
+        reader.query_text("SELECT sum(value) FROM data").unwrap(),
+        Some("150".into())
+    );
+    assert_eq!(
+        writer.query_text("PRAGMA integrity_check").unwrap(),
+        Some("ok".into())
+    );
+    manager.compact(&second).unwrap().unwrap();
+    reader.exec("COMMIT").unwrap();
+    drop(reader);
+    drop(writer);
+    drop(lease);
+    for id in [&first, &second] {
+        while manager
+            .archive_journal(id.storage_shard_id)
+            .unwrap()
+            .is_some()
+        {}
+    }
+    drop(manager);
+    fs::remove_dir_all(root.0.join("scratch")).unwrap();
+    let manager = RuntimeManager::open(&root.0, configuration(), second.clone()).unwrap();
+    for (id, sum) in [(first, "152"), (second, "150")] {
+        let lease = manager.acquire(id).unwrap();
+        let db = lease.open_database().unwrap();
+        assert_eq!(
+            db.query_text("SELECT sum(value) FROM data").unwrap(),
+            Some(sum.into())
+        );
+        assert_eq!(
+            db.query_text("PRAGMA integrity_check").unwrap(),
+            Some("ok".into())
+        );
+        assert!(lease.runtime().region_view().unwrap().base_lsn > 0);
+    }
+}

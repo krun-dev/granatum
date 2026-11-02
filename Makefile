@@ -1,11 +1,11 @@
 CARGO ?= cargo
 
-.PHONY: build test test-all test-full test-chaos test-failpoints test-sqltests test-upstream-sqlite test-minio test-journal-s3 test-journal-failpoints test-journal-cumulative fmt clippy clean
+.PHONY: build check-structure test test-all test-full test-chaos test-failpoints test-sqltests test-upstream-sqlite test-minio test-journal-s3 test-journal-failpoints test-journal-cumulative test-compaction-failpoints fmt clippy clean
 
 build:
 	$(CARGO) build --locked
 
-test:
+test: check-structure
 	python3 scripts/reset-test-root.py --self-test
 	$(CARGO) test --locked
 	$(CARGO) build --locked --features test-failpoints
@@ -38,14 +38,14 @@ test-minio:
 	./scripts/test-minio.sh
 
 test-journal-s3:
-	$(CARGO) test --locked runtime_manager::tests::region_journal_s3_roundtrip_ -- --ignored
+	$(CARGO) test --locked app::manager::tests::region_journal_s3_roundtrip_ -- --ignored
 
 test-journal-failpoints:
 	$(CARGO) build --locked --features test-failpoints
 	./scripts/test-journal-failpoints.sh
 
 test-journal-cumulative:
-	$(CARGO) --config 'profile.test.package.granatum.opt-level=2' test --locked raft_state::tests::journal_cumulative_archived_bytes_can_exceed_backlog_budget -- --ignored --exact --nocapture
+	$(CARGO) --config 'profile.test.package.granatum.opt-level=2' test --locked keeper::state::tests::journal_cumulative_archived_bytes_can_exceed_backlog_budget -- --ignored --exact --nocapture
 
 fmt:
 	$(CARGO) fmt --check
@@ -56,3 +56,10 @@ clippy:
 clean:
 	$(CARGO) clean
 	rm -rf .test-state .test-state.wal-limit .test-state.wal-session .journal-failpoint-state .chaos-state .failpoint-state .minio-test .upstream-sqlite-test
+
+test-compaction-failpoints:
+	$(CARGO) build --locked --features test-failpoints
+	./scripts/test-compaction-failpoints.sh
+
+check-structure:
+	python3 scripts/check-module-boundaries.py

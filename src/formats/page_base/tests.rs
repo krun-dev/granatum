@@ -1,0 +1,121 @@
+use super::*;
+use crate::storage::base_reader::BaseReader;
+use crate::storage::compaction::{finalize, verify, LocalExecutor, OutputStore};
+use std::sync::Arc;
+struct Pages {
+    changed: bool,
+}
+impl CompactionPageSource for Pages {
+    fn dirty(&self, first: u32, _end: u32) -> bool {
+        first == 1
+    }
+    fn read_page(
+        &self,
+        _plan: &CompactionPlan,
+        page: u32,
+        output: &mut [u8; PAGE_BYTES],
+    ) -> Result<(), String> {
+        output.fill(if self.changed && page == 2 {
+            99
+        } else {
+            (page % 251) as u8
+        });
+        Ok(())
+    }
+}
+fn plan(identity: WalIdentityV1, version: u8, base: BaseVersion) -> CompactionPlan {
+    let mut plan = CompactionPlan {
+        identity,
+        timeline_epoch: 1,
+        plan_id: [version; 16],
+        expected_base: base,
+        target: Position {
+            lsn: version as u64,
+            digest: [version; 32],
+        },
+        archived_lsn: version as u64,
+        archive_revision: version as u64,
+        archive_commit_digest: [version; 32],
+        logical_page_count: 512,
+        inputs: vec![ObjectRef {
+            key: "archive/anchor".into(),
+            size: 1,
+            digest: [1; 32],
+        }],
+        tasks: Vec::new(),
+    };
+    plan.tasks.push(CompactionTask {
+        output_id: [version; 16],
+        pages: PageRange {
+            first: 1,
+            end_exclusive: 513,
+        },
+        input_root: plan.input_root().unwrap(),
+    });
+    plan
+}
+#[test]
+fn canonical_bases_reuse_clean_chunks_and_reject_broken_coverage() {
+    let store = Arc::new(crate::storage::objects::TestStore::default());
+    let reader = BaseReader::new(store.clone());
+    let identity = crate::model::protocol::tests::record(0, 1, 1).identity;
+    let first = plan(
+        identity.clone(),
+        1,
+        BaseVersion {
+            lsn: 0,
+            manifest_digest: [1; 32],
+        },
+    );
+    let output = OutputStore {
+        store: store.clone(),
+        identity: identity.clone(),
+    };
+    let done = LocalExecutor {
+        reader: &reader,
+        previous: None,
+    }
+    .execute(&first, &first.tasks[0], &Pages { changed: false }, &output)
+    .unwrap();
+    let (request, bytes) = finalize(&first, vec![done], store.as_ref()).unwrap();
+    verify(&first, &request, &bytes, &reader, None).unwrap();
+    let base = BaseManifest::decode(&bytes).unwrap();
+    let second = plan(
+        identity.clone(),
+        2,
+        BaseVersion {
+            lsn: 1,
+            manifest_digest: request.manifest.digest,
+        },
+    );
+    let done = LocalExecutor {
+        reader: &reader,
+        previous: Some(base.clone()),
+    }
+    .execute(&second, &second.tasks[0], &Pages { changed: true }, &output)
+    .unwrap();
+    let (request, bytes) = finalize(&second, vec![done], store.as_ref()).unwrap();
+    verify(&second, &request, &bytes, &reader, Some(&base)).unwrap();
+    let next = BaseManifest::decode(&bytes).unwrap();
+    assert_eq!(
+        reader.chunk(&base, 400).unwrap(),
+        reader.chunk(&next, 400).unwrap()
+    );
+    assert_ne!(
+        reader.chunk(&base, 2).unwrap().bundle,
+        reader.chunk(&next, 2).unwrap().bundle
+    );
+    let cold = BaseReader::new(store);
+    assert_eq!(cold.read_page(&next, 2).unwrap(), vec![99; PAGE_BYTES]);
+    assert_eq!(
+        cold.read_page(&next, 400).unwrap(),
+        vec![(400 % 251) as u8; PAGE_BYTES]
+    );
+    assert_eq!(cold.read_page(&base, 2).unwrap(), vec![2; PAGE_BYTES]);
+    let mut broken = next.clone();
+    broken.indexes[0].pages.first = 2;
+    assert!(BaseManifest::decode(&broken.encode().unwrap()).is_err());
+    let mut bytes = bytes;
+    bytes[11] = 2;
+    assert!(BaseManifest::decode(&bytes).is_err());
+}

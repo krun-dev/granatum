@@ -14,3 +14,4 @@
 *.granatum/
 __pycache__/
 *.py[cod]
+/.compaction-failpoint-state/

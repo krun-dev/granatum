@@ -1,0 +1,279 @@
+//! Region journal batching and archive decisions.
+use super::*;
+impl PersistentStateMachine {
+    pub async fn journal_state(&self) -> Result<JournalState, String> {
+        let state = self.state.read().await;
+        match &state.group {
+            GroupState::Region(region) => Ok(region.journal.clone()),
+            GroupState::Meta { .. } => Err("Meta group has no Region journal".into()),
+        }
+    }
+
+    pub async fn journal_batch(&self) -> Result<JournalBatch, RpcError> {
+        let state = self.state.read().await;
+        let GroupState::Region(region) = &state.group else {
+            return Err(RpcError::Protocol(
+                "Meta group has no Region journal".into(),
+            ));
+        };
+        if region.journal.checkpoint_used {
+            return Err(RpcError::Rejected("Region has frozen-checkpoint history; journal export requires a fresh current-format Region".into()));
+        }
+        let journal_state = region.journal.clone();
+        if journal_state.pending.is_some() {
+            return Ok(JournalBatch {
+                state: journal_state,
+                events: Vec::new(),
+            });
+        }
+        let tx = self
+            .database
+            .begin_read()
+            .map_err(|e| RpcError::Protocol(e.to_string()))?;
+        let table = tx
+            .open_table(JOURNAL_TABLE)
+            .map_err(|e| RpcError::Protocol(e.to_string()))?;
+        let first = journal_state
+            .archived_seq
+            .checked_add(1)
+            .ok_or_else(|| RpcError::Protocol("journal sequence overflow".into()))?;
+        let mut events = Vec::new();
+        let mut bytes = 0usize;
+        for seq in first..=journal_state.region_seq {
+            let key = seq.to_be_bytes();
+            let row = table
+                .get(key.as_slice())
+                .map_err(|e| RpcError::Protocol(e.to_string()))?
+                .ok_or_else(|| RpcError::Protocol("Region journal has a hole".into()))?;
+            if !events.is_empty()
+                && (events.len() >= journal::MAX_EVENTS
+                    || bytes.saturating_add(row.value().len()) > journal::TARGET_SEGMENT_BYTES)
+            {
+                break;
+            }
+            bytes = bytes
+                .checked_add(row.value().len())
+                .ok_or_else(|| RpcError::Protocol("journal byte count overflow".into()))?;
+            events.push(row.value().to_vec());
+        }
+        Ok(JournalBatch {
+            state: journal_state,
+            events,
+        })
+    }
+
+    pub(super) fn decide_archive_for_apply(
+        &self,
+        region: &mut RegionState,
+        changes: &mut StateChanges,
+        log_id: LogId<NodeId>,
+        bytes: Vec<u8>,
+    ) -> ApplyResult<[u8; 32]> {
+        let commit = ArchiveCommit::decode(&bytes).map_err(RpcError::Protocol)?;
+        let hash = crate::model::objects::digest(&bytes);
+        if region.journal.checkpoint_used {
+            return Err(RpcError::Rejected(
+                "frozen-checkpoint history cannot be archived as Region journal".into(),
+            )
+            .into());
+        }
+        if commit.namespace.region_id != region.region_id
+            || commit.namespace.incarnation != region.shard_incarnation
+        {
+            return Err(RpcError::Rejected("archive Region identity mismatch".into()).into());
+        }
+        if commit.revision == region.journal.archive_revision
+            && hash == region.journal.archive_commit_digest
+        {
+            return Ok(hash);
+        }
+        if let Some(pending) = &region.journal.pending {
+            return if pending.bytes == bytes {
+                Ok(hash)
+            } else {
+                Err(
+                    RpcError::Rejected("another exact archive decision is already pending".into())
+                        .into(),
+                )
+            };
+        }
+        if commit.revision
+            != region
+                .journal
+                .archive_revision
+                .checked_add(1)
+                .ok_or_else(|| RpcError::Rejected("archive revision overflow".into()))?
+            || commit.first_seq
+                != region
+                    .journal
+                    .archived_seq
+                    .checked_add(1)
+                    .ok_or_else(|| RpcError::Rejected("archive sequence overflow".into()))?
+            || commit.last_seq > region.journal.region_seq
+            || commit.previous_commit_digest != region.journal.archive_commit_digest
+            || commit.previous_segment_digest != region.journal.segment_digest
+            || commit.first_previous_event_digest != region.journal.archived_event_digest
+        {
+            return Err(RpcError::Rejected(
+                "archive decision does not extend the continuous journal prefix".into(),
+            )
+            .into());
+        }
+        let tx = self
+            .database
+            .begin_read()
+            .map_err(|e| storage_error(ErrorSubject::Apply(log_id), ErrorVerb::Read, e))?;
+        let table = tx
+            .open_table(JOURNAL_TABLE)
+            .map_err(|e| storage_error(ErrorSubject::Apply(log_id), ErrorVerb::Read, e))?;
+        let mut events = Vec::new();
+        for seq in commit.first_seq..=commit.last_seq {
+            if let Some(event) = changes.events.get(&seq) {
+                events.push(event.clone());
+            } else {
+                let key = seq.to_be_bytes();
+                let row = table
+                    .get(key.as_slice())
+                    .map_err(|e| storage_error(ErrorSubject::Apply(log_id), ErrorVerb::Read, e))?
+                    .ok_or_else(|| {
+                        storage_error(
+                            ErrorSubject::Apply(log_id),
+                            ErrorVerb::Read,
+                            "journal event missing",
+                        )
+                    })?;
+                events.push(row.value().to_vec());
+            }
+        }
+        let (range, last, watermarks) = journal::summarize(
+            &events,
+            commit.first_seq,
+            commit.first_previous_event_digest,
+        )
+        .map_err(RpcError::Protocol)?;
+        if range != commit.event_range_digest
+            || last != commit.last_event_digest
+            || journal::summary_digest(&watermarks) != commit.stream_summary_digest
+        {
+            return Err(RpcError::Rejected(
+                "archive event range or stream summary mismatch".into(),
+            )
+            .into());
+        }
+        let extents = journal::segment_extents(&commit, &events).map_err(RpcError::Protocol)?;
+        changes.archive_projection = Some(journal::ArchiveProjection {
+            watermarks,
+            extents,
+        });
+        let event_bytes = events.iter().try_fold(0u64, |total, event| {
+            total
+                .checked_add(event.len() as u64)
+                .ok_or_else(|| RpcError::Protocol("archive event byte count overflow".into()))
+        })?;
+        region.journal.pending = Some(PendingArchive { bytes, event_bytes });
+        Ok(hash)
+    }
+
+    pub(super) fn confirm_archive_for_apply(
+        &self,
+        region: &mut RegionState,
+        changes: &mut StateChanges,
+        log_id: LogId<NodeId>,
+        decision_digest: [u8; 32],
+    ) -> ApplyResult<[u8; 32]> {
+        if decision_digest != [0; 32] && decision_digest == region.journal.archive_commit_digest {
+            return Ok(decision_digest);
+        }
+        let pending = region
+            .journal
+            .pending
+            .clone()
+            .ok_or_else(|| RpcError::Rejected("archive decision is not pending".into()))?;
+        if decision_digest != crate::model::objects::digest(&pending.bytes) {
+            return Err(RpcError::Rejected("archive confirmation digest mismatch".into()).into());
+        }
+        let commit = ArchiveCommit::decode(&pending.bytes).map_err(RpcError::Protocol)?;
+        let projection = match &changes.archive_projection {
+            Some(projection) => projection.clone(),
+            None => {
+                let tx = self
+                    .database
+                    .begin_read()
+                    .map_err(|e| storage_error(ErrorSubject::Apply(log_id), ErrorVerb::Read, e))?;
+                let table = tx
+                    .open_table(STATE_TABLE)
+                    .map_err(|e| storage_error(ErrorSubject::Apply(log_id), ErrorVerb::Read, e))?;
+                let value = table
+                    .get(ARCHIVE_PROJECTION_KEY)
+                    .map_err(|e| storage_error(ErrorSubject::Apply(log_id), ErrorVerb::Read, e))?
+                    .ok_or_else(|| {
+                        storage_error(
+                            ErrorSubject::Apply(log_id),
+                            ErrorVerb::Read,
+                            "pending archive projection missing",
+                        )
+                    })?;
+                bincode::deserialize(value.value())
+                    .map_err(|e| storage_error(ErrorSubject::Apply(log_id), ErrorVerb::Read, e))?
+            }
+        };
+        if journal::summary_digest(&projection.watermarks) != commit.stream_summary_digest {
+            return Err(
+                RpcError::Protocol("pending archive projection digest mismatch".into()).into(),
+            );
+        }
+        let mut heads = Vec::new();
+        for (stream, (lsn, digest)) in &projection.watermarks {
+            let mut head = self.current_head_for_apply(changes, stream, log_id)?;
+            if *lsn < head.archived_lsn
+                || *lsn > head.commit_lsn
+                || head.frozen_generation.is_some()
+            {
+                return Err(RpcError::Rejected(
+                    "archive watermark conflicts with stream state".into(),
+                )
+                .into());
+            }
+            match projection.extents.get(stream) {
+                Some(extent)
+                    if extent.first_lsn == head.archived_lsn + 1 && extent.last_lsn == *lsn => {}
+                None if *lsn == head.archived_lsn => {}
+                _ => {
+                    return Err(RpcError::Protocol(
+                        "archive directory does not extend the stream cursor".into(),
+                    )
+                    .into())
+                }
+            }
+            head.archived_lsn = *lsn;
+            head.archived_commit_digest = *digest;
+            head.validate().map_err(RpcError::Protocol)?;
+            heads.push((stream.clone(), head));
+        }
+        let unarchived_bytes = region
+            .journal
+            .unarchived_bytes
+            .checked_sub(pending.event_bytes)
+            .ok_or_else(|| {
+                RpcError::Protocol("archive event bytes exceed unarchived journal backlog".into())
+            })?;
+        for (stream, head) in heads {
+            changes
+                .gc_records_through
+                .insert(stream.clone(), head.retained_floor_lsn());
+            changes.heads.insert(stream, head);
+        }
+        changes.archive_extents.extend(projection.extents);
+        region.journal.unarchived_bytes = unarchived_bytes;
+        changes.gc_journal_through = Some(commit.last_seq);
+        region.journal.archived_seq = commit.last_seq;
+        region.journal.archived_event_digest = commit.last_event_digest;
+        region.journal.archive_revision = commit.revision;
+        region.journal.archive_commit_digest = decision_digest;
+        region.journal.segment_digest = commit.segment.digest;
+        region.journal.pending = None;
+        changes.archive_projection = None;
+        changes.clear_archive_projection = true;
+        Ok(decision_digest)
+    }
+}
