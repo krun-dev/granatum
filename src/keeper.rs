@@ -8,6 +8,7 @@ pub type NodeId = u64;
 pub type RegionId = u64;
 pub type RequestId = [u8; 16];
 pub type RequestDigest = [u8; 32];
+pub const MAX_REGION_READ_PAGES: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct KeeperNode {
@@ -20,7 +21,10 @@ pub struct RegionRoute {
     pub region_id: RegionId,
     pub members: Vec<NodeId>,
     pub leader_hint: Option<NodeId>,
-    pub placement_epoch: u64,
+    /// Monotonic control-plane revision for this Region membership/leader
+    /// route. Database placement fencing is per stream and is never inferred
+    /// from this value.
+    pub route_epoch: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -39,7 +43,7 @@ impl ClusterMap {
         node_id: NodeId,
         endpoint: String,
         region_id: RegionId,
-        placement_epoch: u64,
+        route_epoch: u64,
     ) -> Result<Self, String> {
         let map = Self {
             format_version: 1,
@@ -50,7 +54,7 @@ impl ClusterMap {
                 region_id,
                 members: vec![node_id],
                 leader_hint: Some(node_id),
-                placement_epoch,
+                route_epoch,
             }],
         };
         map.validate()?;
@@ -89,8 +93,8 @@ impl ClusterMap {
 
         let mut region_ids = HashSet::with_capacity(self.regions.len());
         for region in &self.regions {
-            if region.region_id == 0 || region.placement_epoch == 0 {
-                return Err("Region id and placement epoch must be positive".to_string());
+            if region.region_id == 0 || region.route_epoch == 0 {
+                return Err("Region id and route epoch must be positive".to_string());
             }
             if !region_ids.insert(region.region_id) {
                 return Err(format!("duplicate Region id {}", region.region_id));
@@ -226,9 +230,7 @@ impl AppendCommitRequest {
 
     pub(crate) fn validate_command(&self) -> Result<(), String> {
         let command = RaftCommandV1::decode(&self.command)?;
-        let RaftCommandV1::CommitWal(record) = command else {
-            return Err("AppendCommit does not contain CommitWal".to_string());
-        };
+        let RaftCommandV1::CommitWal(record) = command;
         if record.identity.storage_shard_id != self.region_id
             || record.identity.placement_epoch != self.placement_epoch
             || record.writer_epoch != self.writer_epoch
@@ -273,6 +275,11 @@ impl CommitReceipt {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CommitStatus {
     Committed(CommitReceipt),
+    /// The request outcome aged out of the bounded receipt window. Retrying
+    /// it as a fresh append would be unsafe because it may already have ACKed.
+    Expired {
+        receipt_floor_lsn: u64,
+    },
     /// The current leader has performed a linearizable check and has not seen
     /// the request. A follower must never return this status.
     Absent {
@@ -303,6 +310,12 @@ pub enum RpcError {
     Fenced {
         current_writer_epoch: u64,
     },
+    HistoryCompacted {
+        compacted_lsn: u64,
+    },
+    /// The Region exists, but this logical database/timeline has not been
+    /// initialized in it yet.
+    StreamNotFound,
     RequestConflict,
     Rejected(String),
     Protocol(String),
@@ -323,6 +336,11 @@ impl fmt::Display for RpcError {
             Self::Fenced {
                 current_writer_epoch,
             } => write!(formatter, "writer fenced at epoch {current_writer_epoch}"),
+            Self::HistoryCompacted { compacted_lsn } => write!(
+                formatter,
+                "Region history through LSN {compacted_lsn} was compacted"
+            ),
+            Self::StreamNotFound => formatter.write_str("database stream is not initialized"),
             Self::RequestConflict => formatter.write_str("commit request id was reused"),
             Self::Rejected(message) => write!(formatter, "Keeper rejected commit: {message}"),
             Self::Protocol(message) => write!(formatter, "Keeper protocol error: {message}"),
@@ -379,6 +397,7 @@ pub enum ClientError {
     Discovery(String),
     RouteUnavailable(RegionId),
     CommitOutcomeUnknown,
+    StalePlacement(u64),
     Fenced(u64),
     RequestConflict,
     Rejected(String),
@@ -394,6 +413,9 @@ impl fmt::Display for ClientError {
                 write!(formatter, "no reachable Keeper for Region {region}")
             }
             Self::CommitOutcomeUnknown => formatter.write_str("Keeper commit outcome is unknown"),
+            Self::StalePlacement(epoch) => {
+                write!(formatter, "database placement was fenced at epoch {epoch}")
+            }
             Self::Fenced(epoch) => write!(formatter, "writer was fenced at epoch {epoch}"),
             Self::RequestConflict => formatter.write_str("Keeper request id conflict"),
             Self::Rejected(message) => write!(formatter, "Keeper rejected commit: {message}"),
@@ -532,24 +554,6 @@ impl KeeperClient {
 
         for _ in 0..self.config.max_route_refreshes {
             let (route, endpoints) = self.route_endpoints(request.region_id)?;
-            if route.placement_epoch != request.placement_epoch {
-                if route.placement_epoch > request.placement_epoch {
-                    return Err(ClientError::Protocol(format!(
-                        "commit placement epoch {} is stale for Region {} epoch {}",
-                        request.placement_epoch, request.region_id, route.placement_epoch
-                    )));
-                }
-                self.refresh_newer_cluster_map()?;
-                let (fresh, _) = self.route_endpoints(request.region_id)?;
-                if fresh.placement_epoch != request.placement_epoch {
-                    return Err(ClientError::Protocol(format!(
-                        "commit placement epoch {} does not match Region {} epoch {}",
-                        request.placement_epoch, request.region_id, fresh.placement_epoch
-                    )));
-                }
-                continue;
-            }
-
             let mut refresh = false;
             for (node_id, endpoint) in endpoints {
                 match self.transport.append_commit(&endpoint, request) {
@@ -575,9 +579,8 @@ impl KeeperClient {
                             }
                         }
                     }
-                    Err(RpcError::StalePlacement { .. }) => {
-                        refresh = true;
-                        break;
+                    Err(RpcError::StalePlacement { current_epoch }) => {
+                        return Err(ClientError::StalePlacement(current_epoch))
                     }
                     Err(RpcError::Unavailable(_)) => continue,
                     Err(RpcError::OutcomeUnknown(_)) => {
@@ -586,7 +589,17 @@ impl KeeperClient {
                     Err(RpcError::Fenced {
                         current_writer_epoch,
                     }) => return Err(ClientError::Fenced(current_writer_epoch)),
+                    Err(RpcError::HistoryCompacted { compacted_lsn }) => {
+                        return Err(ClientError::Protocol(format!(
+                            "append unexpectedly targeted compacted LSN {compacted_lsn}"
+                        )))
+                    }
                     Err(RpcError::RequestConflict) => return Err(ClientError::RequestConflict),
+                    Err(RpcError::StreamNotFound) => {
+                        return Err(ClientError::Rejected(
+                            "database stream is not initialized".to_string(),
+                        ))
+                    }
                     Err(RpcError::Rejected(message)) => return Err(ClientError::Rejected(message)),
                     Err(RpcError::Protocol(message)) => return Err(ClientError::Protocol(message)),
                 }
@@ -651,15 +664,22 @@ impl KeeperClient {
                                 advanced = true;
                                 break;
                             }
-                            Ok(CommitStatus::Unknown) | Err(RpcError::Unavailable(_)) => continue,
+                            Ok(CommitStatus::Expired { .. }) => {
+                                return Err(ClientError::CommitOutcomeUnknown)
+                            }
+                            Ok(CommitStatus::Unknown)
+                            | Err(RpcError::Unavailable(_))
+                            | Err(RpcError::HistoryCompacted { .. }) => continue,
                             Err(RpcError::NotLeader {
                                 leader_hint: Some(leader),
                                 ..
                             }) if route.members.contains(&leader) => {
                                 self.set_leader_hint(request.region_id, leader);
                             }
-                            Err(RpcError::StalePlacement { .. })
-                            | Err(RpcError::NotLeader { .. }) => {
+                            Err(RpcError::StalePlacement { current_epoch }) => {
+                                return Err(ClientError::StalePlacement(current_epoch))
+                            }
+                            Err(RpcError::NotLeader { .. }) => {
                                 refresh = true;
                                 break;
                             }
@@ -668,6 +688,11 @@ impl KeeperClient {
                             }) => return Err(ClientError::Fenced(current_writer_epoch)),
                             Err(RpcError::RequestConflict) => {
                                 return Err(ClientError::RequestConflict)
+                            }
+                            Err(RpcError::StreamNotFound) => {
+                                return Err(ClientError::Rejected(
+                                    "database stream is not initialized".to_string(),
+                                ))
                             }
                             Err(RpcError::Rejected(message)) => {
                                 return Err(ClientError::Rejected(message))
@@ -707,8 +732,18 @@ impl KeeperClient {
                             Err(RpcError::Fenced {
                                 current_writer_epoch,
                             }) => return Err(ClientError::Fenced(current_writer_epoch)),
+                            Err(RpcError::HistoryCompacted { compacted_lsn }) => {
+                                return Err(ClientError::Protocol(format!(
+                                    "append unexpectedly targeted compacted LSN {compacted_lsn}"
+                                )))
+                            }
                             Err(RpcError::RequestConflict) => {
                                 return Err(ClientError::RequestConflict)
+                            }
+                            Err(RpcError::StreamNotFound) => {
+                                return Err(ClientError::Rejected(
+                                    "database stream is not initialized".to_string(),
+                                ))
                             }
                             Err(RpcError::Rejected(message)) => {
                                 return Err(ClientError::Rejected(message))
@@ -716,8 +751,10 @@ impl KeeperClient {
                             Err(RpcError::Protocol(message)) => {
                                 return Err(ClientError::Protocol(message))
                             }
-                            Err(RpcError::StalePlacement { .. })
-                            | Err(RpcError::NotLeader { .. }) => {
+                            Err(RpcError::StalePlacement { current_epoch }) => {
+                                return Err(ClientError::StalePlacement(current_epoch))
+                            }
+                            Err(RpcError::NotLeader { .. }) => {
                                 refresh = true;
                                 break;
                             }
@@ -916,11 +953,6 @@ impl KeeperTransport for EmbeddedKeeperTransport {
         request.validate().map_err(RpcError::Protocol)?;
         request.validate_command().map_err(RpcError::Protocol)?;
         let route = self.route(request.region_id)?;
-        if route.placement_epoch != request.placement_epoch {
-            return Err(RpcError::StalePlacement {
-                current_epoch: route.placement_epoch,
-            });
-        }
         let node_id = self
             .endpoint_node(endpoint)
             .ok_or_else(|| RpcError::Unavailable(endpoint.to_string()))?;
@@ -1141,7 +1173,7 @@ mod tests {
                 region_id: 17,
                 members: vec![1, 2, 3],
                 leader_hint: Some(leader),
-                placement_epoch: epoch,
+                route_epoch: epoch,
             }],
         }
     }
@@ -1291,16 +1323,46 @@ mod tests {
     }
 
     #[test]
-    fn stale_placement_refreshes_but_never_changes_request_epoch() {
+    fn stale_database_placement_terminates_without_route_refresh_or_replay() {
         let transport = Arc::new(TestTransport::default());
         transport.push_map("seed-a:7000", Ok(cluster_map(1, 1, 1)));
         let request = request(2);
-        transport.push_map("seed-a:7000", Ok(cluster_map(2, 2, 2)));
-        transport.push_append("keeper-b:7000", Ok(receipt(&request, 2)));
-        let client = KeeperClient::new(config(), transport).unwrap();
+        transport.push_append(
+            "keeper-a:7000",
+            Err(RpcError::StalePlacement { current_epoch: 7 }),
+        );
+        let client = KeeperClient::new(config(), transport.clone()).unwrap();
 
-        assert_eq!(client.append_commit(&request).unwrap().leader_id, 2);
+        assert_eq!(
+            client.append_commit(&request),
+            Err(ClientError::StalePlacement(7))
+        );
         assert_eq!(request.placement_epoch, 2);
+        assert_eq!(
+            transport.calls(),
+            vec![
+                "map:seed-a:7000".to_string(),
+                "append:keeper-a:7000".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn region_route_epoch_is_independent_from_database_placement_epoch() {
+        let transport = Arc::new(TestTransport::default());
+        transport.push_map("seed-a:7000", Ok(cluster_map(1, 1, 99)));
+        let request = request(7);
+        transport.push_append("keeper-a:7000", Ok(receipt(&request, 1)));
+        let client = KeeperClient::new(config(), transport.clone()).unwrap();
+
+        assert_eq!(client.append_commit(&request).unwrap().leader_id, 1);
+        assert_eq!(
+            transport.calls(),
+            vec![
+                "map:seed-a:7000".to_string(),
+                "append:keeper-a:7000".to_string()
+            ]
+        );
     }
 
     #[test]
@@ -1353,7 +1415,7 @@ mod tests {
             region_id: 18,
             members: vec![1, 2, 3],
             leader_hint: Some(2),
-            placement_epoch: 1,
+            route_epoch: 1,
         });
         transport.push_map("seed-a:7000", Ok(map));
         let first = request(1);
@@ -1552,7 +1614,7 @@ mod tests {
     }
 
     #[test]
-    fn server_stale_placement_requires_a_newer_cluster_map() {
+    fn server_stale_database_placement_does_not_refresh_the_region_route() {
         let transport = Arc::new(TestTransport::default());
         transport.push_map("seed-a:7000", Ok(cluster_map(1, 1, 1)));
         let request = request(1);
@@ -1560,20 +1622,18 @@ mod tests {
             "keeper-a:7000",
             Err(RpcError::StalePlacement { current_epoch: 2 }),
         );
-        transport.push_map("seed-a:7000", Ok(cluster_map(2, 2, 2)));
         let client = KeeperClient::new(config(), transport.clone()).unwrap();
 
-        assert!(matches!(
-            client.append_commit(&request),
-            Err(ClientError::Protocol(_))
-        ));
         assert_eq!(
-            transport
-                .calls()
-                .iter()
-                .filter(|call| call.starts_with("append:"))
-                .count(),
-            1
+            client.append_commit(&request),
+            Err(ClientError::StalePlacement(2))
+        );
+        assert_eq!(
+            transport.calls(),
+            vec![
+                "map:seed-a:7000".to_string(),
+                "append:keeper-a:7000".to_string()
+            ]
         );
     }
 

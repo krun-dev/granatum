@@ -91,13 +91,7 @@ pub struct sqlite3_vfs {
     pub xDlOpen: Option<unsafe extern "C" fn(*mut sqlite3_vfs, *const c_char) -> *mut c_void>,
     pub xDlError: Option<unsafe extern "C" fn(*mut sqlite3_vfs, c_int, *mut c_char)>,
     pub xDlSym: Option<
-        unsafe extern "C" fn(
-            *mut sqlite3_vfs,
-            *mut c_void,
-            *const c_char,
-        ) -> Option<
-            unsafe extern "C" fn(*mut sqlite3_vfs, *mut c_void, *const c_char),
-        >,
+        unsafe extern "C" fn(*mut sqlite3_vfs, *mut c_void, *const c_char) -> sqlite3_syscall_ptr,
     >,
     pub xDlClose: Option<unsafe extern "C" fn(*mut sqlite3_vfs, *mut c_void)>,
     pub xRandomness: Option<unsafe extern "C" fn(*mut sqlite3_vfs, c_int, *mut c_char) -> c_int>,
@@ -117,6 +111,8 @@ pub struct sqlite3_vfs {
 pub const SQLITE_OK: c_int = 0;
 pub const SQLITE_NOMEM: c_int = 7;
 pub const SQLITE_READONLY: c_int = 8;
+#[cfg(test)]
+pub const SQLITE_INTERRUPT: c_int = 9;
 pub const SQLITE_IOERR: c_int = 10;
 pub const SQLITE_CORRUPT: c_int = 11;
 pub const SQLITE_NOTFOUND: c_int = 12;
@@ -147,17 +143,43 @@ pub const SQLITE_OPEN_CREATE: c_int = 4;
 pub const SQLITE_OPEN_MAIN_DB: c_int = 256;
 pub const SQLITE_OPEN_TEMP_DB: c_int = 512;
 pub const SQLITE_OPEN_TRANSIENT_DB: c_int = 1024;
+pub const SQLITE_OPEN_MAIN_JOURNAL: c_int = 2048;
 pub const SQLITE_OPEN_TEMP_JOURNAL: c_int = 4096;
 pub const SQLITE_OPEN_SUBJOURNAL: c_int = 8192;
+pub const SQLITE_OPEN_SUPER_JOURNAL: c_int = 16384;
 pub const SQLITE_OPEN_NOMUTEX: c_int = 32768;
 pub const SQLITE_OPEN_WAL: c_int = 524288;
 
+pub const SQLITE_IOCAP_POWERSAFE_OVERWRITE: c_int = 0x0000_1000;
+
+pub const SQLITE_ATTACH: c_int = 24;
+pub const SQLITE_DETACH: c_int = 25;
+
 pub const SQLITE_FCNTL_SIZE_HINT: c_int = 5;
+pub const SQLITE_FCNTL_CHUNK_SIZE: c_int = 6;
 pub const SQLITE_FCNTL_PERSIST_WAL: c_int = 10;
 pub const SQLITE_FCNTL_MMAP_SIZE: c_int = 18;
+pub const SQLITE_DBCONFIG_ENABLE_LOAD_EXTENSION: c_int = 1005;
 pub const SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE: c_int = 1006;
+pub const SQLITE_DBCONFIG_DEFENSIVE: c_int = 1010;
+pub const SQLITE_DBCONFIG_TRUSTED_SCHEMA: c_int = 1017;
+pub const SQLITE_DBCONFIG_ENABLE_ATTACH_CREATE: c_int = 1020;
+pub const SQLITE_DBCONFIG_ENABLE_ATTACH_WRITE: c_int = 1021;
 pub const SQLITE_UTF8: c_int = 1;
 pub const SQLITE_DETERMINISTIC: c_int = 2048;
+
+pub const SQLITE_LIMIT_LENGTH: c_int = 0;
+pub const SQLITE_LIMIT_SQL_LENGTH: c_int = 1;
+pub const SQLITE_LIMIT_COLUMN: c_int = 2;
+pub const SQLITE_LIMIT_EXPR_DEPTH: c_int = 3;
+pub const SQLITE_LIMIT_COMPOUND_SELECT: c_int = 4;
+pub const SQLITE_LIMIT_VDBE_OP: c_int = 5;
+pub const SQLITE_LIMIT_FUNCTION_ARG: c_int = 6;
+pub const SQLITE_LIMIT_ATTACHED: c_int = 7;
+pub const SQLITE_LIMIT_LIKE_PATTERN_LENGTH: c_int = 8;
+pub const SQLITE_LIMIT_VARIABLE_NUMBER: c_int = 9;
+pub const SQLITE_LIMIT_TRIGGER_DEPTH: c_int = 10;
+pub const SQLITE_LIMIT_WORKER_THREADS: c_int = 11;
 
 #[link(name = "granatum_sqlite3", kind = "static")]
 unsafe extern "C" {
@@ -183,6 +205,13 @@ unsafe extern "C" {
         argument: *mut c_void,
     ) -> c_int;
     pub fn sqlite3_busy_timeout(database: *mut sqlite3, milliseconds: c_int) -> c_int;
+    pub fn sqlite3_limit(database: *mut sqlite3, category: c_int, new_limit: c_int) -> c_int;
+    pub fn sqlite3_progress_handler(
+        database: *mut sqlite3,
+        instruction_interval: c_int,
+        callback: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
+        context: *mut c_void,
+    );
     pub fn sqlite3_set_authorizer(
         database: *mut sqlite3,
         authorizer: Option<

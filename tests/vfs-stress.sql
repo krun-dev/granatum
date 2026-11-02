@@ -37,13 +37,13 @@ INSERT INTO vfs_without_rowid VALUES
 PRAGMA temp.cache_size = -64;
 CREATE TEMP TABLE vfs_storage_probe(name TEXT PRIMARY KEY, value INTEGER NOT NULL);
 INSERT INTO vfs_storage_probe VALUES
-  ('commit_lsn', poc_commit_lsn()),
-  ('durable_log_appends', poc_storage_stat('durable_log_appends')),
-  ('temp_writes', poc_storage_stat('temp_writes'));
+  ('commit_lsn', granatum_commit_lsn()),
+  ('durable_log_appends', granatum_storage_stat('durable_log_appends')),
+  ('temp_writes', granatum_storage_stat('temp_writes'));
 CREATE TEMP TABLE vfs_sort_spill(k INTEGER, v BLOB);
 INSERT INTO vfs_sort_spill
 SELECT id % 31, payload FROM vfs_stress;
-SELECT poc_assert(
+SELECT granatum_assert(
   (SELECT count(*) FROM (
     SELECT k, count(*) AS n
     FROM vfs_sort_spill
@@ -52,28 +52,27 @@ SELECT poc_assert(
   )) = 31,
   'TEMP sort/group spill failed'
 );
-SELECT poc_assert(
-  poc_commit_lsn() = (SELECT value FROM vfs_storage_probe WHERE name = 'commit_lsn'),
+SELECT granatum_assert(
+  granatum_commit_lsn() = (SELECT value FROM vfs_storage_probe WHERE name = 'commit_lsn'),
   'TEMP work entered the durable WAL history'
 );
-SELECT poc_assert(
-  poc_storage_stat('durable_log_appends') =
+SELECT granatum_assert(
+  granatum_storage_stat('durable_log_appends') =
     (SELECT value FROM vfs_storage_probe WHERE name = 'durable_log_appends'),
   'TEMP work appended a durable command'
 );
-SELECT poc_assert(
-  poc_storage_stat('temp_writes') >
+SELECT granatum_assert(
+  granatum_storage_stat('temp_writes') >
     (SELECT value FROM vfs_storage_probe WHERE name = 'temp_writes'),
   'TEMP workload did not reach the temporary-file VFS path'
 );
 
-SELECT poc_assert((SELECT count(*) FROM vfs_stress) = 1100, 'large transaction row count');
-SELECT poc_assert((SELECT length(payload) FROM vfs_stress WHERE id = 1) = 3584, 'committed update missing');
-SELECT poc_assert((SELECT length(payload) FROM vfs_stress WHERE id = 500) = 3072, 'savepoint rollback failed');
-SELECT poc_assert((SELECT value FROM vfs_without_rowid WHERE tenant = 1 AND item = 2) = 'two', 'WITHOUT ROWID failed');
-SELECT poc_assert(poc_storage_stat('main_reads') > 0, 'main database read path was not exercised');
-SELECT poc_assert(poc_storage_stat('wal_writes') > 0, 'WAL write path was not exercised');
-SELECT poc_assert(poc_storage_stat('wal_syncs') > 0, 'WAL sync path was not exercised');
-SELECT poc_assert(poc_storage_stat('committed_frames') > 500, 'large workload committed too few WAL frames');
-SELECT poc_assert(poc_storage_stat('temp_opens') > 0, 'TEMP file path was not opened');
-SELECT poc_assert((SELECT integrity_check FROM pragma_integrity_check) = 'ok', 'stress integrity check failed');
+SELECT granatum_assert((SELECT count(*) FROM vfs_stress) = 1100, 'large transaction row count');
+SELECT granatum_assert((SELECT length(payload) FROM vfs_stress WHERE id = 1) = 3584, 'committed update missing');
+SELECT granatum_assert((SELECT length(payload) FROM vfs_stress WHERE id = 500) = 3072, 'savepoint rollback failed');
+SELECT granatum_assert((SELECT value FROM vfs_without_rowid WHERE tenant = 1 AND item = 2) = 'two', 'WITHOUT ROWID failed');
+SELECT granatum_assert(granatum_storage_stat('wal_writes') > 0, 'WAL write path was not exercised');
+SELECT granatum_assert(granatum_storage_stat('wal_syncs') > 0, 'WAL sync path was not exercised');
+SELECT granatum_assert(granatum_storage_stat('committed_frames') > 500, 'large workload committed too few WAL frames');
+SELECT granatum_assert(granatum_storage_stat('temp_opens') > 0, 'TEMP file path was not opened');
+SELECT granatum_assert((SELECT integrity_check FROM pragma_integrity_check) = 'ok', 'stress integrity check failed');

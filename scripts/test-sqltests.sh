@@ -1,6 +1,10 @@
 #!/bin/sh
 set -eu
 
+# SQL conformance isolates the SQLite surface and deliberately does not test
+# remote durability; unsafe local mode must therefore be explicit.
+export GRANATUM_UNSAFE_LOCAL_NO_S3=1
+
 project=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 corpus_root="${SQLTEST_ROOT:-$project/third_party/turso}"
 runner="${SQLTEST_BIN:-$corpus_root/target/debug/sqltest}"

@@ -8,13 +8,12 @@ import json
 import os
 from pathlib import Path
 import random
-import shutil
 import subprocess
 import tempfile
 from typing import Any
 
 
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
 DEFAULT_SEED = 0x5A17_2026
 
 
@@ -79,9 +78,8 @@ def generate_plan(seed: int, batches: int, mutations_per_batch: int) -> dict[str
                 "mutations": mutations,
                 "create_blob_index": batch_number % 6 == 0,
                 "drop_blob_index": batch_number % 10 == 0,
-                "rollover": batch_number % 4 == 0,
                 "drop_compute": batch_number % 7 == 0,
-                "torn_tails": batch_number % 11 == 0,
+                "corrupt_compute": batch_number % 11 == 0,
             }
         )
     return {
@@ -103,20 +101,26 @@ def load_plan(path: Path) -> dict[str, Any]:
 def main() -> int:
     args = arguments()
     binary = args.binary.resolve()
-    root = args.root.resolve()
+    control_root = args.root.resolve()
+    database_root = control_root / "database"
     replay_plan = load_plan(args.plan_in.resolve()) if args.plan_in else None
-    if root.exists():
-        shutil.rmtree(root)
-    root.mkdir(parents=True)
+    if control_root.is_symlink():
+        raise ValueError(f"chaos control root must not be a symlink: {control_root}")
+    control_root.mkdir(parents=True, exist_ok=True)
+    if any(control_root.iterdir()):
+        raise ValueError(
+            f"chaos control root must be empty: {control_root}; "
+            "reset it with scripts/reset-test-root.py"
+        )
 
     plan = replay_plan or generate_plan(args.seed, args.batches, args.mutations_per_batch)
-    plan_path = (args.plan_out or (root / "chaos-plan.json")).resolve()
+    plan_path = (args.plan_out or (control_root / "chaos-plan.json")).resolve()
     plan_path.parent.mkdir(parents=True, exist_ok=True)
     plan_path.write_text(json.dumps(plan, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
     environment = os.environ.copy()
     environment["DB_ID"] = "chaos-db"
-    environment["GRANATUM_ALLOW_LOCAL_CHECKPOINT"] = "1"
+    environment["GRANATUM_UNSAFE_LOCAL_NO_S3"] = "1"
     model: dict[int, tuple[int, int]] = {}
     blobs: dict[int, tuple[int, int]] = {}
     audit_count = 0
@@ -142,7 +146,7 @@ def main() -> int:
             script.write(sql)
             script_path = Path(script.name)
         try:
-            command("run", str(root), str(script_path))
+            command("run", str(database_root), str(script_path))
         finally:
             script_path.unlink(missing_ok=True)
 
@@ -242,16 +246,16 @@ def main() -> int:
         expected_blob_versions = sum(version for _, version in blobs.values())
         statements.extend(
             [
-                f"SELECT poc_assert((SELECT count(*) FROM kv)={expected_count},'chaos count');",
-                f"SELECT poc_assert((SELECT coalesce(sum(id),0) FROM kv)={expected_ids},'chaos id sum');",
-                f"SELECT poc_assert((SELECT coalesce(sum(value),0) FROM kv)={expected_values},'chaos value sum');",
-                f"SELECT poc_assert((SELECT coalesce(sum(version),0) FROM kv)={expected_versions},'chaos version sum');",
-                f"SELECT poc_assert((SELECT count(*) FROM audit)={audit_count},'chaos trigger count');",
-                f"SELECT poc_assert((SELECT count(*) FROM blobs)={expected_blob_count},'chaos blob count');",
-                f"SELECT poc_assert((SELECT coalesce(sum(length(payload)),0) FROM blobs)={expected_blob_bytes},'chaos blob bytes');",
-                f"SELECT poc_assert((SELECT coalesce(sum(version),0) FROM blobs)={expected_blob_versions},'chaos blob versions');",
-                f"SELECT poc_assert(NOT EXISTS(SELECT 1 FROM kv WHERE id={sentinel}),'savepoint rollback');",
-                "SELECT poc_assert((SELECT integrity_check FROM pragma_integrity_check)='ok','chaos integrity');",
+                f"SELECT granatum_assert((SELECT count(*) FROM kv)={expected_count},'chaos count');",
+                f"SELECT granatum_assert((SELECT coalesce(sum(id),0) FROM kv)={expected_ids},'chaos id sum');",
+                f"SELECT granatum_assert((SELECT coalesce(sum(value),0) FROM kv)={expected_values},'chaos value sum');",
+                f"SELECT granatum_assert((SELECT coalesce(sum(version),0) FROM kv)={expected_versions},'chaos version sum');",
+                f"SELECT granatum_assert((SELECT count(*) FROM audit)={audit_count},'chaos trigger count');",
+                f"SELECT granatum_assert((SELECT count(*) FROM blobs)={expected_blob_count},'chaos blob count');",
+                f"SELECT granatum_assert((SELECT coalesce(sum(length(payload)),0) FROM blobs)={expected_blob_bytes},'chaos blob bytes');",
+                f"SELECT granatum_assert((SELECT coalesce(sum(version),0) FROM blobs)={expected_blob_versions},'chaos blob versions');",
+                f"SELECT granatum_assert(NOT EXISTS(SELECT 1 FROM kv WHERE id={sentinel}),'savepoint rollback');",
+                "SELECT granatum_assert((SELECT integrity_check FROM pragma_integrity_check)='ok','chaos integrity');",
             ]
         )
         run_sql("\n".join(statements))
@@ -260,24 +264,27 @@ def main() -> int:
             run_sql("CREATE INDEX IF NOT EXISTS blob_size_idx ON blobs(length(payload), id);")
         if batch["drop_blob_index"]:
             run_sql("DROP INDEX IF EXISTS blob_size_idx;")
-        if batch["rollover"]:
-            command("rollover", str(root))
         if batch["drop_compute"]:
-            compute = root / "compute"
+            compute = database_root / "compute"
             for suffix in ("", "-wal", "-shm"):
                 (compute / f"main.anchor{suffix}").unlink(missing_ok=True)
-            command("status", str(root))
-        if batch["torn_tails"]:
-            wal = root / "compute" / "main.anchor-wal"
+            pages = database_root / "page-server" / "pages"
+            if pages.exists():
+                for entry in pages.iterdir():
+                    if entry.is_symlink() or not entry.is_file():
+                        raise ValueError(f"unexpected sparse-cache entry: {entry}")
+                    entry.unlink()
+                pages.rmdir()
+            (database_root / "wal-service" / "state").unlink(missing_ok=True)
+            command("status", str(database_root))
+        if batch["corrupt_compute"]:
+            wal = database_root / "compute" / "main.anchor-wal"
             wal.parent.mkdir(parents=True, exist_ok=True)
             with wal.open("ab") as output:
                 output.write(b"torn-compute-tail")
-            with (root / "wal-service" / "commits.log").open("ab") as output:
-                output.write(b"torn-command-tail")
-            command("status", str(root))
+            command("status", str(database_root))
 
-    command("rollover", str(root))
-    command("status", str(root))
+    command("status", str(database_root))
     print(
         "granatum: deterministic chaos checks passed "
         f"(seed={plan['seed']:#x}, {len(plan['batches'])} batches, "

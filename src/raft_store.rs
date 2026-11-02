@@ -1,5 +1,6 @@
 #![allow(clippy::result_large_err)]
 
+use crate::path_safety::reject_symlink_components;
 use openraft::storage::{LogFlushed, LogState, RaftLogReader, RaftLogStorage};
 use openraft::{BasicNode, Entry, ErrorSubject, ErrorVerb, LogId, StorageError, Vote};
 use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableDefinition};
@@ -44,9 +45,37 @@ impl Debug for RedbLogStore {
 impl RedbLogStore {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, String> {
         let path = path.as_ref();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|error| format!("create Raft store directory: {error}"))?;
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        reject_symlink_components(parent, "Raft store parent", false)?;
+        reject_symlink_components(path, "Raft store", true)?;
+        let parent_metadata = std::fs::symlink_metadata(parent).map_err(|error| {
+            format!(
+                "inspect Raft store parent directory {}: {error}",
+                parent.display()
+            )
+        })?;
+        if parent_metadata.file_type().is_symlink() || !parent_metadata.is_dir() {
+            return Err(format!(
+                "Raft store parent {} must be a real directory",
+                parent.display()
+            ));
+        }
+        match std::fs::symlink_metadata(path) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() || !metadata.is_file() {
+                    return Err(format!(
+                        "Raft store {} must be absent or a regular file",
+                        path.display()
+                    ));
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(format!("inspect Raft store {}: {error}", path.display()));
+            }
         }
         let database = Database::create(path)
             .map_err(|error| format!("open Raft redb {}: {error}", path.display()))?;
@@ -381,6 +410,39 @@ mod tests {
             log_id: log_id(index),
             payload: EntryPayload::Normal(vec![index as u8]),
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn raft_store_rejects_file_and_parent_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let target = test_path("symlink-target");
+        std::fs::write(&target, b"sentinel").unwrap();
+        let file_link = test_path("symlink-file");
+        symlink(&target, &file_link).unwrap();
+        assert!(RedbLogStore::open(&file_link).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"sentinel");
+
+        let parent_target = std::env::temp_dir().join(format!(
+            "granatum-raft-parent-target-{}-{}",
+            std::process::id(),
+            NEXT_PATH.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&parent_target).unwrap();
+        let parent_link = std::env::temp_dir().join(format!(
+            "granatum-raft-parent-link-{}-{}",
+            std::process::id(),
+            NEXT_PATH.fetch_add(1, Ordering::Relaxed)
+        ));
+        symlink(&parent_target, &parent_link).unwrap();
+        assert!(RedbLogStore::open(parent_link.join("raft.redb")).is_err());
+        assert!(!parent_target.join("raft.redb").exists());
+
+        std::fs::remove_file(file_link).unwrap();
+        std::fs::remove_file(target).unwrap();
+        std::fs::remove_file(parent_link).unwrap();
+        std::fs::remove_dir(parent_target).unwrap();
     }
 
     #[test]

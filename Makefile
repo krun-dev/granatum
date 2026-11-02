@@ -1,11 +1,12 @@
 CARGO ?= cargo
 
-.PHONY: build test test-all test-full test-chaos test-failpoints test-sqltests test-upstream-sqlite test-minio fmt clippy clean
+.PHONY: build test test-all test-full test-chaos test-failpoints test-sqltests test-upstream-sqlite test-minio test-journal-s3 test-journal-failpoints test-journal-cumulative fmt clippy clean
 
 build:
 	$(CARGO) build --locked
 
 test:
+	python3 scripts/reset-test-root.py --self-test
 	$(CARGO) test --locked
 	$(CARGO) build --locked --features test-failpoints
 	./scripts/test-integration.sh
@@ -18,6 +19,7 @@ test-full: test-all test-sqltests test-upstream-sqlite
 
 test-chaos:
 	$(CARGO) build --locked --features test-failpoints
+	python3 scripts/reset-test-root.py --project "$(CURDIR)" --default "$(CURDIR)/.chaos-state" --purpose chaos "$(CURDIR)/.chaos-state"
 	python3 tests/chaos_workload.py $(CURDIR)/target/debug/granatum $(CURDIR)/.chaos-state
 
 test-failpoints:
@@ -35,12 +37,22 @@ test-minio:
 	$(CARGO) build --locked --features test-failpoints
 	./scripts/test-minio.sh
 
+test-journal-s3:
+	$(CARGO) test --locked runtime_manager::tests::region_journal_s3_roundtrip_recovers_two_databases -- --ignored --exact
+
+test-journal-failpoints:
+	$(CARGO) build --locked --features test-failpoints
+	./scripts/test-journal-failpoints.sh
+
+test-journal-cumulative:
+	$(CARGO) --config 'profile.test.package.granatum.opt-level=2' test --locked raft_state::tests::journal_cumulative_archived_bytes_can_exceed_backlog_budget -- --ignored --exact --nocapture
+
 fmt:
 	$(CARGO) fmt --check
 
 clippy:
-	$(CARGO) clippy --all-targets --all-features -- -D warnings
+	$(CARGO) clippy --locked --all-targets --all-features -- -D warnings
 
 clean:
 	$(CARGO) clean
-	rm -rf .test-state .test-state.wal-limit .chaos-state .failpoint-state .minio-test .upstream-sqlite-test
+	rm -rf .test-state .test-state.wal-limit .test-state.wal-session .journal-failpoint-state .chaos-state .failpoint-state .minio-test .upstream-sqlite-test

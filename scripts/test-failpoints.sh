@@ -1,10 +1,13 @@
 #!/bin/sh
 set -eu
 
-export GRANATUM_ALLOW_LOCAL_CHECKPOINT=1
+# Local failpoint cases do not run an object store. Keep the unsafe policy
+# explicit so a missing production S3 configuration can never look like this.
+export GRANATUM_UNSAFE_LOCAL_NO_S3=1
 
 project=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 base="${GRANATUM_FAILPOINT_TEST_ROOT:-$project/.failpoint-state}"
+root_reset="$project/scripts/reset-test-root.py"
 bin="${GRANATUM_BIN:-$project/target/debug/granatum}"
 tests="$project/tests/failpoints"
 
@@ -21,69 +24,59 @@ expect_crash() {
     sed -n '1,120p' "$output" >&2
     exit 2
   fi
-  if ! grep -F "crashing at failpoint $point" "$output" >/dev/null; then
-    printf '%s\n' "failpoint $point did not identify itself" >&2
-    sed -n '1,120p' "$output" >&2
-    exit 2
-  fi
+  grep -F "crashing at failpoint $point" "$output" >/dev/null
 }
 
-drop_compute() {
+drop_disposable_state() {
   root=$1
+  rm -rf "$root/page-server/pages"
   rm -f "$root/compute/main.anchor" \
     "$root/compute/main.anchor-wal" \
-    "$root/compute/main.anchor-shm"
+    "$root/compute/main.anchor-shm" \
+    "$root/wal-service/state" \
+    "$root/wal-service/state.tmp"
 }
 
-run_commit_case() {
-  point=$1
-  verification=$2
-  root="$base/$point"
-  DB_ID="failpoint-$point" "$bin" run "$root" "$tests/setup.sql" >/dev/null
-  expect_crash "$point" env DB_ID="failpoint-$point" \
-    "$bin" run "$root" "$tests/commit.sql"
-  drop_compute "$root"
-  DB_ID="failpoint-$point" "$bin" run "$root" "$tests/$verification" >/dev/null
-}
-
-run_rollover_case() {
+run_state_cache_case() {
   point=$1
   root="$base/$point"
-  DB_ID="failpoint-$point" "$bin" run "$root" "$tests/setup.sql" >/dev/null
-  DB_ID="failpoint-$point" "$bin" run "$root" "$tests/commit.sql" >/dev/null
-  expect_crash "$point" env DB_ID="failpoint-$point" "$bin" rollover "$root"
-  drop_compute "$root"
-  DB_ID="failpoint-$point" "$bin" run "$root" "$tests/verify-commit.sql" >/dev/null
+  db_id="failpoint-$point"
+  DB_ID="$db_id" "$bin" run "$root" "$tests/setup.sql" >/dev/null
+  DB_ID="$db_id" "$bin" run "$root" "$tests/commit.sql" >/dev/null
+
+  # The crash is inside replacement of a disposable local state cache. Region
+  # Raft already contains the committed transaction and is the only recovery
+  # authority; deleting every local cache must therefore be harmless.
+  expect_crash "$point" env DB_ID="$db_id" "$bin" status "$root"
+  drop_disposable_state "$root"
+  DB_ID="$db_id" "$bin" run "$root" "$tests/verify-commit.sql" >/dev/null
+  test ! -e "$root/page-server/main.db"
+  test ! -e "$root/wal-service/commits.log"
 }
 
-run_page_replay_case() {
-  point=page-replay-after-file-sync
+run_empty_base_case() {
+  point=$1
   root="$base/$point"
-  DB_ID="failpoint-$point" "$bin" run "$root" "$tests/setup.sql" >/dev/null
-  DB_ID="failpoint-$point" "$bin" run "$root" "$tests/commit.sql" >/dev/null
-  rm -f "$root/page-server/main.db"
-  expect_crash "$point" env DB_ID="failpoint-$point" "$bin" status "$root"
-  drop_compute "$root"
-  DB_ID="failpoint-$point" "$bin" run "$root" "$tests/verify-commit.sql" >/dev/null
+  db_id="failpoint-$point"
+
+  # Creating the Raft stores, publishing the immutable EmptyBase and
+  # replicating its digest are three different durable operations. Every
+  # boundary must be restartable without deleting Keeper state or falling
+  # back to a local database file.
+  expect_crash "$point" env DB_ID="$db_id" "$bin" status "$root"
+  DB_ID="$db_id" "$bin" run "$root" "$tests/setup.sql" >/dev/null
+  DB_ID="$db_id" "$bin" run "$root" "$tests/verify-base.sql" >/dev/null
+  test ! -e "$root/page-server/main.db"
+  test ! -e "$root/wal-service/commits.log"
 }
 
-rm -rf "$base"
-mkdir -p "$base"
+python3 "$root_reset" --project "$project" --default "$project/.failpoint-state" \
+  --purpose failpoints "$base"
 
-# These failures happen while PageServer is materializing its disposable local
-# replay cache, after Region Raft has already committed the transaction.  A
-# partial or unsynced cache record must be discarded and fetched again from the
-# authoritative Region; the committed row may never disappear.
-run_commit_case command-log-after-partial-write verify-commit.sql
-run_commit_case command-log-after-write verify-commit.sql
-run_commit_case command-log-after-file-sync verify-commit.sql
-run_commit_case command-log-after-directory-sync verify-commit.sql
+run_empty_base_case empty-base-before-publish
+run_empty_base_case empty-base-after-publish
+run_empty_base_case empty-base-after-initialize
+run_state_cache_case state-after-temp-sync
+run_state_cache_case state-after-rename
 
-# Page replay and atomic state replacement are independently restartable. The
-# materialized page file can be written twice, while Region Raft remains the
-# authority.
-run_page_replay_case
-run_rollover_case state-after-temp-sync
-run_rollover_case state-after-rename
-
-printf '%s\n' 'granatum: 7 deterministic crash-boundary checks passed'
+printf '%s\n' 'granatum: 3 EmptyBase and 2 disposable-state crash-boundary checks passed'

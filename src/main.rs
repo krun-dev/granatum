@@ -1,32 +1,44 @@
+#![recursion_limit = "256"]
+
+pub mod compaction;
 mod database;
 mod failpoint;
 mod ffi;
+pub mod journal;
 mod keeper;
 mod keeper_node;
 mod keeper_rpc;
 mod object_store;
+mod page_cache;
+mod path_safety;
 pub mod protocol;
 mod raft_state;
 mod raft_store;
+pub mod runtime_manager;
+mod s3_store;
+mod snapshot;
 mod store;
 mod vfs;
 
 use crate::database::{run_script, run_stdin};
-use crate::object_store::{CheckpointSource, PublishResult};
-use crate::store::Runtime;
+use crate::protocol::{WalIdentityV1, MAX_CHECKPOINT_GENERATION_BYTES};
+use crate::store::{Runtime, RuntimeConfig};
 use crate::vfs::RegisteredVfs;
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use std::env;
 use std::fs;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 fn print_status(runtime: &Runtime) -> Result<(), String> {
     let status = runtime.status();
     let view = runtime.region_view()?;
     let metrics = runtime.keeper_metrics()?;
+    let journal = runtime.journal_state()?;
     let (page, anchor, wal, shm) = runtime.local_file_sizes();
     println!(
         "{}",
@@ -39,70 +51,98 @@ fn print_status(runtime: &Runtime) -> Result<(), String> {
             "compute_anchor_bytes": anchor,
             "compute_wal_bytes": wal,
             "compute_shm_bytes": shm,
+            "logical_db_bytes": status.logical_db_bytes,
+            "page_cache_pages": status.page_cache_pages,
+            "page_cache_bytes": status.page_cache_bytes,
+            "page_cache_file_bytes": status.page_cache_file_bytes,
+            "page_cache_max_pages": status.page_cache_max_pages,
+            "page_cache_max_bytes": status.page_cache_max_bytes,
+            "max_compute_wal_bytes": status.max_compute_wal_bytes,
+            "wal_session_rotation_bytes": status.wal_session_rotation_bytes,
+            "temp_active_bytes": status.temp_active_bytes,
+            "max_temp_file_bytes": status.max_temp_file_bytes,
+            "max_temp_bytes": status.max_temp_bytes,
+            "page_cache_hits": status.page_cache_hits,
+            "page_cache_misses": status.page_cache_misses,
             "replayed_frames": status.replayed_frames,
-            "pageserver_applied_lsn": status.applied_lsn,
             "archived_lsn": view.archived_lsn,
-            "s3_archived_lsn": env::var_os("S3_BUCKET").map(|_| view.archived_lsn),
-            "region_base_lsn": view.base_lsn,
+            "base_lsn": view.base_lsn,
+            "region_seq": journal.region_seq,
+            "archived_region_seq": journal.archived_seq,
+            "archive_revision": journal.archive_revision,
+            "archive_pending": journal.pending.is_some(),
+            "journal_unarchived_bytes": journal.unarchived_bytes,
+            "journal_local_bytes": runtime.journal_local_bytes()?,
+            "generation_wal_bytes": view.generation_command_bytes,
+            "wal_session_start_lsn": view.generation_start_lsn,
+            "wal_session_bytes": view.wal_session_command_bytes,
+            "generation_wal_limit_bytes": MAX_CHECKPOINT_GENERATION_BYTES,
+            "frozen_generation": view.frozen_generation.as_ref().map(|frozen| frozen.wal_generation),
+            "frozen_start_lsn": view.frozen_generation.as_ref().map(|frozen| frozen.start_lsn),
+            "frozen_end_lsn": view.frozen_generation.as_ref().map(|frozen| frozen.end_lsn),
+            "frozen_wal_bytes": view.frozen_generation.as_ref().map(|frozen| frozen.command_bytes),
             "raft_last_log_index": metrics.last_log_index,
             "raft_committed_index": metrics.committed_index,
             "raft_applied_index": metrics.applied_index,
             "meta_raft_applied_index": metrics.meta_applied_index,
             "keeper_client_writes": metrics.client_writes,
             "keeper_rpc_requests": metrics.rpc_requests,
+            "fetch_rpc_requests": metrics.fetch_rpc_requests,
+            "page_read_requests": metrics.page_read_requests,
+            "retained_records": metrics.retained_records,
+            "retained_bytes": metrics.retained_bytes,
+            "oldest_retained_lsn": metrics.oldest_retained_lsn,
+            "compacted_lsn": metrics.compacted_lsn,
             "embedded_transport": metrics.embedded_transport,
         })
     );
     Ok(())
 }
 
-fn publish_checkpoint(runtime: &Runtime) -> Result<Option<PublishResult>, String> {
-    runtime.flush_pageserver()?;
-    let status = runtime.status();
-    let view = runtime.region_view()?;
-    if status.commit_lsn != view.commit_lsn || status.applied_lsn != view.commit_lsn {
-        return Err("PageServer and Region heads disagree before S3 publication".to_string());
+fn env_id(name: &str, default: &str) -> Result<String, String> {
+    let value = env::var(name).unwrap_or_else(|_| default.to_string());
+    if value.is_empty() || value.len() > u16::MAX as usize {
+        return Err(format!("invalid {name}"));
     }
-    let automatic_publish = env::var("GRANATUM_AUTO_PUBLISH")
-        .map(|value| value != "0")
-        .unwrap_or(true);
-    if status.commit_lsn == 0 || env::var_os("S3_BUCKET").is_none() || !automatic_publish {
-        return Ok(None);
-    }
-    let result = object_store::publish_next_checkpoint(&CheckpointSource {
-        image_path: runtime.page_path.clone(),
-        log_path: runtime.log_path.clone(),
-        state_path: runtime.state_path.clone(),
-        generation: status.generation,
-        writer_epoch: status.writer_epoch,
-        head_lsn: status.commit_lsn,
-        head_commit_digest: view.commit_digest,
-        applied_lsn: status.applied_lsn,
-    })?;
-    if result.archived_lsn != view.commit_lsn {
-        return Err("S3 checkpoint archived an unexpected Region LSN".to_string());
-    }
-    runtime.confirm_archive(result.archived_lsn, view.commit_digest)?;
-    Ok(Some(result))
+    Ok(value)
 }
 
-fn local_checkpoint_digest(runtime: &Runtime) -> Result<[u8; 32], String> {
-    let mut hasher = Sha256::new();
-    hasher.update(b"granatum-local-checkpoint-v1\0");
-    for path in [&runtime.page_path, &runtime.log_path, &runtime.state_path] {
-        let bytes = fs::read(path)
-            .map_err(|error| format!("read local checkpoint {}: {error}", path.display()))?;
-        hasher.update((bytes.len() as u64).to_be_bytes());
-        hasher.update(bytes);
+fn env_epoch(name: &str, default: u64) -> Result<u64, String> {
+    match env::var(name) {
+        Ok(value) => value
+            .parse::<u64>()
+            .ok()
+            .filter(|value| *value > 0)
+            .ok_or_else(|| format!("{name} must be a positive integer")),
+        Err(env::VarError::NotPresent) => Ok(default),
+        Err(env::VarError::NotUnicode(_)) => Err(format!("{name} must contain valid UTF-8")),
     }
-    Ok(hasher.finalize().into())
+}
+
+fn runtime_config_from_env() -> Result<RuntimeConfig, String> {
+    let identity = WalIdentityV1 {
+        tenant_id: env_id("TENANT_ID", "tenant-default")?,
+        db_id: env_id("DB_ID", "db-000001")?,
+        timeline_id: env_id("TIMELINE_ID", "main")?,
+        storage_shard_id: env_epoch("STORAGE_SHARD_ID", 1)?,
+        shard_incarnation: env_epoch("SHARD_INCARNATION", 1)?,
+        placement_epoch: env_epoch("PLACEMENT_EPOCH", 1)?,
+    };
+    let cluster_id = env_id("CLUSTER_ID", "granatum-local")?;
+    match env::var("GRANATUM_UNSAFE_LOCAL_NO_S3") {
+        Err(env::VarError::NotPresent) => RuntimeConfig::new(identity, cluster_id),
+        Ok(value) if value == "1" => RuntimeConfig::new_unsafe_local(identity, cluster_id),
+        Ok(_) => Err("GRANATUM_UNSAFE_LOCAL_NO_S3 must be exactly 1 when enabled".to_string()),
+        Err(env::VarError::NotUnicode(_)) => {
+            Err("GRANATUM_UNSAFE_LOCAL_NO_S3 must contain valid UTF-8".to_string())
+        }
+    }
 }
 
 fn command_run(root: &str, sql_path: &str) -> Result<(), String> {
-    let runtime = Arc::new(Runtime::open(root)?);
-    let _vfs = RegisteredVfs::new(runtime.clone())?;
-    run_script(&runtime, sql_path)?;
-    let publication = publish_checkpoint(&runtime)?;
+    let runtime = Arc::new(Runtime::open(root, runtime_config_from_env()?)?);
+    let vfs = Arc::new(RegisteredVfs::new(runtime.clone())?);
+    run_script(&vfs, sql_path)?;
     let status = runtime.status();
     let view = runtime.region_view()?;
     let metrics = runtime.keeper_metrics()?;
@@ -112,6 +152,7 @@ fn command_run(root: &str, sql_path: &str) -> Result<(), String> {
             "command": "run",
             "script": sql_path,
             "commit_lsn": status.commit_lsn,
+            "applied_lsn": status.applied_lsn,
             "generation": status.generation,
             "remote_reads": status.remote_reads,
             "remote_read_bytes": status.remote_read_bytes,
@@ -129,47 +170,58 @@ fn command_run(root: &str, sql_path: &str) -> Result<(), String> {
             "durable_log_appends": status.durable_log_appends,
             "committed_frames": status.committed_frames,
             "replayed_frames": status.replayed_frames,
-            "pageserver_applied_lsn": status.applied_lsn,
+            "logical_db_bytes": status.logical_db_bytes,
+            "page_cache_pages": status.page_cache_pages,
+            "page_cache_bytes": status.page_cache_bytes,
+            "page_cache_file_bytes": status.page_cache_file_bytes,
+            "page_cache_max_pages": status.page_cache_max_pages,
+            "page_cache_max_bytes": status.page_cache_max_bytes,
+            "max_compute_wal_bytes": status.max_compute_wal_bytes,
+            "wal_session_rotation_bytes": status.wal_session_rotation_bytes,
+            "temp_active_bytes": status.temp_active_bytes,
+            "max_temp_file_bytes": status.max_temp_file_bytes,
+            "max_temp_bytes": status.max_temp_bytes,
+            "page_cache_hits": status.page_cache_hits,
+            "page_cache_misses": status.page_cache_misses,
             "archived_lsn": view.archived_lsn,
-            "s3_archived_lsn": env::var_os("S3_BUCKET").map(|_| view.archived_lsn),
-            "s3_revision": publication.as_ref().map(|result| result.revision),
-            "s3_published": publication.as_ref().map(|result| result.published),
+            "base_lsn": view.base_lsn,
+            "generation_wal_bytes": view.generation_command_bytes,
+            "wal_session_start_lsn": view.generation_start_lsn,
+            "wal_session_bytes": view.wal_session_command_bytes,
+            "generation_wal_limit_bytes": MAX_CHECKPOINT_GENERATION_BYTES,
+            "frozen_generation": view.frozen_generation.as_ref().map(|frozen| frozen.wal_generation),
+            "frozen_start_lsn": view.frozen_generation.as_ref().map(|frozen| frozen.start_lsn),
+            "frozen_end_lsn": view.frozen_generation.as_ref().map(|frozen| frozen.end_lsn),
+            "frozen_wal_bytes": view.frozen_generation.as_ref().map(|frozen| frozen.command_bytes),
             "raft_last_log_index": metrics.last_log_index,
             "raft_committed_index": metrics.committed_index,
             "raft_applied_index": metrics.applied_index,
             "meta_raft_applied_index": metrics.meta_applied_index,
             "keeper_client_writes": metrics.client_writes,
             "keeper_rpc_requests": metrics.rpc_requests,
+            "fetch_rpc_requests": metrics.fetch_rpc_requests,
+            "page_read_requests": metrics.page_read_requests,
+            "retained_records": metrics.retained_records,
+            "retained_bytes": metrics.retained_bytes,
+            "oldest_retained_lsn": metrics.oldest_retained_lsn,
+            "compacted_lsn": metrics.compacted_lsn,
             "embedded_transport": metrics.embedded_transport,
         })
     );
     Ok(())
 }
 
-fn command_rollover(root: &str) -> Result<(), String> {
-    let runtime = Runtime::open(root)?;
-    let publication = publish_checkpoint(&runtime)?;
-    let view = runtime.region_view()?;
-    let manifest_digest = match publication {
-        Some(result) => result.manifest_digest,
-        None => {
-            if env::var("GRANATUM_ALLOW_LOCAL_CHECKPOINT").as_deref() != Ok("1") {
-                return Err(
-                    "rollover requires an S3 checkpoint; set GRANATUM_ALLOW_LOCAL_CHECKPOINT=1 only for local tests"
-                        .to_string(),
-                );
-            }
-            runtime.confirm_archive(view.commit_lsn, view.commit_digest)?;
-            local_checkpoint_digest(&runtime)?
-        }
-    };
-    runtime.rollover(manifest_digest)?;
+fn command_checkpoint(root: &str) -> Result<(), String> {
+    let runtime = Runtime::open(root, runtime_config_from_env()?)?;
+    if let Some(publication) = runtime.publish_checkpoint()? {
+        runtime.rollover(publication)?;
+    }
     print_status(&runtime)?;
     Ok(())
 }
 
 fn command_status(root: &str) -> Result<(), String> {
-    let runtime = Runtime::open(root)?;
+    let runtime = Runtime::open(root, runtime_config_from_env()?)?;
     print_status(&runtime)
 }
 
@@ -177,17 +229,44 @@ fn cleanup_cli_root(root: &Path) {
     let _ = fs::remove_dir_all(root);
 }
 
+fn create_cli_temp_root() -> Result<PathBuf, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| "system clock is before UNIX epoch".to_string())?
+        .as_nanos();
+    for _ in 0..32 {
+        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+        let root = env::temp_dir().join(format!(
+            "granatum-{}-{timestamp:x}-{sequence:x}",
+            std::process::id()
+        ));
+        let mut builder = fs::DirBuilder::new();
+        builder.mode(0o700);
+        match builder.create(&root) {
+            Ok(()) => return Ok(root),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(format!(
+                    "create private SQLite CLI temporary directory: {error}"
+                ))
+            }
+        }
+    }
+    Err("could not allocate a unique SQLite CLI temporary directory".to_string())
+}
+
 fn sqlite_cli_compat(database_arg: &str) -> Result<(), String> {
     let memory = database_arg == ":memory:";
     let root = if memory {
-        env::temp_dir().join(format!("granatum-{}", std::process::id()))
+        create_cli_temp_root()?
     } else {
         PathBuf::from(format!("{database_arg}.granatum"))
     };
     let result = (|| {
-        let runtime = Arc::new(Runtime::open(&root)?);
-        let _vfs = RegisteredVfs::new(runtime.clone())?;
-        run_stdin(&runtime)
+        let runtime = Arc::new(Runtime::open(&root, runtime_config_from_env()?)?);
+        let vfs = Arc::new(RegisteredVfs::new(runtime.clone())?);
+        run_stdin(&vfs)
     })();
     if memory {
         cleanup_cli_root(&root);
@@ -197,7 +276,7 @@ fn sqlite_cli_compat(database_arg: &str) -> Result<(), String> {
 
 fn usage(program: &str) {
     eprintln!(
-        "usage:\n  {program} run ROOT SQL_FILE\n  {program} rollover ROOT\n  {program} status ROOT\n  {program} archive ROOT REVISION [PREVIOUS_REVISION]\n  {program} restore ROOT\n  {program} set-current REVISION"
+        "usage:\n  {program} run ROOT SQL_FILE\n  {program} checkpoint ROOT\n  {program} status ROOT\n  {program} archive ROOT REVISION [PREVIOUS_REVISION]\n  {program} restore ROOT\n  {program} set-current REVISION\n  {program} journal-archive ROOT\n  {program} journal-inspect"
     );
 }
 
@@ -214,14 +293,52 @@ fn real_main() -> Result<(), String> {
     if args.len() == 2
         && !matches!(
             args[1].as_str(),
-            "run" | "rollover" | "status" | "archive" | "restore" | "set-current"
+            "run"
+                | "checkpoint"
+                | "status"
+                | "archive"
+                | "restore"
+                | "set-current"
+                | "journal-archive"
+                | "journal-inspect"
         )
     {
         return sqlite_cli_compat(&args[1]);
     }
     match args.get(1).map(String::as_str) {
+        Some("journal-archive") if args.len() == 3 => {
+            let runtime = Runtime::open(&args[2], runtime_config_from_env()?)?;
+            let result = runtime.archive_journal()?;
+            println!(
+                "{}",
+                json!({"command": "journal-archive", "archive": result})
+            );
+            Ok(())
+        }
+        Some("journal-inspect") if args.len() == 2 => {
+            let config = runtime_config_from_env()?;
+            let namespace = journal::Namespace {
+                cluster_id: config.cluster_id,
+                region_id: config.identity.storage_shard_id,
+                incarnation: config.identity.shard_incarnation,
+            };
+            let store = s3_store::S3Store::from_env()?;
+            let mut streams = std::collections::BTreeMap::new();
+            let (revision, seq) = journal::replay_archive(&store, &namespace, |event| {
+                streams.insert(
+                    protocol::StreamKeyV1::from(&event.payload.identity()?),
+                    event.payload.position()?.0,
+                );
+                Ok(())
+            })?;
+            println!(
+                "{}",
+                json!({"command": "journal-inspect", "archive_revision": revision, "archived_region_seq": seq, "streams": streams.into_iter().map(|(stream, lsn)| json!({"stream": stream, "commit_lsn": lsn})).collect::<Vec<_>>()})
+            );
+            Ok(())
+        }
         Some("run") if args.len() == 4 => command_run(&args[2], &args[3]),
-        Some("rollover") if args.len() == 3 => command_rollover(&args[2]),
+        Some("checkpoint") if args.len() == 3 => command_checkpoint(&args[2]),
         Some("status") if args.len() == 3 => command_status(&args[2]),
         Some("archive") if args.len() == 4 || args.len() == 5 => {
             let revision = positive_revision(&args[3])?;
@@ -229,11 +346,18 @@ fn real_main() -> Result<(), String> {
                 .get(4)
                 .map(|value| positive_revision(value))
                 .transpose()?;
-            object_store::archive(Path::new(&args[2]), revision, previous)
+            object_store::archive(
+                Path::new(&args[2]),
+                runtime_config_from_env()?,
+                revision,
+                previous,
+            )
         }
-        Some("restore") if args.len() == 3 => object_store::restore(Path::new(&args[2])),
+        Some("restore") if args.len() == 3 => {
+            object_store::restore(Path::new(&args[2]), runtime_config_from_env()?)
+        }
         Some("set-current") if args.len() == 3 => {
-            object_store::set_current(positive_revision(&args[2])?)
+            object_store::set_current(runtime_config_from_env()?, positive_revision(&args[2])?)
         }
         _ => {
             usage(args.first().map(String::as_str).unwrap_or("granatum"));
@@ -247,7 +371,14 @@ fn main() -> ExitCode {
     let sqlite_cli = arguments.len() == 2
         && !matches!(
             arguments[1].as_str(),
-            "run" | "rollover" | "status" | "archive" | "restore" | "set-current"
+            "run"
+                | "checkpoint"
+                | "status"
+                | "archive"
+                | "restore"
+                | "set-current"
+                | "journal-archive"
+                | "journal-inspect"
         );
     match real_main() {
         Ok(()) => ExitCode::SUCCESS,
@@ -267,5 +398,27 @@ fn main() -> ExitCode {
             }
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn sqlite_cli_memory_root_is_private_and_unique() {
+        let first = create_cli_temp_root().unwrap();
+        let second = create_cli_temp_root().unwrap();
+        assert_ne!(first, second);
+        assert_eq!(
+            fs::metadata(&first).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        fs::write(first.join("owned"), b"owned").unwrap();
+        cleanup_cli_root(&first);
+        cleanup_cli_root(&second);
+        assert!(!first.exists());
+        assert!(!second.exists());
     }
 }

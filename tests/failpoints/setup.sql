@@ -3,5 +3,5 @@ CREATE TABLE durability_probe(
   value TEXT NOT NULL
 ) STRICT;
 INSERT INTO durability_probe VALUES(1, 'base');
-SELECT poc_assert((SELECT integrity_check FROM pragma_integrity_check) = 'ok',
+SELECT granatum_assert((SELECT integrity_check FROM pragma_integrity_check) = 'ok',
                   'setup integrity check failed');

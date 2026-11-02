@@ -1,12 +1,38 @@
 use sha2::{Digest, Sha256};
-use std::collections::VecDeque;
 
 pub const ENVELOPE_SIZE: usize = 32;
 pub const MAX_RECORD_BYTES: usize = 64 * 1024 * 1024;
+/// The hard bound keeps both the frozen checkpoint input and the active
+/// generation finite when an operator delays an explicit checkpoint.
+pub const MAX_CHECKPOINT_GENERATION_BYTES: u64 = 128 * 1024 * 1024;
+/// Product limit for one logical SQLite database. The bound is evaluated from
+/// the committed SQLite page size and page count, not from local sparse-file
+/// allocation, so every protocol entry point enforces the same 100 GiB limit.
+pub const MAX_LOGICAL_DATABASE_BYTES: u64 = 100 * 1024 * 1024 * 1024;
+pub const CATALOG_FORMAT_VERSION: u32 = 3;
 const WAL_RECORD_MAGIC: [u8; 8] = *b"WALTXN1\0";
 const COMMAND_MAGIC: [u8; 8] = *b"RAFTCMD1";
 const SNAPSHOT_MAGIC: [u8; 8] = *b"SHARDSN1";
 const FORMAT_VERSION: u32 = 1;
+
+pub fn validate_logical_database_size(page_size: u32, page_count: u32) -> Result<(), String> {
+    if !(512..=65_536).contains(&page_size) || !page_size.is_power_of_two() {
+        return Err("invalid SQLite page size".to_string());
+    }
+    if page_count == 0 {
+        return Err("SQLite database must contain at least one page".to_string());
+    }
+    let logical_bytes = u64::from(page_size)
+        .checked_mul(u64::from(page_count))
+        .ok_or_else(|| "SQLite logical database size overflow".to_string())?;
+    if logical_bytes > MAX_LOGICAL_DATABASE_BYTES {
+        return Err(format!(
+            "SQLite database exceeds the {} byte product limit",
+            MAX_LOGICAL_DATABASE_BYTES
+        ));
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WalIdentityV1 {
@@ -18,17 +44,110 @@ pub struct WalIdentityV1 {
     pub placement_epoch: u64,
 }
 
-impl WalIdentityV1 {
+/// Stable logical stream identity. Routing fields deliberately do not belong
+/// to this key: a placement move must not create another database state entry.
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub struct StreamKeyV1 {
+    pub tenant_id: String,
+    pub db_id: String,
+    pub timeline_id: String,
+}
+
+/// Canonical immutable catalog commit persisted as `rN.json` in object
+/// storage. Region Raft stores the exact serialized bytes and verifies this
+/// schema so a decision id cannot be an opaque, caller-invented digest.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogCommitV1 {
+    pub format_version: u32,
+    pub revision: u64,
+    pub previous_revision: Option<u64>,
+    pub previous_commit_key: Option<String>,
+    pub previous_commit_sha256: Option<String>,
+    pub manifest_key: String,
+    pub manifest_sha256: String,
+    pub archived_lsn: u64,
+    pub archived_commit_digest: String,
+}
+
+pub fn stream_object_namespace(identity: &WalIdentityV1) -> String {
+    stream_key_object_namespace(&StreamKeyV1::from(identity))
+}
+
+pub fn stream_key_object_namespace(stream: &StreamKeyV1) -> String {
+    let mut tenant_hasher = Sha256::new();
+    tenant_hasher.update(b"granatum-tenant-namespace-v1\0");
+    tenant_hasher.update((stream.tenant_id.len() as u64).to_be_bytes());
+    tenant_hasher.update(stream.tenant_id.as_bytes());
+    let tenant_digest: [u8; 32] = tenant_hasher.finalize().into();
+    let stream_digest = stream.digest();
+    format!(
+        "tenants/{}/streams/{}",
+        hex::encode(tenant_digest),
+        hex::encode(stream_digest)
+    )
+}
+
+pub fn catalog_commit_object_key(identity: &WalIdentityV1, revision: u64) -> String {
+    format!(
+        "{}/catalog/commits/r{revision:020}.json",
+        stream_object_namespace(identity)
+    )
+}
+
+pub fn manifest_object_key(identity: &WalIdentityV1, digest: [u8; 32]) -> String {
+    format!(
+        "{}/manifests/{}.json",
+        stream_object_namespace(identity),
+        hex::encode(digest)
+    )
+}
+
+impl StreamKeyV1 {
     pub fn validate(&self) -> Result<(), String> {
+        let mut total = 0usize;
         for (name, value) in [
             ("tenant_id", &self.tenant_id),
             ("db_id", &self.db_id),
             ("timeline_id", &self.timeline_id),
         ] {
-            if value.is_empty() || value.len() > u16::MAX as usize {
+            if value.is_empty() || value.len() > 255 {
                 return Err(format!("invalid {name}"));
             }
+            total = total.saturating_add(value.len());
         }
+        if total > 1024 {
+            return Err("stream key exceeds 1 KiB".to_string());
+        }
+        Ok(())
+    }
+
+    pub fn digest(&self) -> [u8; 32] {
+        let mut hasher = Sha256::new();
+        hasher.update(b"granatum-stream-key-v1\0");
+        for value in [&self.tenant_id, &self.db_id, &self.timeline_id] {
+            hasher.update((value.len() as u64).to_be_bytes());
+            hasher.update(value.as_bytes());
+        }
+        hasher.finalize().into()
+    }
+}
+
+impl From<&WalIdentityV1> for StreamKeyV1 {
+    fn from(identity: &WalIdentityV1) -> Self {
+        Self {
+            tenant_id: identity.tenant_id.clone(),
+            db_id: identity.db_id.clone(),
+            timeline_id: identity.timeline_id.clone(),
+        }
+    }
+}
+
+impl WalIdentityV1 {
+    pub fn validate(&self) -> Result<(), String> {
+        StreamKeyV1::from(self).validate()?;
         if self.storage_shard_id == 0 || self.shard_incarnation == 0 || self.placement_epoch == 0 {
             return Err("identity epochs must be positive".to_string());
         }
@@ -242,6 +361,7 @@ impl WalTxnRecordV1 {
         if self.db_size_after_commit == 0 || last_db_size != self.db_size_after_commit {
             return Err("last WAL frame is not the declared commit frame".to_string());
         }
+        validate_logical_database_size(self.page_size, self.db_size_after_commit)?;
         let expected_checksum_end = [
             u32::from_be_bytes(last.frame_header[16..20].try_into().unwrap()),
             u32::from_be_bytes(last.frame_header[20..24].try_into().unwrap()),
@@ -425,15 +545,33 @@ impl WalTxnRecordV1 {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RaftCommandV1 {
     CommitWal(Box<WalTxnRecordV1>),
-    ConfirmArchive {
-        archived_lsn: u64,
-        archived_commit_digest: [u8; 32],
-    },
-    SealAndOpenGeneration {
-        new_generation: u64,
-        base_lsn: u64,
-        base_manifest_digest: [u8; 32],
-    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FrozenGenerationV1 {
+    pub wal_generation: u64,
+    pub start_lsn: u64,
+    pub end_lsn: u64,
+    pub end_commit_digest: [u8; 32],
+    pub writer_epoch: u64,
+    pub page_size: u32,
+    pub logical_page_count: u32,
+    pub command_bytes: u64,
+}
+
+impl FrozenGenerationV1 {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.wal_generation == 0
+            || self.start_lsn >= self.end_lsn
+            || self.end_commit_digest == [0; 32]
+            || self.writer_epoch == 0
+            || self.command_bytes == 0
+            || self.command_bytes > MAX_CHECKPOINT_GENERATION_BYTES
+        {
+            return Err("frozen WAL generation contains invalid metadata".to_string());
+        }
+        validate_logical_database_size(self.page_size, self.logical_page_count)
+    }
 }
 
 impl RaftCommandV1 {
@@ -444,24 +582,6 @@ impl RaftCommandV1 {
                 put_u32(&mut body, 1);
                 put_blob(&mut body, &record.encode()?)?;
             }
-            Self::ConfirmArchive {
-                archived_lsn,
-                archived_commit_digest,
-            } => {
-                put_u32(&mut body, 2);
-                put_u64(&mut body, *archived_lsn);
-                body.extend_from_slice(archived_commit_digest);
-            }
-            Self::SealAndOpenGeneration {
-                new_generation,
-                base_lsn,
-                base_manifest_digest,
-            } => {
-                put_u32(&mut body, 3);
-                put_u64(&mut body, *new_generation);
-                put_u64(&mut body, *base_lsn);
-                body.extend_from_slice(base_manifest_digest);
-            }
         }
         encode_envelope(COMMAND_MAGIC, &body)
     }
@@ -471,27 +591,11 @@ impl RaftCommandV1 {
         let mut cursor = Cursor::new(body);
         let command = match cursor.u32()? {
             1 => Self::CommitWal(Box::new(WalTxnRecordV1::decode(cursor.blob()?)?)),
-            2 => Self::ConfirmArchive {
-                archived_lsn: cursor.u64()?,
-                archived_commit_digest: cursor.array()?,
-            },
-            3 => Self::SealAndOpenGeneration {
-                new_generation: cursor.u64()?,
-                base_lsn: cursor.u64()?,
-                base_manifest_digest: cursor.array()?,
-            },
             value => return Err(format!("unknown Raft command type {value}")),
         };
         cursor.finish()?;
         Ok(command)
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct UnarchivedRecordV1 {
-    pub lsn: u64,
-    pub record_digest: [u8; 32],
-    pub logical_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -502,14 +606,18 @@ pub struct ShardStateV1 {
     pub commit_lsn: u64,
     pub writer_epoch: u64,
     pub wal_generation: u64,
+    pub generation_start_lsn: u64,
+    pub wal_session_command_bytes: u64,
+    pub generation_command_bytes: u64,
+    pub frozen_generation: Option<FrozenGenerationV1>,
     pub last_frame: u32,
     pub wal_salt: [u8; 8],
     pub checksum_end: [u32; 2],
+    pub page_size: u32,
     pub logical_page_count: u32,
     pub commit_digest: [u8; 32],
     pub archived_commit_digest: [u8; 32],
     pub base_manifest_digest: [u8; 32],
-    pub unarchived_records: VecDeque<UnarchivedRecordV1>,
 }
 
 impl ShardStateV1 {
@@ -522,34 +630,204 @@ impl ShardStateV1 {
             commit_lsn: 0,
             writer_epoch: 1,
             wal_generation: 1,
+            generation_start_lsn: 0,
+            wal_session_command_bytes: 0,
+            generation_command_bytes: 0,
+            frozen_generation: None,
             last_frame: 0,
             wal_salt: [0; 8],
             checksum_end: [0; 2],
+            page_size: 0,
             logical_page_count: 0,
             commit_digest: [0; 32],
             archived_commit_digest: [0; 32],
             base_manifest_digest: [0; 32],
-            unarchived_records: VecDeque::new(),
         })
     }
 
     pub fn apply(&mut self, command: &RaftCommandV1) -> Result<(), String> {
         match command {
-            RaftCommandV1::CommitWal(record) => self.commit_wal(record),
-            RaftCommandV1::ConfirmArchive {
-                archived_lsn,
-                archived_commit_digest,
-            } => self.confirm_archive(*archived_lsn, *archived_commit_digest),
-            RaftCommandV1::SealAndOpenGeneration {
-                new_generation,
-                base_lsn,
-                base_manifest_digest,
-            } => self.seal_generation(*new_generation, *base_lsn, *base_manifest_digest),
+            RaftCommandV1::CommitWal(record) => {
+                let command_bytes = command.encode()?.len();
+                self.commit_wal(record, command_bytes)
+            }
         }
     }
 
-    fn commit_wal(&mut self, record: &WalTxnRecordV1) -> Result<(), String> {
+    pub(crate) fn apply_encoded_commit(
+        &mut self,
+        record: &WalTxnRecordV1,
+        command_bytes: usize,
+    ) -> Result<(), String> {
+        self.commit_wal(record, command_bytes)
+    }
+
+    pub fn freeze_generation(
+        &mut self,
+        expected_head_lsn: u64,
+        expected_head_commit_digest: [u8; 32],
+        new_generation: u64,
+    ) -> Result<FrozenGenerationV1, String> {
+        if let Some(frozen) = &self.frozen_generation {
+            if frozen.end_lsn == expected_head_lsn
+                && frozen.end_commit_digest == expected_head_commit_digest
+                && self.wal_generation == new_generation
+            {
+                return Ok(frozen.clone());
+            }
+            return Err("another WAL generation is already frozen".to_string());
+        }
+        if self.base_lsn != self.archived_lsn
+            || self.commit_lsn == self.base_lsn
+            || self.commit_lsn != expected_head_lsn
+            || self.commit_digest != expected_head_commit_digest
+            || new_generation != self.wal_generation.saturating_add(1)
+            || self.generation_command_bytes == 0
+        {
+            return Err(
+                "freeze requires the current unarchived generation head and next generation"
+                    .to_string(),
+            );
+        }
+        let frozen = FrozenGenerationV1 {
+            wal_generation: self.wal_generation,
+            // Storage compaction always consumes the complete interval since
+            // the installed base. Local WAL session rotations are independent
+            // and may have advanced generation_start_lsn many times.
+            start_lsn: self.base_lsn,
+            end_lsn: self.commit_lsn,
+            end_commit_digest: self.commit_digest,
+            writer_epoch: self.writer_epoch,
+            page_size: self.page_size,
+            logical_page_count: self.logical_page_count,
+            command_bytes: self.generation_command_bytes,
+        };
+        frozen.validate()?;
+        self.frozen_generation = Some(frozen.clone());
+        self.wal_generation = new_generation;
+        self.generation_start_lsn = self.commit_lsn;
+        self.wal_session_command_bytes = 0;
+        self.generation_command_bytes = 0;
+        self.last_frame = 0;
+        self.wal_salt = [0; 8];
+        self.checksum_end = [0; 2];
+        self.validate()?;
+        Ok(frozen)
+    }
+
+    /// Start a fresh local SQLite WAL session without archiving or compacting
+    /// the retained Region journal. This is a cheap metadata transition used
+    /// only between SQLite connections, after the old WAL/SHM handles closed.
+    pub fn rotate_wal_session(
+        &mut self,
+        expected_head_lsn: u64,
+        expected_head_commit_digest: [u8; 32],
+    ) -> Result<u64, String> {
+        if self.frozen_generation.is_some() {
+            return Err(
+                "cannot rotate the active WAL while compaction publication is pending".to_string(),
+            );
+        }
+        if self.commit_lsn == self.generation_start_lsn {
+            if self.commit_lsn == expected_head_lsn
+                && self.commit_digest == expected_head_commit_digest
+            {
+                return Ok(self.generation_start_lsn);
+            }
+            return Err("the active WAL session is already empty".to_string());
+        }
+        if self.commit_lsn != expected_head_lsn || self.commit_digest != expected_head_commit_digest
+        {
+            return Err("WAL session rotation does not match the current Region head".to_string());
+        }
+        self.generation_start_lsn = self.commit_lsn;
+        self.wal_session_command_bytes = 0;
+        self.last_frame = 0;
+        self.wal_salt = [0; 8];
+        self.checksum_end = [0; 2];
+        self.validate()?;
+        Ok(self.generation_start_lsn)
+    }
+
+    pub fn install_frozen_checkpoint(
+        &mut self,
+        manifest_digest: [u8; 32],
+    ) -> Result<FrozenGenerationV1, String> {
+        let frozen = self
+            .frozen_generation
+            .clone()
+            .ok_or_else(|| "database has no frozen WAL generation".to_string())?;
+        if manifest_digest == [0; 32]
+            || frozen.start_lsn != self.base_lsn
+            || frozen.end_lsn > self.generation_start_lsn
+            || frozen.wal_generation >= self.wal_generation
+        {
+            return Err("frozen checkpoint does not match the active Region base".to_string());
+        }
+        self.base_lsn = frozen.end_lsn;
+        self.archived_lsn = frozen.end_lsn;
+        self.archived_commit_digest = frozen.end_commit_digest;
+        self.base_manifest_digest = manifest_digest;
+        self.frozen_generation = None;
+        self.validate()?;
+        Ok(frozen)
+    }
+
+    pub fn initialize_base(
+        &mut self,
+        manifest_digest: [u8; 32],
+        page_size: u32,
+        logical_page_count: u32,
+    ) -> Result<(), String> {
+        if manifest_digest == [0; 32]
+            || !(512..=65_536).contains(&page_size)
+            || !page_size.is_power_of_two()
+            || logical_page_count != 1
+        {
+            return Err(
+                "EmptyBase requires a digest, a valid SQLite page size, and one page".to_string(),
+            );
+        }
+        if self.base_lsn != 0 || self.archived_lsn != 0 || self.commit_lsn != 0 {
+            return Err("EmptyBase can only initialize a Region at LSN 0".to_string());
+        }
+        if self.base_manifest_digest == manifest_digest
+            && self.page_size == page_size
+            && self.logical_page_count == logical_page_count
+        {
+            return Ok(());
+        }
+        if self.base_manifest_digest != [0; 32]
+            || self.page_size != 0
+            || self.logical_page_count != 0
+        {
+            return Err("EmptyBase conflicts with the initialized Region base".to_string());
+        }
+        self.base_manifest_digest = manifest_digest;
+        self.page_size = page_size;
+        self.logical_page_count = logical_page_count;
+        self.validate()
+    }
+
+    fn commit_wal(&mut self, record: &WalTxnRecordV1, command_bytes: usize) -> Result<(), String> {
         record.validate()?;
+        let next_generation_bytes = self
+            .generation_command_bytes
+            .checked_add(command_bytes as u64)
+            .ok_or_else(|| "WAL generation byte budget overflow".to_string())?;
+        let next_session_bytes = self
+            .wal_session_command_bytes
+            .checked_add(command_bytes as u64)
+            .ok_or_else(|| "WAL session byte budget overflow".to_string())?;
+        if command_bytes == 0 || next_session_bytes > MAX_CHECKPOINT_GENERATION_BYTES {
+            return Err(format!(
+                "WAL session requires rotation before exceeding {} bytes",
+                MAX_CHECKPOINT_GENERATION_BYTES
+            ));
+        }
+        if self.commit_lsn == 0 && self.base_manifest_digest == [0; 32] {
+            return Err("Region has no authoritative EmptyBase manifest".to_string());
+        }
         if record.identity != self.identity {
             return Err("CommitWal stream identity mismatch".to_string());
         }
@@ -583,73 +861,22 @@ impl ShardStateV1 {
         {
             return Err("CommitWal does not continue the active WAL chain".to_string());
         }
+        if self.page_size != 0 && record.page_size != self.page_size {
+            return Err(format!(
+                "CommitWal page size {} does not match Region page size {}",
+                record.page_size, self.page_size
+            ));
+        }
         let digest = record.digest()?;
         self.commit_lsn = record.commit_lsn;
         self.commit_digest = digest;
+        self.wal_session_command_bytes = next_session_bytes;
+        self.generation_command_bytes = next_generation_bytes;
         self.last_frame = record.end_frame;
         self.wal_salt = record.wal_salt;
         self.checksum_end = record.checksum_end;
+        self.page_size = record.page_size;
         self.logical_page_count = record.db_size_after_commit;
-        self.unarchived_records.push_back(UnarchivedRecordV1 {
-            lsn: record.commit_lsn,
-            record_digest: digest,
-            logical_bytes: record.committed_wal_end_offset,
-        });
-        self.validate()
-    }
-
-    fn confirm_archive(&mut self, lsn: u64, digest: [u8; 32]) -> Result<(), String> {
-        if lsn < self.archived_lsn || lsn > self.commit_lsn {
-            return Err("archive confirmation is outside the committed range".to_string());
-        }
-        if lsn == self.archived_lsn {
-            if digest != self.archived_commit_digest {
-                return Err("idempotent archive confirmation digest mismatch".to_string());
-            }
-            return Ok(());
-        }
-        let target = self
-            .unarchived_records
-            .iter()
-            .find(|record| record.lsn == lsn)
-            .ok_or_else(|| "archive confirmation skips or misses queue metadata".to_string())?;
-        if target.record_digest != digest {
-            return Err("archive confirmation digest mismatch".to_string());
-        }
-        while self
-            .unarchived_records
-            .front()
-            .is_some_and(|record| record.lsn <= lsn)
-        {
-            self.unarchived_records.pop_front();
-        }
-        self.archived_lsn = lsn;
-        self.archived_commit_digest = digest;
-        self.validate()
-    }
-
-    fn seal_generation(
-        &mut self,
-        new_generation: u64,
-        base_lsn: u64,
-        base_manifest_digest: [u8; 32],
-    ) -> Result<(), String> {
-        if self.base_lsn > self.archived_lsn
-            || self.archived_lsn != self.commit_lsn
-            || base_lsn != self.commit_lsn
-            || new_generation != self.wal_generation + 1
-            || base_manifest_digest == [0; 32]
-        {
-            return Err(
-                "generation seal requires an archived head and next generation".to_string(),
-            );
-        }
-        self.base_lsn = base_lsn;
-        self.base_manifest_digest = base_manifest_digest;
-        self.wal_generation = new_generation;
-        self.last_frame = 0;
-        self.wal_salt = [0; 8];
-        self.checksum_end = [0; 2];
         self.validate()
     }
 
@@ -658,15 +885,46 @@ impl ShardStateV1 {
         if self.base_lsn > self.archived_lsn || self.archived_lsn > self.commit_lsn {
             return Err("three-watermark invariant violated".to_string());
         }
-        let mut expected = self.archived_lsn + 1;
-        for record in &self.unarchived_records {
-            if record.lsn != expected || record.logical_bytes == 0 {
-                return Err("unarchived metadata queue is not a contiguous prefix".to_string());
-            }
-            expected += 1;
+        if self.generation_start_lsn < self.base_lsn
+            || self.generation_start_lsn > self.commit_lsn
+            || self.wal_session_command_bytes > MAX_CHECKPOINT_GENERATION_BYTES
+            || (self.generation_start_lsn == self.commit_lsn && self.wal_session_command_bytes != 0)
+            || (self.generation_start_lsn < self.commit_lsn && self.wal_session_command_bytes == 0)
+        {
+            return Err("WAL generation byte budget disagrees with Region watermarks".to_string());
         }
-        if expected != self.commit_lsn + 1 {
-            return Err("unarchived metadata queue does not end at commit_lsn".to_string());
+        if let Some(frozen) = &self.frozen_generation {
+            frozen.validate()?;
+            if self.base_lsn != self.archived_lsn
+                || frozen.start_lsn != self.base_lsn
+                || frozen.end_lsn > self.generation_start_lsn
+                || frozen.end_lsn > self.commit_lsn
+                || frozen.end_commit_digest == [0; 32]
+                || frozen.writer_epoch != self.writer_epoch
+                || frozen.wal_generation >= self.wal_generation
+                || frozen.page_size != self.page_size
+                || (frozen.end_lsn == self.commit_lsn
+                    && frozen.end_commit_digest != self.commit_digest)
+            {
+                return Err("frozen WAL generation disagrees with Region state".to_string());
+            }
+        }
+        if self.commit_lsn == 0 {
+            let uninitialized = self.page_size == 0
+                && self.logical_page_count == 0
+                && self.base_manifest_digest == [0; 32];
+            let initialized = (512..=65_536).contains(&self.page_size)
+                && self.page_size.is_power_of_two()
+                && self.logical_page_count == 1
+                && self.base_manifest_digest != [0; 32];
+            if !uninitialized && !initialized {
+                return Err("empty Region has invalid EmptyBase state".to_string());
+            }
+        } else {
+            if self.page_size == 0 || self.logical_page_count == 0 {
+                return Err("non-empty Region is missing page geometry".to_string());
+            }
+            validate_logical_database_size(self.page_size, self.logical_page_count)?;
         }
         Ok(())
     }
@@ -681,23 +939,35 @@ impl ShardStateV1 {
             self.commit_lsn,
             self.writer_epoch,
             self.wal_generation,
+            self.generation_start_lsn,
+            self.wal_session_command_bytes,
+            self.generation_command_bytes,
         ] {
             put_u64(&mut body, value);
+        }
+        match &self.frozen_generation {
+            Some(frozen) => {
+                put_u32(&mut body, 1);
+                put_u64(&mut body, frozen.wal_generation);
+                put_u64(&mut body, frozen.start_lsn);
+                put_u64(&mut body, frozen.end_lsn);
+                body.extend_from_slice(&frozen.end_commit_digest);
+                put_u64(&mut body, frozen.writer_epoch);
+                put_u32(&mut body, frozen.page_size);
+                put_u32(&mut body, frozen.logical_page_count);
+                put_u64(&mut body, frozen.command_bytes);
+            }
+            None => put_u32(&mut body, 0),
         }
         put_u32(&mut body, self.last_frame);
         body.extend_from_slice(&self.wal_salt);
         put_u32(&mut body, self.checksum_end[0]);
         put_u32(&mut body, self.checksum_end[1]);
+        put_u32(&mut body, self.page_size);
         put_u32(&mut body, self.logical_page_count);
         body.extend_from_slice(&self.commit_digest);
         body.extend_from_slice(&self.archived_commit_digest);
         body.extend_from_slice(&self.base_manifest_digest);
-        put_u32(&mut body, self.unarchived_records.len() as u32);
-        for record in &self.unarchived_records {
-            put_u64(&mut body, record.lsn);
-            body.extend_from_slice(&record.record_digest);
-            put_u64(&mut body, record.logical_bytes);
-        }
         encode_envelope(SNAPSHOT_MAGIC, &body)
     }
 
@@ -710,22 +980,31 @@ impl ShardStateV1 {
         let commit_lsn = cursor.u64()?;
         let writer_epoch = cursor.u64()?;
         let wal_generation = cursor.u64()?;
+        let generation_start_lsn = cursor.u64()?;
+        let wal_session_command_bytes = cursor.u64()?;
+        let generation_command_bytes = cursor.u64()?;
+        let frozen_generation = match cursor.u32()? {
+            0 => None,
+            1 => Some(FrozenGenerationV1 {
+                wal_generation: cursor.u64()?,
+                start_lsn: cursor.u64()?,
+                end_lsn: cursor.u64()?,
+                end_commit_digest: cursor.array()?,
+                writer_epoch: cursor.u64()?,
+                page_size: cursor.u32()?,
+                logical_page_count: cursor.u32()?,
+                command_bytes: cursor.u64()?,
+            }),
+            value => return Err(format!("unknown frozen generation marker {value}")),
+        };
         let last_frame = cursor.u32()?;
         let wal_salt = cursor.array()?;
         let checksum_end = [cursor.u32()?, cursor.u32()?];
+        let page_size = cursor.u32()?;
         let logical_page_count = cursor.u32()?;
         let commit_digest = cursor.array()?;
         let archived_commit_digest = cursor.array()?;
         let base_manifest_digest = cursor.array()?;
-        let count = cursor.u32()? as usize;
-        let mut unarchived_records = VecDeque::with_capacity(count);
-        for _ in 0..count {
-            unarchived_records.push_back(UnarchivedRecordV1 {
-                lsn: cursor.u64()?,
-                record_digest: cursor.array()?,
-                logical_bytes: cursor.u64()?,
-            });
-        }
         cursor.finish()?;
         let state = Self {
             identity,
@@ -734,14 +1013,18 @@ impl ShardStateV1 {
             commit_lsn,
             writer_epoch,
             wal_generation,
+            generation_start_lsn,
+            wal_session_command_bytes,
+            generation_command_bytes,
+            frozen_generation,
             last_frame,
             wal_salt,
             checksum_end,
+            page_size,
             logical_page_count,
             commit_digest,
             archived_commit_digest,
             base_manifest_digest,
-            unarchived_records,
         };
         state.validate()?;
         Ok(state)
@@ -961,7 +1244,15 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn record(previous_lsn: u64, generation: u64, start_frame: u32) -> WalTxnRecordV1 {
-        let page_size = 512_u32;
+        record_with_page_size(previous_lsn, generation, start_frame, 512)
+    }
+
+    pub(crate) fn record_with_page_size(
+        previous_lsn: u64,
+        generation: u64,
+        start_frame: u32,
+        page_size: u32,
+    ) -> WalTxnRecordV1 {
         let end_frame = start_frame;
         let mut header = [0_u8; 32];
         header[0..4].copy_from_slice(&0x377f_0682_u32.to_be_bytes());
@@ -1045,6 +1336,15 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn logical_database_size_is_capped_at_one_hundred_gibibytes() {
+        let page_size = 4096_u32;
+        let max_pages = (MAX_LOGICAL_DATABASE_BYTES / u64::from(page_size)) as u32;
+        validate_logical_database_size(page_size, max_pages).unwrap();
+        let error = validate_logical_database_size(page_size, max_pages + 1).unwrap_err();
+        assert!(error.contains("product limit"), "unexpected error: {error}");
+    }
+
+    #[test]
     fn corruption_and_unknown_trailing_bytes_fail_closed() {
         let mut encoded = record(0, 1, 1).encode().unwrap();
         let last = encoded.len() - 1;
@@ -1064,6 +1364,7 @@ pub(crate) mod tests {
         identified.assign_request_identity().unwrap();
         assert_ne!(identified.request_id, [0; 16]);
         assert_ne!(identified.request_digest, [0; 32]);
+        assert_ne!(identified.request_digest, identified.digest().unwrap());
         assert!(identified.validate().is_ok());
 
         let mut retried = identified.clone();
@@ -1083,64 +1384,120 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn shard_state_enforces_archive_prefix_and_three_watermarks() {
+    fn shard_state_requires_and_idempotently_initializes_empty_base() {
         let mut state = ShardStateV1::new(identity()).unwrap();
-        let first = record(0, 1, 1);
-        state
-            .apply(&RaftCommandV1::CommitWal(Box::new(first.clone())))
-            .unwrap();
-        let second = record(1, 1, 2);
-        state
-            .apply(&RaftCommandV1::CommitWal(Box::new(second.clone())))
-            .unwrap();
-        assert_eq!(
-            (state.base_lsn, state.archived_lsn, state.commit_lsn),
-            (0, 0, 2)
-        );
-
-        let second_digest = second.digest().unwrap();
-        state
-            .apply(&RaftCommandV1::ConfirmArchive {
-                archived_lsn: 2,
-                archived_commit_digest: second_digest,
-            })
-            .unwrap();
-        assert_eq!(
-            (state.base_lsn, state.archived_lsn, state.commit_lsn),
-            (0, 2, 2)
-        );
-        assert!(state.unarchived_records.is_empty());
-
-        state
-            .apply(&RaftCommandV1::SealAndOpenGeneration {
-                new_generation: 2,
-                base_lsn: 2,
-                base_manifest_digest: [9; 32],
-            })
-            .unwrap();
-        assert_eq!(
-            (state.base_lsn, state.archived_lsn, state.commit_lsn),
-            (2, 2, 2)
-        );
-        assert_eq!(state.wal_generation, 2);
-
-        let snapshot = state.encode_snapshot().unwrap();
-        assert_eq!(ShardStateV1::decode_snapshot(&snapshot).unwrap(), state);
+        assert!(state
+            .apply(&RaftCommandV1::CommitWal(Box::new(record(0, 1, 1))))
+            .unwrap_err()
+            .contains("EmptyBase"));
+        state.initialize_base([8; 32], 512, 1).unwrap();
+        state.initialize_base([8; 32], 512, 1).unwrap();
+        assert!(state.initialize_base([9; 32], 512, 1).is_err());
+        assert_eq!(state.commit_lsn, 0);
+        assert_eq!(state.wal_generation, 1);
+        assert_eq!(state.page_size, 512);
     }
 
     #[test]
-    fn shard_state_rejects_generation_seal_before_archive() {
+    fn wal_session_rotation_is_independent_from_archive_and_base_watermarks() {
         let mut state = ShardStateV1::new(identity()).unwrap();
+        state.initialize_base([8; 32], 512, 1).unwrap();
         state
             .apply(&RaftCommandV1::CommitWal(Box::new(record(0, 1, 1))))
             .unwrap();
-        let error = state
-            .apply(&RaftCommandV1::SealAndOpenGeneration {
-                new_generation: 2,
-                base_lsn: 1,
-                base_manifest_digest: [1; 32],
-            })
-            .unwrap_err();
-        assert!(error.contains("archived head"));
+        let first_digest = state.commit_digest;
+
+        assert_eq!(state.rotate_wal_session(1, first_digest).unwrap(), 1);
+        assert_eq!(state.base_lsn, 0);
+        assert_eq!(state.archived_lsn, 0);
+        assert_eq!(state.commit_lsn, 1);
+        assert_eq!(state.generation_start_lsn, 1);
+        assert_eq!(state.last_frame, 0);
+
+        state
+            .apply(&RaftCommandV1::CommitWal(Box::new(record(1, 1, 1))))
+            .unwrap();
+        assert_eq!(state.commit_lsn, 2);
+        assert_eq!(state.wal_generation, 1);
+        assert!(state.generation_command_bytes > state.wal_session_command_bytes);
+        assert_eq!(state.base_lsn, 0);
+        assert_eq!(state.archived_lsn, 0);
+        state.validate().unwrap();
+    }
+
+    #[test]
+    fn shard_state_rejects_commit_before_checkpoint_budget_can_be_exceeded() {
+        let mut state = ShardStateV1::new(identity()).unwrap();
+        state.initialize_base([8; 32], 512, 1).unwrap();
+        state
+            .apply(&RaftCommandV1::CommitWal(Box::new(record(0, 1, 1))))
+            .unwrap();
+
+        let next = RaftCommandV1::CommitWal(Box::new(record(1, 1, 2)));
+        let encoded_len = next.encode().unwrap().len() as u64;
+        state.wal_session_command_bytes = MAX_CHECKPOINT_GENERATION_BYTES - encoded_len + 1;
+        let before = state.clone();
+        let error = state.apply(&next).unwrap_err();
+        assert!(error.contains("session requires rotation"));
+        assert_eq!(
+            state, before,
+            "rejected commit must not advance Region state"
+        );
+
+        state.wal_session_command_bytes = MAX_CHECKPOINT_GENERATION_BYTES - encoded_len;
+        let prior_generation_bytes = state.generation_command_bytes;
+        state.apply(&next).unwrap();
+        assert_eq!(
+            state.wal_session_command_bytes,
+            MAX_CHECKPOINT_GENERATION_BYTES
+        );
+        assert_eq!(
+            state.generation_command_bytes,
+            prior_generation_bytes + encoded_len
+        );
+    }
+
+    #[test]
+    fn stream_key_components_are_bounded() {
+        let valid = StreamKeyV1 {
+            tenant_id: "t".repeat(255),
+            db_id: "d".repeat(255),
+            timeline_id: "l".repeat(255),
+        };
+        valid.validate().unwrap();
+        let mut oversized = valid.clone();
+        oversized.db_id.push('x');
+        assert!(oversized.validate().unwrap_err().contains("db_id"));
+        let mut empty = valid;
+        empty.timeline_id.clear();
+        assert!(empty.validate().unwrap_err().contains("timeline_id"));
+    }
+
+    #[test]
+    fn object_namespace_is_fixed_length_and_isolates_every_stream_component() {
+        let mut longest = identity();
+        longest.tenant_id = "t".repeat(255);
+        longest.db_id = "d".repeat(255);
+        longest.timeline_id = "l".repeat(255);
+        longest.validate().unwrap();
+        let namespace = stream_object_namespace(&longest);
+        assert!(namespace.len() < 256);
+        assert!(catalog_commit_object_key(&longest, u64::MAX).len() < 512);
+        assert!(manifest_object_key(&longest, [0xff; 32]).len() < 512);
+
+        let mut changed_tenant = longest.clone();
+        changed_tenant.tenant_id.replace_range(..1, "x");
+        let mut changed_database = longest.clone();
+        changed_database.db_id.replace_range(..1, "x");
+        let mut changed_timeline = longest.clone();
+        changed_timeline.timeline_id.replace_range(..1, "x");
+        let namespaces = [
+            namespace,
+            stream_object_namespace(&changed_tenant),
+            stream_object_namespace(&changed_database),
+            stream_object_namespace(&changed_timeline),
+        ];
+        let unique = namespaces.iter().collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(unique.len(), namespaces.len());
     }
 }

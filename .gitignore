@@ -3,10 +3,14 @@
 /database/
 /.test-state/
 /.test-state.wal-limit/
+/.test-state.wal-session/
+/.journal-failpoint-state/
+/.audit-test-state*/
 /.chaos-state/
 /.failpoint-state/
 /.minio-test/
 /.upstream-sqlite-test/
+/*.granatum-test-root.json
 *.granatum/
 __pycache__/
 *.py[cod]
