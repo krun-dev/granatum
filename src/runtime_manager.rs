@@ -29,7 +29,9 @@ const MAX_NODE_BUDGET_PER_RUNTIME: u64 = 1024 * 1024 * 1024 * 1024;
 pub struct RuntimeManagerConfig {
     pub cluster_id: String,
     pub storage_policy: StoragePolicy,
+    pub archive: crate::keeper_node::ArchiveConfig,
     pub max_active_runtimes: usize,
+    pub wal_session_rotation_bytes: u64,
     pub node_page_cache_bytes: u64,
     pub node_page_cache_pages: usize,
     pub node_compute_wal_bytes: u64,
@@ -42,7 +44,9 @@ impl RuntimeManagerConfig {
         Self {
             cluster_id,
             storage_policy: StoragePolicy::S3Required,
+            archive: crate::keeper_node::ArchiveConfig::default(),
             max_active_runtimes: DEFAULT_MAX_ACTIVE_RUNTIMES,
+            wal_session_rotation_bytes: DEFAULT_WAL_SESSION_ROTATION_BYTES,
             node_page_cache_bytes: DEFAULT_NODE_PAGE_CACHE_BYTES,
             node_page_cache_pages: DEFAULT_NODE_PAGE_CACHE_PAGES,
             node_compute_wal_bytes: DEFAULT_NODE_WAL_BYTES,
@@ -52,6 +56,9 @@ impl RuntimeManagerConfig {
     }
 
     fn per_runtime_limits(&self) -> Result<RuntimeResourceLimits, RuntimeManagerError> {
+        self.archive
+            .validate()
+            .map_err(RuntimeManagerError::Invalid)?;
         if self.cluster_id.is_empty() || self.cluster_id.len() > u16::MAX as usize {
             return Err(RuntimeManagerError::Invalid(
                 "invalid RuntimeManager cluster id".to_string(),
@@ -90,7 +97,7 @@ impl RuntimeManagerConfig {
         let page_cache_pages = self.node_page_cache_pages / self.max_active_runtimes;
         let limits = RuntimeResourceLimits {
             max_compute_wal_bytes: self.node_compute_wal_bytes / divisor,
-            wal_session_rotation_bytes: DEFAULT_WAL_SESSION_ROTATION_BYTES,
+            wal_session_rotation_bytes: self.wal_session_rotation_bytes,
             max_temp_file_bytes: self.node_temp_file_bytes / divisor,
             max_temp_bytes: self.node_temp_bytes / divisor,
             page_cache_bytes: self.node_page_cache_bytes / divisor,
@@ -264,6 +271,8 @@ impl RuntimeManager {
             config.cluster_id.clone(),
             bootstrap_identity.clone(),
             initialization,
+            config.storage_policy,
+            config.archive.clone(),
         )
         .map_err(RuntimeManagerError::Storage)?;
         let manager = Self {
@@ -748,7 +757,12 @@ mod tests {
         RuntimeManagerConfig {
             cluster_id: "manager-test-cluster".to_string(),
             storage_policy: StoragePolicy::UnsafeLocal,
+            archive: crate::keeper_node::ArchiveConfig {
+                interval: std::time::Duration::ZERO,
+                ..Default::default()
+            },
             max_active_runtimes: max_active,
+            wal_session_rotation_bytes: DEFAULT_WAL_SESSION_ROTATION_BYTES,
             node_page_cache_bytes: active * 4096 * 4,
             node_page_cache_pages: max_active * 4,
             node_compute_wal_bytes: active * 128 * 1024,
@@ -1274,6 +1288,109 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "requires configured S3 endpoint and an isolated S3_ROOT"]
+    fn region_journal_s3_roundtrip_three_layer_background_reads_survive_restart() {
+        let configuration = || {
+            let mut settings = config(2);
+            settings.cluster_id = "manager-three-layer-s3".into();
+            settings.storage_policy = StoragePolicy::S3Required;
+            settings.wal_session_rotation_bytes = 1;
+            settings.archive = crate::keeper_node::ArchiveConfig {
+                interval: std::time::Duration::from_millis(50),
+                target_bytes: 64 * 1024,
+            };
+            settings
+        };
+        let root = TestRoot::new();
+        let first = identity("three-layer-first");
+        let mut second = identity("three-layer-second");
+        second.storage_shard_id = 72;
+        let manager = RuntimeManager::open(&root.0, configuration(), first.clone()).unwrap();
+        manager.register_region(second.clone()).unwrap();
+        for id in [&first, &second] {
+            manager.acquire(id.clone()).unwrap().open_database().unwrap().exec(
+                "BEGIN; CREATE TABLE data(value TEXT); INSERT INTO data VALUES('initial'); CREATE TABLE payload(value BLOB); INSERT INTO payload VALUES(zeroblob(16384)); COMMIT"
+            ).unwrap();
+        }
+        let wait = |manager: &RuntimeManager, id: &WalIdentityV1| {
+            let lease = manager.acquire(id.clone()).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                let view = lease.runtime().region_view().unwrap();
+                if view.archived_lsn == view.commit_lsn && view.commit_lsn > 0 {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "background archive stalled: {:?}",
+                    lease.runtime().archive_status()
+                );
+                thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        for id in [&first, &second] {
+            wait(&manager, id);
+        }
+        let lease = manager.acquire(first.clone()).unwrap();
+        let reader = lease.open_database().unwrap(); // rotates into an archived fixed MAIN view.
+        reader.exec("BEGIN").unwrap();
+        assert_eq!(
+            reader.query_text("SELECT value FROM data").unwrap(),
+            Some("initial".into())
+        );
+        let writer = lease.open_database().unwrap();
+        writer.exec("UPDATE data SET value='later'").unwrap();
+        wait(&manager, &first);
+        assert_eq!(
+            reader.query_text("SELECT value FROM data").unwrap(),
+            Some("initial".into())
+        );
+        reader.exec("COMMIT").unwrap();
+        drop(reader);
+        drop(writer);
+        drop(lease);
+        for id in [&first, &second] {
+            let lease = manager.acquire(id.clone()).unwrap();
+            let database = lease.open_database().unwrap(); // releases the archived previous local WAL session.
+            assert_eq!(
+                database
+                    .query_text("SELECT length(value) FROM payload")
+                    .unwrap(),
+                Some("16384".into())
+            );
+            drop(database);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while lease.runtime().keeper_metrics().unwrap().retained_records != 0 {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "archived local WAL was not pruned"
+                );
+                thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(lease.runtime().archive_read_stats().range_requests > 0);
+        }
+        drop(manager);
+        // Lose disposable Compute state and cached pages; Region contains only the directory/metadata.
+        fs::remove_dir_all(root.0.join("scratch")).unwrap();
+        let manager = RuntimeManager::open(&root.0, configuration(), second.clone()).unwrap();
+        for (id, expected) in [(first, "later"), (second, "initial")] {
+            let lease = manager.acquire(id).unwrap();
+            assert_eq!(
+                lease.runtime().keeper_metrics().unwrap().retained_records,
+                0
+            );
+            assert_eq!(
+                lease
+                    .open_database()
+                    .unwrap()
+                    .query_text("SELECT value FROM data")
+                    .unwrap(),
+                Some(expected.into())
+            );
+        }
+    }
+
     fn journal_roundtrip(
         objects: Box<dyn crate::journal::JournalObjectStore>,
         storage_policy: StoragePolicy,
@@ -1285,6 +1402,15 @@ mod tests {
             fail: AtomicBool,
         }
         impl JournalObjectStore for LoseCommitResponse {
+            fn read_range(
+                &self,
+                key: &str,
+                size: u64,
+                offset: u64,
+                length: u64,
+            ) -> Result<Vec<u8>, String> {
+                self.store.read_range(key, size, offset, length)
+            }
             fn put_immutable(&self, key: &str, bytes: &[u8]) -> Result<(), String> {
                 self.store.put_immutable(key, bytes)?;
                 if key.contains("/archive-commits/") && self.fail.swap(false, Ordering::SeqCst) {

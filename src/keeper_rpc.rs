@@ -27,7 +27,7 @@ pub const DEFAULT_REGION_FETCH_BYTES: u32 = MAX_REGION_FETCH_BYTES;
 // transfer plus durable Raft/redb apply; a five-second control-plane timeout
 // incorrectly made valid large commits look indeterminate on ordinary disks.
 pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
-const RPC_PROTOCOL_VERSION: u16 = 9;
+const RPC_PROTOCOL_VERSION: u16 = 11;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RpcRequest {
@@ -135,6 +135,7 @@ pub struct RegionView {
     pub writer_epoch: u64,
     pub wal_generation: u64,
     pub generation_start_lsn: u64,
+    pub generation_start_page_count: u32,
     pub wal_session_command_bytes: u64,
     pub generation_command_bytes: u64,
     pub frozen_generation: Option<FrozenGenerationV1>,
@@ -1035,6 +1036,7 @@ mod tests {
                         writer_epoch: 1,
                         wal_generation: 2,
                         generation_start_lsn: 3,
+                        generation_start_page_count: 1,
                         wal_session_command_bytes: 100,
                         generation_command_bytes: 100,
                         frozen_generation: None,

@@ -328,9 +328,19 @@ impl KeeperConnection {
         cluster_id: String,
         identity: WalIdentityV1,
         initialization: KeeperInitialization,
+        policy: StoragePolicy,
+        archive_config: crate::keeper_node::ArchiveConfig,
     ) -> Result<Arc<Self>, String> {
         identity.validate()?;
-        let host = KeeperHost::start(root, cluster_id.clone(), identity.clone(), initialization)?;
+        archive_config.validate()?;
+        let mut host =
+            KeeperHost::start(root, cluster_id.clone(), identity.clone(), initialization)?;
+        if policy == StoragePolicy::S3Required {
+            host.enable_archive(
+                Arc::new(crate::s3_store::S3Store::from_env()?),
+                archive_config,
+            );
+        }
         let endpoint = host.endpoint().to_string();
         let transport = TcpKeeperTransport::default();
         let rpc = transport.rpc_client().clone();
@@ -419,7 +429,7 @@ pub(crate) struct RuntimeResourceLimits {
 }
 
 impl RuntimeResourceLimits {
-    pub(crate) fn validate(self) -> Result<Self, String> {
+    pub(crate) fn validate(mut self) -> Result<Self, String> {
         if !(MIN_COMPUTE_WAL_BYTES..=MAX_COMPUTE_WAL_BYTES).contains(&self.max_compute_wal_bytes) {
             return Err(format!(
                 "per-database WAL budget must be between {MIN_COMPUTE_WAL_BYTES} and {MAX_COMPUTE_WAL_BYTES} bytes"
@@ -444,6 +454,9 @@ impl RuntimeResourceLimits {
                 "per-database page cache must hold at least one page and may not exceed {MAX_PAGE_CACHE_BYTES} bytes or {MAX_PAGE_CACHE_PAGES} pages"
             ));
         }
+        self.wal_session_rotation_bytes = self
+            .wal_session_rotation_bytes
+            .min(self.max_compute_wal_bytes / 2);
         Ok(self)
     }
 
@@ -871,6 +884,15 @@ pub(crate) fn empty_sqlite_page() -> Vec<u8> {
 }
 
 impl Runtime {
+    pub fn archive_status(&self) -> Result<crate::keeper_node::ArchiveStatus, String> {
+        self._keeper_connection
+            ._host
+            .archive_status(self.identity.storage_shard_id)
+    }
+    pub fn archive_read_stats(&self) -> crate::archive_reader::ReadStats {
+        self._keeper_connection._host.archive_read_stats()
+    }
+
     pub fn journal_local_bytes(&self) -> Result<u64, String> {
         self._keeper_connection
             ._host
@@ -1040,6 +1062,8 @@ impl Runtime {
                     cluster_id,
                     identity.clone(),
                     keeper_initialization,
+                    storage_policy,
+                    crate::keeper_node::ArchiveConfig::from_env()?,
                 )?,
                 initial_base,
             )
@@ -1595,15 +1619,13 @@ impl Runtime {
             .map_or(SQLITE_PAGE_SIZE as u32, |snapshot| {
                 snapshot.manifest().page_size
             });
-        let base_page_count = base_source
-            .as_ref()
-            .map_or(1, |snapshot| snapshot.manifest().logical_page_count);
+
         if base_page_size as usize != SQLITE_PAGE_SIZE {
             return Err("Granatum currently supports only 4096-byte SQLite pages".to_string());
         }
-        let retained = self.fetch_region_tail(&view, view.base_lsn)?;
-        let mut expected_lsn = view.base_lsn.saturating_add(1);
-        let mut generation_start_page_count = base_page_count;
+        let retained = self.fetch_region_tail(&view, view.generation_start_lsn)?;
+        let mut expected_lsn = view.generation_start_lsn.saturating_add(1);
+        let generation_start_page_count = view.generation_start_page_count;
         let mut commands = Vec::new();
         let mut head_record: Option<WalTxnRecordV1> = None;
         let mut last_record: Option<WalTxnRecordV1> = None;
@@ -1616,12 +1638,8 @@ impl Runtime {
             }
             expected_lsn = expected_lsn.saturating_add(1);
             head_record = Some((*record).clone());
-            if record.commit_lsn <= view.generation_start_lsn {
-                generation_start_page_count = record.db_size_after_commit;
-            } else {
-                last_record = Some((*record).clone());
-                commands.push(command);
-            }
+            last_record = Some((*record).clone());
+            commands.push(command);
         }
         if expected_lsn != view.commit_lsn.saturating_add(1) {
             return Err("Region WAL tail does not reach Region head".to_string());
@@ -1633,7 +1651,7 @@ impl Runtime {
             {
                 return Err("Region WAL tail does not match Region head metadata".to_string());
             }
-        } else if view.commit_lsn != view.base_lsn {
+        } else if view.commit_lsn != view.generation_start_lsn {
             return Err("Region head is ahead of base without retained WAL".to_string());
         }
 

@@ -1,4 +1,5 @@
 #![recursion_limit = "256"]
+mod archive_reader;
 
 pub mod compaction;
 mod database;
@@ -71,6 +72,8 @@ fn print_status(runtime: &Runtime) -> Result<(), String> {
             "archived_region_seq": journal.archived_seq,
             "archive_revision": journal.archive_revision,
             "archive_pending": journal.pending.is_some(),
+            "archive_background": runtime.archive_status()?,
+            "archive_reads": runtime.archive_read_stats(),
             "journal_unarchived_bytes": journal.unarchived_bytes,
             "journal_local_bytes": runtime.journal_local_bytes()?,
             "generation_wal_bytes": view.generation_command_bytes,

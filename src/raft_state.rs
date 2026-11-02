@@ -28,34 +28,36 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::RwLock;
 
-const STATE_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("raft_state_machine_v9");
+const STATE_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("raft_state_machine_v11");
 const REGION_RECORD_TABLE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("region_records_v9");
+    TableDefinition::new("region_records_v11");
 const REGION_RECEIPT_TABLE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("region_receipts_v9");
+    TableDefinition::new("region_receipts_v11");
 const REGION_REQUEST_TABLE: TableDefinition<&[u8], u64> =
-    TableDefinition::new("region_request_index_v9");
-const DB_HEAD_TABLE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("db_heads_v9");
-const DB_CATALOG_TABLE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("db_catalog_v9");
+    TableDefinition::new("region_request_index_v11");
+const DB_HEAD_TABLE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("db_heads_v11");
+const DB_CATALOG_TABLE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("db_catalog_v11");
 const DB_RECEIPT_FLOOR_TABLE: TableDefinition<&[u8], u64> =
-    TableDefinition::new("db_receipt_floor_v9");
-const DB_RECORD_GC_TABLE: TableDefinition<&[u8], u64> = TableDefinition::new("db_record_gc_v9");
-const DB_RECEIPT_GC_TABLE: TableDefinition<&[u8], u64> = TableDefinition::new("db_receipt_gc_v9");
-const JOURNAL_TABLE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("region_journal_v9");
+    TableDefinition::new("db_receipt_floor_v11");
+const DB_RECORD_GC_TABLE: TableDefinition<&[u8], u64> = TableDefinition::new("db_record_gc_v11");
+const DB_RECEIPT_GC_TABLE: TableDefinition<&[u8], u64> = TableDefinition::new("db_receipt_gc_v11");
+const JOURNAL_TABLE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("region_journal_v11");
+const ARCHIVE_EXTENT_TABLE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("archive_extents_v11");
 const STATE_KEY: &str = "state";
 const SNAPSHOT_KEY: &str = "snapshot";
 const ARCHIVE_PROJECTION_KEY: &str = "pending_archive_projection";
 const JOURNAL_GC_KEY: &str = "journal_gc_through";
 const JOURNAL_LOCAL_BYTES_KEY: &str = "journal_local_bytes";
-const STATE_MACHINE_SNAPSHOT_MAGIC: [u8; 8] = *b"GRSM0009";
-const SNAPSHOT_DATA_MAGIC: [u8; 8] = *b"GRSD0009";
+const STATE_MACHINE_SNAPSHOT_MAGIC: [u8; 8] = *b"GRSM0011";
+const SNAPSHOT_DATA_MAGIC: [u8; 8] = *b"GRSD0011";
 const SNAPSHOT_DATA_HEADER_BYTES: usize = 8 + 4 + 8 + 32 + 32;
-const STATE_MACHINE_SNAPSHOT_VERSION: u32 = 9;
+const STATE_MACHINE_SNAPSHOT_VERSION: u32 = 11;
 #[cfg(not(test))]
 const RECEIPT_RETENTION_LSNS: u64 = 4096;
 #[cfg(test)]
 const RECEIPT_RETENTION_LSNS: u64 = 3;
-const PERSISTENT_STATE_MAGIC: [u8; 8] = *b"GRST0009";
+const PERSISTENT_STATE_MAGIC: [u8; 8] = *b"GRST0011";
 const MAX_SNAPSHOT_ROWS: usize = 2_000_000;
 const MAX_SNAPSHOT_BYTES: usize = 512 * 1024 * 1024;
 
@@ -114,7 +116,7 @@ fn validate_journal_rows(
     rows: &[(Vec<u8>, Vec<u8>)],
     region_id: u64,
     incarnation: u64,
-    projection: Option<&journal::StreamWatermarks>,
+    projection: Option<&journal::ArchiveProjection>,
 ) -> Result<(), String> {
     if state.archived_seq > state.region_seq
         || rows.len() as u64 != state.region_seq - state.archived_seq
@@ -202,7 +204,8 @@ fn validate_journal_rows(
         if bytes != pending.event_bytes
             || range != commit.event_range_digest
             || last != commit.last_event_digest
-            || projection != Some(&watermarks)
+            || projection.map(|p| &p.watermarks) != Some(&watermarks)
+            || projection.map(|p| &p.extents) != Some(&journal::segment_extents(&commit, &events)?)
             || journal::summary_digest(&watermarks) != commit.stream_summary_digest
         {
             return Err("snapshot pending archive projection mismatch".into());
@@ -565,9 +568,10 @@ fn finish_apply_result<T>(
 #[derive(Debug, Default)]
 struct StateChanges {
     events: BTreeMap<u64, Vec<u8>>,
-    archive_projection: Option<journal::StreamWatermarks>,
+    archive_projection: Option<journal::ArchiveProjection>,
     clear_archive_projection: bool,
     gc_journal_through: Option<u64>,
+    archive_extents: Vec<(StreamKeyV1, journal::ArchiveExtent)>,
     heads: BTreeMap<StreamKeyV1, ShardStateV1>,
     catalogs: BTreeMap<StreamKeyV1, CatalogStateV1>,
     receipt_floors: BTreeMap<StreamKeyV1, u64>,
@@ -675,6 +679,7 @@ impl GroupState {
         shard.writer_epoch = checkpoint.writer_epoch;
         shard.wal_generation = checkpoint.wal_generation;
         shard.generation_start_lsn = checkpoint.head_lsn;
+        shard.generation_start_page_count = checkpoint.logical_page_count;
         shard.generation_command_bytes = 0;
         shard.frozen_generation = None;
         shard.page_size = checkpoint.page_size;
@@ -812,7 +817,8 @@ struct StateMachineSnapshot {
     records: Vec<(Vec<u8>, Vec<u8>)>,
     receipts: Vec<(Vec<u8>, Vec<u8>)>,
     journal: Vec<(Vec<u8>, Vec<u8>)>,
-    archive_projection: Option<journal::StreamWatermarks>,
+    archive_extents: Vec<(Vec<u8>, Vec<u8>)>,
+    archive_projection: Option<journal::ArchiveProjection>,
 }
 
 fn decode_persistent_state(bytes: &[u8]) -> Result<PersistentState, String> {
@@ -1000,6 +1006,7 @@ fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Result<(), Strin
             || !payload.records.is_empty()
             || !payload.receipts.is_empty()
             || !payload.journal.is_empty()
+            || !payload.archive_extents.is_empty()
             || payload.archive_projection.is_some()
         {
             return Err("Meta snapshot contains Region data".to_string());
@@ -1035,6 +1042,45 @@ fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Result<(), Strin
     }
     if heads.is_empty() {
         return Err("Region snapshot contains no database heads".to_string());
+    }
+    let mut extent_ends = BTreeMap::new();
+    for (key, bytes) in &payload.archive_extents {
+        let extent: journal::ArchiveExtent =
+            bincode::deserialize(bytes).map_err(|e| e.to_string())?;
+        let head_key = key
+            .get(..key.len().checked_sub(8).ok_or("short archive extent key")?)
+            .ok_or("short archive extent key")?;
+        let head = heads
+            .get(head_key)
+            .ok_or("snapshot archive extent has no matching database")?;
+        let stream = StreamKeyV1::from(&head.identity);
+        if *key != stream_record_key(&stream, extent.first_lsn)?
+            || extent.first_lsn == 0
+            || !extent.pages.is_valid()
+            || extent.last_lsn < extent.first_lsn
+            || extent.last_lsn > head.archived_lsn
+            || extent.segment.size > journal::MAX_SEGMENT_BYTES as u64
+            || extent.segment.digest == [0; 32]
+            || extent.index.length == 0
+            || extent.index.length > journal::MAX_FOOTER_BYTES as u64
+            || extent.index.digest == [0; 32]
+            || extent
+                .index
+                .offset
+                .checked_add(extent.index.length)
+                .is_none_or(|end| end > extent.segment.size)
+            || extent_ends.get(head_key).copied().unwrap_or(0) + 1 != extent.first_lsn
+        {
+            return Err("snapshot archive extent range/coverage conflict".into());
+        }
+        extent_ends.insert(head_key.to_vec(), extent.last_lsn);
+    }
+    if region.journal.archive_revision > 0 {
+        for (key, head) in &heads {
+            if extent_ends.get(key).copied().unwrap_or(0) != head.archived_lsn {
+                return Err("snapshot archived database has incomplete extent coverage".into());
+            }
+        }
     }
     let mut catalogs = BTreeMap::<Vec<u8>, CatalogStateV1>::new();
     for (key, value) in &payload.catalogs {
@@ -1088,7 +1134,7 @@ fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Result<(), Strin
             .map(|frozen| frozen.wal_generation)
             .unwrap_or(head.wal_generation);
         if record.identity != head.identity
-            || record.commit_lsn <= head.base_lsn
+            || record.commit_lsn <= head.retained_floor_lsn()
             || record.commit_lsn > head.commit_lsn
             || record.writer_epoch != head.writer_epoch
             || record.wal_generation != expected_generation
@@ -1114,13 +1160,18 @@ fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Result<(), Strin
         records_by_stream.entry(head_key).or_default().push(*record);
     }
     for (key, head) in &heads {
-        let mut expected = head.base_lsn.saturating_add(1);
+        let mut expected = head.retained_floor_lsn().saturating_add(1);
         let mut previous_frame = 0u32;
         let mut previous_salt = [0; 8];
         let mut previous_checksum = [0; 2];
         let mut last_digest = None;
         let mut frozen_end_record = None;
         for record in records_by_stream.get(key).into_iter().flatten() {
+            if record.commit_lsn == head.generation_start_lsn
+                && record.db_size_after_commit != head.generation_start_page_count
+            {
+                return Err("snapshot WAL session MAIN geometry disagrees with its cut".into());
+            }
             if record.commit_lsn != expected
                 || record.previous_lsn.saturating_add(1) != record.commit_lsn
             {
@@ -1132,7 +1183,9 @@ fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Result<(), Strin
                 previous_checksum = [0; 2];
             }
             if previous_frame == 0 {
-                if record.start_frame != 1 {
+                if record.start_frame != 1
+                    && expected != head.retained_floor_lsn().saturating_add(1)
+                {
                     return Err("snapshot WAL generation does not start at frame 1".into());
                 }
             } else if record.start_frame != previous_frame.saturating_add(1)
@@ -1157,7 +1210,10 @@ fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Result<(), Strin
         if expected != head.commit_lsn.saturating_add(1) {
             return Err("snapshot Region tail stops before commit_lsn".to_string());
         }
-        if active_bytes_by_stream.get(key).copied().unwrap_or(0) != head.generation_command_bytes {
+        if head.retained_floor_lsn() == head.base_lsn
+            && active_bytes_by_stream.get(key).copied().unwrap_or(0)
+                != head.generation_command_bytes
+        {
             return Err("snapshot Region byte budget disagrees with retained WAL".to_string());
         }
         if session_bytes_by_stream.get(key).copied().unwrap_or(0) != head.wal_session_command_bytes
@@ -1238,7 +1294,7 @@ fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Result<(), Strin
         if receipt_ids.insert(request_key, ()).is_some() {
             return Err("snapshot contains a duplicate receipt request".to_string());
         }
-        if receipt.commit_lsn > head.base_lsn {
+        if receipt.commit_lsn > head.retained_floor_lsn() {
             let record = records_by_stream
                 .get(head_key)
                 .and_then(|records| {
@@ -1279,6 +1335,7 @@ pub struct RegionView {
     pub writer_epoch: u64,
     pub wal_generation: u64,
     pub generation_start_lsn: u64,
+    pub generation_start_page_count: u32,
     pub wal_session_command_bytes: u64,
     pub generation_command_bytes: u64,
     pub frozen_generation: Option<FrozenGenerationV1>,
@@ -1392,6 +1449,66 @@ impl Clone for PersistentStateMachine {
     }
 }
 
+/// One immutable directory snapshot, traversed in bounded batches without a
+/// total history limit. It does not hold the Region state lock during S3 I/O.
+pub struct ArchiveExtentCursor {
+    transaction: redb::ReadTransaction,
+    stream: StreamKeyV1,
+    before_lsn: u64,
+    expected_cut: u64,
+    base_lsn: u64,
+    initial: bool,
+    finished: bool,
+}
+
+impl ArchiveExtentCursor {
+    pub fn next_batch(&mut self) -> Result<Vec<journal::ArchiveExtent>, String> {
+        const BATCH_SIZE: usize = 128;
+        if self.finished {
+            return Ok(Vec::new());
+        }
+        let table = self
+            .transaction
+            .open_table(ARCHIVE_EXTENT_TABLE)
+            .map_err(|e| e.to_string())?;
+        let (first, last) = stream_key_range(&self.stream, 0, self.before_lsn)?;
+        let mut extents = Vec::with_capacity(BATCH_SIZE);
+        for row in table
+            .range(first.as_slice()..=last.as_slice())
+            .map_err(|e| e.to_string())?
+            .rev()
+        {
+            let (key, bytes) = row.map_err(|e| e.to_string())?;
+            let extent: journal::ArchiveExtent =
+                bincode::deserialize(bytes.value()).map_err(|e| e.to_string())?;
+            if extent.first_lsn == 0
+                || !extent.pages.is_valid()
+                || extent.first_lsn > self.expected_cut
+                || extent.last_lsn < self.expected_cut
+                || (!self.initial && extent.last_lsn != self.expected_cut)
+                || record_key_lsn(&self.stream, key.value())? != extent.first_lsn
+            {
+                return Err("archive extent directory has a gap/overlap".into());
+            }
+            self.initial = false;
+            self.expected_cut = extent.first_lsn - 1;
+            extents.push(extent);
+            if self.expected_cut <= self.base_lsn {
+                self.finished = true;
+                break;
+            }
+            if extents.len() == BATCH_SIZE {
+                break;
+            }
+        }
+        if !self.finished && extents.len() < BATCH_SIZE {
+            return Err("archived page range has no complete extent directory".into());
+        }
+        self.before_lsn = self.expected_cut;
+        Ok(extents)
+    }
+}
+
 impl PersistentStateMachine {
     pub fn create(
         database: Arc<Database>,
@@ -1422,19 +1539,21 @@ impl PersistentStateMachine {
             tables
         };
         let required = [
-            "raft_state_machine_v9",
-            "region_journal_v9",
-            "region_records_v9",
-            "region_receipts_v9",
-            "region_request_index_v9",
-            "db_heads_v9",
-            "db_catalog_v9",
-            "db_receipt_floor_v9",
-            "db_record_gc_v9",
-            "db_receipt_gc_v9",
+            "raft_state_machine_v11",
+            "region_journal_v11",
+            "archive_extents_v11",
+            "region_records_v11",
+            "region_receipts_v11",
+            "region_request_index_v11",
+            "db_heads_v11",
+            "db_catalog_v11",
+            "db_receipt_floor_v11",
+            "db_record_gc_v11",
+            "db_receipt_gc_v11",
         ];
         let is_state_family = |name: &str| {
-            name.starts_with("region_journal_")
+            name.starts_with("archive_extents_")
+                || name.starts_with("region_journal_")
                 || name.starts_with("raft_state_machine_")
                 || name.starts_with("region_records_")
                 || name.starts_with("region_receipts_")
@@ -1452,7 +1571,7 @@ impl PersistentStateMachine {
             .collect::<Vec<_>>();
         if !incompatible.is_empty() {
             return Err(format!(
-                "incompatible pre-release Raft state tables coexist with v9; clear the store: {}",
+                "incompatible pre-release Raft state tables coexist with v11; clear the store: {}",
                 incompatible.join(", ")
             ));
         }
@@ -1560,6 +1679,9 @@ impl PersistentStateMachine {
                     .map_err(|error| format!("write initial catalog state: {error}"))?;
             }
         }
+        transaction
+            .open_table(ARCHIVE_EXTENT_TABLE)
+            .map_err(|e| e.to_string())?;
         transaction
             .open_table(DB_RECEIPT_FLOOR_TABLE)
             .map_err(|error| format!("open receipt floor table: {error}"))?;
@@ -2004,7 +2126,11 @@ impl PersistentStateMachine {
             )
             .into());
         }
-        changes.archive_projection = Some(watermarks);
+        let extents = journal::segment_extents(&commit, &events).map_err(RpcError::Protocol)?;
+        changes.archive_projection = Some(journal::ArchiveProjection {
+            watermarks,
+            extents,
+        });
         let event_bytes = events.iter().try_fold(0u64, |total, event| {
             total
                 .checked_add(event.len() as u64)
@@ -2057,13 +2183,13 @@ impl PersistentStateMachine {
                     .map_err(|e| storage_error(ErrorSubject::Apply(log_id), ErrorVerb::Read, e))?
             }
         };
-        if journal::summary_digest(&projection) != commit.stream_summary_digest {
+        if journal::summary_digest(&projection.watermarks) != commit.stream_summary_digest {
             return Err(
                 RpcError::Protocol("pending archive projection digest mismatch".into()).into(),
             );
         }
         let mut heads = Vec::new();
-        for (stream, (lsn, digest)) in &projection {
+        for (stream, (lsn, digest)) in &projection.watermarks {
             let mut head = self.current_head_for_apply(changes, stream, log_id)?;
             if *lsn < head.archived_lsn
                 || *lsn > head.commit_lsn
@@ -2074,6 +2200,17 @@ impl PersistentStateMachine {
                     "archive watermark conflicts with stream state".into(),
                 )
                 .into());
+            }
+            match projection.extents.get(stream) {
+                Some(extent)
+                    if extent.first_lsn == head.archived_lsn + 1 && extent.last_lsn == *lsn => {}
+                None if *lsn == head.archived_lsn => {}
+                _ => {
+                    return Err(RpcError::Protocol(
+                        "archive directory does not extend the stream cursor".into(),
+                    )
+                    .into())
+                }
             }
             head.archived_lsn = *lsn;
             head.archived_commit_digest = *digest;
@@ -2088,8 +2225,12 @@ impl PersistentStateMachine {
                 RpcError::Protocol("archive event bytes exceed unarchived journal backlog".into())
             })?;
         for (stream, head) in heads {
+            changes
+                .gc_records_through
+                .insert(stream.clone(), head.retained_floor_lsn());
             changes.heads.insert(stream, head);
         }
+        changes.archive_extents.extend(projection.extents);
         region.journal.unarchived_bytes = unarchived_bytes;
         changes.gc_journal_through = Some(commit.last_seq);
         region.journal.archived_seq = commit.last_seq;
@@ -2138,6 +2279,7 @@ impl PersistentStateMachine {
             writer_epoch: head.writer_epoch,
             wal_generation: head.wal_generation,
             generation_start_lsn: head.generation_start_lsn,
+            generation_start_page_count: head.generation_start_page_count,
             wal_session_command_bytes: head.wal_session_command_bytes,
             generation_command_bytes: head.generation_command_bytes,
             frozen_generation: head.frozen_generation.clone(),
@@ -2172,7 +2314,7 @@ impl PersistentStateMachine {
         let stream = Self::validate_region_identity(region, identity)?;
         let head = self.load_head(&stream)?.ok_or(RpcError::StreamNotFound)?;
         validate_stream_placement(&head, identity)?;
-        let compacted_lsn = head.base_lsn;
+        let compacted_lsn = head.retained_floor_lsn();
         let commit_lsn = head.commit_lsn;
         if after_lsn < compacted_lsn {
             return Err(RpcError::HistoryCompacted { compacted_lsn });
@@ -2240,6 +2382,7 @@ impl PersistentStateMachine {
         Ok(result)
     }
 
+    #[cfg(test)]
     pub async fn read_page(
         &self,
         identity: &WalIdentityV1,
@@ -2252,13 +2395,14 @@ impl PersistentStateMachine {
             .map(|mut pages| pages.remove(0))
     }
 
-    pub async fn read_pages(
+    async fn read_plan(
         &self,
         identity: &WalIdentityV1,
         page_nos: &[u32],
         base_lsn: u64,
         at_lsn: u64,
-    ) -> Result<Vec<RegionPageLookup>, RpcError> {
+        use_archive: bool,
+    ) -> Result<crate::archive_reader::PageReadPlan, RpcError> {
         if page_nos.is_empty() {
             return Err(RpcError::Protocol(
                 "Region page batch must not be empty".to_string(),
@@ -2302,7 +2446,15 @@ impl PersistentStateMachine {
             )));
         }
         if base_lsn == at_lsn {
-            return Ok(vec![RegionPageLookup::NotInTail; page_nos.len()]);
+            return Ok(crate::archive_reader::PageReadPlan {
+                identity: identity.clone(),
+                base_lsn,
+                at_lsn,
+                page_nos: page_nos.to_vec(),
+                local: vec![None; page_nos.len()],
+                extents: Vec::new(),
+                archive_cursor: None,
+            });
         }
         let transaction = self
             .database
@@ -2311,8 +2463,17 @@ impl PersistentStateMachine {
         let records = transaction
             .open_table(REGION_RECORD_TABLE)
             .map_err(|error| RpcError::Protocol(format!("open Region record table: {error}")))?;
-        let (first, last) = stream_key_range(&stream, base_lsn.saturating_add(1), at_lsn)
-            .map_err(RpcError::Protocol)?;
+        let archive_cut = if use_archive {
+            head.archived_lsn.min(at_lsn).max(base_lsn)
+        } else {
+            base_lsn
+        };
+        let (first, last) = stream_key_range(
+            &stream,
+            archive_cut.saturating_add(1),
+            at_lsn.max(archive_cut.saturating_add(1)),
+        )
+        .map_err(RpcError::Protocol)?;
         let range = records
             .range(first.as_slice()..=last.as_slice())
             .map_err(|error| RpcError::Protocol(format!("scan Region page history: {error}")))?;
@@ -2321,6 +2482,9 @@ impl PersistentStateMachine {
             let (lsn, command) = record
                 .map_err(|error| RpcError::Protocol(format!("read Region page record: {error}")))?;
             let source_lsn = record_key_lsn(&stream, lsn.value()).map_err(RpcError::Protocol)?;
+            if source_lsn > at_lsn || source_lsn <= archive_cut {
+                continue;
+            }
             let command = RaftCommandV1::decode(command.value()).map_err(RpcError::Protocol)?;
             let RaftCommandV1::CommitWal(record) = command;
             let mut frames = BTreeMap::new();
@@ -2348,12 +2512,58 @@ impl PersistentStateMachine {
                 break;
             }
         }
-        let results = results
-            .into_iter()
-            .map(|result| result.unwrap_or(RegionPageLookup::NotInTail))
-            .collect();
+        drop(records);
+        let archive_cursor = if use_archive && !unresolved.is_empty() && archive_cut > base_lsn {
+            Some(ArchiveExtentCursor {
+                transaction,
+                stream,
+                before_lsn: archive_cut,
+                expected_cut: archive_cut,
+                base_lsn,
+                initial: true,
+                finished: false,
+            })
+        } else {
+            None
+        };
         drop(state_guard);
-        Ok(results)
+        Ok(crate::archive_reader::PageReadPlan {
+            identity: identity.clone(),
+            base_lsn,
+            at_lsn,
+            page_nos: page_nos.to_vec(),
+            local: results,
+            extents: Vec::new(),
+            archive_cursor,
+        })
+    }
+
+    pub async fn page_read_plan(
+        &self,
+        identity: &WalIdentityV1,
+        page_nos: &[u32],
+        base_lsn: u64,
+        at_lsn: u64,
+    ) -> Result<crate::archive_reader::PageReadPlan, RpcError> {
+        self.read_plan(identity, page_nos, base_lsn, at_lsn, true)
+            .await
+    }
+
+    #[cfg(test)]
+    pub async fn read_pages(
+        &self,
+        identity: &WalIdentityV1,
+        page_nos: &[u32],
+        base_lsn: u64,
+        at_lsn: u64,
+    ) -> Result<Vec<RegionPageLookup>, RpcError> {
+        Ok(self
+            .read_plan(identity, page_nos, base_lsn, at_lsn, false)
+            .await?
+            .local
+            .into_iter()
+            .map(|page| page.unwrap_or(RegionPageLookup::NotInTail))
+            .collect())
     }
 
     pub async fn storage_stats(
@@ -2528,6 +2738,23 @@ impl PersistentStateMachine {
             for (seq, event) in &changes.events {
                 let key = seq.to_be_bytes();
                 w!(journal.insert(key.as_slice(), event.as_slice()));
+            }
+        }
+        {
+            let mut table = w!(transaction.open_table(ARCHIVE_EXTENT_TABLE));
+            for (stream, extent) in &changes.archive_extents {
+                let key = w!(stream_record_key(stream, extent.first_lsn));
+                let bytes = w!(bincode::serialize(extent));
+                if w!(table.get(key.as_slice()))
+                    .is_some_and(|existing| existing.value() != bytes.as_slice())
+                {
+                    return Err(storage_error(
+                        subject.clone(),
+                        ErrorVerb::Write,
+                        "archive extent key reused with different contents",
+                    ));
+                }
+                w!(table.insert(key.as_slice(), bytes.as_slice()));
             }
         }
         {
@@ -2837,6 +3064,86 @@ impl PersistentStateMachine {
 
     /// Delete at most one bounded batch. Logical visibility is governed by
     /// the per-stream head/floor; these deletes are only space reclamation.
+    fn gc_marker_is_current(
+        transaction: &redb::WriteTransaction,
+        definition: TableDefinition<&[u8], u64>,
+        key: &[u8],
+        through: u64,
+    ) -> Result<bool, StorageError<NodeId>> {
+        let table = transaction
+            .open_table(definition)
+            .map_err(|e| storage_error(ErrorSubject::StateMachine, ErrorVerb::Write, e))?;
+        let current = table
+            .get(key)
+            .map_err(|e| storage_error(ErrorSubject::StateMachine, ErrorVerb::Write, e))?;
+        Ok(current.is_some_and(|value| value.value() == through))
+    }
+
+    fn gc_record_batch_on(
+        database: &Database,
+        marker: GcMarker,
+        max_records: usize,
+        max_bytes: usize,
+    ) -> Result<bool, StorageError<NodeId>> {
+        let (stream, marker_key, through) = marker;
+        let subject = ErrorSubject::StateMachine;
+        let (first, last) = stream_key_range(&stream, 0, through)
+            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
+        let mut transaction = database
+            .begin_write()
+            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
+        transaction
+            .set_durability(Durability::None)
+            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
+        if !Self::gc_marker_is_current(&transaction, DB_RECORD_GC_TABLE, &marker_key, through)? {
+            return Ok(true);
+        }
+        let (keys, exhausted) = {
+            let records = transaction
+                .open_table(REGION_RECORD_TABLE)
+                .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
+            let iterator = records
+                .range(first.as_slice()..=last.as_slice())
+                .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
+            let mut keys = Vec::new();
+            let mut bytes = 0usize;
+            let mut exhausted = true;
+            for row in iterator {
+                let (key, value) =
+                    row.map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
+                let next_bytes = bytes.saturating_add(value.value().len());
+                if !keys.is_empty() && (keys.len() >= max_records || next_bytes > max_bytes) {
+                    exhausted = false;
+                    break;
+                }
+                bytes = next_bytes;
+                keys.push(key.value().to_vec());
+            }
+            (keys, exhausted)
+        };
+        {
+            let mut records = transaction
+                .open_table(REGION_RECORD_TABLE)
+                .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
+            for key in &keys {
+                records
+                    .remove(key.as_slice())
+                    .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
+            }
+        }
+        if exhausted {
+            transaction
+                .open_table(DB_RECORD_GC_TABLE)
+                .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?
+                .remove(marker_key.as_slice())
+                .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
+        }
+        transaction
+            .commit()
+            .map_err(|error| storage_error(subject, ErrorVerb::Write, error))?;
+        Ok(true)
+    }
+
     fn gc_one_batch_on(
         database: &Database,
         max_records: usize,
@@ -2854,64 +3161,9 @@ impl PersistentStateMachine {
         {
             return Ok(true);
         }
-        if let Some((stream, marker_key, through)) =
-            Self::next_gc_marker_on(database, DB_RECORD_GC_TABLE)?
-        {
-            let subject = ErrorSubject::StateMachine;
-            let (first, last) = stream_key_range(&stream, 0, through)
-                .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
-            let mut transaction = database
-                .begin_write()
-                .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
-            transaction
-                .set_durability(Durability::None)
-                .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
-            let (keys, exhausted) = {
-                let records = transaction
-                    .open_table(REGION_RECORD_TABLE)
-                    .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
-                let iterator = records
-                    .range(first.as_slice()..=last.as_slice())
-                    .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
-                let mut keys = Vec::new();
-                let mut bytes = 0usize;
-                let mut exhausted = true;
-                for row in iterator {
-                    let (key, value) = row
-                        .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
-                    let next_bytes = bytes.saturating_add(value.value().len());
-                    if !keys.is_empty() && (keys.len() >= max_records || next_bytes > max_bytes) {
-                        exhausted = false;
-                        break;
-                    }
-                    bytes = next_bytes;
-                    keys.push(key.value().to_vec());
-                }
-                (keys, exhausted)
-            };
-            {
-                let mut records = transaction
-                    .open_table(REGION_RECORD_TABLE)
-                    .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
-                for key in &keys {
-                    records
-                        .remove(key.as_slice())
-                        .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
-                }
-            }
-            if exhausted {
-                transaction
-                    .open_table(DB_RECORD_GC_TABLE)
-                    .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?
-                    .remove(marker_key.as_slice())
-                    .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
-            }
-            transaction
-                .commit()
-                .map_err(|error| storage_error(subject, ErrorVerb::Write, error))?;
-            return Ok(true);
+        if let Some(marker) = Self::next_gc_marker_on(database, DB_RECORD_GC_TABLE)? {
+            return Self::gc_record_batch_on(database, marker, max_records, max_bytes);
         }
-
         if let Some((stream, marker_key, through)) =
             Self::next_gc_marker_on(database, DB_RECEIPT_GC_TABLE)?
         {
@@ -2924,6 +3176,10 @@ impl PersistentStateMachine {
             transaction
                 .set_durability(Durability::None)
                 .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
+            if !Self::gc_marker_is_current(&transaction, DB_RECEIPT_GC_TABLE, &marker_key, through)?
+            {
+                return Ok(true);
+            }
             let (rows, exhausted) = {
                 let receipts = transaction
                     .open_table(REGION_RECEIPT_TABLE)
@@ -3124,10 +3380,11 @@ impl PersistentStateMachine {
         };
         let heads = bytes_rows!(DB_HEAD_TABLE);
         let catalogs = bytes_rows!(DB_CATALOG_TABLE);
+        let archive_extents = bytes_rows!(ARCHIVE_EXTENT_TABLE);
         let mut base_by_stream = BTreeMap::new();
         for (key, bytes) in &heads {
             let head: ShardStateV1 = r!(bincode::deserialize(bytes));
-            base_by_stream.insert(key.clone(), head.base_lsn);
+            base_by_stream.insert(key.clone(), head.retained_floor_lsn());
         }
         let receipt_floors = {
             let table = r!(transaction.open_table(DB_RECEIPT_FLOOR_TABLE));
@@ -3230,6 +3487,7 @@ impl PersistentStateMachine {
             receipts,
             journal,
             archive_projection,
+            archive_extents,
         };
         validate_snapshot_payload(&payload)
             .map_err(|error| storage_error(subject, ErrorVerb::Read, error))?;
@@ -3285,6 +3543,7 @@ impl PersistentStateMachine {
             }};
         }
         replace_bytes!(JOURNAL_TABLE, &payload.journal);
+        replace_bytes!(ARCHIVE_EXTENT_TABLE, &payload.archive_extents);
         replace_bytes!(DB_HEAD_TABLE, &payload.heads);
         replace_bytes!(DB_CATALOG_TABLE, &payload.catalogs);
         replace_bytes!(REGION_RECORD_TABLE, &payload.records);
@@ -3860,6 +4119,9 @@ impl PersistentStateMachine {
                             },
                         )?;
                     }
+                    changes
+                        .gc_records_through
+                        .insert(stream.clone(), head.retained_floor_lsn());
                     changes.heads.insert(stream, head);
                     Ok(generation)
                 })();
@@ -6080,7 +6342,7 @@ mod tests {
     }
 
     #[test]
-    fn old_state_tables_are_rejected_even_when_v9_tables_exist() {
+    fn old_state_tables_are_rejected_even_when_v11_tables_exist() {
         const LEGACY_STATE: TableDefinition<&str, &[u8]> =
             TableDefinition::new("raft_state_machine_v5");
         let path = test_path("mixed-schema-rejected");
@@ -6326,9 +6588,36 @@ mod tests {
         let batch = runtime.block_on(target.journal_batch()).unwrap();
         assert_eq!(batch.state.archive_revision, 1);
         assert!(batch.state.pending.is_none());
+        let mut target = target;
+        let snapshot = runtime.block_on(target.build_snapshot()).unwrap();
+        let restored_path = test_path("archive-summary-snapshot-restored");
+        let mut restored = PersistentStateMachine::create(
+            Arc::new(Database::create(&restored_path).unwrap()),
+            1,
+            GroupState::region(identity.clone(), &[]).unwrap(),
+        )
+        .unwrap();
+        runtime
+            .block_on(restored.install_snapshot(&snapshot.meta, snapshot.snapshot))
+            .unwrap();
+        let plan = runtime
+            .block_on(restored.page_read_plan(&identity, &[1], 0, 1))
+            .unwrap();
+        let mut cursor = plan.archive_cursor.unwrap();
+        let expected = journal::segment_extents(
+            &commit,
+            &journal::decode_segment(&segment, &commit).unwrap(),
+        );
+        assert_eq!(
+            cursor.next_batch().unwrap(),
+            expected.unwrap().into_values().collect::<Vec<_>>()
+        );
+        drop(cursor);
+        drop(restored);
         drop(target);
         let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_file(target_path);
+        let _ = std::fs::remove_file(restored_path);
     }
 
     fn request_identity_for_test(request: &AppendCommitRequest) -> WalIdentityV1 {
@@ -6529,6 +6818,106 @@ mod tests {
         drop(state);
         let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_file(target_path);
+    }
+
+    #[test]
+    fn record_gc_does_not_apply_a_marker_captured_before_snapshot_installation() {
+        let path = test_path("stale-record-gc");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let first = request(record(0, 1, 1));
+        let identity = request_identity_for_test(&first);
+        let mut state = PersistentStateMachine::create(
+            Arc::new(Database::create(&path).unwrap()),
+            1,
+            GroupState::region(identity.clone(), &[]).unwrap(),
+        )
+        .unwrap();
+        state.gc.signals.cancelled.store(true, Ordering::Release);
+        runtime
+            .block_on(state.apply(vec![
+                entry(
+                    1,
+                    initialize_base_request(identity.clone(), [1; 32], 512, 1),
+                ),
+                entry(
+                    2,
+                    RaftAppRequest::Commit {
+                        request: first.clone(),
+                    },
+                ),
+            ]))
+            .unwrap();
+        let old = runtime.block_on(state.build_snapshot()).unwrap();
+        let second = request(record(1, 1, 2));
+        let RaftCommandV1::CommitWal(record) = RaftCommandV1::decode(&second.command).unwrap();
+        runtime
+            .block_on(state.apply(vec![
+                entry(3, RaftAppRequest::Commit { request: second }),
+                entry(
+                    4,
+                    RaftAppRequest::RotateWalSession {
+                        identity: identity.clone(),
+                        expected_head_lsn: 2,
+                        expected_head_commit_digest: record.digest().unwrap(),
+                    },
+                ),
+            ]))
+            .unwrap();
+        let batch = runtime.block_on(state.journal_batch()).unwrap();
+        let bytes = journal_archive_command(&batch);
+        let hash = journal::digest(&bytes);
+        runtime
+            .block_on(state.apply(vec![
+                entry(
+                    5,
+                    RaftAppRequest::DecideArchive {
+                        commit_bytes: bytes,
+                    },
+                ),
+                entry(
+                    6,
+                    RaftAppRequest::ConfirmArchiveCommit {
+                        decision_digest: hash,
+                    },
+                ),
+            ]))
+            .unwrap();
+        let stale = PersistentStateMachine::next_gc_marker_on(&state.database, DB_RECORD_GC_TABLE)
+            .unwrap()
+            .unwrap();
+        assert_eq!(stale.2, 2);
+        runtime
+            .block_on(state.install_snapshot(&old.meta, old.snapshot))
+            .unwrap();
+        assert!(PersistentStateMachine::gc_record_batch_on(
+            &state.database,
+            stale,
+            256,
+            4 * 1024 * 1024
+        )
+        .unwrap());
+        assert_eq!(
+            runtime
+                .block_on(state.storage_stats(&identity))
+                .unwrap()
+                .retained_records,
+            1
+        );
+        assert!(matches!(
+            runtime
+                .block_on(state.read_page(&identity, 1, 0, 1))
+                .unwrap(),
+            RegionPageLookup::Found { source_lsn: 1, .. }
+        ));
+        assert!(matches!(
+            runtime.block_on(state.commit_status(&first, 1)).unwrap(),
+            CommitStatus::Committed(_)
+        ));
+        drop(state);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

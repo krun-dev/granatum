@@ -1,6 +1,7 @@
 use sha2::{Digest, Sha256};
 
 pub const ENVELOPE_SIZE: usize = 32;
+const WAL_FRAME_HEADER_SIZE: usize = 24;
 pub const MAX_RECORD_BYTES: usize = 64 * 1024 * 1024;
 /// The hard bound keeps both the frozen checkpoint input and the active
 /// generation finite when an operator delays an explicit checkpoint.
@@ -12,7 +13,7 @@ pub const MAX_LOGICAL_DATABASE_BYTES: u64 = 100 * 1024 * 1024 * 1024;
 pub const CATALOG_FORMAT_VERSION: u32 = 3;
 const WAL_RECORD_MAGIC: [u8; 8] = *b"WALTXN1\0";
 const COMMAND_MAGIC: [u8; 8] = *b"RAFTCMD1";
-const SNAPSHOT_MAGIC: [u8; 8] = *b"SHARDSN1";
+const SNAPSHOT_MAGIC: [u8; 8] = *b"SHARDSN2";
 const FORMAT_VERSION: u32 = 1;
 
 pub fn validate_logical_database_size(page_size: u32, page_count: u32) -> Result<(), String> {
@@ -441,8 +442,7 @@ impl WalTxnRecordV1 {
         Ok(Sha256::digest(canonical.encode()?).into())
     }
 
-    pub fn encode(&self) -> Result<Vec<u8>, String> {
-        self.validate()?;
+    fn encoded_prefix(&self) -> Result<Vec<u8>, String> {
         let mut body = Vec::new();
         put_identity(&mut body, &self.identity)?;
         put_u64(&mut body, self.writer_epoch);
@@ -465,6 +465,22 @@ impl WalTxnRecordV1 {
         body.extend_from_slice(&self.request_id);
         body.extend_from_slice(&self.request_digest);
         put_u32(&mut body, self.frames.len() as u32);
+        Ok(body)
+    }
+
+    /// Offsets point directly into encode() output; the prefix has one source of truth.
+    pub fn encoded_page_offsets(&self) -> Result<Vec<u64>, String> {
+        self.validate()?;
+        let prefix = ENVELOPE_SIZE + self.encoded_prefix()?.len();
+        let stride = 4 + WAL_FRAME_HEADER_SIZE + self.page_size as usize;
+        Ok((0..self.frames.len())
+            .map(|index| (prefix + index * stride + 4 + WAL_FRAME_HEADER_SIZE) as u64)
+            .collect())
+    }
+
+    pub fn encode(&self) -> Result<Vec<u8>, String> {
+        self.validate()?;
+        let mut body = self.encoded_prefix()?;
         for frame in &self.frames {
             put_u32(&mut body, frame.frame_no);
             body.extend_from_slice(&frame.frame_header);
@@ -607,6 +623,7 @@ pub struct ShardStateV1 {
     pub writer_epoch: u64,
     pub wal_generation: u64,
     pub generation_start_lsn: u64,
+    pub generation_start_page_count: u32,
     pub wal_session_command_bytes: u64,
     pub generation_command_bytes: u64,
     pub frozen_generation: Option<FrozenGenerationV1>,
@@ -631,6 +648,7 @@ impl ShardStateV1 {
             writer_epoch: 1,
             wal_generation: 1,
             generation_start_lsn: 0,
+            generation_start_page_count: 0,
             wal_session_command_bytes: 0,
             generation_command_bytes: 0,
             frozen_generation: None,
@@ -643,6 +661,11 @@ impl ShardStateV1 {
             archived_commit_digest: [0; 32],
             base_manifest_digest: [0; 32],
         })
+    }
+
+    pub fn retained_floor_lsn(&self) -> u64 {
+        self.base_lsn
+            .max(self.archived_lsn.min(self.generation_start_lsn))
     }
 
     pub fn apply(&mut self, command: &RaftCommandV1) -> Result<(), String> {
@@ -706,6 +729,7 @@ impl ShardStateV1 {
         self.frozen_generation = Some(frozen.clone());
         self.wal_generation = new_generation;
         self.generation_start_lsn = self.commit_lsn;
+        self.generation_start_page_count = self.logical_page_count;
         self.wal_session_command_bytes = 0;
         self.generation_command_bytes = 0;
         self.last_frame = 0;
@@ -741,6 +765,7 @@ impl ShardStateV1 {
             return Err("WAL session rotation does not match the current Region head".to_string());
         }
         self.generation_start_lsn = self.commit_lsn;
+        self.generation_start_page_count = self.logical_page_count;
         self.wal_session_command_bytes = 0;
         self.last_frame = 0;
         self.wal_salt = [0; 8];
@@ -806,6 +831,7 @@ impl ShardStateV1 {
         self.base_manifest_digest = manifest_digest;
         self.page_size = page_size;
         self.logical_page_count = logical_page_count;
+        self.generation_start_page_count = logical_page_count;
         self.validate()
     }
 
@@ -881,6 +907,14 @@ impl ShardStateV1 {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        if self.page_size == 0 {
+            if self.generation_start_page_count != 0 {
+                return Err("uninitialized session has page geometry".into());
+            }
+        } else {
+            validate_logical_database_size(self.page_size, self.generation_start_page_count)?;
+        }
+
         self.identity.validate()?;
         if self.base_lsn > self.archived_lsn || self.archived_lsn > self.commit_lsn {
             return Err("three-watermark invariant violated".to_string());
@@ -981,6 +1015,7 @@ impl ShardStateV1 {
         let writer_epoch = cursor.u64()?;
         let wal_generation = cursor.u64()?;
         let generation_start_lsn = cursor.u64()?;
+        let generation_start_page_count = cursor.u32()?;
         let wal_session_command_bytes = cursor.u64()?;
         let generation_command_bytes = cursor.u64()?;
         let frozen_generation = match cursor.u32()? {
@@ -1014,6 +1049,7 @@ impl ShardStateV1 {
             writer_epoch,
             wal_generation,
             generation_start_lsn,
+            generation_start_page_count,
             wal_session_command_bytes,
             generation_command_bytes,
             frozen_generation,
@@ -1310,6 +1346,32 @@ pub(crate) mod tests {
             request_id: [0; 16],
             request_digest: [0; 32],
         }
+    }
+
+    pub(crate) fn page_record(
+        identity: WalIdentityV1,
+        previous_lsn: u64,
+        generation: u64,
+        page_no: u32,
+        db_size: u32,
+        value: u8,
+    ) -> WalTxnRecordV1 {
+        let mut record = record_with_page_size(previous_lsn, generation, 1, 4096);
+        record.identity = identity;
+        record.db_size_after_commit = db_size;
+        let frame = &mut record.frames[0];
+        frame.page_no = page_no;
+        frame.page_bytes = vec![value; 4096];
+        frame.frame_header[0..4].copy_from_slice(&page_no.to_be_bytes());
+        frame.frame_header[4..8].copy_from_slice(&db_size.to_be_bytes());
+        let mut checksum = (record.checksum_start[0], record.checksum_start[1]);
+        wal_checksum_update(&frame.frame_header[..8], false, &mut checksum).unwrap();
+        wal_checksum_update(&frame.page_bytes, false, &mut checksum).unwrap();
+        frame.frame_header[16..20].copy_from_slice(&checksum.0.to_be_bytes());
+        frame.frame_header[20..24].copy_from_slice(&checksum.1.to_be_bytes());
+        record.checksum_end = [checksum.0, checksum.1];
+        record.assign_request_identity().unwrap();
+        record
     }
 
     #[test]

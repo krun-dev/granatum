@@ -4,6 +4,8 @@ set -eu
 # The MinIO gate must exercise the production S3Required policy even when the
 # caller's shell opted into local-only tests.
 unset GRANATUM_UNSAFE_LOCAL_NO_S3
+# These gates control every publication boundary explicitly.
+export GRANATUM_ARCHIVE_INTERVAL_MS=0
 
 if [ -z "${MINIO_BIN:-}" ] && [ -z "${MINIO_ENDPOINT:-}" ]; then
   printf '%s\n' 'MINIO_BIN or MINIO_ENDPOINT must select a MinIO server' >&2

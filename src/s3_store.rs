@@ -105,7 +105,8 @@ impl S3Store {
         let op = {
             let _guard = runtime.enter();
             let asynchronous = Operator::new(builder)
-                .map_err(|error| format!("build OpenDAL S3 operator: {error}"))?;
+                .map_err(|error| format!("build OpenDAL S3 operator: {error}"))?
+                .layer(opendal::layers::TimeoutLayer::new());
             BlockingOperator::new(asynchronous)
                 .map_err(|error| format!("build blocking OpenDAL operator: {error}"))?
         };
@@ -180,6 +181,39 @@ impl S3Store {
         }
         self.read_bounded_inner(key, max_bytes, Some(expected_bytes), false)?
             .ok_or_else(|| format!("OpenDAL GET {key}: object disappeared"))
+    }
+
+    /// A bounded stream prevents an ignored Range response from materializing a Segment.
+    pub fn read_range_exact(
+        &self,
+        key: &str,
+        object_size: u64,
+        offset: u64,
+        length: u64,
+    ) -> Result<Vec<u8>, String> {
+        use std::io::Read;
+        let end = offset.checked_add(length).ok_or("S3 range overflow")?;
+        if length == 0 || end > object_size || length > crate::journal::MAX_FOOTER_BYTES as u64 {
+            return Err("S3 range is outside its immutable object or read budget".into());
+        }
+        self.retry_temporary(|| {
+            let reader = self.inner.op.reader(key)?;
+            let mut stream = reader.into_std_read(offset..end)?;
+            let mut bytes = Vec::with_capacity(length as usize);
+            stream
+                .by_ref()
+                .take(length + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|e| opendal::Error::new(ErrorKind::Unexpected, e.to_string()))?;
+            if bytes.len() as u64 != length {
+                return Err(opendal::Error::new(
+                    ErrorKind::Unexpected,
+                    "short/ignored S3 range response",
+                ));
+            }
+            Ok(bytes)
+        })
+        .map_err(|e| format!("OpenDAL Range GET {key}: {e}"))
     }
 
     fn read_bounded_inner(

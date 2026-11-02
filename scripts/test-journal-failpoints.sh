@@ -2,6 +2,8 @@
 set -eu
 
 unset GRANATUM_UNSAFE_LOCAL_NO_S3
+# These gates control every publication boundary explicitly.
+export GRANATUM_ARCHIVE_INTERVAL_MS=0
 : "${S3_BUCKET:?S3_BUCKET must select a test bucket}"
 project=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 base="$project/.journal-failpoint-state"

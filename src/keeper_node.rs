@@ -1,6 +1,4 @@
-use crate::keeper::{
-    ClusterMap, KeeperNode, RegionRoute, RpcError, MAX_HOSTED_REGIONS, MAX_REGION_READ_PAGES,
-};
+use crate::keeper::{ClusterMap, KeeperNode, RegionRoute, RpcError, MAX_HOSTED_REGIONS};
 use crate::keeper_rpc::{
     request_identity, CommittedRegionRecord, KeeperMetrics, ReadPageEntry, ReadPageResult,
     RegionRecordsPage as RpcRegionRecordsPage, RegionView, RpcHandler, RpcRequest, RpcResponse,
@@ -27,7 +25,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use tokio::runtime::{Builder, Handle, Runtime};
 
@@ -115,6 +113,7 @@ struct KeeperService {
     meta_raft: AppRaft,
     meta_state: PersistentStateMachine,
     regions: RwLock<BTreeMap<u64, Arc<RegionService>>>,
+    archive_reader: RwLock<Option<Arc<crate::archive_reader::ArchiveReader>>>,
 }
 
 impl fmt::Debug for KeeperService {
@@ -128,6 +127,8 @@ impl fmt::Debug for KeeperService {
 
 struct RegionService {
     ready: AtomicBool,
+    archive_lock: Mutex<()>,
+    archive_status: Mutex<ArchiveStatus>,
     region_id: u64,
     incarnation: u64,
     region_raft: AppRaft,
@@ -297,62 +298,9 @@ impl RegionService {
                     compacted_lsn: page.compacted_lsn,
                 }))
             }
-            RpcRequest::ReadPage {
-                identity,
-                page_no,
-                base_lsn,
-                at_lsn,
-            } => {
-                self.check_region(identity.storage_shard_id)?;
-                self.linearizable_region().await?;
-                self.page_read_requests.fetch_add(1, Ordering::Relaxed);
-                let result = self
-                    .region_state
-                    .read_page(&identity, page_no, base_lsn, at_lsn)
-                    .await?;
-                Ok(RpcResponse::Page(match result {
-                    RegionPageLookup::Found { page, source_lsn } => {
-                        ReadPageResult::Found { page, source_lsn }
-                    }
-                    RegionPageLookup::PageAbsent => ReadPageResult::PageAbsent,
-                    RegionPageLookup::NotInTail => ReadPageResult::NotInTail,
-                }))
-            }
-            RpcRequest::ReadPages {
-                identity,
-                page_nos,
-                base_lsn,
-                at_lsn,
-            } => {
-                self.check_region(identity.storage_shard_id)?;
-                if page_nos.is_empty() || page_nos.len() > MAX_REGION_READ_PAGES {
-                    return Err(RpcError::Protocol(format!(
-                        "ReadPages requires 1 to {MAX_REGION_READ_PAGES} pages"
-                    )));
-                }
-                self.linearizable_region().await?;
-                self.page_read_requests.fetch_add(1, Ordering::Relaxed);
-                let results = self
-                    .region_state
-                    .read_pages(&identity, &page_nos, base_lsn, at_lsn)
-                    .await?;
-                Ok(RpcResponse::Pages(
-                    page_nos
-                        .into_iter()
-                        .zip(results)
-                        .map(|(page_no, result)| ReadPageEntry {
-                            page_no,
-                            result: match result {
-                                RegionPageLookup::Found { page, source_lsn } => {
-                                    ReadPageResult::Found { page, source_lsn }
-                                }
-                                RegionPageLookup::PageAbsent => ReadPageResult::PageAbsent,
-                                RegionPageLookup::NotInTail => ReadPageResult::NotInTail,
-                            },
-                        })
-                        .collect(),
-                ))
-            }
+            RpcRequest::ReadPage { .. } | RpcRequest::ReadPages { .. } => Err(RpcError::Protocol(
+                "page reads must use the synchronous resolver".into(),
+            )),
             RpcRequest::RegionView { identity } => {
                 self.check_region(identity.storage_shard_id)?;
                 self.linearizable_region().await?;
@@ -369,6 +317,7 @@ impl RegionService {
                     writer_epoch: state.writer_epoch,
                     wal_generation: state.wal_generation,
                     generation_start_lsn: state.generation_start_lsn,
+                    generation_start_page_count: state.generation_start_page_count,
                     wal_session_command_bytes: state.wal_session_command_bytes,
                     generation_command_bytes: state.generation_command_bytes,
                     frozen_generation: state.frozen_generation,
@@ -553,7 +502,72 @@ impl RegionService {
 
 impl RpcHandler for KeeperService {
     fn handle(&self, request: RpcRequest) -> Result<RpcResponse, RpcError> {
-        self.handle.block_on(self.dispatch(request))
+        let (identity, page_nos, base_lsn, at_lsn, single) = match request {
+            RpcRequest::ReadPage {
+                identity,
+                page_no,
+                base_lsn,
+                at_lsn,
+            } => (identity, vec![page_no], base_lsn, at_lsn, true),
+            RpcRequest::ReadPages {
+                identity,
+                page_nos,
+                base_lsn,
+                at_lsn,
+            } => (identity, page_nos, base_lsn, at_lsn, false),
+            request => return self.handle.block_on(self.dispatch(request)),
+        };
+        let region = self.region(identity.storage_shard_id)?;
+        region.rpc_requests.fetch_add(1, Ordering::Relaxed);
+        region.page_read_requests.fetch_add(1, Ordering::Relaxed);
+        let plan = self.handle.block_on(async {
+            region.linearizable_region().await?;
+            region
+                .region_state
+                .page_read_plan(&identity, &page_nos, base_lsn, at_lsn)
+                .await
+        })?;
+        let reader = self
+            .archive_reader
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let results = if plan.extents.is_empty() && plan.archive_cursor.is_none() {
+            plan.local
+                .into_iter()
+                .map(|page| page.unwrap_or(RegionPageLookup::NotInTail))
+                .collect::<Vec<_>>()
+        } else {
+            reader
+                .ok_or_else(|| {
+                    RpcError::Unavailable("archived page reader is not configured".into())
+                })?
+                .resolve(plan)
+                .map_err(RpcError::Unavailable)?
+        };
+        let convert = |result| match result {
+            RegionPageLookup::Found { page, source_lsn } => {
+                ReadPageResult::Found { page, source_lsn }
+            }
+            RegionPageLookup::PageAbsent => ReadPageResult::PageAbsent,
+            RegionPageLookup::NotInTail => ReadPageResult::NotInTail,
+        };
+        if single {
+            Ok(RpcResponse::Page(convert(
+                results.into_iter().next().expect("single page"),
+            )))
+        } else {
+            Ok(RpcResponse::Pages(
+                page_nos
+                    .into_iter()
+                    .zip(results)
+                    .map(|(page_no, result)| ReadPageEntry {
+                        page_no,
+                        result: convert(result),
+                    })
+                    .collect(),
+            ))
+        }
     }
 }
 
@@ -591,6 +605,77 @@ where
     RpcError::OutcomeUnknown(format!("Region Raft client_write failed: {error:?}"))
 }
 
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct ArchiveStatus {
+    pub enabled: bool,
+    pub attempts: u64,
+    pub completed_batches: u64,
+    pub failures: u64,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchiveConfig {
+    pub interval: Duration,
+    pub target_bytes: u64,
+}
+impl Default for ArchiveConfig {
+    fn default() -> Self {
+        Self {
+            interval: Duration::from_secs(10),
+            target_bytes: crate::journal::TARGET_SEGMENT_BYTES as u64,
+        }
+    }
+}
+impl ArchiveConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.interval > Duration::from_secs(3600)
+            || self.target_bytes == 0
+            || self.target_bytes > crate::journal::TARGET_SEGMENT_BYTES as u64
+        {
+            return Err("invalid background archive interval/target".into());
+        }
+        Ok(())
+    }
+    pub fn from_env() -> Result<Self, String> {
+        let parse = |name: &str, default: u64| -> Result<u64, String> {
+            match std::env::var(name) {
+                Ok(value) => value.parse().map_err(|_| format!("invalid {name}")),
+                Err(std::env::VarError::NotPresent) => Ok(default),
+                Err(_) => Err(format!("invalid {name}")),
+            }
+        };
+        let millis = parse("GRANATUM_ARCHIVE_INTERVAL_MS", 10_000)?;
+        let target = parse(
+            "GRANATUM_ARCHIVE_TARGET_BYTES",
+            crate::journal::TARGET_SEGMENT_BYTES as u64,
+        )?;
+        if millis > 3_600_000 || target == 0 || target > crate::journal::TARGET_SEGMENT_BYTES as u64
+        {
+            return Err("invalid background archive interval/target".into());
+        }
+        Ok(Self {
+            interval: Duration::from_millis(millis),
+            target_bytes: target,
+        })
+    }
+}
+
+struct ArchiveWorker {
+    stop: Arc<(Mutex<bool>, Condvar)>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+impl Drop for ArchiveWorker {
+    fn drop(&mut self) {
+        let (lock, changed) = &*self.stop;
+        *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        changed.notify_all();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
 pub struct KeeperHost {
     root: PathBuf,
     management: Mutex<()>,
@@ -598,6 +683,7 @@ pub struct KeeperHost {
     server: Option<RpcServer>,
     service: Arc<KeeperService>,
     runtime: Option<Runtime>,
+    archiver: Option<ArchiveWorker>,
 }
 
 impl fmt::Debug for KeeperHost {
@@ -756,126 +842,156 @@ impl KeeperHost {
         namespace: crate::journal::Namespace,
         store: &dyn crate::journal::JournalObjectStore,
     ) -> Result<Option<crate::journal::ArchiveResult>, String> {
-        use crate::journal::{self, ArchiveCommit, ArchiveResult};
-        let region = self
+        archive_region(
+            &self.service,
+            self.runtime.as_ref().ok_or("Keeper is stopping")?.handle(),
+            namespace,
+            store,
+        )
+    }
+
+    pub(crate) fn bind_archive_store(&self, store: Arc<dyn crate::journal::JournalObjectStore>) {
+        *self
             .service
-            .region(namespace.region_id)
-            .map_err(|e| e.to_string())?;
-        if namespace.cluster_id != self.service.cluster_id
-            || namespace.incarnation != region.incarnation
-        {
-            return Err("archive namespace does not belong to this Keeper".into());
+            .archive_reader
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) =
+            Some(Arc::new(crate::archive_reader::ArchiveReader::new(store)));
+    }
+
+    pub(crate) fn enable_archive(
+        &mut self,
+        store: Arc<dyn crate::journal::JournalObjectStore>,
+        config: ArchiveConfig,
+    ) {
+        self.bind_archive_store(store.clone());
+        if config.interval.is_zero() {
+            return;
         }
-        region.region_state.resume_journal_pruning()?;
-        let runtime = self.runtime.as_ref().ok_or("Keeper is stopping")?;
-        let batch = runtime
-            .block_on(async {
-                region.linearizable_region().await?;
-                region.region_state.journal_batch().await
-            })
-            .map_err(|error| error.to_string())?;
-        let commit_bytes = if let Some(pending) = batch.state.pending {
-            let commit = ArchiveCommit::decode(&pending.bytes)?;
-            if commit.namespace != namespace {
-                return Err("pending archive namespace mismatch".into());
+        let service = self.service.clone();
+        let handle = service.handle.clone();
+        let stop = Arc::new((Mutex::new(false), Condvar::new()));
+        let signal = stop.clone();
+        let worker = std::thread::spawn(move || {
+            let mut pending: BTreeMap<u64, (Instant, Instant, u32)> = BTreeMap::new();
+            let poll = config
+                .interval
+                .min(Duration::from_millis(250))
+                .max(Duration::from_millis(10));
+            loop {
+                let regions = service
+                    .regions
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .values()
+                    .cloned()
+                    .collect::<Vec<_>>();
+                for region in regions {
+                    if *signal.0.lock().unwrap_or_else(|e| e.into_inner()) {
+                        return;
+                    }
+                    if !region.ready.load(Ordering::Acquire) {
+                        continue;
+                    }
+                    region
+                        .archive_status
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .enabled = true;
+                    let state = match handle.block_on(region.region_state.journal_state()) {
+                        Ok(state) if !state.checkpoint_used => state,
+                        _ => continue,
+                    };
+                    if state.unarchived_bytes == 0 && state.pending.is_none() {
+                        pending.remove(&region.region_id);
+                        continue;
+                    }
+                    let now = Instant::now();
+                    let entry = pending.entry(region.region_id).or_insert((now, now, 0));
+                    if now < entry.1
+                        || (state.pending.is_none()
+                            && state.unarchived_bytes < config.target_bytes
+                            && now.duration_since(entry.0) < config.interval)
+                    {
+                        continue;
+                    }
+                    let namespace = crate::journal::Namespace {
+                        cluster_id: service.cluster_id.clone(),
+                        region_id: region.region_id,
+                        incarnation: region.incarnation,
+                    };
+                    region
+                        .archive_status
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .attempts += 1;
+                    match archive_region(&service, &handle, namespace, store.as_ref()) {
+                        Ok(result) => {
+                            // Only a prefix of an already observed backlog should
+                            // drain immediately; newly arrived tail gets a fresh interval.
+                            if result
+                                .as_ref()
+                                .is_some_and(|done| done.archived_region_seq >= state.region_seq)
+                            {
+                                entry.0 = Instant::now();
+                            }
+                            entry.2 = 0;
+                            entry.1 = Instant::now();
+                            let mut stats = region
+                                .archive_status
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            stats.completed_batches += u64::from(result.is_some());
+                            stats.last_error = None;
+                        }
+                        Err(error) => {
+                            entry.2 = entry.2.saturating_add(1);
+                            entry.1 = Instant::now()
+                                + Duration::from_millis(
+                                    250u64.saturating_mul(1u64 << entry.2.min(7)),
+                                );
+                            let mut stats = region
+                                .archive_status
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            stats.failures += 1;
+                            stats.last_error = Some(error);
+                        }
+                    }
+                }
+                let lock = signal.0.lock().unwrap_or_else(|e| e.into_inner());
+                if *lock {
+                    return;
+                }
+                let _ = signal
+                    .1
+                    .wait_timeout(lock, poll)
+                    .unwrap_or_else(|e| e.into_inner());
             }
-            let segment = store
-                .read_optional(&commit.segment.key, journal::MAX_SEGMENT_BYTES)?
-                .ok_or("pending archive Segment is missing")?;
-            journal::decode_segment(&segment, &commit)?;
-            pending.bytes
-        } else {
-            if batch.events.is_empty() {
-                return Ok(None);
-            }
-            let first_seq = batch
-                .state
-                .archived_seq
-                .checked_add(1)
-                .ok_or("archive sequence overflow")?;
-            let last_seq = first_seq
-                .checked_add(batch.events.len() as u64 - 1)
-                .ok_or("archive sequence overflow")?;
-            let (event_range_digest, last_event_digest, watermarks) =
-                journal::summarize(&batch.events, first_seq, batch.state.archived_event_digest)?;
-            let segment =
-                journal::build_segment(&namespace, batch.state.segment_digest, &batch.events)?;
-            let segment_digest = journal::digest(&segment);
-            let commit = ArchiveCommit {
-                namespace: namespace.clone(),
-                revision: batch
-                    .state
-                    .archive_revision
-                    .checked_add(1)
-                    .ok_or("archive revision overflow")?,
-                previous_commit_digest: batch.state.archive_commit_digest,
-                previous_segment_digest: batch.state.segment_digest,
-                first_seq,
-                last_seq,
-                first_previous_event_digest: batch.state.archived_event_digest,
-                last_event_digest,
-                event_range_digest,
-                stream_summary_digest: journal::summary_digest(&watermarks),
-                segment: journal::ObjectRef {
-                    key: namespace.segment_key(first_seq, last_seq, segment_digest)?,
-                    size: segment.len() as u64,
-                    digest: segment_digest,
-                },
-            };
-            let bytes = commit.encode()?;
-            journal::decode_segment(&segment, &commit)?;
-            store.put_immutable(&commit.segment.key, &segment)?;
-            crate::failpoint::crash("journal-after-segment");
-            let response = runtime
-                .block_on(region.write_region(RaftAppRequest::DecideArchive {
-                    commit_bytes: bytes.clone(),
-                }))
-                .map_err(|error| error.to_string())?;
-            match response {
-                RaftAppResponse::ArchiveDecision(Ok(hash)) if hash == journal::digest(&bytes) => {}
-                RaftAppResponse::ArchiveDecision(Err(error)) => return Err(error.to_string()),
-                _ => return Err("unexpected Region archive decision response".into()),
-            }
-            crate::failpoint::crash("journal-after-decide");
-            bytes
-        };
-        let commit = ArchiveCommit::decode(&commit_bytes)?;
-        let key = namespace.commit_key(commit.revision)?;
-        store.put_immutable(&key, &commit_bytes)?;
-        if store
-            .read_optional(&key, journal::MAX_COMMIT_BYTES)?
-            .as_deref()
-            != Some(commit_bytes.as_slice())
-        {
-            return Err("published ArchiveCommit bytes disagree with Raft decision".into());
-        }
-        crate::failpoint::crash("journal-after-commit");
-        let hash = journal::digest(&commit_bytes);
-        let response = runtime
-            .block_on(region.write_region(RaftAppRequest::ConfirmArchiveCommit {
-                decision_digest: hash,
-            }))
-            .map_err(|error| error.to_string())?;
-        match response {
-            RaftAppResponse::ArchiveConfirmed(Ok(confirmed)) if confirmed == hash => {}
-            RaftAppResponse::ArchiveConfirmed(Err(error)) => return Err(error.to_string()),
-            _ => return Err("unexpected Region archive confirmation response".into()),
-        }
-        if crate::failpoint::active("journal-after-local-prune-batch") {
-            // Keep the test process alive until the owned asynchronous worker reaches the crash boundary.
-            let until = Instant::now() + Duration::from_secs(10);
-            while Instant::now() < until {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            return Err("local journal prune crash boundary was not reached".into());
-        }
-        crate::failpoint::crash("journal-after-confirm");
-        Ok(Some(ArchiveResult {
-            revision: commit.revision,
-            archived_region_seq: commit.last_seq,
-            commit_digest: hash,
-            segment: commit.segment,
-        }))
+        });
+        self.archiver = Some(ArchiveWorker {
+            stop,
+            worker: Some(worker),
+        });
+    }
+
+    pub(crate) fn archive_status(&self, region_id: u64) -> Result<ArchiveStatus, String> {
+        let region = self.service.region(region_id).map_err(|e| e.to_string())?;
+        let mut status = region
+            .archive_status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        status.enabled = self.archiver.is_some();
+        Ok(status)
+    }
+    pub(crate) fn archive_read_stats(&self) -> crate::archive_reader::ReadStats {
+        self.service
+            .archive_reader
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map_or_else(Default::default, |reader| reader.stats())
     }
 
     /// All Region groups share this runtime, RPC endpoint and Meta group.
@@ -967,6 +1083,7 @@ impl KeeperHost {
             meta_raft,
             meta_state,
             regions: RwLock::new(regions),
+            archive_reader: RwLock::new(None),
         });
         let server = RpcServer::start(service.clone())?;
         let endpoint = server.endpoint().to_string();
@@ -996,6 +1113,7 @@ impl KeeperHost {
             server: Some(server),
             service,
             runtime: Some(runtime),
+            archiver: None,
         })
     }
 
@@ -1109,7 +1227,8 @@ impl KeeperHost {
 
 impl Drop for KeeperHost {
     fn drop(&mut self) {
-        // Stop accepting synchronous RPCs before shutting down the async Raft workers.
+        // Join the archive worker while RPC/Raft/storage are still alive.
+        self.archiver.take();
         self.server.take();
         if let Some(runtime) = self.runtime.take() {
             let meta = self.service.meta_raft.clone();
@@ -1185,6 +1304,135 @@ async fn wait_for_leader(raft: &AppRaft, cluster_name: &str) -> Result<(), Strin
     }
 }
 
+fn archive_region(
+    service: &KeeperService,
+    handle: &Handle,
+    namespace: crate::journal::Namespace,
+    store: &dyn crate::journal::JournalObjectStore,
+) -> Result<Option<crate::journal::ArchiveResult>, String> {
+    use crate::journal::{self, ArchiveCommit, ArchiveResult};
+    let region = service
+        .region(namespace.region_id)
+        .map_err(|e| e.to_string())?;
+    if namespace.cluster_id != service.cluster_id || namespace.incarnation != region.incarnation {
+        return Err("archive namespace does not belong to this Keeper".into());
+    }
+    region.region_state.resume_journal_pruning()?;
+    let runtime = handle;
+    let _archive = region
+        .archive_lock
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let batch = runtime
+        .block_on(async {
+            region.linearizable_region().await?;
+            region.region_state.journal_batch().await
+        })
+        .map_err(|error| error.to_string())?;
+    let commit_bytes = if let Some(pending) = batch.state.pending {
+        let commit = ArchiveCommit::decode(&pending.bytes)?;
+        if commit.namespace != namespace {
+            return Err("pending archive namespace mismatch".into());
+        }
+        let segment = store
+            .read_optional(&commit.segment.key, journal::MAX_SEGMENT_BYTES)?
+            .ok_or("pending archive Segment is missing")?;
+        journal::decode_segment(&segment, &commit)?;
+        pending.bytes
+    } else {
+        if batch.events.is_empty() {
+            return Ok(None);
+        }
+        let first_seq = batch
+            .state
+            .archived_seq
+            .checked_add(1)
+            .ok_or("archive sequence overflow")?;
+        let last_seq = first_seq
+            .checked_add(batch.events.len() as u64 - 1)
+            .ok_or("archive sequence overflow")?;
+        let (event_range_digest, last_event_digest, watermarks) =
+            journal::summarize(&batch.events, first_seq, batch.state.archived_event_digest)?;
+        let segment =
+            journal::build_segment(&namespace, batch.state.segment_digest, &batch.events)?;
+        let segment_digest = journal::digest(&segment);
+        let commit = ArchiveCommit {
+            namespace: namespace.clone(),
+            revision: batch
+                .state
+                .archive_revision
+                .checked_add(1)
+                .ok_or("archive revision overflow")?,
+            previous_commit_digest: batch.state.archive_commit_digest,
+            previous_segment_digest: batch.state.segment_digest,
+            first_seq,
+            last_seq,
+            first_previous_event_digest: batch.state.archived_event_digest,
+            last_event_digest,
+            event_range_digest,
+            stream_summary_digest: journal::summary_digest(&watermarks),
+            segment: journal::ObjectRef {
+                key: namespace.segment_key(first_seq, last_seq, segment_digest)?,
+                size: segment.len() as u64,
+                digest: segment_digest,
+            },
+        };
+        let bytes = commit.encode()?;
+        journal::decode_segment(&segment, &commit)?;
+        store.put_immutable(&commit.segment.key, &segment)?;
+        crate::failpoint::crash("journal-after-segment");
+        let response = runtime
+            .block_on(region.write_region(RaftAppRequest::DecideArchive {
+                commit_bytes: bytes.clone(),
+            }))
+            .map_err(|error| error.to_string())?;
+        match response {
+            RaftAppResponse::ArchiveDecision(Ok(hash)) if hash == journal::digest(&bytes) => {}
+            RaftAppResponse::ArchiveDecision(Err(error)) => return Err(error.to_string()),
+            _ => return Err("unexpected Region archive decision response".into()),
+        }
+        crate::failpoint::crash("journal-after-decide");
+        bytes
+    };
+    let commit = ArchiveCommit::decode(&commit_bytes)?;
+    let key = namespace.commit_key(commit.revision)?;
+    store.put_immutable(&key, &commit_bytes)?;
+    if store
+        .read_optional(&key, journal::MAX_COMMIT_BYTES)?
+        .as_deref()
+        != Some(commit_bytes.as_slice())
+    {
+        return Err("published ArchiveCommit bytes disagree with Raft decision".into());
+    }
+    crate::failpoint::crash("journal-after-commit");
+    let hash = journal::digest(&commit_bytes);
+    let response = runtime
+        .block_on(region.write_region(RaftAppRequest::ConfirmArchiveCommit {
+            decision_digest: hash,
+        }))
+        .map_err(|error| error.to_string())?;
+    match response {
+        RaftAppResponse::ArchiveConfirmed(Ok(confirmed)) if confirmed == hash => {}
+        RaftAppResponse::ArchiveConfirmed(Err(error)) => return Err(error.to_string()),
+        _ => return Err("unexpected Region archive confirmation response".into()),
+    }
+    if crate::failpoint::active("journal-after-local-prune-batch") {
+        // Keep the test process alive until the owned asynchronous worker reaches the crash boundary.
+        let until = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        return Err("local journal prune crash boundary was not reached".into());
+    }
+    crate::failpoint::crash("journal-after-confirm");
+    Ok(Some(ArchiveResult {
+        revision: commit.revision,
+        archived_region_seq: commit.last_seq,
+        commit_digest: hash,
+        segment: commit.segment,
+    }))
+}
+
 async fn open_region(
     root: &Path,
     seed: &WalIdentityV1,
@@ -1224,6 +1472,8 @@ async fn open_region(
     .await?;
     Ok(Arc::new(RegionService {
         ready: AtomicBool::new(false),
+        archive_lock: Mutex::new(()),
+        archive_status: Mutex::new(ArchiveStatus::default()),
         region_id: seed.storage_shard_id,
         incarnation: seed.shard_incarnation,
         region_raft: raft,
@@ -1451,6 +1701,560 @@ mod tests {
         fs::remove_dir_all(external).unwrap();
     }
 
+    fn initialize_indexed_stream(host: &KeeperHost, id: &WalIdentityV1) {
+        let (decision, bytes) = catalog_commit(id, 1, None, [8; 32], 0, [0; 32]);
+        RpcClient::default()
+            .initialize_base(
+                host.endpoint(),
+                id,
+                InitializeBaseParams {
+                    decision_id: decision,
+                    catalog_commit_bytes: bytes,
+                    manifest_digest: [8; 32],
+                    page_size: 4096,
+                    logical_page_count: 1,
+                },
+            )
+            .unwrap();
+    }
+    fn append_indexed(
+        host: &KeeperHost,
+        id: &WalIdentityV1,
+        previous: u64,
+        page: u32,
+        size: u32,
+        value: u8,
+    ) {
+        if previous > 0 {
+            let client = RpcClient::default();
+            let head = client.region_view(host.endpoint(), id).unwrap();
+            client
+                .rotate_wal_session(host.endpoint(), id, head.commit_lsn, head.commit_digest)
+                .unwrap();
+        }
+        let generation = RpcClient::default()
+            .region_view(host.endpoint(), id)
+            .unwrap()
+            .wal_generation;
+        let record = crate::protocol::tests::page_record(
+            id.clone(),
+            previous,
+            generation,
+            page,
+            size,
+            value,
+        );
+        let bytes = RaftCommandV1::CommitWal(Box::new(record.clone()))
+            .encode()
+            .unwrap();
+        let request = AppendCommitRequest::new(
+            id.storage_shard_id,
+            id.placement_epoch,
+            record.writer_epoch,
+            previous,
+            previous + 1,
+            record.request_id,
+            record.request_digest,
+            bytes,
+        )
+        .unwrap();
+        TcpKeeperTransport::default()
+            .append_commit(host.endpoint(), &request)
+            .unwrap();
+    }
+    fn indexed_namespace(id: &WalIdentityV1) -> crate::journal::Namespace {
+        crate::journal::Namespace {
+            cluster_id: "keeper-node-test".into(),
+            region_id: id.storage_shard_id,
+            incarnation: id.shard_incarnation,
+        }
+    }
+    fn wait_archive(host: &KeeperHost, id: u64, revision: u64) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while host.journal_state(id).unwrap().archive_revision < revision {
+            assert!(
+                Instant::now() < deadline,
+                "background archive stalled: {:?}",
+                host.archive_status(id)
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    fn wait_empty_records(host: &KeeperHost, id: &WalIdentityV1) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while RpcClient::default()
+            .metrics(host.endpoint(), id)
+            .unwrap()
+            .retained_records
+            != 0
+        {
+            assert!(
+                Instant::now() < deadline,
+                "archived records were not pruned"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn three_layer_rpc_reads_survive_local_record_pruning_truncate_and_restart() {
+        use openraft::storage::RaftSnapshotBuilder;
+        let root = test_root();
+        let id = identity();
+        let store = Arc::new(crate::journal::TestStore::default());
+        {
+            let host = KeeperHost::start(
+                &root,
+                "keeper-node-test".into(),
+                id.clone(),
+                KeeperInitialization::New,
+            )
+            .unwrap();
+            host.bind_archive_store(store.clone());
+            initialize_indexed_stream(&host, &id);
+            append_indexed(&host, &id, 0, 2, 2, 7);
+            host.archive_journal(indexed_namespace(&id), store.as_ref())
+                .unwrap();
+            append_indexed(&host, &id, 1, 1, 1, 8); // unarchived live tail shrinks the database.
+            let client = RpcClient::default();
+            assert!(matches!(
+                client.read_page(host.endpoint(), &id, 2, 0, 2).unwrap(),
+                ReadPageResult::PageAbsent
+            ));
+            host.archive_journal(indexed_namespace(&id), store.as_ref())
+                .unwrap();
+            append_indexed(&host, &id, 2, 1, 2, 9); // re-grow without writing page 2 again.
+            assert!(matches!(
+                client.read_page(host.endpoint(), &id, 2, 0, 3).unwrap(),
+                ReadPageResult::PageAbsent
+            ));
+            assert!(
+                matches!(client.read_page(host.endpoint(),&id,2,0,1).unwrap(),ReadPageResult::Found {page,source_lsn:1} if page==vec![7;4096])
+            );
+            host.archive_journal(indexed_namespace(&id), store.as_ref())
+                .unwrap();
+            let head = client.region_view(host.endpoint(), &id).unwrap();
+            client
+                .rotate_wal_session(host.endpoint(), &id, head.commit_lsn, head.commit_digest)
+                .unwrap();
+            wait_empty_records(&host, &id);
+            assert!(
+                matches!(client.read_page(host.endpoint(),&id,1,0,3).unwrap(),ReadPageResult::Found {page,source_lsn:3} if page==vec![9;4096])
+            );
+            let mut state = host
+                .service
+                .region(id.storage_shard_id)
+                .unwrap()
+                .region_state
+                .clone();
+            host.runtime
+                .as_ref()
+                .unwrap()
+                .block_on(state.build_snapshot())
+                .unwrap();
+        }
+        let host = KeeperHost::start(
+            &root,
+            "keeper-node-test".into(),
+            id.clone(),
+            KeeperInitialization::Existing,
+        )
+        .unwrap();
+        host.bind_archive_store(store);
+        wait_empty_records(&host, &id);
+        let client = RpcClient::default();
+        assert!(
+            matches!(client.read_page(host.endpoint(),&id,2,0,1).unwrap(),ReadPageResult::Found {page,source_lsn:1} if page==vec![7;4096])
+        );
+        assert!(matches!(
+            client.read_page(host.endpoint(), &id, 2, 0, 3).unwrap(),
+            ReadPageResult::PageAbsent
+        ));
+        assert!(host.archive_read_stats().range_requests > 0);
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn slow_s3_read_does_not_hold_the_region_write_lock_or_drift_its_snapshot() {
+        use crate::journal::{JournalObjectStore, TestStore};
+        use std::sync::mpsc;
+        struct BlockRange {
+            store: TestStore,
+            entered: mpsc::SyncSender<()>,
+            release: Arc<(Mutex<bool>, Condvar)>,
+            block: AtomicBool,
+        }
+        impl JournalObjectStore for BlockRange {
+            fn put_immutable(&self, key: &str, bytes: &[u8]) -> Result<(), String> {
+                self.store.put_immutable(key, bytes)
+            }
+            fn read_optional(&self, key: &str, limit: usize) -> Result<Option<Vec<u8>>, String> {
+                self.store.read_optional(key, limit)
+            }
+            fn read_range(
+                &self,
+                key: &str,
+                size: u64,
+                offset: u64,
+                len: u64,
+            ) -> Result<Vec<u8>, String> {
+                if self.block.swap(false, Ordering::SeqCst) {
+                    self.entered.send(()).unwrap();
+                    let guard = self.release.0.lock().unwrap();
+                    let _guard = self.release.1.wait_while(guard, |ready| !*ready).unwrap();
+                }
+                self.store.read_range(key, size, offset, len)
+            }
+        }
+        let root = test_root();
+        let id = identity();
+        let (entered, waiting) = mpsc::sync_channel(1);
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let store = Arc::new(BlockRange {
+            store: TestStore::default(),
+            entered,
+            release: release.clone(),
+            block: AtomicBool::new(true),
+        });
+        let host = Arc::new(
+            KeeperHost::start(
+                &root,
+                "keeper-node-test".into(),
+                id.clone(),
+                KeeperInitialization::New,
+            )
+            .unwrap(),
+        );
+        host.bind_archive_store(store.clone());
+        initialize_indexed_stream(&host, &id);
+        append_indexed(&host, &id, 0, 1, 1, 7);
+        host.archive_journal(indexed_namespace(&id), store.as_ref())
+            .unwrap();
+        let endpoint = host.endpoint().to_owned();
+        let old = id.clone();
+        let reader =
+            std::thread::spawn(move || RpcClient::default().read_page(&endpoint, &old, 1, 0, 1));
+        waiting.recv_timeout(Duration::from_secs(3)).unwrap();
+        let writer_host = host.clone();
+        let writer_store = store.clone();
+        let writer_id = id.clone();
+        let (done, completed) = mpsc::sync_channel(1);
+        let writer = std::thread::spawn(move || {
+            append_indexed(&writer_host, &writer_id, 1, 1, 1, 9);
+            writer_host
+                .archive_journal(indexed_namespace(&writer_id), writer_store.as_ref())
+                .unwrap();
+            done.send(()).unwrap();
+        });
+        let progress = completed.recv_timeout(Duration::from_secs(3));
+        *release.0.lock().unwrap() = true;
+        release.1.notify_all();
+        writer.join().unwrap();
+        let result = reader.join().unwrap().unwrap();
+        assert!(progress.is_ok(), "S3 I/O blocked Region apply");
+        assert!(matches!(result,ReadPageResult::Found {page,source_lsn:1} if page==vec![7;4096]));
+        assert!(
+            matches!(RpcClient::default().read_page(host.endpoint(),&id,1,0,2).unwrap(),ReadPageResult::Found {page,source_lsn:2} if page==vec![9;4096])
+        );
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cold_page_in_300_segments_needs_only_one_index_and_one_page_range() {
+        let root = test_root();
+        let id = identity();
+        let store = Arc::new(crate::journal::TestStore::default());
+        let host = KeeperHost::start(
+            &root,
+            "keeper-node-test".into(),
+            id.clone(),
+            KeeperInitialization::New,
+        )
+        .unwrap();
+        host.bind_archive_store(store.clone());
+        initialize_indexed_stream(&host, &id);
+        for previous in 0..300 {
+            let (page, value) = if previous == 0 { (2, 7) } else { (1, 9) };
+            append_indexed(&host, &id, previous, page, 2, value);
+            host.archive_journal(indexed_namespace(&id), store.as_ref())
+                .unwrap();
+        }
+        let before = host.archive_read_stats();
+        assert!(
+            matches!(RpcClient::default().read_page(host.endpoint(),&id,2,0,300).unwrap(),
+            ReadPageResult::Found {page,source_lsn:1} if page==vec![7;4096])
+        );
+        let after = host.archive_read_stats();
+        assert_eq!(after.range_requests - before.range_requests, 2);
+        assert_eq!(after.summary_skips - before.summary_skips, 299);
+        assert!(
+            matches!(RpcClient::default().read_page(host.endpoint(),&id,1,0,300).unwrap(),
+            ReadPageResult::Found {page,source_lsn:300} if page==vec![9;4096])
+        );
+        drop(host);
+        // A fresh reader has no index cache. The negative filters must survive
+        // restart with the authoritative extent directory.
+        let host = KeeperHost::start(
+            &root,
+            "keeper-node-test".into(),
+            id.clone(),
+            KeeperInitialization::Existing,
+        )
+        .unwrap();
+        host.bind_archive_store(store);
+        assert!(
+            matches!(RpcClient::default().read_page(host.endpoint(),&id,2,0,300).unwrap(),
+            ReadPageResult::Found {page,source_lsn:1} if page==vec![7;4096])
+        );
+        assert_eq!(host.archive_read_stats().range_requests, 2);
+        assert_eq!(host.archive_read_stats().summary_skips, 299);
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn new_tail_waits_a_fresh_interval_after_the_previous_batch_is_published() {
+        use crate::journal::{JournalObjectStore, TestStore};
+        use std::sync::mpsc;
+        struct PauseFirstSegment {
+            store: TestStore,
+            pause: AtomicBool,
+            entered: mpsc::SyncSender<()>,
+            release: Arc<(Mutex<bool>, Condvar)>,
+        }
+        impl JournalObjectStore for PauseFirstSegment {
+            fn put_immutable(&self, key: &str, bytes: &[u8]) -> Result<(), String> {
+                self.store.put_immutable(key, bytes)?;
+                if key.contains("/segments/") && self.pause.swap(false, Ordering::SeqCst) {
+                    self.entered.send(()).unwrap();
+                    let guard = self.release.0.lock().unwrap();
+                    let _ = self
+                        .release
+                        .1
+                        .wait_timeout_while(guard, Duration::from_secs(5), |ready| !*ready)
+                        .unwrap();
+                }
+                Ok(())
+            }
+            fn read_optional(&self, key: &str, limit: usize) -> Result<Option<Vec<u8>>, String> {
+                self.store.read_optional(key, limit)
+            }
+            fn read_range(
+                &self,
+                key: &str,
+                size: u64,
+                offset: u64,
+                length: u64,
+            ) -> Result<Vec<u8>, String> {
+                self.store.read_range(key, size, offset, length)
+            }
+        }
+        let root = test_root();
+        let id = identity();
+        let (entered, waiting) = mpsc::sync_channel(1);
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let store = Arc::new(PauseFirstSegment {
+            store: TestStore::default(),
+            pause: AtomicBool::new(true),
+            entered,
+            release: release.clone(),
+        });
+        let mut host = KeeperHost::start(
+            &root,
+            "keeper-node-test".into(),
+            id.clone(),
+            KeeperInitialization::New,
+        )
+        .unwrap();
+        initialize_indexed_stream(&host, &id);
+        append_indexed(&host, &id, 0, 1, 1, 7);
+        host.enable_archive(
+            store,
+            ArchiveConfig {
+                interval: Duration::from_secs(1),
+                target_bytes: crate::journal::TARGET_SEGMENT_BYTES as u64,
+            },
+        );
+        waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+        append_indexed(&host, &id, 1, 1, 1, 9);
+        *release.0.lock().unwrap() = true;
+        release.1.notify_all();
+        wait_archive(&host, 41, 1);
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(host.journal_state(41).unwrap().archive_revision, 1);
+        wait_archive(&host, 41, 2);
+        assert_eq!(
+            RpcClient::default()
+                .region_view(host.endpoint(), &id)
+                .unwrap()
+                .archived_lsn,
+            2
+        );
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn background_archiver_uses_age_retries_pending_and_does_not_block_other_regions() {
+        use crate::journal::{JournalObjectStore, TestStore};
+        struct LostResponse {
+            store: TestStore,
+            lose: AtomicBool,
+        }
+        impl JournalObjectStore for LostResponse {
+            fn read_range(
+                &self,
+                key: &str,
+                size: u64,
+                offset: u64,
+                len: u64,
+            ) -> Result<Vec<u8>, String> {
+                self.store.read_range(key, size, offset, len)
+            }
+            fn read_optional(&self, key: &str, limit: usize) -> Result<Option<Vec<u8>>, String> {
+                self.store.read_optional(key, limit)
+            }
+            fn put_immutable(&self, key: &str, bytes: &[u8]) -> Result<(), String> {
+                self.store.put_immutable(key, bytes)?;
+                if key.contains("/regions/41/")
+                    && key.contains("archive-commits")
+                    && self.lose.swap(false, Ordering::SeqCst)
+                {
+                    return Err("injected lost response".into());
+                }
+                Ok(())
+            }
+        }
+        let root = test_root();
+        let first = identity();
+        let mut second = first.clone();
+        second.storage_shard_id = 42;
+        second.db_id = "second-background".into();
+        let mut host = KeeperHost::start(
+            &root,
+            "keeper-node-test".into(),
+            first.clone(),
+            KeeperInitialization::New,
+        )
+        .unwrap();
+        host.register_region(second.clone()).unwrap();
+        let store = Arc::new(LostResponse {
+            store: TestStore::default(),
+            lose: AtomicBool::new(true),
+        });
+        host.enable_archive(
+            store,
+            ArchiveConfig {
+                interval: Duration::from_millis(50),
+                target_bytes: crate::journal::TARGET_SEGMENT_BYTES as u64,
+            },
+        );
+        for id in [&first, &second] {
+            initialize_indexed_stream(&host, id);
+            append_indexed(&host, id, 0, 1, 1, 7);
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while host.archive_status(41).unwrap().failures == 0 {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(host.journal_state(41).unwrap().pending.is_some());
+        append_indexed(&host, &first, 1, 1, 1, 9); // SQL durability remains available during a pending archive.
+        wait_archive(&host, 42, 1);
+        wait_archive(&host, 41, 2);
+        assert!(host.archive_status(41).unwrap().failures >= 1);
+        assert!(host.archive_status(41).unwrap().last_error.is_none());
+        assert_eq!(host.journal_state(42).unwrap().archive_revision, 1);
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn background_size_trigger_and_restart_pending_do_not_wait_for_age_limit() {
+        use crate::journal::{JournalObjectStore, TestStore};
+        struct LostResponse {
+            store: TestStore,
+            lose: AtomicBool,
+        }
+        impl JournalObjectStore for LostResponse {
+            fn read_range(
+                &self,
+                key: &str,
+                size: u64,
+                offset: u64,
+                len: u64,
+            ) -> Result<Vec<u8>, String> {
+                self.store.read_range(key, size, offset, len)
+            }
+            fn read_optional(&self, key: &str, limit: usize) -> Result<Option<Vec<u8>>, String> {
+                self.store.read_optional(key, limit)
+            }
+            fn put_immutable(&self, key: &str, bytes: &[u8]) -> Result<(), String> {
+                self.store.put_immutable(key, bytes)?;
+                if key.contains("archive-commits") && self.lose.swap(false, Ordering::SeqCst) {
+                    return Err("injected lost response".into());
+                }
+                Ok(())
+            }
+        }
+        let root = test_root();
+        let id = identity();
+        let store = Arc::new(LostResponse {
+            store: TestStore::default(),
+            lose: AtomicBool::new(true),
+        });
+        {
+            let host = KeeperHost::start(
+                &root,
+                "keeper-node-test".into(),
+                id.clone(),
+                KeeperInitialization::New,
+            )
+            .unwrap();
+            initialize_indexed_stream(&host, &id);
+            append_indexed(&host, &id, 0, 1, 1, 7);
+            assert!(host
+                .archive_journal(indexed_namespace(&id), store.as_ref())
+                .is_err());
+        }
+        let mut host = KeeperHost::start(
+            &root,
+            "keeper-node-test".into(),
+            id.clone(),
+            KeeperInitialization::Existing,
+        )
+        .unwrap();
+        host.enable_archive(
+            store.clone(),
+            ArchiveConfig {
+                interval: Duration::from_secs(60),
+                target_bytes: crate::journal::TARGET_SEGMENT_BYTES as u64,
+            },
+        );
+        wait_archive(&host, 41, 1); // pending decisions resume even below both thresholds.
+        drop(host);
+        let mut host = KeeperHost::start(
+            &root,
+            "keeper-node-test".into(),
+            id.clone(),
+            KeeperInitialization::Existing,
+        )
+        .unwrap();
+        host.enable_archive(
+            store,
+            ArchiveConfig {
+                interval: Duration::from_secs(60),
+                target_bytes: 1,
+            },
+        );
+        append_indexed(&host, &id, 1, 1, 1, 8);
+        wait_archive(&host, 41, 2); // size threshold triggers within five seconds, not sixty.
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn one_regions_write_transaction_does_not_lock_another_regions_store() {
         use std::sync::mpsc;
@@ -1535,6 +2339,15 @@ mod tests {
             lose: AtomicBool,
         }
         impl JournalObjectStore for LostResponse {
+            fn read_range(
+                &self,
+                key: &str,
+                size: u64,
+                offset: u64,
+                length: u64,
+            ) -> Result<Vec<u8>, String> {
+                self.store.read_range(key, size, offset, length)
+            }
             fn put_immutable(&self, key: &str, bytes: &[u8]) -> Result<(), String> {
                 self.store.put_immutable(key, bytes)?;
                 if key.contains("/regions/41/")
