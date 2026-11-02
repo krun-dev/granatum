@@ -28,34 +28,34 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::RwLock;
 
-const STATE_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("raft_state_machine_v8");
+const STATE_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("raft_state_machine_v9");
 const REGION_RECORD_TABLE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("region_records_v8");
+    TableDefinition::new("region_records_v9");
 const REGION_RECEIPT_TABLE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("region_receipts_v8");
+    TableDefinition::new("region_receipts_v9");
 const REGION_REQUEST_TABLE: TableDefinition<&[u8], u64> =
-    TableDefinition::new("region_request_index_v8");
-const DB_HEAD_TABLE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("db_heads_v8");
-const DB_CATALOG_TABLE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("db_catalog_v8");
+    TableDefinition::new("region_request_index_v9");
+const DB_HEAD_TABLE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("db_heads_v9");
+const DB_CATALOG_TABLE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("db_catalog_v9");
 const DB_RECEIPT_FLOOR_TABLE: TableDefinition<&[u8], u64> =
-    TableDefinition::new("db_receipt_floor_v8");
-const DB_RECORD_GC_TABLE: TableDefinition<&[u8], u64> = TableDefinition::new("db_record_gc_v8");
-const DB_RECEIPT_GC_TABLE: TableDefinition<&[u8], u64> = TableDefinition::new("db_receipt_gc_v8");
-const JOURNAL_TABLE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("region_journal_v8");
+    TableDefinition::new("db_receipt_floor_v9");
+const DB_RECORD_GC_TABLE: TableDefinition<&[u8], u64> = TableDefinition::new("db_record_gc_v9");
+const DB_RECEIPT_GC_TABLE: TableDefinition<&[u8], u64> = TableDefinition::new("db_receipt_gc_v9");
+const JOURNAL_TABLE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("region_journal_v9");
 const STATE_KEY: &str = "state";
 const SNAPSHOT_KEY: &str = "snapshot";
 const ARCHIVE_PROJECTION_KEY: &str = "pending_archive_projection";
 const JOURNAL_GC_KEY: &str = "journal_gc_through";
 const JOURNAL_LOCAL_BYTES_KEY: &str = "journal_local_bytes";
-const STATE_MACHINE_SNAPSHOT_MAGIC: [u8; 8] = *b"GRSM0008";
-const SNAPSHOT_DATA_MAGIC: [u8; 8] = *b"GRSD0008";
+const STATE_MACHINE_SNAPSHOT_MAGIC: [u8; 8] = *b"GRSM0009";
+const SNAPSHOT_DATA_MAGIC: [u8; 8] = *b"GRSD0009";
 const SNAPSHOT_DATA_HEADER_BYTES: usize = 8 + 4 + 8 + 32 + 32;
-const STATE_MACHINE_SNAPSHOT_VERSION: u32 = 8;
+const STATE_MACHINE_SNAPSHOT_VERSION: u32 = 9;
 #[cfg(not(test))]
 const RECEIPT_RETENTION_LSNS: u64 = 4096;
 #[cfg(test)]
 const RECEIPT_RETENTION_LSNS: u64 = 3;
-const PERSISTENT_STATE_MAGIC: [u8; 8] = *b"GRST0008";
+const PERSISTENT_STATE_MAGIC: [u8; 8] = *b"GRST0009";
 const MAX_SNAPSHOT_ROWS: usize = 2_000_000;
 const MAX_SNAPSHOT_BYTES: usize = 512 * 1024 * 1024;
 
@@ -296,6 +296,10 @@ fn stream_key_range(
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum RaftAppRequest {
+    RegisterRegion {
+        identity: WalIdentityV1,
+        map: ClusterMap,
+    },
     DecideArchive {
         commit_bytes: Vec<u8>,
     },
@@ -637,13 +641,19 @@ fn validate_stream_placement(
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum GroupState {
-    Meta { cluster_map: Option<ClusterMap> },
+    Meta {
+        cluster_map: Option<ClusterMap>,
+        regions: BTreeMap<u64, WalIdentityV1>,
+    },
     Region(Box<RegionState>),
 }
 
 impl GroupState {
     pub fn meta() -> Self {
-        Self::Meta { cluster_map: None }
+        Self::Meta {
+            cluster_map: None,
+            regions: BTreeMap::new(),
+        }
     }
 
     pub fn region(identity: WalIdentityV1, commands: &[Vec<u8>]) -> Result<Self, String> {
@@ -943,6 +953,31 @@ fn validate_stored_snapshot_against_state(
     Ok(())
 }
 
+fn validate_region_registry(
+    map: Option<&ClusterMap>,
+    regions: &BTreeMap<u64, WalIdentityV1>,
+) -> Result<(), String> {
+    if regions.len() > crate::keeper::MAX_HOSTED_REGIONS {
+        return Err("Region registry exceeds hosted Region limit".into());
+    }
+    for (&id, seed) in regions {
+        seed.validate()?;
+        if id != seed.storage_shard_id {
+            return Err("Region registry key disagrees with bootstrap identity".into());
+        }
+    }
+    if !regions.is_empty() {
+        let map = map.ok_or("registered Regions have no ClusterMap")?;
+        map.validate()?;
+        let actual: std::collections::BTreeSet<_> =
+            map.regions.iter().map(|r| r.region_id).collect();
+        if actual != regions.keys().copied().collect() {
+            return Err("ClusterMap disagrees with Region registry".into());
+        }
+    }
+    Ok(())
+}
+
 fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Result<(), String> {
     if payload.magic != STATE_MACHINE_SNAPSHOT_MAGIC
         || payload.format_version != STATE_MACHINE_SNAPSHOT_VERSION
@@ -950,6 +985,13 @@ fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Result<(), Strin
         || payload.state.format_version != STATE_MACHINE_SNAPSHOT_VERSION
     {
         return Err("unsupported state-machine snapshot envelope".to_string());
+    }
+    if let GroupState::Meta {
+        cluster_map,
+        regions,
+    } = &payload.state.group
+    {
+        validate_region_registry(cluster_map.as_ref(), regions)?;
     }
     let GroupState::Region(region) = &payload.state.group else {
         if !payload.heads.is_empty()
@@ -1380,16 +1422,16 @@ impl PersistentStateMachine {
             tables
         };
         let required = [
-            "raft_state_machine_v8",
-            "region_journal_v8",
-            "region_records_v8",
-            "region_receipts_v8",
-            "region_request_index_v8",
-            "db_heads_v8",
-            "db_catalog_v8",
-            "db_receipt_floor_v8",
-            "db_record_gc_v8",
-            "db_receipt_gc_v8",
+            "raft_state_machine_v9",
+            "region_journal_v9",
+            "region_records_v9",
+            "region_receipts_v9",
+            "region_request_index_v9",
+            "db_heads_v9",
+            "db_catalog_v9",
+            "db_receipt_floor_v9",
+            "db_record_gc_v9",
+            "db_receipt_gc_v9",
         ];
         let is_state_family = |name: &str| {
             name.starts_with("region_journal_")
@@ -1410,7 +1452,7 @@ impl PersistentStateMachine {
             .collect::<Vec<_>>();
         if !incompatible.is_empty() {
             return Err(format!(
-                "incompatible pre-release Raft state tables coexist with v8; clear the store: {}",
+                "incompatible pre-release Raft state tables coexist with v9; clear the store: {}",
                 incompatible.join(", ")
             ));
         }
@@ -1586,6 +1628,14 @@ impl PersistentStateMachine {
     /// record/receipt validation is performed when snapshots are built or
     /// installed and can also be exposed as an offline scrub.
     fn validate_opened_state(&self, state: &PersistentState) -> Result<(), String> {
+        if let GroupState::Meta {
+            cluster_map,
+            regions,
+        } = &state.group
+        {
+            validate_region_registry(cluster_map.as_ref(), regions)?;
+        }
+
         let transaction = self
             .database
             .begin_read()
@@ -1694,8 +1744,49 @@ impl PersistentStateMachine {
     pub async fn cluster_map(&self) -> Result<Option<ClusterMap>, String> {
         let state = self.state.read().await;
         match &state.group {
-            GroupState::Meta { cluster_map } => Ok(cluster_map.clone()),
+            GroupState::Meta { cluster_map, .. } => Ok(cluster_map.clone()),
             GroupState::Region(_) => Err("Region state machine has no ClusterMap".to_string()),
+        }
+    }
+
+    pub async fn registered_regions(&self) -> Result<BTreeMap<u64, WalIdentityV1>, String> {
+        let state = self.state.read().await;
+        match &state.group {
+            GroupState::Meta { regions, .. } => Ok(regions.clone()),
+            _ => Err("Region state machine has no Region registry".into()),
+        }
+    }
+
+    /// Only an unpublished, empty creation may be resumed without a Meta registration.
+    pub async fn validate_unpublished_region(&self, seed: &WalIdentityV1) -> Result<(), String> {
+        let state = self.state.read().await;
+        let GroupState::Region(region) = &state.group else {
+            return Err("Meta is not a Region".into());
+        };
+        region
+            .validate_region_identity(seed)
+            .map_err(|e| e.to_string())?;
+        let head = self
+            .load_head(&StreamKeyV1::from(seed))
+            .map_err(|e| e.to_string())?
+            .ok_or("unpublished Region seed is missing")?;
+        if head.identity != *seed
+            || head.commit_lsn != 0
+            || head.base_lsn != 0
+            || head.base_manifest_digest != [0; 32]
+            || region.journal.region_seq != 0
+            || region.journal.checkpoint_used
+        {
+            return Err("unregistered Region store contains committed data".into());
+        }
+        Ok(())
+    }
+
+    pub async fn region_identity(&self) -> Result<(u64, u64), String> {
+        let state = self.state.read().await;
+        match &state.group {
+            GroupState::Region(region) => Ok((region.region_id, region.shard_incarnation)),
+            _ => Err("Meta state machine has no Region identity".into()),
         }
     }
 
@@ -3589,22 +3680,95 @@ impl PersistentStateMachine {
                     self.confirm_archive_for_apply(region, changes, log_id, decision_digest);
                 RaftAppResponse::ArchiveConfirmed(finish_apply_result(result)?)
             }
-            (GroupState::Meta { cluster_map }, RaftAppRequest::SetClusterMap { map }) => {
-                let result = map.validate().and_then(|_| match cluster_map {
-                    Some(current) if map.meta_revision < current.meta_revision => {
-                        Err("ClusterMap revision moved backwards".to_string())
-                    }
-                    Some(current)
-                        if map.meta_revision == current.meta_revision && &map != current =>
+            (
+                GroupState::Meta {
+                    cluster_map,
+                    regions,
+                },
+                RaftAppRequest::RegisterRegion { identity, map },
+            ) => {
+                let result = (|| -> Result<u64, String> {
+                    identity.validate()?;
+                    map.validate()?;
+                    if regions.get(&identity.storage_shard_id) == Some(&identity)
+                        && cluster_map.as_ref() == Some(&map)
                     {
-                        Err("ClusterMap revision was reused with different content".to_string())
+                        return Ok(map.meta_revision);
                     }
-                    _ => {
-                        let revision = map.meta_revision;
-                        *cluster_map = Some(map);
-                        Ok(revision)
+                    if let Some(current) = cluster_map.as_ref() {
+                        if map.cluster_id != current.cluster_id
+                            || map.meta_revision
+                                != current
+                                    .meta_revision
+                                    .checked_add(1)
+                                    .ok_or("Meta revision overflow")?
+                        {
+                            return Err(
+                                "Region registration conflicts with Meta revision or cluster"
+                                    .into(),
+                            );
+                        }
+                    } else if map.meta_revision != 1 {
+                        return Err("first Region registration must use Meta revision 1".into());
                     }
-                });
+                    if regions
+                        .get(&identity.storage_shard_id)
+                        .is_some_and(|seed| seed != &identity)
+                    {
+                        return Err(
+                            "Region registration identity conflicts with existing Region".into(),
+                        );
+                    }
+                    if !regions.contains_key(&identity.storage_shard_id)
+                        && regions.len() >= crate::keeper::MAX_HOSTED_REGIONS
+                    {
+                        return Err("Region registry exceeds hosted Region limit".into());
+                    }
+                    let mut expected: std::collections::BTreeSet<_> =
+                        regions.keys().copied().collect();
+                    expected.insert(identity.storage_shard_id);
+                    let actual: std::collections::BTreeSet<_> =
+                        map.regions.iter().map(|route| route.region_id).collect();
+                    if actual != expected {
+                        return Err(
+                            "Region registration must preserve all registered routes".into()
+                        );
+                    }
+                    let revision = map.meta_revision;
+                    regions.insert(identity.storage_shard_id, identity);
+                    *cluster_map = Some(map);
+                    Ok(revision)
+                })();
+                RaftAppResponse::MetaRevision(result.map_err(RpcError::Rejected))
+            }
+            (
+                GroupState::Meta {
+                    cluster_map,
+                    regions,
+                },
+                RaftAppRequest::SetClusterMap { map },
+            ) => {
+                let result = map
+                    .validate()
+                    .and_then(|_| validate_region_registry(Some(&map), regions))
+                    .and_then(|_| match cluster_map {
+                        Some(current) if map.cluster_id != current.cluster_id => {
+                            Err("ClusterMap belongs to another cluster".into())
+                        }
+                        Some(current) if map.meta_revision < current.meta_revision => {
+                            Err("ClusterMap revision moved backwards".to_string())
+                        }
+                        Some(current)
+                            if map.meta_revision == current.meta_revision && &map != current =>
+                        {
+                            Err("ClusterMap revision was reused with different content".to_string())
+                        }
+                        _ => {
+                            let revision = map.meta_revision;
+                            *cluster_map = Some(map);
+                            Ok(revision)
+                        }
+                    });
                 RaftAppResponse::MetaRevision(result.map_err(RpcError::Rejected))
             }
             (GroupState::Region(region), RaftAppRequest::Commit { request }) => {
@@ -4317,6 +4481,113 @@ mod tests {
         record.request_digest = [0; 32];
         record.validate().unwrap();
         record
+    }
+
+    #[test]
+    fn meta_registration_is_atomic_additive_idempotent_and_preserved_in_snapshots() {
+        let path = test_path("region-registry");
+        let target_path = test_path("region-registry-snapshot");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut state = PersistentStateMachine::create(
+            Arc::new(Database::create(&path).unwrap()),
+            1,
+            GroupState::meta(),
+        )
+        .unwrap();
+        let mut first = record(0, 1, 1).identity;
+        first.storage_shard_id = 41;
+        let mut second = first.clone();
+        second.storage_shard_id = 42;
+        second.db_id = "second".into();
+        let map = ClusterMap::single_node("registry-test".into(), 1, "127.0.0.1:1".into(), 41, 1)
+            .unwrap();
+        let command = RaftAppRequest::RegisterRegion {
+            identity: first.clone(),
+            map: map.clone(),
+        };
+        for index in [1, 2] {
+            let responses = runtime
+                .block_on(state.apply(vec![entry(index, command.clone())]))
+                .unwrap();
+            assert!(matches!(
+                decode_response(&responses[0]).unwrap(),
+                RaftAppResponse::MetaRevision(Ok(1))
+            ));
+        }
+        let mut both = map.clone();
+        both.meta_revision = 2;
+        let mut route = both.regions[0].clone();
+        route.region_id = 42;
+        both.regions.push(route);
+        let responses = runtime
+            .block_on(state.apply(vec![entry(
+                3,
+                RaftAppRequest::RegisterRegion {
+                    identity: second.clone(),
+                    map: both.clone(),
+                },
+            )]))
+            .unwrap();
+        assert!(matches!(
+            decode_response(&responses[0]).unwrap(),
+            RaftAppResponse::MetaRevision(Ok(2))
+        ));
+        let mut invalid = both.clone();
+        invalid.meta_revision = 3;
+        invalid.regions.remove(0);
+        let responses = runtime
+            .block_on(state.apply(vec![
+                entry(
+                    4,
+                    RaftAppRequest::RegisterRegion {
+                        identity: second.clone(),
+                        map: invalid.clone(),
+                    },
+                ),
+                entry(5, RaftAppRequest::SetClusterMap { map: invalid }),
+            ]))
+            .unwrap();
+        for response in responses {
+            assert!(matches!(
+                decode_response(&response).unwrap(),
+                RaftAppResponse::MetaRevision(Err(_))
+            ));
+        }
+        assert_eq!(runtime.block_on(state.cluster_map()).unwrap(), Some(both));
+        let expected = BTreeMap::from([(41, first), (42, second)]);
+        assert_eq!(
+            runtime.block_on(state.registered_regions()).unwrap(),
+            expected
+        );
+        let snapshot = runtime.block_on(state.build_snapshot()).unwrap();
+        let mut target = PersistentStateMachine::create(
+            Arc::new(Database::create(&target_path).unwrap()),
+            1,
+            GroupState::meta(),
+        )
+        .unwrap();
+        runtime
+            .block_on(target.install_snapshot(&snapshot.meta, snapshot.snapshot))
+            .unwrap();
+        assert_eq!(
+            runtime.block_on(target.registered_regions()).unwrap(),
+            expected
+        );
+        drop(target);
+        drop(state);
+        let state =
+            PersistentStateMachine::open_existing(Arc::new(Database::create(&path).unwrap()), 1)
+                .unwrap();
+        assert_eq!(
+            runtime.block_on(state.registered_regions()).unwrap(),
+            expected
+        );
+        drop(state);
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(target_path);
     }
 
     #[test]
@@ -5809,7 +6080,7 @@ mod tests {
     }
 
     #[test]
-    fn old_state_tables_are_rejected_even_when_v8_tables_exist() {
+    fn old_state_tables_are_rejected_even_when_v9_tables_exist() {
         const LEGACY_STATE: TableDefinition<&str, &[u8]> =
             TableDefinition::new("raft_state_machine_v5");
         let path = test_path("mixed-schema-rejected");

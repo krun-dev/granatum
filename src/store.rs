@@ -287,7 +287,7 @@ pub(crate) struct KeeperConnection {
     endpoint: String,
     rpc: RpcClient,
     client: Arc<KeeperClient>,
-    _host: KeeperHost,
+    _host: Arc<KeeperHost>,
 }
 
 impl KeeperConnection {
@@ -349,8 +349,49 @@ impl KeeperConnection {
             endpoint,
             rpc,
             client,
-            _host: host,
+            _host: Arc::new(host),
         }))
+    }
+
+    pub(crate) fn hosted_regions(&self) -> Vec<u64> {
+        self._host.hosted_regions()
+    }
+
+    pub(crate) fn register_region(&self, identity: WalIdentityV1) -> Result<(), String> {
+        self._host.register_region(identity)?;
+        self.client
+            .refresh_cluster_map()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub(crate) fn for_region(&self, identity: &WalIdentityV1) -> Result<Arc<Self>, String> {
+        identity.validate()?;
+        self._host.validate_region(identity)?;
+        Ok(Arc::new(Self {
+            cluster_id: self.cluster_id.clone(),
+            region_id: identity.storage_shard_id,
+            shard_incarnation: identity.shard_incarnation,
+            endpoint: self.endpoint.clone(),
+            rpc: self.rpc.clone(),
+            client: self.client.clone(),
+            _host: self._host.clone(),
+        }))
+    }
+
+    pub(crate) fn archive_region(
+        &self,
+        region_id: u64,
+    ) -> Result<Option<crate::journal::ArchiveResult>, String> {
+        let store = crate::s3_store::S3Store::from_env()?;
+        self._host.archive_journal(
+            crate::journal::Namespace {
+                cluster_id: self.cluster_id.clone(),
+                region_id,
+                incarnation: self._host.region_incarnation(region_id)?,
+            },
+            &store,
+        )
     }
 
     fn validate_runtime(&self, config: &RuntimeConfig) -> Result<(), String> {
@@ -831,10 +872,14 @@ pub(crate) fn empty_sqlite_page() -> Vec<u8> {
 
 impl Runtime {
     pub fn journal_local_bytes(&self) -> Result<u64, String> {
-        self._keeper_connection._host.journal_local_bytes()
+        self._keeper_connection
+            ._host
+            .journal_local_bytes(self.identity.storage_shard_id)
     }
     pub fn journal_state(&self) -> Result<crate::journal::JournalState, String> {
-        self._keeper_connection._host.journal_state()
+        self._keeper_connection
+            ._host
+            .journal_state(self.identity.storage_shard_id)
     }
     pub fn archive_journal(&self) -> Result<Option<crate::journal::ArchiveResult>, String> {
         if self.storage_policy != StoragePolicy::S3Required {

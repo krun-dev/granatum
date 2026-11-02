@@ -38,7 +38,7 @@ test-minio:
 	./scripts/test-minio.sh
 
 test-journal-s3:
-	$(CARGO) test --locked runtime_manager::tests::region_journal_s3_roundtrip_recovers_two_databases -- --ignored --exact
+	$(CARGO) test --locked runtime_manager::tests::region_journal_s3_roundtrip_ -- --ignored
 
 test-journal-failpoints:
 	$(CARGO) build --locked --features test-failpoints

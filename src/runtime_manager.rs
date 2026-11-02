@@ -236,12 +236,15 @@ impl Deref for ManagedDatabase {
 }
 
 impl RuntimeManager {
-    /// Archives all database streams in this manager's Region in one bounded batch.
-    pub fn archive_journal(&self) -> Result<Option<crate::journal::ArchiveResult>, String> {
+    /// Archives one bounded batch from the selected Region, independently of other Regions.
+    pub fn archive_journal(
+        &self,
+        region_id: u64,
+    ) -> Result<Option<crate::journal::ArchiveResult>, String> {
         if self.inner.config.storage_policy != StoragePolicy::S3Required {
             return Err("Region journal archive requires S3Required storage".into());
         }
-        self.inner.connection.archive_journal()
+        self.inner.connection.archive_region(region_id)
     }
     pub fn open(
         root: impl AsRef<Path>,
@@ -280,8 +283,27 @@ impl RuntimeManager {
         Ok(manager)
     }
 
+    /// Region registration is explicit; acquiring a database never invents a new Region.
+    pub fn register_region(
+        &self,
+        bootstrap_identity: WalIdentityV1,
+    ) -> Result<(), RuntimeManagerError> {
+        self.inner
+            .connection
+            .register_region(bootstrap_identity)
+            .map_err(RuntimeManagerError::Storage)
+    }
+
+    pub fn hosted_regions(&self) -> Vec<u64> {
+        self.inner.connection.hosted_regions()
+    }
+
     pub fn acquire(&self, identity: WalIdentityV1) -> Result<RuntimeLease, RuntimeManagerError> {
         identity.validate().map_err(RuntimeManagerError::Invalid)?;
+        self.inner
+            .connection
+            .for_region(&identity)
+            .map_err(RuntimeManagerError::IdentityConflict)?;
         let key = StreamKeyV1::from(&identity);
         let evicted = loop {
             let mut state = self
@@ -396,6 +418,11 @@ impl RuntimeManager {
     }
 
     fn open_runtime(&self, identity: WalIdentityV1) -> Result<ManagedRuntime, RuntimeManagerError> {
+        let connection = self
+            .inner
+            .connection
+            .for_region(&identity)
+            .map_err(RuntimeManagerError::IdentityConflict)?;
         let scratch_root = ensure_identity_marker(&self.inner.root, &identity)?;
         let runtime_config = match self.inner.config.storage_policy {
             StoragePolicy::S3Required => {
@@ -411,7 +438,7 @@ impl RuntimeManager {
             Runtime::open_managed(
                 &scratch_root,
                 runtime_config,
-                self.inner.connection.clone(),
+                connection,
                 self.inner.per_runtime_limits,
             )
             .map_err(RuntimeManagerError::Storage)?,
@@ -440,7 +467,7 @@ fn keeper_initialization(
         .exists();
     match (meta, region) {
         (false, false) => Ok(KeeperInitialization::New),
-        (true, true) => Ok(KeeperInitialization::Existing),
+        (true, _) => Ok(KeeperInitialization::Existing),
         _ => Err(RuntimeManagerError::Storage(format!(
             "Keeper Raft state is incomplete (meta={meta}, region={region})"
         ))),
@@ -731,6 +758,192 @@ mod tests {
     }
 
     #[test]
+    fn multiple_regions_register_concurrently_run_sql_and_reopen_together() {
+        let root = TestRoot::new();
+        let first = identity("region-first");
+        let mut second = identity("region-second");
+        second.storage_shard_id = 72;
+        second.shard_incarnation = 3;
+        let manager = RuntimeManager::open(&root.0, config(4), first.clone()).unwrap();
+        manager
+            .acquire(first.clone())
+            .unwrap()
+            .open_database()
+            .unwrap()
+            .exec("CREATE TABLE data(value INTEGER); INSERT INTO data VALUES(100)")
+            .unwrap();
+        assert!(manager.acquire(second.clone()).is_err());
+        assert!(!root.0.join("keeper/regions/72").exists());
+        let barrier = Arc::new(Barrier::new(5));
+        let workers = (0..4)
+            .map(|_| {
+                let manager = manager.clone();
+                let identity = second.clone();
+                let barrier = barrier.clone();
+                thread::spawn(move || {
+                    barrier.wait();
+                    manager.register_region(identity).unwrap();
+                })
+            })
+            .collect::<Vec<_>>();
+        barrier.wait();
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        assert_eq!(manager.hosted_regions(), vec![71, 72]);
+        manager
+            .acquire(second.clone())
+            .unwrap()
+            .open_database()
+            .unwrap()
+            .exec("CREATE TABLE data(value INTEGER); INSERT INTO data VALUES(200)")
+            .unwrap();
+        let workers = [first.clone(), second.clone()]
+            .into_iter()
+            .map(|identity| {
+                let manager = manager.clone();
+                thread::spawn(move || {
+                    let database = manager.acquire(identity).unwrap().open_database().unwrap();
+                    for _ in 0..8 {
+                        database.exec("UPDATE data SET value=value+1").unwrap();
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        assert_eq!(manager.active_runtimes(), 2);
+        for region in [71, 72] {
+            assert!(root
+                .0
+                .join(format!("keeper/regions/{region}/raft.redb"))
+                .is_file());
+        }
+        drop(manager);
+        // Either Region can bootstrap the node; every registered group is recovered.
+        let manager = RuntimeManager::open(&root.0, config(4), second.clone()).unwrap();
+        assert_eq!(manager.hosted_regions(), vec![71, 72]);
+        for (id, expected) in [(first, "108"), (second, "208")] {
+            assert_eq!(
+                manager
+                    .acquire(id)
+                    .unwrap()
+                    .open_database()
+                    .unwrap()
+                    .query_text("SELECT value FROM data")
+                    .unwrap(),
+                Some(expected.into())
+            );
+        }
+    }
+
+    #[test]
+    fn runtime_budget_and_eviction_are_shared_across_regions() {
+        let root = TestRoot::new();
+        let first = identity("budget-first");
+        let mut second = identity("budget-second");
+        second.storage_shard_id = 72;
+        let manager = RuntimeManager::open(&root.0, config(1), first.clone()).unwrap();
+        manager.register_region(second.clone()).unwrap();
+        let lease = manager.acquire(first.clone()).unwrap();
+        lease
+            .open_database()
+            .unwrap()
+            .exec("CREATE TABLE saved(value); INSERT INTO saved VALUES(7)")
+            .unwrap();
+        assert!(matches!(
+            manager.acquire(second.clone()),
+            Err(RuntimeManagerError::ResourceExhausted)
+        ));
+        drop(lease);
+        let other = manager.acquire(second).unwrap();
+        assert_eq!(manager.active_runtimes(), 1);
+        assert!(matches!(
+            manager.acquire(first.clone()),
+            Err(RuntimeManagerError::ResourceExhausted)
+        ));
+        drop(other);
+        assert_eq!(
+            manager
+                .acquire(first)
+                .unwrap()
+                .open_database()
+                .unwrap()
+                .query_text("SELECT value FROM saved")
+                .unwrap(),
+            Some("7".into())
+        );
+        assert_eq!(manager.hosted_regions(), vec![71, 72]);
+    }
+
+    #[test]
+    fn region_incarnation_and_database_placement_cannot_be_changed_by_acquire() {
+        let root = TestRoot::new();
+        let first = identity("placement");
+        let mut second = identity("second");
+        second.storage_shard_id = 72;
+        let manager = RuntimeManager::open(&root.0, config(1), first.clone()).unwrap();
+        manager.register_region(second.clone()).unwrap();
+        let mut stale = second.clone();
+        stale.shard_incarnation = 2;
+        assert!(manager.register_region(stale.clone()).is_err());
+        assert!(manager.acquire(stale).is_err());
+        // Evict the first Runtime, then reject moving the same logical stream to another Region.
+        drop(manager.acquire(second).unwrap());
+        let mut moved = first.clone();
+        moved.storage_shard_id = 72;
+        assert!(matches!(
+            manager.acquire(moved),
+            Err(RuntimeManagerError::IdentityConflict(_))
+        ));
+        assert_eq!(
+            manager.acquire(first).unwrap().identity().storage_shard_id,
+            71
+        );
+    }
+
+    #[test]
+    fn missing_registered_region_store_is_not_recreated_on_restart() {
+        let root = TestRoot::new();
+        let first = identity("missing-first");
+        let mut second = identity("missing-second");
+        second.storage_shard_id = 72;
+        let manager = RuntimeManager::open(&root.0, config(2), first.clone()).unwrap();
+        manager.register_region(second.clone()).unwrap();
+        manager
+            .acquire(second.clone())
+            .unwrap()
+            .open_database()
+            .unwrap()
+            .exec("CREATE TABLE saved(value); INSERT INTO saved VALUES(9)")
+            .unwrap();
+        drop(manager);
+        let path = root.0.join("keeper/regions/72/raft.redb");
+        let parked = path.with_extension("parked");
+        fs::rename(&path, &parked).unwrap();
+        let error = RuntimeManager::open(&root.0, config(2), first.clone()).unwrap_err();
+        assert!(
+            error.to_string().contains("missing its durable Raft store"),
+            "{error}"
+        );
+        assert!(!path.exists());
+        assert!(parked.is_file());
+        fs::rename(parked, path).unwrap();
+        let manager = RuntimeManager::open(&root.0, config(2), first).unwrap();
+        assert_eq!(
+            manager
+                .acquire(second)
+                .unwrap()
+                .open_database()
+                .unwrap()
+                .query_text("SELECT value FROM saved")
+                .unwrap(),
+            Some("9".into())
+        );
+    }
+
+    #[test]
     fn concurrent_same_stream_opens_one_runtime() {
         let root = TestRoot::new();
         let stream = identity("same");
@@ -972,6 +1185,93 @@ mod tests {
             Box::new(crate::s3_store::S3Store::from_env().unwrap()),
             StoragePolicy::S3Required,
         );
+    }
+
+    #[test]
+    #[ignore = "requires configured S3 endpoint and an isolated S3_ROOT"]
+    fn region_journal_s3_roundtrip_recovers_multiple_regions() {
+        use crate::journal;
+        let store = crate::s3_store::S3Store::from_env().unwrap();
+        let configuration = || {
+            let mut settings = config(2);
+            settings.cluster_id = "manager-multi-region-s3".into();
+            settings.storage_policy = StoragePolicy::S3Required;
+            settings
+        };
+        let first = identity("wire-first-region");
+        let mut second = identity("wire-second-region");
+        second.storage_shard_id = 72;
+        second.shard_incarnation = 2;
+        let source = TestRoot::new();
+        let destination = TestRoot::new();
+        let manager = RuntimeManager::open(&source.0, configuration(), first.clone()).unwrap();
+        manager.register_region(second.clone()).unwrap();
+        for (id, value) in [(&first, 11), (&second, 22)] {
+            manager.acquire(id.clone()).unwrap().open_database().unwrap()
+                .exec(&format!("BEGIN; CREATE TABLE data(value INTEGER); INSERT INTO data VALUES({value}); COMMIT")).unwrap();
+        }
+        assert_eq!(manager.archive_journal(71).unwrap().unwrap().revision, 1);
+        assert_eq!(
+            manager
+                .acquire(second.clone())
+                .unwrap()
+                .runtime()
+                .region_view()
+                .unwrap()
+                .archived_lsn,
+            0
+        );
+        assert_eq!(manager.archive_journal(72).unwrap().unwrap().revision, 1);
+        for id in [&first, &second] {
+            let lease = manager.acquire(id.clone()).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while lease.runtime().journal_local_bytes().unwrap() != 0 {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "confirmed Region Journal not pruned"
+                );
+                thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let view = lease.runtime().region_view().unwrap();
+            assert_eq!(view.archived_lsn, view.commit_lsn);
+        }
+        drop(manager);
+        fs::remove_dir_all(&source.0).unwrap();
+        let recovered =
+            RuntimeManager::open(&destination.0, configuration(), first.clone()).unwrap();
+        recovered.register_region(second.clone()).unwrap();
+        for id in [&first, &second] {
+            let namespace = journal::Namespace {
+                cluster_id: configuration().cluster_id,
+                region_id: id.storage_shard_id,
+                incarnation: id.shard_incarnation,
+            };
+            assert_eq!(
+                journal::replay_archive(&store, &namespace, |event| recovered
+                    .inner
+                    .connection
+                    .replay_journal_event(event))
+                .unwrap()
+                .0,
+                1
+            );
+        }
+        drop(recovered);
+        let recovered =
+            RuntimeManager::open(&destination.0, configuration(), second.clone()).unwrap();
+        assert_eq!(recovered.hosted_regions(), vec![71, 72]);
+        for (id, expected) in [(first, "11"), (second, "22")] {
+            assert_eq!(
+                recovered
+                    .acquire(id)
+                    .unwrap()
+                    .open_database()
+                    .unwrap()
+                    .query_text("SELECT value FROM data")
+                    .unwrap(),
+                Some(expected.into())
+            );
+        }
     }
 
     fn journal_roundtrip(

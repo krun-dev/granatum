@@ -78,7 +78,7 @@ digest/checksum 用于内容标识、重复发布比较、协议一致性检查�
 
 ## 3. 当前实现与目标边界
 
-Rust 工程位于 [sqlite-remote-rs](../sqlite-remote-rs/)。当前代码已经证明 remote SQLite 的关键切口可行，但存储核心仍是过渡实现。
+Rust 工程位于[仓库根目录](../)。当前代码已经证明 remote SQLite 的关键切口可行，但存储核心仍是过渡实现。
 
 ### 3.1 可以保留的实现
 
@@ -94,7 +94,7 @@ Rust 工程位于 [sqlite-remote-rs](../sqlite-remote-rs/)。当前代码已经�
 - 本地不物化完整 `main.db`，MAIN 按页远程读取；
 - 固定槽位、checksum、硬配额和重启清空索引的 page cache；
 - OpenDAL S3 接入、有界 HEAD/Range GET、对象长度与 digest 校验；
-- RuntimeManager、多数据库隔离、节点预算、LRU、lease pin 和路径安全；
+- RuntimeManager、多数据库隔离、跨 Region 共享的节点预算/LRU/lease pin 和路径安全；单个 KeeperHost 可承载多个独立 Region，复用 Meta、Tokio runtime 和 RPC 入口，注册表在 Meta Raft 中持久化；
 - 100 GiB 逻辑库上限、WAL/TEMP/cache/VM/deadline 配额；
 - MinIO、故障注入、随机恢复、SQLTest 和 SQLite 官方 core 测试基础。
 
@@ -121,7 +121,7 @@ Rust 工程位于 [sqlite-remote-rs](../sqlite-remote-rs/)。当前代码已经�
 3. Page Bundle/Page Index/BaseManifest 以及三层页面读取；
 4. Storage Compaction 的执行器、finalizer 和 `InstallBase` Raft 安装；计划/任务/输入输出接口与结构/CAS 校验已定义；
 5. HTTP、鉴权、参数绑定、请求事务、结果和资源限制；
-6. Controller、多个 Region registry、writer lease、放置与在线迁移；
+6. Controller、writer lease、自动放置与在线迁移；本机多 Region registry、重启恢复和请求路由已实现；
 7. 3-voter Raft、leader 切换、分区、成员变化和流式 Raft snapshot；
 8. 30 天时间回溯、snapshot、branch、GC 和删除协议；
 9. 独立 reader、bookmark 与可见水位；
@@ -142,6 +142,16 @@ OpenRaft snapshot 只包含 `archived_seq` 之后的 Journal 尾部，并以 `ar
 当前 Footer 定位到独立、未压缩的事件 block，并验证其 stream/LSN/offset/length；页级索引和冷页 Range 读取留在下一步。已有测试覆盖多库同 Segment、PUT 成功但响应丢失、pending 期间继续提交、进程重启后继续相同决定、OpenRaft snapshot 转移，以及源本地状态全部删除后的隔离 Raft 重放与 SQL 结果比较。S3 集成门禁通过 `make test-journal-s3` 在独立测试 bucket/prefix 上执行；发布及本地清理的六个崩溃点通过 `make test-journal-failpoints` 验证；累计写入超过原 128 MiB 上限的 workload 通过 `make test-journal-cumulative` 单独执行。隔离重放测试不替代 Controller fencing、新 incarnation 切换和 RecoveryRoot 灾备协议。
 
 `compaction.rs` 已固定 Plan/Task/PageSource/OutputStore/Executor/Finalizer/Installer 接口，输入绑定精确对象引用、目标位置、timeline epoch 和 page range；安装请求验证 base CAS、完整无重叠范围和精确 task output identity。当前没有 compaction worker、Bundle 生成器或 Raft `InstallBase` 实现，不提前创建远程 worker 服务或调度系统。
+
+### 3.5 单节点多 Region 管理的当前能力
+
+一个 KeeperHost 复用一个 Meta Raft、一个 Tokio runtime 和一个 TCP RPC 入口；每个 Region 仍有自己的 Raft group、`keeper/regions/<id>/raft.redb`、Journal 序号、归档 cursor、pending decision 和本地 GC。RPC 按请求的 Region 路由后释放目录锁，再访问对应 Raft/存储；不同 Region 不共用 redb 写锁。Meta 位于 `keeper/meta/raft.redb`。当前每个 Host 最多承载 64 个 Region，所有 group 常驻，暂不增加 Region 淘汰/自动放置机制。
+
+`RuntimeManager::open(root, config, bootstrap_identity)` 初始化第一个 Region 或恢复已有节点；`register_region(bootstrap_identity)` 显式增加 Region，重复注册同一 Region/incarnation 幂等；`hosted_regions()` 返回可服务的 Region；`acquire(identity)` 只接受已注册 Region，并按 Region 绑定共享 Keeper 连接；`archive_journal(region_id)` 独立归档指定 Region。增加 Region 不增加节点 Runtime/cache/WAL/TEMP 的总预算，LRU 与 live lease 保护跨 Region 生效。同一逻辑 stream 不能靠改变 Region/incarnation/placement 绕过已有 identity marker。
+
+注册先初始化本地 Region 存储，再通过一个 Meta Raft 命令原子登记 seed identity 并发布完整路由。命令必须保留既有 Region、校验 cluster/revision/identity；注册响应未知或失败时，已创建 group 保留为不可路由状态，重试复用同一组句柄。进程重启先完成 Meta 恢复，再打开所有已注册 Region、刷新共享 RPC 地址。注册前中断只允许重用相同 seed 的空存储；已注册 Region 的文件缺失或身份冲突明确报错，不自动创建空库替代。Meta/OpenRaft snapshot 保存注册表；未初始化的 seed 不生成 SQL 数据或 Journal 事件。
+
+已覆盖并发重复注册、跨 Region SQL/重启、Region A 持有写事务时 Region B 继续提交、跨 Region 配额/淘汰、归档 pending 相互隔离、注册边界恢复、Meta snapshot 转移，以及缺失持久文件拒绝启动。`make test-journal-s3` 同时覆盖单 Region 多库和双 Region 经真实 S3 接口隔离归档、清理，以及删除源本地状态后在隔离新节点上的 SQL 重放恢复。本机注册不等于 Controller、自动数据库放置、在线迁移或多节点 Raft 已完成；这些能力仍按后续阶段实现。当前本地持久 schema 和 RPC 直接使用 v9，不提供 v8 迁移。
 
 ## 4. 总体架构
 
@@ -1341,7 +1351,7 @@ Granatum 的远程分页、Region 跨库 Segment、无完整本地 DB 和分布�
 | 有界页面读取 | stream extent 目录、footer Range、Region tail 索引 cursor | 扩展 `object_store.rs/s3_store.rs/page_cache.rs` 和 Page Reader | 冷页不扫其他库；truncate/re-grow、跨 archive cut、损坏/短读正确 |
 | 本机存储 compaction | Page Bundle/Index/BaseManifest，一个 plan/一个 executor，InstallBase | 复用现有按页读取与上传代码；用 task executor 接口隔离调度 | 不生成完整本地库；不阻塞普通 COMMIT；与标准 SQLite 差分一致 |
 | 有界长期运行 | RecoveryRoot 轮转、边界 base、30 天 PITR、授权批次 GC、流式 Raft snapshot | `raft_state.rs/raft_store.rs`、GC worker、Meta registry 恢复 | Region 节点全毁后从 S3 恢复、GC race/failpoint、长期写入空间趋稳、旧 incarnation 复活不串历史 |
-| 产品服务面 | HTTP、事务/幂等、资源配额、多个 Region、Meta 路由、owner fencing | `database.rs/runtime_manager.rs/keeper_node.rs` | SQL batch 无法提前提交，重试不重复写，10 万注册库不创建 10 万 Runtime |
+| 产品服务面 | HTTP、事务/幂等、资源配额、多个 Region、Meta 路由、owner fencing（本机多 Region registry/routing 已实现） | `database.rs/runtime_manager.rs/keeper_node.rs` | SQL batch 无法提前提交，重试不重复写，10 万注册库不创建 10 万 Runtime |
 
 每个阶段交付代码和自动测试，不以写完新格式类型代替完整链路。3-voter 测试从“独立 Region 归档”阶段就加入，覆盖换主时 pending decision；不等所有功能写完才第一次跑多节点。单节点仍是同一实现的一个 voter 配置。
 

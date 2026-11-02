@@ -9,6 +9,7 @@ pub type RegionId = u64;
 pub type RequestId = [u8; 16];
 pub type RequestDigest = [u8; 32];
 pub const MAX_REGION_READ_PAGES: usize = 64;
+pub const MAX_HOSTED_REGIONS: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct KeeperNode {

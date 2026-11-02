@@ -1,4 +1,6 @@
-use crate::keeper::{ClusterMap, KeeperNode, RegionRoute, RpcError, MAX_REGION_READ_PAGES};
+use crate::keeper::{
+    ClusterMap, KeeperNode, RegionRoute, RpcError, MAX_HOSTED_REGIONS, MAX_REGION_READ_PAGES,
+};
 use crate::keeper_rpc::{
     request_identity, CommittedRegionRecord, KeeperMetrics, ReadPageEntry, ReadPageResult,
     RegionRecordsPage as RpcRegionRecordsPage, RegionView, RpcHandler, RpcRequest, RpcResponse,
@@ -24,8 +26,8 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use tokio::runtime::{Builder, Handle, Runtime};
 
@@ -110,8 +112,24 @@ type AppRaft = Raft<RaftTypeConfig>;
 struct KeeperService {
     handle: Handle,
     cluster_id: String,
-    region_id: u64,
     meta_raft: AppRaft,
+    meta_state: PersistentStateMachine,
+    regions: RwLock<BTreeMap<u64, Arc<RegionService>>>,
+}
+
+impl fmt::Debug for KeeperService {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("KeeperService")
+            .field("cluster_id", &self.cluster_id)
+            .finish_non_exhaustive()
+    }
+}
+
+struct RegionService {
+    ready: AtomicBool,
+    region_id: u64,
+    incarnation: u64,
     region_raft: AppRaft,
     meta_state: PersistentStateMachine,
     region_state: PersistentStateMachine,
@@ -122,17 +140,56 @@ struct KeeperService {
     page_read_requests: AtomicU64,
 }
 
-impl fmt::Debug for KeeperService {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("KeeperService")
-            .field("cluster_id", &self.cluster_id)
-            .field("region_id", &self.region_id)
-            .finish_non_exhaustive()
+impl KeeperService {
+    fn region(&self, region_id: u64) -> Result<Arc<RegionService>, RpcError> {
+        self.regions
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&region_id)
+            .filter(|region| region.ready.load(Ordering::Acquire))
+            .cloned()
+            .ok_or_else(|| RpcError::Rejected(format!("unknown Region {region_id}")))
+    }
+
+    async fn dispatch(&self, request: RpcRequest) -> Result<RpcResponse, RpcError> {
+        if let RpcRequest::GetClusterMap { cluster_id } = &request {
+            if cluster_id != &self.cluster_id {
+                return Err(RpcError::Protocol("cluster id mismatch".into()));
+            }
+            self.meta_raft
+                .ensure_linearizable()
+                .await
+                .map_err(map_read_error)?;
+            let map = self
+                .meta_state
+                .cluster_map()
+                .await
+                .map_err(RpcError::Protocol)?
+                .ok_or_else(|| RpcError::Unavailable("ClusterMap is not initialized".into()))?;
+            return Ok(RpcResponse::ClusterMap(map));
+        }
+        let region_id = match &request {
+            RpcRequest::GetClusterMap { .. } => unreachable!(),
+            RpcRequest::AppendCommit { request, .. }
+            | RpcRequest::GetCommitStatus { request, .. } => request.region_id,
+            RpcRequest::FetchRegionRecords { identity, .. }
+            | RpcRequest::ReadPage { identity, .. }
+            | RpcRequest::ReadPages { identity, .. }
+            | RpcRequest::RegionView { identity }
+            | RpcRequest::FreezeGeneration { identity, .. }
+            | RpcRequest::RotateWalSession { identity, .. }
+            | RpcRequest::DecideCheckpoint { identity, .. }
+            | RpcRequest::ConfirmPublished { identity, .. }
+            | RpcRequest::InitializeBase { identity, .. }
+            | RpcRequest::Metrics { identity } => identity.storage_shard_id,
+        };
+        let region = self.region(region_id)?;
+        region.rpc_requests.fetch_add(1, Ordering::Relaxed);
+        region.dispatch(request).await
     }
 }
 
-impl KeeperService {
+impl RegionService {
     fn check_region(&self, region_id: u64) -> Result<(), RpcError> {
         if region_id != self.region_id {
             return Err(RpcError::Rejected(format!(
@@ -141,14 +198,6 @@ impl KeeperService {
             )));
         }
         Ok(())
-    }
-
-    async fn linearizable_meta(&self) -> Result<(), RpcError> {
-        self.meta_raft
-            .ensure_linearizable()
-            .await
-            .map(|_| ())
-            .map_err(map_read_error)
     }
 
     async fn linearizable_region(&self) -> Result<(), RpcError> {
@@ -172,22 +221,9 @@ impl KeeperService {
 
     async fn dispatch(&self, request: RpcRequest) -> Result<RpcResponse, RpcError> {
         match request {
-            RpcRequest::GetClusterMap { cluster_id } => {
-                if cluster_id != self.cluster_id {
-                    return Err(RpcError::Protocol(format!(
-                        "cluster id mismatch: expected {}, got {cluster_id}",
-                        self.cluster_id
-                    )));
-                }
-                self.linearizable_meta().await?;
-                let map = self
-                    .meta_state
-                    .cluster_map()
-                    .await
-                    .map_err(RpcError::Protocol)?
-                    .ok_or_else(|| RpcError::Unavailable("ClusterMap is not initialized".into()))?;
-                Ok(RpcResponse::ClusterMap(map))
-            }
+            RpcRequest::GetClusterMap { .. } => Err(RpcError::Protocol(
+                "metadata request routed to a Region".into(),
+            )),
             RpcRequest::AppendCommit { identity, request } => {
                 self.check_region(request.region_id)?;
                 if request_identity(&request)? != identity {
@@ -517,7 +553,6 @@ impl KeeperService {
 
 impl RpcHandler for KeeperService {
     fn handle(&self, request: RpcRequest) -> Result<RpcResponse, RpcError> {
-        self.rpc_requests.fetch_add(1, Ordering::Relaxed);
         self.handle.block_on(self.dispatch(request))
     }
 }
@@ -557,6 +592,8 @@ where
 }
 
 pub struct KeeperHost {
+    root: PathBuf,
+    management: Mutex<()>,
     endpoint: String,
     server: Option<RpcServer>,
     service: Arc<KeeperService>,
@@ -618,19 +655,27 @@ fn prepare_keeper_paths(root: &Path, region_id: u64) -> Result<(PathBuf, PathBuf
 }
 
 impl KeeperHost {
-    pub(crate) fn journal_local_bytes(&self) -> Result<u64, String> {
-        self.service.region_state.journal_local_bytes()
+    pub(crate) fn journal_local_bytes(&self, region_id: u64) -> Result<u64, String> {
+        self.service
+            .region(region_id)
+            .map_err(|e| e.to_string())?
+            .region_state
+            .journal_local_bytes()
     }
-    pub(crate) fn journal_state(&self) -> Result<crate::journal::JournalState, String> {
+    pub(crate) fn journal_state(
+        &self,
+        region_id: u64,
+    ) -> Result<crate::journal::JournalState, String> {
+        let region = self.service.region(region_id).map_err(|e| e.to_string())?;
         self.runtime
             .as_ref()
             .ok_or("Keeper is stopping")?
             .block_on(async {
-                self.service
+                region
                     .linearizable_region()
                     .await
                     .map_err(|error| error.to_string())?;
-                self.service.region_state.journal_state().await
+                region.region_state.journal_state().await
             })
     }
     /// Test recovery into an isolated, fresh Raft group; production cutover needs Controller fencing.
@@ -640,6 +685,11 @@ impl KeeperHost {
         event: crate::journal::RegionEvent,
     ) -> Result<(), String> {
         use crate::journal::EventPayload;
+        let identity = event.payload.identity()?;
+        let region = self
+            .service
+            .region(identity.storage_shard_id)
+            .map_err(|e| e.to_string())?;
         let request = match event.payload {
             EventPayload::StreamCreated {
                 identity,
@@ -690,7 +740,7 @@ impl KeeperHost {
             .runtime
             .as_ref()
             .ok_or("Keeper is stopping")?
-            .block_on(self.service.write_region(request))
+            .block_on(region.write_region(request))
             .map_err(|error| error.to_string())?;
         match result {
             RaftAppResponse::Base(Ok(_))
@@ -707,17 +757,21 @@ impl KeeperHost {
         store: &dyn crate::journal::JournalObjectStore,
     ) -> Result<Option<crate::journal::ArchiveResult>, String> {
         use crate::journal::{self, ArchiveCommit, ArchiveResult};
+        let region = self
+            .service
+            .region(namespace.region_id)
+            .map_err(|e| e.to_string())?;
         if namespace.cluster_id != self.service.cluster_id
-            || namespace.region_id != self.service.region_id
+            || namespace.incarnation != region.incarnation
         {
             return Err("archive namespace does not belong to this Keeper".into());
         }
-        self.service.region_state.resume_journal_pruning()?;
+        region.region_state.resume_journal_pruning()?;
         let runtime = self.runtime.as_ref().ok_or("Keeper is stopping")?;
         let batch = runtime
             .block_on(async {
-                self.service.linearizable_region().await?;
-                self.service.region_state.journal_batch().await
+                region.linearizable_region().await?;
+                region.region_state.journal_batch().await
             })
             .map_err(|error| error.to_string())?;
         let commit_bytes = if let Some(pending) = batch.state.pending {
@@ -773,7 +827,7 @@ impl KeeperHost {
             store.put_immutable(&commit.segment.key, &segment)?;
             crate::failpoint::crash("journal-after-segment");
             let response = runtime
-                .block_on(self.service.write_region(RaftAppRequest::DecideArchive {
+                .block_on(region.write_region(RaftAppRequest::DecideArchive {
                     commit_bytes: bytes.clone(),
                 }))
                 .map_err(|error| error.to_string())?;
@@ -798,12 +852,9 @@ impl KeeperHost {
         crate::failpoint::crash("journal-after-commit");
         let hash = journal::digest(&commit_bytes);
         let response = runtime
-            .block_on(
-                self.service
-                    .write_region(RaftAppRequest::ConfirmArchiveCommit {
-                        decision_digest: hash,
-                    }),
-            )
+            .block_on(region.write_region(RaftAppRequest::ConfirmArchiveCommit {
+                decision_digest: hash,
+            }))
             .map_err(|error| error.to_string())?;
         match response {
             RaftAppResponse::ArchiveConfirmed(Ok(confirmed)) if confirmed == hash => {}
@@ -827,6 +878,7 @@ impl KeeperHost {
         }))
     }
 
+    /// All Region groups share this runtime, RPC endpoint and Meta group.
     pub fn start(
         root: &Path,
         cluster_id: String,
@@ -834,8 +886,7 @@ impl KeeperHost {
         initialization: KeeperInitialization,
     ) -> Result<Self, String> {
         identity.validate()?;
-        let region_id = identity.storage_shard_id;
-        let (meta_path, region_path) = prepare_keeper_paths(root, region_id)?;
+        let (meta_path, region_path) = prepare_keeper_paths(root, identity.storage_shard_id)?;
         let meta_exists = inspect_keeper_store_file(&meta_path, "Meta Raft store")?;
         let region_exists = inspect_keeper_store_file(&region_path, "Region Raft store")?;
         match &initialization {
@@ -843,13 +894,11 @@ impl KeeperHost {
                 if meta_exists || region_exists =>
             {
                 return Err(
-                    "new or restored Keeper initialization requires absent Raft stores".to_string(),
-                );
+                    "new or restored Keeper initialization requires absent Raft stores".into(),
+                )
             }
-            KeeperInitialization::Existing if !meta_exists || !region_exists => {
-                return Err(format!(
-                    "existing Keeper initialization requires both Meta and Region Raft stores (meta={meta_exists}, region={region_exists})"
-                ));
+            KeeperInitialization::Existing if !meta_exists => {
+                return Err("existing Keeper requires its Meta Raft store".into())
             }
             _ => {}
         }
@@ -858,87 +907,199 @@ impl KeeperHost {
             .thread_name("granatum-raft")
             .enable_all()
             .build()
-            .map_err(|error| format!("create Keeper Tokio runtime: {error}"))?;
-
+            .map_err(|e| format!("create Keeper Tokio runtime: {e}"))?;
         let meta_log = RedbLogStore::open(&meta_path)?;
-        let region_log = RedbLogStore::open(&region_path)?;
-        let (meta_state, region_state) = match initialization {
-            KeeperInitialization::New => (
-                PersistentStateMachine::create(meta_log.database(), NODE_ID, GroupState::meta())?,
-                PersistentStateMachine::create(
-                    region_log.database(),
-                    NODE_ID,
-                    GroupState::region(identity.clone(), &[])?,
-                )?,
-            ),
-            KeeperInitialization::Existing => (
-                PersistentStateMachine::open_existing(meta_log.database(), NODE_ID)?,
-                PersistentStateMachine::open_existing(region_log.database(), NODE_ID)?,
-            ),
+        let meta_state = if meta_exists {
+            PersistentStateMachine::open_existing(meta_log.database(), NODE_ID)?
+        } else {
+            PersistentStateMachine::create(meta_log.database(), NODE_ID, GroupState::meta())?
+        };
+        let meta_raft =
+            runtime.block_on(start_group("granatum-meta", meta_log, meta_state.clone()))?;
+        runtime
+            .block_on(meta_raft.ensure_linearizable())
+            .map_err(|e| format!("recover Meta registry: {e}"))?;
+        let registered = runtime.block_on(meta_state.registered_regions())?;
+        if registered.len() > MAX_HOSTED_REGIONS {
+            return Err("persisted Region registry exceeds the hosted Region limit".into());
+        }
+        if let Some(map) = runtime.block_on(meta_state.cluster_map())? {
+            if map.cluster_id != cluster_id {
+                return Err("Keeper root belongs to another cluster".into());
+            }
+        }
+        if !registered.is_empty() && !registered.contains_key(&identity.storage_shard_id) {
+            return Err("bootstrap Region is not registered in this Keeper".into());
+        }
+        let checkpoint = match initialization {
             KeeperInitialization::RestoredCheckpoint { checkpoint } => {
                 if checkpoint.identity != identity {
-                    return Err("restored Region checkpoint identity mismatch".to_string());
+                    return Err("restored Region checkpoint identity mismatch".into());
                 }
-                (
-                    PersistentStateMachine::create(
-                        meta_log.database(),
-                        NODE_ID,
-                        GroupState::meta(),
-                    )?,
-                    PersistentStateMachine::create(
-                        region_log.database(),
-                        NODE_ID,
-                        GroupState::region_from_checkpoint(*checkpoint)?,
-                    )?,
-                )
+                Some(checkpoint)
             }
+            _ => None,
         };
 
-        let (meta_raft, region_raft) = runtime.block_on(async {
-            let meta = start_group("granatum-meta", meta_log.clone(), meta_state.clone()).await?;
-            let region = start_group(
-                &format!("granatum-region-{region_id}"),
-                region_log.clone(),
-                region_state.clone(),
-            )
-            .await?;
-            Ok::<_, String>((meta, region))
-        })?;
-
+        let mut regions = BTreeMap::new();
+        if registered.is_empty() {
+            let region = runtime.block_on(open_region(
+                root,
+                &identity,
+                false,
+                checkpoint,
+                meta_state.clone(),
+            ))?;
+            regions.insert(identity.storage_shard_id, region);
+        } else {
+            for seed in registered.values() {
+                let region =
+                    runtime.block_on(open_region(root, seed, true, None, meta_state.clone()))?;
+                regions.insert(seed.storage_shard_id, region);
+            }
+        }
+        if regions[&identity.storage_shard_id].incarnation != identity.shard_incarnation {
+            return Err("bootstrap Region has a stale shard incarnation".into());
+        }
         let service = Arc::new(KeeperService {
             handle: runtime.handle().clone(),
             cluster_id: cluster_id.clone(),
-            region_id,
             meta_raft,
-            region_raft,
             meta_state,
-            region_state,
-            region_log,
-            client_writes: AtomicU64::new(0),
-            rpc_requests: AtomicU64::new(0),
-            fetch_rpc_requests: AtomicU64::new(0),
-            page_read_requests: AtomicU64::new(0),
+            regions: RwLock::new(regions),
         });
         let server = RpcServer::start(service.clone())?;
         let endpoint = server.endpoint().to_string();
-
-        runtime.block_on(async {
-            install_cluster_map(
-                &service.meta_raft,
-                &service.meta_state,
-                cluster_id,
-                endpoint.clone(),
-                region_id,
-            )
-            .await
-        })?;
-
+        runtime.block_on(install_cluster_map(
+            &service.meta_raft,
+            &service.meta_state,
+            cluster_id,
+            endpoint.clone(),
+            if registered.is_empty() {
+                Some(identity)
+            } else {
+                None
+            },
+        ))?;
+        for region in service
+            .regions
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+        {
+            region.ready.store(true, Ordering::Release);
+        }
         Ok(Self {
+            root: root.to_path_buf(),
+            management: Mutex::new(()),
             endpoint,
             server: Some(server),
             service,
             runtime: Some(runtime),
         })
+    }
+
+    pub fn hosted_regions(&self) -> Vec<u64> {
+        self.service
+            .regions
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(_, region)| region.ready.load(Ordering::Acquire))
+            .map(|(&id, _)| id)
+            .collect()
+    }
+
+    pub(crate) fn region_incarnation(&self, region_id: u64) -> Result<u64, String> {
+        Ok(self
+            .service
+            .region(region_id)
+            .map_err(|e| e.to_string())?
+            .incarnation)
+    }
+
+    pub(crate) fn validate_region(&self, identity: &WalIdentityV1) -> Result<(), String> {
+        let region = self
+            .service
+            .region(identity.storage_shard_id)
+            .map_err(|e| e.to_string())?;
+        if region.incarnation != identity.shard_incarnation {
+            return Err("Runtime has a stale shard incarnation".into());
+        }
+        Ok(())
+    }
+
+    /// Creates local storage before publishing the additive Meta registration.
+    /// An interrupted, unpublished creation can be reopened by the same request;
+    /// a registered Region's missing durable store is always an error.
+    pub fn register_region(&self, identity: WalIdentityV1) -> Result<(), String> {
+        identity.validate()?;
+        let _management = self.management.lock().unwrap_or_else(|e| e.into_inner());
+        let existing = self
+            .service
+            .regions
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&identity.storage_shard_id)
+            .cloned();
+        if let Some(region) = &existing {
+            if region.incarnation != identity.shard_incarnation {
+                return Err("Region registration has a stale shard incarnation".into());
+            }
+            if region.ready.load(Ordering::Acquire) {
+                return Ok(());
+            }
+        } else if self
+            .service
+            .regions
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
+            >= MAX_HOSTED_REGIONS
+        {
+            return Err(format!(
+                "Keeper hosted Region limit {MAX_HOSTED_REGIONS} reached"
+            ));
+        }
+        let runtime = self.runtime.as_ref().ok_or("Keeper is stopping")?;
+        let registered = runtime.block_on(self.service.meta_state.registered_regions())?;
+        let seed = registered
+            .get(&identity.storage_shard_id)
+            .unwrap_or(&identity);
+        if seed.shard_incarnation != identity.shard_incarnation {
+            return Err("Region registration has a stale shard incarnation".into());
+        }
+        let region = match existing {
+            Some(region) => region,
+            None => runtime.block_on(open_region(
+                &self.root,
+                seed,
+                registered.contains_key(&identity.storage_shard_id),
+                None,
+                self.service.meta_state.clone(),
+            ))?,
+        };
+        // Retain unpublished groups across a failed/unknown Meta response. Retry
+        // reuses the same Raft/storage handles; RPC routing cannot see them yet.
+        self.service
+            .regions
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(identity.storage_shard_id, region.clone());
+        let result = runtime.block_on(install_cluster_map(
+            &self.service.meta_raft,
+            &self.service.meta_state,
+            self.service.cluster_id.clone(),
+            self.endpoint.clone(),
+            if registered.contains_key(&identity.storage_shard_id) {
+                None
+            } else {
+                Some(identity.clone())
+            },
+        ));
+        result?;
+        region.ready.store(true, Ordering::Release);
+        Ok(())
     }
 
     pub fn endpoint(&self) -> &str {
@@ -952,9 +1113,18 @@ impl Drop for KeeperHost {
         self.server.take();
         if let Some(runtime) = self.runtime.take() {
             let meta = self.service.meta_raft.clone();
-            let region = self.service.region_raft.clone();
+            let regions = self
+                .service
+                .regions
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .values()
+                .cloned()
+                .collect::<Vec<_>>();
             runtime.block_on(async {
-                let _ = region.shutdown().await;
+                for region in regions {
+                    let _ = region.region_raft.shutdown().await;
+                }
                 let _ = meta.shutdown().await;
             });
             runtime.shutdown_timeout(Duration::from_secs(2));
@@ -1015,76 +1185,146 @@ async fn wait_for_leader(raft: &AppRaft, cluster_name: &str) -> Result<(), Strin
     }
 }
 
+async fn open_region(
+    root: &Path,
+    seed: &WalIdentityV1,
+    require_existing: bool,
+    checkpoint: Option<Box<RegionCheckpoint>>,
+    meta_state: PersistentStateMachine,
+) -> Result<Arc<RegionService>, String> {
+    let (_, path) = prepare_keeper_paths(root, seed.storage_shard_id)?;
+    let exists = inspect_keeper_store_file(&path, "Region Raft store")?;
+    if require_existing && !exists {
+        return Err(format!(
+            "registered Region {} is missing its durable Raft store",
+            seed.storage_shard_id
+        ));
+    }
+    let log = RedbLogStore::open(&path)?;
+    let state = if exists {
+        PersistentStateMachine::open_existing(log.database(), NODE_ID)?
+    } else {
+        let group = match checkpoint {
+            Some(checkpoint) => GroupState::region_from_checkpoint(*checkpoint)?,
+            None => GroupState::region(seed.clone(), &[])?,
+        };
+        PersistentStateMachine::create(log.database(), NODE_ID, group)?
+    };
+    if state.region_identity().await? != (seed.storage_shard_id, seed.shard_incarnation) {
+        return Err("Region store identity disagrees with its Meta registration".into());
+    }
+    if exists && !require_existing {
+        state.validate_unpublished_region(seed).await?;
+    }
+    let raft = start_group(
+        &format!("granatum-region-{}", seed.storage_shard_id),
+        log.clone(),
+        state.clone(),
+    )
+    .await?;
+    Ok(Arc::new(RegionService {
+        ready: AtomicBool::new(false),
+        region_id: seed.storage_shard_id,
+        incarnation: seed.shard_incarnation,
+        region_raft: raft,
+        meta_state,
+        region_state: state,
+        region_log: log,
+        client_writes: AtomicU64::new(0),
+        rpc_requests: AtomicU64::new(0),
+        fetch_rpc_requests: AtomicU64::new(0),
+        page_read_requests: AtomicU64::new(0),
+    }))
+}
+
 async fn install_cluster_map(
     raft: &AppRaft,
     state: &PersistentStateMachine,
     cluster_id: String,
     endpoint: String,
-    region_id: u64,
+    registration: Option<WalIdentityV1>,
 ) -> Result<(), String> {
     raft.ensure_linearizable()
         .await
-        .map_err(|error| format!("read Meta Group before ClusterMap update: {error}"))?;
+        .map_err(|e| format!("read Meta before route update: {e}"))?;
     let current = state.cluster_map().await?;
-    let same = current.as_ref().is_some_and(|map| {
-        map.cluster_id == cluster_id
-            && map.keepers
-                == vec![KeeperNode {
-                    node_id: NODE_ID,
-                    endpoint: endpoint.clone(),
-                }]
-            && map.regions.len() == 1
-            && map.regions[0].region_id == region_id
-            && map.regions[0].members == vec![NODE_ID]
-            && map.regions[0].leader_hint == Some(NODE_ID)
-    });
-    if same {
+    let mut registered = state.registered_regions().await?;
+    if let Some(seed) = &registration {
+        registered.insert(seed.storage_shard_id, seed.clone());
+    }
+    let keeper = KeeperNode {
+        node_id: NODE_ID,
+        endpoint,
+    };
+    if registration.is_none()
+        && current
+            .as_ref()
+            .is_some_and(|map| map.cluster_id == cluster_id && map.keepers == vec![keeper.clone()])
+    {
         return Ok(());
     }
-    let route_epoch = current
-        .as_ref()
-        .and_then(|map| {
-            map.regions
-                .iter()
-                .find(|route| route.region_id == region_id)
+    let routes = registered
+        .keys()
+        .map(|&region_id| {
+            let epoch = current
+                .as_ref()
+                .and_then(|map| {
+                    map.regions
+                        .iter()
+                        .find(|route| route.region_id == region_id)
+                })
+                .map(|route| {
+                    if current
+                        .as_ref()
+                        .is_some_and(|map| map.keepers == vec![keeper.clone()])
+                    {
+                        Ok(route.route_epoch)
+                    } else {
+                        route
+                            .route_epoch
+                            .checked_add(1)
+                            .ok_or("Region route epoch overflow")
+                    }
+                })
+                .transpose()?
+                .unwrap_or(1);
+            Ok(RegionRoute {
+                region_id,
+                members: vec![NODE_ID],
+                leader_hint: Some(NODE_ID),
+                route_epoch: epoch,
+            })
         })
-        .map(|route| {
-            route
-                .route_epoch
+        .collect::<Result<Vec<_>, String>>()?;
+    let revision = current
+        .as_ref()
+        .map(|map| {
+            map.meta_revision
                 .checked_add(1)
-                .ok_or_else(|| "Region route epoch overflow".to_string())
+                .ok_or("Meta revision overflow")
         })
         .transpose()?
         .unwrap_or(1);
     let map = ClusterMap {
         format_version: 1,
         cluster_id,
-        meta_revision: current
-            .as_ref()
-            .map(|map| map.meta_revision.saturating_add(1))
-            .unwrap_or(1),
-        keepers: vec![KeeperNode {
-            node_id: NODE_ID,
-            endpoint,
-        }],
-        regions: vec![RegionRoute {
-            region_id,
-            members: vec![NODE_ID],
-            leader_hint: Some(NODE_ID),
-            route_epoch,
-        }],
+        meta_revision: revision,
+        keepers: vec![keeper],
+        regions: routes,
     };
     map.validate()?;
+    let command = match registration {
+        Some(identity) => RaftAppRequest::RegisterRegion { identity, map },
+        None => RaftAppRequest::SetClusterMap { map },
+    };
     let response = raft
-        .client_write(encode_request(&RaftAppRequest::SetClusterMap { map })?)
+        .client_write(encode_request(&command)?)
         .await
-        .map_err(|error| format!("write ClusterMap through Meta Raft: {error}"))?;
+        .map_err(|e| format!("publish Region routes through Meta: {e}"))?;
     match decode_response(&response.data)? {
         RaftAppResponse::MetaRevision(Ok(_)) => Ok(()),
         RaftAppResponse::MetaRevision(Err(error)) => Err(error.to_string()),
-        response => Err(format!(
-            "unexpected Meta Raft state-machine response: {response:?}"
-        )),
+        response => Err(format!("unexpected Meta response: {response:?}")),
     }
 }
 
@@ -1209,6 +1449,327 @@ mod tests {
 
         fs::remove_dir_all(root).unwrap();
         fs::remove_dir_all(external).unwrap();
+    }
+
+    #[test]
+    fn one_regions_write_transaction_does_not_lock_another_regions_store() {
+        use std::sync::mpsc;
+        let root = test_root();
+        let first = identity();
+        let mut second = first.clone();
+        second.storage_shard_id = 42;
+        second.db_id = "independent".into();
+        let host = KeeperHost::start(
+            &root,
+            "keeper-node-test".into(),
+            first.clone(),
+            KeeperInitialization::New,
+        )
+        .unwrap();
+        host.register_region(second.clone()).unwrap();
+        let client = RpcClient::default();
+        for id in [&first, &second] {
+            let (decision, bytes) = catalog_commit(id, 1, None, [8; 32], 0, [0; 32]);
+            client
+                .initialize_base(
+                    host.endpoint(),
+                    id,
+                    InitializeBaseParams {
+                        decision_id: decision,
+                        catalog_commit_bytes: bytes,
+                        manifest_digest: [8; 32],
+                        page_size: 4096,
+                        logical_page_count: 1,
+                    },
+                )
+                .unwrap();
+        }
+        let database = host
+            .service
+            .region(first.storage_shard_id)
+            .unwrap()
+            .region_log
+            .database();
+        let held = database.begin_write().unwrap();
+        let (sender, receiver) = mpsc::channel();
+        let endpoint = host.endpoint().to_string();
+        let request = commit_request(&first, 0, 1, 1);
+        let blocked = std::thread::spawn(move || {
+            sender
+                .send(TcpKeeperTransport::default().append_commit(&endpoint, &request))
+                .unwrap();
+        });
+        let (other_sender, other_receiver) = mpsc::channel();
+        let endpoint = host.endpoint().to_string();
+        let request = commit_request(&second, 0, 1, 1);
+        let independent = std::thread::spawn(move || {
+            other_sender
+                .send(TcpKeeperTransport::default().append_commit(&endpoint, &request))
+                .unwrap();
+        });
+        assert!(other_receiver
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .is_ok());
+        assert!(matches!(
+            receiver.recv_timeout(Duration::from_millis(50)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        drop(held);
+        assert!(receiver
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .is_ok());
+        blocked.join().unwrap();
+        independent.join().unwrap();
+        drop(host);
+        drop(database);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn region_archives_and_pending_decisions_are_independent() {
+        use crate::journal::{self, JournalObjectStore};
+        struct LostResponse {
+            store: journal::TestStore,
+            lose: AtomicBool,
+        }
+        impl JournalObjectStore for LostResponse {
+            fn put_immutable(&self, key: &str, bytes: &[u8]) -> Result<(), String> {
+                self.store.put_immutable(key, bytes)?;
+                if key.contains("/regions/41/")
+                    && key.contains("/archive-commits/")
+                    && self.lose.swap(false, Ordering::SeqCst)
+                {
+                    return Err("injected lost archive response".into());
+                }
+                Ok(())
+            }
+            fn read_optional(&self, key: &str, limit: usize) -> Result<Option<Vec<u8>>, String> {
+                self.store.read_optional(key, limit)
+            }
+        }
+        let root = test_root();
+        let first = identity();
+        let mut second = first.clone();
+        second.storage_shard_id = 42;
+        second.shard_incarnation = 2;
+        second.db_id = "archive-second".into();
+        let host = KeeperHost::start(
+            &root,
+            "keeper-node-test".into(),
+            first.clone(),
+            KeeperInitialization::New,
+        )
+        .unwrap();
+        host.register_region(second.clone()).unwrap();
+        let client = RpcClient::default();
+        for id in [&first, &second] {
+            let (decision, bytes) = catalog_commit(id, 1, None, [8; 32], 0, [0; 32]);
+            client
+                .initialize_base(
+                    host.endpoint(),
+                    id,
+                    InitializeBaseParams {
+                        decision_id: decision,
+                        catalog_commit_bytes: bytes,
+                        manifest_digest: [8; 32],
+                        page_size: 4096,
+                        logical_page_count: 1,
+                    },
+                )
+                .unwrap();
+            TcpKeeperTransport::default()
+                .append_commit(host.endpoint(), &commit_request(id, 0, 1, 1))
+                .unwrap();
+        }
+        let namespace = |id: &WalIdentityV1| journal::Namespace {
+            cluster_id: "keeper-node-test".into(),
+            region_id: id.storage_shard_id,
+            incarnation: id.shard_incarnation,
+        };
+        let store = LostResponse {
+            store: journal::TestStore::default(),
+            lose: AtomicBool::new(true),
+        };
+        assert!(host
+            .archive_journal(namespace(&first), &store)
+            .unwrap_err()
+            .contains("lost archive response"));
+        assert!(host.journal_state(41).unwrap().pending.is_some());
+        assert_eq!(host.journal_state(42).unwrap().archive_revision, 0);
+        assert_eq!(
+            host.archive_journal(namespace(&second), &store)
+                .unwrap()
+                .unwrap()
+                .revision,
+            1
+        );
+        assert!(host.journal_state(41).unwrap().pending.is_some());
+        assert_eq!(
+            host.archive_journal(namespace(&first), &store)
+                .unwrap()
+                .unwrap()
+                .revision,
+            1
+        );
+        for id in [&first, &second] {
+            let state = host.journal_state(id.storage_shard_id).unwrap();
+            assert_eq!(state.archive_revision, 1);
+            assert_eq!(state.archived_seq, state.region_seq);
+            assert_eq!(state.unarchived_bytes, 0);
+            assert!(state.pending.is_none());
+            let mut identities = Vec::new();
+            let (revision, seq) = journal::replay_archive(&store, &namespace(id), |event| {
+                identities.push(event.payload.identity()?);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!((revision, seq), (1, 2));
+            assert!(identities.iter().all(|actual| actual == id));
+        }
+        assert_eq!(
+            client
+                .region_view(host.endpoint(), &first)
+                .unwrap()
+                .base_lsn,
+            0
+        );
+        assert_eq!(
+            client
+                .region_view(host.endpoint(), &second)
+                .unwrap()
+                .base_lsn,
+            0
+        );
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn failed_registration_stays_unroutable_and_retries_without_reopening_storage() {
+        let root = test_root();
+        let first = identity();
+        let mut second = first.clone();
+        second.storage_shard_id = 42;
+        second.db_id = "unpublished".into();
+        {
+            let host = KeeperHost::start(
+                &root,
+                "keeper-node-test".into(),
+                first.clone(),
+                KeeperInitialization::New,
+            )
+            .unwrap();
+            host.runtime
+                .as_ref()
+                .unwrap()
+                .block_on(host.service.meta_raft.shutdown())
+                .unwrap();
+            for _ in 0..2 {
+                let error = host.register_region(second.clone()).unwrap_err();
+                assert!(!error.contains("already open"), "{error}");
+                assert_eq!(host.hosted_regions(), vec![41]);
+                assert!(host.service.region(42).is_err());
+            }
+            assert_eq!(host.service.regions.read().unwrap().len(), 2);
+        }
+        let host = KeeperHost::start(
+            &root,
+            "keeper-node-test".into(),
+            first,
+            KeeperInitialization::Existing,
+        )
+        .unwrap();
+        assert_eq!(host.hosted_regions(), vec![41]);
+        host.register_region(second).unwrap();
+        assert_eq!(host.hosted_regions(), vec![41, 42]);
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn interrupted_region_registration_and_meta_snapshot_recover_all_groups() {
+        use openraft::storage::RaftSnapshotBuilder;
+        let root = test_root();
+        let first = identity();
+        let mut second = first.clone();
+        second.storage_shard_id = 42;
+        second.db_id = "second".into();
+        let mut third = first.clone();
+        third.storage_shard_id = 43;
+        third.db_id = "third".into();
+        {
+            let host = KeeperHost::start(
+                &root,
+                "keeper-node-test".into(),
+                first.clone(),
+                KeeperInitialization::New,
+            )
+            .unwrap();
+            let runtime = host.runtime.as_ref().unwrap();
+            // Crash after local initialization, before publishing Meta registration.
+            let (_, path) = prepare_keeper_paths(&root, second.storage_shard_id).unwrap();
+            let log = RedbLogStore::open(&path).unwrap();
+            let state = PersistentStateMachine::create(
+                log.database(),
+                NODE_ID,
+                GroupState::region(second.clone(), &[]).unwrap(),
+            )
+            .unwrap();
+            drop(state);
+            drop(log);
+            host.register_region(second.clone()).unwrap();
+            // Crash after durable Meta publication, before inserting the live service.
+            let pending = runtime
+                .block_on(open_region(
+                    &root,
+                    &third,
+                    false,
+                    None,
+                    host.service.meta_state.clone(),
+                ))
+                .unwrap();
+            runtime
+                .block_on(install_cluster_map(
+                    &host.service.meta_raft,
+                    &host.service.meta_state,
+                    "keeper-node-test".into(),
+                    host.endpoint().into(),
+                    Some(third.clone()),
+                ))
+                .unwrap();
+            runtime.block_on(pending.region_raft.shutdown()).unwrap();
+            drop(pending);
+            assert_eq!(host.hosted_regions(), vec![41, 42]);
+            let mut state = host.service.meta_state.clone();
+            runtime.block_on(state.build_snapshot()).unwrap();
+        }
+        let host = KeeperHost::start(
+            &root,
+            "keeper-node-test".into(),
+            second,
+            KeeperInitialization::Existing,
+        )
+        .unwrap();
+        assert_eq!(host.hosted_regions(), vec![41, 42, 43]);
+        let map = TcpKeeperTransport::default()
+            .get_cluster_map(host.endpoint(), "keeper-node-test")
+            .unwrap();
+        assert_eq!(map.keepers.len(), 1);
+        assert_eq!(
+            map.regions.iter().map(|r| r.region_id).collect::<Vec<_>>(),
+            vec![41, 42, 43]
+        );
+        for id in [&first, &third] {
+            host.validate_region(id).unwrap();
+            assert_eq!(
+                host.journal_state(id.storage_shard_id).unwrap().region_seq,
+                0
+            );
+        }
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
