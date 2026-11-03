@@ -38,7 +38,7 @@ def main():
                        [b-a for a,b in zip(values,highs)]), capsize=2)
             ax.set_yscale("log")
             ax.set_ylabel("毫秒（对数刻度）", fontproperties=font)
-            description = ("：首轮结果（单次独立运行）" if data["run"]["repeats"] == 1
+            description = ("：单次独立运行" if data["run"]["repeats"] == 1
                            else "：各次独立重复的中位数，误差线为最小/最大")
             ax.set_title(title + description, fontproperties=font)
             ax.set_xticks(range(len(stages)), [label for _, label in stages], fontproperties=font)
@@ -65,7 +65,7 @@ def main():
         for i, value in enumerate(values):
             ax.text(i, value, "{:.2f}".format(value), ha="center", va="bottom", fontsize=10)
         ax.set_ylim(0, max(values) * 1.18)
-    description = "首轮结果" if data["run"]["repeats"] == 1 else "各次重复中位数"
+    description = "单次独立运行" if data["run"]["repeats"] == 1 else "各次重复中位数"
     fig.suptitle("冷随机点查：请求量与读取字节（" + description + "）", fontproperties=font, fontsize=14)
     fig.savefig(args.output / "read-amplification.png", dpi=160)
     plt.close(fig)

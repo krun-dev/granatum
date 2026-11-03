@@ -1,0 +1,26 @@
+[
+  {
+    "offset": 201330688,
+    "allocation_bytes": 33554432,
+    "keys": [
+      "journal_local_bytes",
+      "snapshot"
+    ],
+    "value_sizes": [
+      8,
+      22458820
+    ]
+  },
+  {
+    "offset": 234885120,
+    "allocation_bytes": 33554432,
+    "keys": [
+      "journal_local_bytes",
+      "snapshot"
+    ],
+    "value_sizes": [
+      8,
+      22458820
+    ]
+  }
+]

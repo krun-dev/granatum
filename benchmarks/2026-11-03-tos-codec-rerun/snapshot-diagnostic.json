@@ -1,0 +1,137 @@
+{
+  "method": "Both variants traced with strace pwrite64/fsync/fdatasync; syscall statistics include whole writes process; 300 timed single-row transactions after independent 64 MiB loads. Default threshold 1024; deferred threshold 1000000000 is diagnostic only. Not used in the main performance run.",
+  "summary": {
+    "default": {
+      "snapshot_logs": 1024,
+      "syscalls": {
+        "pwrite64": 11351,
+        "fdatasync": 928,
+        "fsync": 347
+      },
+      "pwrite_bytes_by_file": {
+        "meta/raft.redb": 105280,
+        "region/raft.redb": 1455286848,
+        "cache.data": 1863680,
+        "main.anchor-shm": 248,
+        "main.anchor-wal": 2472096
+      },
+      "pwrite_sizes_most_common": [
+        [
+          4096,
+          8631
+        ],
+        [
+          320,
+          926
+        ],
+        [
+          16384,
+          900
+        ],
+        [
+          24,
+          600
+        ],
+        [
+          1,
+          248
+        ],
+        [
+          33554432,
+          42
+        ],
+        [
+          32,
+          3
+        ],
+        [
+          32768,
+          1
+        ]
+      ],
+      "large_write_calls_at_least_32mib": {
+        "region/raft.redb": 42
+      },
+      "syscall_duration_seconds": {
+        "pwrite64": 0.3544299999999905,
+        "fdatasync": 9.161483000000004,
+        "fsync": 0.270104
+      },
+      "first_200_median_ms": 5.220713,
+      "last_30_median_ms": 257.9193045,
+      "slow_over_200ms": 39,
+      "latency": {
+        "count": 300,
+        "max_ms": 378.930309,
+        "p50_ms": 5.414333,
+        "p95_ms": 258.022203,
+        "p99_ms": 258.383111,
+        "wall_ops_per_second": 21.208957023400455,
+        "wall_seconds": 14.144967132
+      }
+    },
+    "deferred": {
+      "snapshot_logs": 1000000000,
+      "syscalls": {
+        "pwrite64": 11293,
+        "fdatasync": 926,
+        "fsync": 347
+      },
+      "pwrite_bytes_by_file": {
+        "meta/raft.redb": 105280,
+        "region/raft.redb": 45942720,
+        "cache.data": 1863680,
+        "main.anchor-shm": 248,
+        "main.anchor-wal": 2472096
+      },
+      "pwrite_sizes_most_common": [
+        [
+          4096,
+          8617
+        ],
+        [
+          320,
+          924
+        ],
+        [
+          16384,
+          900
+        ],
+        [
+          24,
+          600
+        ],
+        [
+          1,
+          248
+        ],
+        [
+          32,
+          3
+        ],
+        [
+          32768,
+          1
+        ]
+      ],
+      "large_write_calls_at_least_32mib": {},
+      "syscall_duration_seconds": {
+        "pwrite64": 0.0807459999999968,
+        "fdatasync": 0.3262839999999999,
+        "fsync": 0.2637990000000004
+      },
+      "first_200_median_ms": 5.232955499999999,
+      "last_30_median_ms": 5.199766500000001,
+      "slow_over_200ms": 0,
+      "latency": {
+        "count": 300,
+        "max_ms": 186.11544899999998,
+        "p50_ms": 5.224976,
+        "p95_ms": 30.208852,
+        "p99_ms": 62.09171,
+        "wall_ops_per_second": 68.75192453108578,
+        "wall_seconds": 4.363514215
+      }
+    }
+  }
+}
