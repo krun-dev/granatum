@@ -261,7 +261,7 @@ fn sqlite_cli_compat(database_arg: &str) -> Result<(), String> {
 
 fn usage(program: &str) {
     eprintln!(
-        "usage:\n  {program} run ROOT SQL_FILE\n  {program} checkpoint ROOT\n  {program} status ROOT\n  {program} archive ROOT REVISION [PREVIOUS_REVISION]\n  {program} restore ROOT\n  {program} set-current REVISION\n  {program} journal-archive ROOT\n  {program} journal-inspect\n  {program} compact ROOT\n  {program} request-key\n  {program} sql-request ROOT REQUEST_JSON\n  {program} recovery-checkpoint ROOT\n  {program} restore-region ROOT SOURCE_CLUSTER [UNIX_MICROS]\n  {program} recover-open ROOT"
+        "usage:\n  {program} run ROOT SQL_FILE\n  {program} checkpoint ROOT\n  {program} status ROOT\n  {program} archive ROOT REVISION [PREVIOUS_REVISION]\n  {program} restore ROOT\n  {program} set-current REVISION\n  {program} journal-archive ROOT\n  {program} journal-inspect\n  {program} compact ROOT\n  {program} request-key\n  {program} sql-request ROOT REQUEST_JSON\n  {program} recovery-checkpoint ROOT\n  {program} restore-region ROOT SOURCE_CLUSTER [UNIX_MICROS]\n  {program} recover-open ROOT\n  {program} keeper-node ROOT CLUSTER CONFIG_JSON\n  {program} raft-admin ENDPOINT CLUSTER ADMIN_JSON\n  {program} remote-run ROOT SEEDS_JSON SQL_FILE"
     );
 }
 
@@ -292,11 +292,129 @@ fn real_main() -> Result<(), String> {
                 | "journal-archive"
                 | "journal-inspect"
                 | "compact"
+                | "keeper-node"
+                | "raft-admin"
+                | "remote-run"
         )
     {
         return sqlite_cli_compat(&args[1]);
     }
     match args.get(1).map(String::as_str) {
+        Some("keeper-node") if args.len() == 5 => {
+            let config: crate::keeper::node::KeeperNodeConfig =
+                serde_json::from_slice(&fs::read(&args[4]).map_err(|e| e.to_string())?)
+                    .map_err(|e| e.to_string())?;
+            let policy = runtime_config_from_env()?.storage_policy;
+            let store = match policy {
+                crate::runtime::engine::StoragePolicy::S3Required => {
+                    Some(Arc::new(s3_store::S3Store::from_env()?))
+                }
+                crate::runtime::engine::StoragePolicy::UnsafeLocal => {
+                    if env::var_os("S3_BUCKET").is_some() {
+                        return Err("UnsafeLocal cannot be combined with S3_BUCKET".into());
+                    }
+                    None
+                }
+            };
+            if config.bootstrap && !Path::new(&args[2]).join("keeper/node.json").exists() {
+                if let Some(store) = &store {
+                    use crate::storage::objects::ObjectStore;
+                    for seed in &config.regions {
+                        let namespace = journal::Namespace {
+                            cluster_id: args[3].clone(),
+                            region_id: seed.storage_shard_id,
+                            incarnation: seed.shard_incarnation,
+                        };
+                        if crate::storage::recovery::current_root(store.as_ref(), &namespace)?
+                            .is_some()
+                            || store
+                                .read_optional(
+                                    &namespace.commit_key(1)?,
+                                    journal::MAX_COMMIT_BYTES,
+                                )?
+                                .is_some()
+                        {
+                            return Err("Region already has S3 history; use a fresh cluster namespace or explicit offline recovery".into());
+                        }
+                    }
+                }
+            }
+            let archive = crate::keeper::node::ArchiveConfig::from_env()?;
+            archive.validate()?;
+            let mut host = crate::keeper::node::KeeperHost::start_node(
+                Path::new(&args[2]),
+                args[3].clone(),
+                config,
+            )?;
+            if let Some(store) = store {
+                host.enable_archive(store, archive);
+            }
+            println!(
+                "{}",
+                json!({"command":"keeper-node","node_id":host.node_id(),"endpoint":host.endpoint()})
+            );
+            loop {
+                std::thread::park();
+            }
+        }
+        Some("raft-admin") if args.len() == 5 => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Admin {
+                group: crate::keeper::node::RaftGroup,
+                action: crate::keeper::node::RaftAdminAction,
+            }
+            let admin: Admin =
+                serde_json::from_slice(&fs::read(&args[4]).map_err(|e| e.to_string())?)
+                    .map_err(|e| e.to_string())?;
+            let result = crate::keeper::rpc::RpcClient::default()
+                .call(
+                    &args[2],
+                    crate::keeper::rpc::RpcRequest::RaftAdmin {
+                        cluster_id: args[3].clone(),
+                        group: admin.group,
+                        action: admin.action,
+                    },
+                )
+                .map_err(|e| e.to_string())?;
+            let crate::keeper::rpc::RpcResponse::RaftStatus(status) = result else {
+                return Err("unexpected Raft admin response".into());
+            };
+            println!(
+                "{}",
+                serde_json::to_string(&status).map_err(|e| e.to_string())?
+            );
+            Ok(())
+        }
+        Some("remote-run") if args.len() == 5 => {
+            let seeds: Vec<String> =
+                serde_json::from_slice(&fs::read(&args[3]).map_err(|e| e.to_string())?)
+                    .map_err(|e| e.to_string())?;
+            let runtime = runtime_config_from_env()?;
+            let mut config =
+                super::manager::RuntimeManagerConfig::production_defaults(runtime.cluster_id);
+            config.storage_policy = runtime.storage_policy;
+            let manager = super::manager::RuntimeManager::open_remote(
+                &args[2],
+                config,
+                runtime.identity.clone(),
+                seeds,
+            )
+            .map_err(|e| e.to_string())?;
+            let lease = manager
+                .acquire(runtime.identity)
+                .map_err(|e| e.to_string())?;
+            let db = lease.open_database()?;
+            db.exec_printing(&fs::read_to_string(&args[4]).map_err(|e| e.to_string())?)?;
+            if db.query_text("PRAGMA quick_check")?.as_deref() != Some("ok") {
+                return Err("quick_check failed".into());
+            }
+            println!(
+                "{}",
+                json!({"command":"remote-run","commit_lsn":lease.runtime().status().commit_lsn})
+            );
+            Ok(())
+        }
         #[cfg(feature = "benchmarks")]
         Some("benchmark") => super::benchmark::run(&args[2..]),
         Some("recovery-checkpoint") if args.len() == 3 => {
@@ -482,6 +600,9 @@ pub fn run() -> ExitCode {
                 | "journal-archive"
                 | "journal-inspect"
                 | "compact"
+                | "keeper-node"
+                | "raft-admin"
+                | "remote-run"
         );
     match real_main() {
         Ok(()) => ExitCode::SUCCESS,

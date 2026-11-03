@@ -1,5 +1,6 @@
-//! Shared embedded Keeper connection and Region routing.
+//! Embedded or remote Keeper connection and Region routing.
 use super::*;
+use std::time::Duration;
 #[derive(Debug)]
 pub(crate) struct KeeperConnection {
     pub(super) cluster_id: String,
@@ -9,16 +10,67 @@ pub(crate) struct KeeperConnection {
     pub(super) endpoint: String,
     pub(super) rpc: RpcClient,
     pub(super) client: Arc<KeeperClient>,
-    pub(super) _host: Arc<KeeperHost>,
+    pub(super) _host: Option<Arc<KeeperHost>>,
 }
 
 impl KeeperConnection {
+    pub(super) fn local_host(&self) -> Result<&KeeperHost, String> {
+        self._host
+            .as_deref()
+            .ok_or_else(|| "this operation belongs on the remote Keeper node".into())
+    }
+    pub(crate) fn connect_remote(
+        cluster_id: String,
+        identity: WalIdentityV1,
+        policy: StoragePolicy,
+        seeds: Vec<String>,
+    ) -> Result<Arc<Self>, String> {
+        identity.validate()?;
+        let endpoint = seeds
+            .first()
+            .ok_or("at least one Keeper seed is required")?
+            .clone();
+        let transport = TcpKeeperTransport::default();
+        let plain = transport.rpc_client().clone();
+        let client = Arc::new(KeeperClient::new(
+            KeeperClientConfig {
+                cluster_id: cluster_id.clone(),
+                seed_keepers: seeds,
+                max_route_refreshes: 3,
+            },
+            Arc::new(transport),
+        )?);
+        // Discovery is read-only: allow the Meta election to settle during startup.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            match client.refresh_cluster_map() {
+                Ok(_) => break,
+                Err(crate::keeper::client::ClientError::Discovery(_))
+                    if std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        Ok(Arc::new(Self {
+            cluster_id,
+            storage_policy: policy,
+            region_id: identity.storage_shard_id,
+            shard_incarnation: identity.shard_incarnation,
+            endpoint,
+            rpc: plain.routed(client.clone()),
+            client,
+            _host: None,
+        }))
+    }
+
     #[cfg(test)]
     pub(crate) fn archive_journal_to(
         &self,
         store: &dyn crate::storage::objects::ObjectStore,
     ) -> Result<Option<crate::formats::journal::ArchiveResult>, String> {
-        self._host.archive_journal(
+        self.local_host()?.archive_journal(
             crate::formats::journal::Namespace {
                 cluster_id: self.cluster_id.clone(),
                 region_id: self.region_id,
@@ -32,13 +84,13 @@ impl KeeperConnection {
         &self,
         event: crate::formats::journal::RegionEvent,
     ) -> Result<(), String> {
-        self._host.replay_journal_event(event)
+        self.local_host()?.replay_journal_event(event)
     }
     pub(crate) fn archive_journal(
         &self,
     ) -> Result<Option<crate::formats::journal::ArchiveResult>, String> {
         let store = crate::storage::s3::S3Store::from_env()?;
-        self._host.archive_journal(
+        self.local_host()?.archive_journal(
             crate::formats::journal::Namespace {
                 cluster_id: self.cluster_id.clone(),
                 region_id: self.region_id,
@@ -89,7 +141,7 @@ impl KeeperConnection {
             endpoint,
             rpc,
             client,
-            _host: Arc::new(host),
+            _host: Some(Arc::new(host)),
         }))
     }
 
@@ -97,10 +149,13 @@ impl KeeperConnection {
         &self,
         identity: &WalIdentityV1,
     ) -> Result<Option<crate::keeper::node::CompactionResult>, String> {
-        self._host.compact(identity)
+        self.local_host()?.compact(identity)
     }
     pub(crate) fn hosted_regions(&self) -> Vec<u64> {
-        self._host.hosted_regions()
+        self._host.as_ref().map_or_else(
+            || self.client.cached_region_ids(),
+            |host| host.hosted_regions(),
+        )
     }
 
     pub(crate) fn register_recovered_region(
@@ -108,7 +163,7 @@ impl KeeperConnection {
         state: crate::formats::recovery::RecoveryState,
         root: crate::formats::recovery::RecoveryRoot,
     ) -> Result<(), String> {
-        self._host.register_recovered_region(state, root)?;
+        self.local_host()?.register_recovered_region(state, root)?;
         self.client
             .refresh_cluster_map()
             .map_err(|e| e.to_string())?;
@@ -137,14 +192,14 @@ impl KeeperConnection {
     pub(crate) fn register_region(&self, identity: WalIdentityV1) -> Result<(), String> {
         if self.storage_policy == StoragePolicy::S3Required
             && !self
-                ._host
+                .local_host()?
                 .hosted_regions()
                 .contains(&identity.storage_shard_id)
         {
             Self::ensure_unused_s3_namespace(&self.cluster_id, &identity)?;
         }
 
-        self._host.register_region(identity)?;
+        self.local_host()?.register_region(identity)?;
         self.client
             .refresh_cluster_map()
             .map_err(|e| e.to_string())?;
@@ -153,7 +208,14 @@ impl KeeperConnection {
 
     pub(crate) fn for_region(&self, identity: &WalIdentityV1) -> Result<Arc<Self>, String> {
         identity.validate()?;
-        self._host.validate_region(identity)?;
+        if let Some(host) = &self._host {
+            host.validate_region(identity)?;
+        } else {
+            match self.rpc.region_view(&self.endpoint, identity) {
+                Ok(_) | Err(crate::keeper::client::RpcError::StreamNotFound) => {}
+                Err(e) => return Err(e.to_string()),
+            }
+        }
         Ok(Arc::new(Self {
             cluster_id: self.cluster_id.clone(),
             storage_policy: self.storage_policy,
@@ -171,11 +233,11 @@ impl KeeperConnection {
         region_id: u64,
     ) -> Result<Option<crate::formats::journal::ArchiveResult>, String> {
         let store = crate::storage::s3::S3Store::from_env()?;
-        self._host.archive_journal(
+        self.local_host()?.archive_journal(
             crate::formats::journal::Namespace {
                 cluster_id: self.cluster_id.clone(),
                 region_id,
-                incarnation: self._host.region_incarnation(region_id)?,
+                incarnation: self.local_host()?.region_incarnation(region_id)?,
             },
             &store,
         )

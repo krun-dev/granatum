@@ -97,6 +97,7 @@ Rust 工程位于[仓库根目录](../)。当前代码已经证明 remote SQLite
 - Region 级连续 `region_seq`、事件摘要链和独立 Journal 索引表；`StreamCreated/CommitWal/WalSessionRotated` 与对应状态变化在同一次 Raft apply/redb transaction 持久化，重复提交不重复分配序号；
 - g0 Region Segment/ArchiveCommit 的显式二进制编码、跨库聚合、`DecideArchive/ConfirmArchiveCommit` 和 pending 的重启/OpenRaft snapshot 恢复；归档确认只推进 archived 水位，不安装 Page Base；
 - VFS `xSync -> TCP RPC -> OpenRaft -> 内容文件同步 + redb 状态机引用提交 -> ACK` 链路；
+- 多节点 TCP AppendEntries/Vote/分块 InstallSnapshot、Meta/Region 独立成员管理、learner 追赶和 joint consensus；Compute 远程路由、停机选主与归档决定接续，部署及验证见[多节点 Keeper](multi-node-raft.md)；
 - `RotateWalSession` 通过同一 Region Raft 状态机做 head/digest CAS，本地 WAL 达到阈值后可在空闲连接边界切换固定 MAIN 视图，不推进 S3/Base 水位；
 - request idempotency、commit digest、identity 和 epoch/fencing 框架；
 - 本地不物化完整 `main.db`，MAIN 按页远程读取；固定目标 LSN 的页面已可从旧页面基线、S3 Journal 和 Region live tail 三层解析；
@@ -130,7 +131,7 @@ Rust 工程位于[仓库根目录](../)。当前代码已经证明 remote SQLite
 4. 本机 Storage Compaction 执行器、finalizer、后台调度和 `InstallBase` Raft 安装已实现；远程 worker/分布式调度可后置，保留现有任务接口；
 5. HTTP、鉴权与服务接入；参数绑定、受控请求事务、幂等和有界结果已提供核心 API/CLI；
 6. Controller、writer lease、自动放置与在线迁移；本机多 Region registry、重启恢复和请求路由已实现；
-7. 3-voter Raft、leader 切换、分区、成员变化和流式 Raft snapshot；
+7. 大 Region 流式 Raft snapshot 构建/安装，以及长时间网络分区、丢包和跨机容量验证；3-voter TCP 复制、leader 切换、成员变化和快照分块传输已实现；
 8. snapshot、branch、GC、删除协议和原地在线切换；30 天时间点到新集群的恢复已实现，分钟测试与规模限制见第 3.8 节；
 9. 独立 reader、bookmark 与可见水位；
 10. 100,000 注册库、多库并发、S3 限流和长时间容量测试。

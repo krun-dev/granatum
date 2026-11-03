@@ -32,6 +32,9 @@ struct LoopbackHandler {
 impl RpcHandler for LoopbackHandler {
     fn handle(&self, request: RpcRequest) -> Result<RpcResponse, RpcError> {
         match request {
+            RpcRequest::RaftPeer { .. } | RpcRequest::RaftAdmin { .. } => Err(RpcError::Protocol(
+                "peer traffic requires a real Raft host".into(),
+            )),
             RpcRequest::CheckRequest { .. }
             | RpcRequest::CompleteRequest { .. }
             | RpcRequest::ExpireRequests { .. } => {

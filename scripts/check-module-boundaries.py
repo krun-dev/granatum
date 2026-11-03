@@ -23,7 +23,7 @@ def main() -> int:
     checked = 0
     for path in sorted((ROOT / "src").rglob("*.rs")):
         relative = path.relative_to(ROOT / "src")
-        if path.name in {"tests.rs", "product_tests.rs"}:
+        if path.name in {"tests.rs", "product_tests.rs"} or "tests" in relative.parts:
             continue
         if len(relative.parts) == 1:
             if path.name not in {"main.rs", "lib.rs"}:

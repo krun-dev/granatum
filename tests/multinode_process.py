@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Three independent Keeper processes, SIGKILL, elections and SQL recovery."""
+import argparse
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import tempfile
+import time
+import uuid
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("--s3", action="store_true", help="use the configured test S3 namespace")
+    args = parser.parse_args()
+    binary = str(args.binary.resolve())
+    env = os.environ.copy()
+    cluster = "raft-process-" + uuid.uuid4().hex
+    identity = dict(tenant_id="raft-test", db_id="db-test", timeline_id="main",
+                    storage_shard_id=41, shard_incarnation=1, placement_epoch=1)
+    env.update(CLUSTER_ID=cluster, TENANT_ID=identity["tenant_id"], DB_ID=identity["db_id"],
+               TIMELINE_ID="main", STORAGE_SHARD_ID="41", SHARD_INCARNATION="1",
+               PLACEMENT_EPOCH="1", GRANATUM_RAFT_SNAPSHOT_LOGS="16")
+    if args.s3:
+        env.pop("GRANATUM_UNSAFE_LOCAL_NO_S3", None)
+        env.update(GRANATUM_ARCHIVE_INTERVAL_MS="50", GRANATUM_COMPACTION_INTERVAL_MS="0")
+    else:
+        for key in list(env):
+            if key.startswith("S3_"):
+                env.pop(key)
+        env["GRANATUM_UNSAFE_LOCAL_NO_S3"] = "1"
+
+    with tempfile.TemporaryDirectory(prefix="granatum-raft-process-") as directory:
+        root = Path(directory).resolve()
+        ports = []
+        for _ in range(3):
+            sock = socket.socket()
+            sock.bind(("127.0.0.1", 0))
+            ports.append(sock)
+        members = {i + 1: f"tcp://127.0.0.1:{sock.getsockname()[1]}"
+                   for i, sock in enumerate(ports)}
+        configs = []
+        for i in members:
+            config = root / f"node-{i}.json"
+            config.write_text(json.dumps(dict(node_id=i, listen=members[i][6:],
+                                             advertise=members[i], initial_members=members,
+                                             regions=[identity], bootstrap=i == 1)))
+            configs.append(config)
+        seeds = root / "seeds.json"
+        seeds.write_text(json.dumps(list(members.values())))
+        children = {}
+        logs = []
+        sequence = 0
+
+        def start(i):
+            log = (root / f"node-{i}-{len(logs)}.log").open("w+")
+            logs.append(log)
+            children[i] = subprocess.Popen(
+                [binary, "keeper-node", str(root / f"node-{i}"), cluster, str(configs[i - 1])],
+                env=env, stdout=log, stderr=log)
+
+        def command(arguments, timeout=40):
+            result = subprocess.run([binary, *arguments], env=env, capture_output=True,
+                                    text=True, timeout=timeout)
+            if result.returncode:
+                raise AssertionError(f"{arguments[0]} failed: {result.stdout}\n{result.stderr}")
+            return result.stdout
+
+        group = {"region": {"region_id": 41, "incarnation": 1}}
+
+        def status(i, target=group, linearizable=False):
+            admin = root / "admin.json"
+            admin.write_text(json.dumps(dict(group=target,
+                                            action="read_status" if linearizable else "status")))
+            return json.loads(command(["raft-admin", members[i], cluster, str(admin)], timeout=6))
+
+        def wait_leader(target=group):
+            deadline = time.monotonic() + 25
+            while time.monotonic() < deadline:
+                for i, child in children.items():
+                    if child.poll() is not None:
+                        continue
+                    try:
+                        current = status(i, target, linearizable=True)
+                        if current["leader"] == i and i in current["voters"]:
+                            return i
+                    except (AssertionError, subprocess.TimeoutExpired, ValueError):
+                        pass
+                time.sleep(0.05)
+            raise AssertionError(f"no quorum-backed leader for {target}")
+
+        def sql(text):
+            nonlocal sequence
+            sequence += 1
+            script = root / f"sql-{sequence}.sql"
+            script.write_text(text)
+            return command(["remote-run", str(root / f"compute-{sequence}"), str(seeds), str(script)])
+
+        try:
+            for i, sock in enumerate(ports, 1):
+                sock.close()
+                start(i)
+            wait_leader("meta")
+            wait_leader()
+            sql("CREATE TABLE items(id INTEGER PRIMARY KEY, value TEXT); BEGIN; "
+                "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<200) "
+                "INSERT INTO items SELECT x, printf('value-%d',x) FROM n; COMMIT;")
+            assert "verified|200|20100" in sql("SELECT 'verified|'||count(*)||'|'||sum(id) FROM items;")
+            killed = wait_leader()
+            children[killed].kill()
+            children[killed].wait(timeout=5)
+            elected = wait_leader()
+            assert elected != killed
+            wait_leader("meta")
+            assert "verified|200|20100" in sql("SELECT 'verified|'||count(*)||'|'||sum(id) FROM items;")
+            sql("INSERT INTO items VALUES(201,'after-failover');")
+            start(killed)
+            deadline = time.monotonic() + 25
+            while True:
+                leader_index = status(elected)["applied_index"]
+                applied = status(killed)["applied_index"]
+                if applied is not None and applied >= leader_index:
+                    break
+                assert time.monotonic() < deadline, "restarted node did not catch up"
+                time.sleep(0.05)
+            if args.s3:
+                # Let the new leader publish; the durable state is also checked by MinIO gates.
+                time.sleep(0.5)
+            assert "verified|201|20301" in sql("SELECT 'verified|'||count(*)||'|'||sum(id) FROM items;")
+            assert "integrity|ok" in sql("SELECT 'integrity|'||integrity_check FROM pragma_integrity_check;")
+            print(f"granatum: three-process Raft SQL, SIGKILL failover and restart passed ({'S3' if args.s3 else 'local'})")
+        except BaseException:
+            for log in logs:
+                log.flush()
+                log.seek(0)
+                print(log.read()[-6000:])
+            raise
+        finally:
+            for sock in ports:
+                sock.close()
+            for child in children.values():
+                if child.poll() is None:
+                    child.kill()
+                child.wait(timeout=10)
+            for log in logs:
+                log.close()
+
+
+if __name__ == "__main__":
+    main()

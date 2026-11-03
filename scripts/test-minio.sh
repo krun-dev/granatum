@@ -503,3 +503,4 @@ export S3_ROOT="$suite_prefix/journal-roundtrip"
 "$project/scripts/test-journal-failpoints.sh"
 "$project/scripts/test-compaction-failpoints.sh"
 python3 "$project/tests/recovery_failpoints.py" "$bin"
+python3 "$project/tests/multinode_process.py" "$bin" --s3

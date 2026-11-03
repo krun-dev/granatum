@@ -26,10 +26,21 @@ pub const DEFAULT_REGION_FETCH_BYTES: u32 = MAX_REGION_FETCH_BYTES;
 // transfer plus durable Raft/redb apply; a five-second control-plane timeout
 // incorrectly made valid large commits look indeterminate on ordinary disks.
 pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
-const RPC_PROTOCOL_VERSION: u16 = 14;
+const RPC_PROTOCOL_VERSION: u16 = 15;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RpcRequest {
+    RaftPeer {
+        cluster_id: String,
+        target: NodeId,
+        group: crate::keeper::node::RaftGroup,
+        payload: Vec<u8>,
+    },
+    RaftAdmin {
+        cluster_id: String,
+        group: crate::keeper::node::RaftGroup,
+        action: crate::keeper::node::RaftAdminAction,
+    },
     CheckRequest {
         identity: WalIdentityV1,
         token: crate::model::request::RequestToken,
@@ -123,6 +134,14 @@ impl RpcRequest {
                 | Self::DecideCheckpoint { .. }
                 | Self::ConfirmPublished { .. }
                 | Self::InitializeBase { .. }
+                | Self::RaftAdmin {
+                    action: crate::keeper::node::RaftAdminAction::AddLearner { .. }
+                        | crate::keeper::node::RaftAdminAction::ChangeMembership { .. }
+                        | crate::keeper::node::RaftAdminAction::Snapshot
+                        | crate::keeper::node::RaftAdminAction::RegisterRegion { .. }
+                        | crate::keeper::node::RaftAdminAction::RemoveLearner { .. },
+                    ..
+                }
         )
     }
 }
@@ -204,6 +223,8 @@ pub struct KeeperMetrics {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RpcResponse {
+    RaftPeer(Vec<u8>),
+    RaftStatus(crate::keeper::node::RaftGroupStatus),
     ClientRequest(Option<crate::model::request::RequestReceipt>),
     ClusterMap(ClusterMap),
     CommitReceipt(CommitReceipt),
@@ -258,6 +279,7 @@ pub trait RpcHandler: Send + Sync + fmt::Debug + 'static {
 pub struct RpcClient {
     timeout: Duration,
     pool: Arc<transport::ConnectionPool>,
+    router: Option<Arc<crate::keeper::client::KeeperClient>>,
 }
 
 #[derive(Debug)]
@@ -280,10 +302,88 @@ impl RpcClient {
         Self {
             timeout,
             pool: Arc::default(),
+            router: None,
+        }
+    }
+
+    pub(crate) fn with_timeout(&self, timeout: Duration) -> Self {
+        Self {
+            timeout,
+            pool: self.pool.clone(),
+            router: self.router.clone(),
+        }
+    }
+    pub(crate) fn routed(&self, router: Arc<crate::keeper::client::KeeperClient>) -> Self {
+        Self {
+            timeout: self.timeout,
+            pool: self.pool.clone(),
+            router: Some(router),
         }
     }
 
     pub fn call(&self, endpoint: &str, request: RpcRequest) -> Result<RpcResponse, RpcError> {
+        if let Some(router) = &self.router {
+            let region = match &request {
+                RpcRequest::RaftPeer { .. }
+                | RpcRequest::RaftAdmin { .. }
+                | RpcRequest::GetClusterMap { .. } => None,
+                RpcRequest::AppendCommit { request, .. }
+                | RpcRequest::GetCommitStatus { request, .. } => Some(request.region_id),
+                RpcRequest::CheckRequest { identity, .. }
+                | RpcRequest::CompleteRequest { identity, .. }
+                | RpcRequest::ExpireRequests { identity }
+                | RpcRequest::FetchRegionRecords { identity, .. }
+                | RpcRequest::ReadPage { identity, .. }
+                | RpcRequest::ReadPages { identity, .. }
+                | RpcRequest::RegionView { identity }
+                | RpcRequest::FreezeGeneration { identity, .. }
+                | RpcRequest::RotateWalSession { identity, .. }
+                | RpcRequest::DecideCheckpoint { identity, .. }
+                | RpcRequest::ConfirmPublished { identity, .. }
+                | RpcRequest::Metrics { identity }
+                | RpcRequest::InitializeBase { identity, .. } => Some(identity.storage_shard_id),
+            };
+            if let Some(region) = region {
+                let plain = Self {
+                    timeout: self.timeout,
+                    pool: self.pool.clone(),
+                    router: None,
+                };
+                let mut last = RpcError::Unavailable("no reachable Region leader".into());
+                if router.cached_meta_revision().is_none() {
+                    router
+                        .refresh_cluster_map()
+                        .map_err(|e| RpcError::Unavailable(e.to_string()))?;
+                }
+                for _ in 0..3 {
+                    let (route, endpoints) = match router.route_endpoints(region) {
+                        Ok(route) => route,
+                        Err(error) => {
+                            last = RpcError::Unavailable(error.to_string());
+                            let _ = router.refresh_cluster_map();
+                            continue;
+                        }
+                    };
+                    for (_, target) in endpoints {
+                        match plain.call(&target, request.clone()) {
+                            Ok(response) => return Ok(response),
+                            Err(RpcError::NotLeader { leader_hint, .. }) => {
+                                if let Some(id) =
+                                    leader_hint.filter(|id| route.members.contains(id))
+                                {
+                                    router.set_leader_hint(region, id);
+                                }
+                            }
+                            Err(error @ RpcError::Unavailable(_)) => last = error,
+                            // Never replay an indeterminate application mutation.
+                            Err(error) => return Err(error),
+                        }
+                    }
+                    let _ = router.refresh_cluster_map();
+                }
+                return Err(last);
+            }
+        }
         let _timing = crate::support::timing::Timer::start(crate::support::timing::Phase::Rpc);
         let mutation = request.may_have_mutated_remote_state();
         let payload = encode(&RequestEnvelope {

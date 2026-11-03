@@ -289,7 +289,6 @@ pub enum CommitStatus {
         leader_id: NodeId,
         term: u64,
     },
-    #[allow(dead_code)] // Constructed by the future network transport.
     Unknown,
 }
 
@@ -307,9 +306,7 @@ pub enum RpcError {
     },
     /// The transport cannot tell whether the append committed. The client must
     /// query the request id and must not invent a new request id.
-    #[allow(dead_code)] // Constructed by the future network transport.
     OutcomeUnknown(String),
-    #[allow(dead_code)] // Constructed by the future network transport.
     Fenced {
         current_writer_epoch: u64,
     },
@@ -464,6 +461,15 @@ impl KeeperClient {
             .cluster_map
             .as_ref()
             .map(|map| map.meta_revision)
+    }
+
+    pub(crate) fn cached_region_ids(&self) -> Vec<RegionId> {
+        self.lock_state()
+            .cluster_map
+            .as_ref()
+            .map_or_else(Vec::new, |map| {
+                map.regions.iter().map(|r| r.region_id).collect()
+            })
     }
 
     pub fn refresh_cluster_map(&self) -> Result<u64, ClientError> {
@@ -782,7 +788,7 @@ impl KeeperClient {
         Err(ClientError::CommitOutcomeUnknown)
     }
 
-    fn route_endpoints(
+    pub(crate) fn route_endpoints(
         &self,
         region_id: RegionId,
     ) -> Result<(RegionRoute, Vec<(NodeId, String)>), ClientError> {
@@ -827,7 +833,7 @@ impl KeeperClient {
         Ok((route, endpoints))
     }
 
-    fn set_leader_hint(&self, region_id: RegionId, leader: NodeId) {
+    pub(crate) fn set_leader_hint(&self, region_id: RegionId, leader: NodeId) {
         let mut state = self.lock_state();
         if state
             .cluster_map

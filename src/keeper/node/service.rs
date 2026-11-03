@@ -1,5 +1,6 @@
 //! RPC routing, linearizable reads and Region command dispatch.
 use super::*;
+use crate::keeper::client::CommitStatus;
 impl KeeperService {
     pub(super) fn region(&self, region_id: u64) -> Result<Arc<RegionService>, RpcError> {
         self.regions
@@ -8,17 +9,37 @@ impl KeeperService {
             .get(&region_id)
             .filter(|region| region.ready.load(Ordering::Acquire))
             .cloned()
-            .ok_or_else(|| RpcError::Rejected(format!("unknown Region {region_id}")))
+            .ok_or_else(|| {
+                if self.distributed {
+                    RpcError::Unavailable(format!("Region {region_id} is not ready"))
+                } else {
+                    RpcError::Rejected(format!("unknown Region {region_id}"))
+                }
+            })
     }
 
     pub(super) async fn dispatch(&self, request: RpcRequest) -> Result<RpcResponse, RpcError> {
+        let request = match request {
+            RpcRequest::RaftPeer {
+                cluster_id,
+                target,
+                group,
+                payload,
+            } => return self.peer(cluster_id, target, group, payload).await,
+            RpcRequest::RaftAdmin {
+                cluster_id,
+                group,
+                action,
+            } => return self.admin(cluster_id, group, action).await,
+            request => request,
+        };
         if let RpcRequest::GetClusterMap { cluster_id } = &request {
             if cluster_id != &self.cluster_id {
                 return Err(RpcError::Protocol("cluster id mismatch".into()));
             }
-            self.meta_raft
-                .ensure_linearizable()
+            tokio::time::timeout(Duration::from_secs(3), self.meta_raft.ensure_linearizable())
                 .await
+                .map_err(|_| RpcError::Unavailable("Meta quorum read deadline exceeded".into()))?
                 .map_err(map_read_error)?;
             let map = self
                 .meta_state
@@ -29,7 +50,9 @@ impl KeeperService {
             return Ok(RpcResponse::ClusterMap(map));
         }
         let region_id = match &request {
-            RpcRequest::GetClusterMap { .. } => unreachable!(),
+            RpcRequest::GetClusterMap { .. }
+            | RpcRequest::RaftPeer { .. }
+            | RpcRequest::RaftAdmin { .. } => unreachable!(),
             RpcRequest::AppendCommit { request, .. }
             | RpcRequest::GetCommitStatus { request, .. } => request.region_id,
             RpcRequest::CheckRequest { identity, .. }
@@ -64,11 +87,14 @@ impl RegionService {
     }
 
     pub(super) async fn linearizable_region(&self) -> Result<(), RpcError> {
-        self.region_raft
-            .ensure_linearizable()
-            .await
-            .map(|_| ())
-            .map_err(map_read_error)
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            self.region_raft.ensure_linearizable(),
+        )
+        .await
+        .map_err(|_| RpcError::Unavailable("Region quorum read deadline exceeded".into()))?
+        .map(|_| ())
+        .map_err(map_read_error)
     }
 
     pub(super) async fn write_region(
@@ -77,13 +103,19 @@ impl RegionService {
     ) -> Result<RaftAppResponse, RpcError> {
         let bytes = encode_request(&request).map_err(RpcError::Protocol)?;
         let _timing = crate::support::timing::Timer::start(crate::support::timing::Phase::RaftWait);
-        let response = self
-            .region_raft
-            .client_write(bytes)
-            .await
-            .map_err(map_write_error)?;
+        let response = tokio::time::timeout(
+            crate::keeper::rpc::DEFAULT_RPC_TIMEOUT,
+            self.region_raft.client_write(bytes),
+        ).await.map_err(|_| RpcError::OutcomeUnknown(
+            "Region quorum write deadline exceeded; resolve the original request before retrying".into()
+        ))?.map_err(map_write_error)?;
         self.client_writes.fetch_add(1, Ordering::Relaxed);
-        decode_response(&response.data).map_err(RpcError::Protocol)
+        let mut result = decode_response(&response.data).map_err(RpcError::Protocol)?;
+        if let RaftAppResponse::Commit(Ok(receipt)) = &mut result {
+            receipt.leader_id = self.node_id;
+            receipt.term = self.region_raft.metrics().borrow().current_term.max(1);
+        }
+        Ok(result)
     }
 
     pub(super) async fn dispatch(&self, request: RpcRequest) -> Result<RpcResponse, RpcError> {
@@ -141,7 +173,9 @@ impl RegionService {
                     r => Err(unexpected_raft_response("ExpireRequests", r)),
                 }
             }
-            RpcRequest::GetClusterMap { .. } => Err(RpcError::Protocol(
+            RpcRequest::GetClusterMap { .. }
+            | RpcRequest::RaftPeer { .. }
+            | RpcRequest::RaftAdmin { .. } => Err(RpcError::Protocol(
                 "metadata request routed to a Region".into(),
             )),
             RpcRequest::AppendCommit { identity, request } => {
@@ -176,6 +210,11 @@ impl RegionService {
                     .region_state
                     .commit_status(&request, &identity, term)
                     .await?;
+                let mut status = status;
+                if let CommitStatus::Committed(receipt) = &mut status {
+                    receipt.leader_id = self.node_id;
+                    receipt.term = term.max(1);
+                }
                 Ok(RpcResponse::CommitStatus(status))
             }
             RpcRequest::FetchRegionRecords {
@@ -234,7 +273,7 @@ impl RegionService {
                 let metrics = self.region_raft.metrics().borrow().clone();
                 Ok(RpcResponse::RegionView(Box::new(RegionView {
                     identity: state.identity.clone(),
-                    leader_id: metrics.current_leader.unwrap_or(NODE_ID),
+                    leader_id: metrics.current_leader.unwrap_or(self.node_id),
                     term: metrics.current_term.max(1),
                     base_lsn: state.base_lsn,
                     base_manifest_digest: state.base_manifest_digest,
@@ -406,7 +445,7 @@ impl RegionService {
                 let storage = self.region_state.storage_stats(&identity).await?;
                 Ok(RpcResponse::Metrics(KeeperMetrics {
                     identity,
-                    node_id: NODE_ID,
+                    node_id: self.node_id,
                     current_leader: region.current_leader,
                     term: region.current_term,
                     last_log_index: region.last_log_index,
@@ -443,7 +482,10 @@ impl RpcHandler for KeeperService {
                 base_lsn,
                 at_lsn,
             } => (identity, page_nos, base_lsn, at_lsn, false),
-            request => return self.handle.block_on(self.dispatch(request)),
+            request => return self.handle.block_on(async {
+                tokio::time::timeout(crate::keeper::rpc::DEFAULT_RPC_TIMEOUT, self.dispatch(request))
+                    .await.map_err(|_| RpcError::OutcomeUnknown("Keeper operation deadline exceeded; resolve the original request before retrying".into()))?
+            }),
         };
         let region = self.region(identity.storage_shard_id)?;
         region.rpc_requests.fetch_add(1, Ordering::Relaxed);

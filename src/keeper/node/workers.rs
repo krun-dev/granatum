@@ -40,7 +40,9 @@ pub(super) fn start_compactor(
                 .cloned()
                 .collect::<Vec<_>>();
             for region in regions {
-                if !region.ready.load(Ordering::Acquire) {
+                if !region.ready.load(Ordering::Acquire)
+                    || region.region_raft.metrics().borrow().current_leader != Some(service.node_id)
+                {
                     continue;
                 }
                 let last = due.entry(region.region_id).or_insert_with(Instant::now);
@@ -115,7 +117,9 @@ pub(super) fn start_archiver(
                 if *signal.0.lock().unwrap_or_else(|e| e.into_inner()) {
                     return;
                 }
-                if !region.ready.load(Ordering::Acquire) {
+                if !region.ready.load(Ordering::Acquire)
+                    || region.region_raft.metrics().borrow().current_leader != Some(service.node_id)
+                {
                     continue;
                 }
                 region

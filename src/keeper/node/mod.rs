@@ -1,4 +1,5 @@
 mod archive;
+mod cluster;
 mod compaction;
 mod config;
 mod network;
@@ -20,9 +21,10 @@ use crate::model::protocol::{RaftCommandV1, WalIdentityV1};
 use crate::storage::reader::PageLookup;
 use crate::support::path_safety::reject_symlink_components;
 use archive::archive_region;
+pub use cluster::{KeeperNodeConfig, RaftAdminAction, RaftGroup, RaftGroupStatus};
 use compaction::compact_database;
 pub use config::{ArchiveConfig, ArchiveStatus, CompactionResult, CompactionStatus};
-use network::SingleNodeNetworkFactory;
+use network::PeerNetworkFactory;
 use openraft::error::{RPCError as RaftRpcError, RaftError, Unreachable};
 use openraft::network::{RPCOption, RaftNetwork, RaftNetworkFactory};
 use openraft::raft::{
@@ -61,6 +63,9 @@ pub enum KeeperInitialization {
 type AppRaft = Raft<RaftTypeConfig>;
 
 struct KeeperService {
+    node_id: NodeId,
+    distributed: bool,
+    cluster: Option<Arc<cluster::ClusterRuntime>>,
     handle: Handle,
     cluster_id: String,
     meta_raft: AppRaft,
@@ -79,6 +84,7 @@ impl fmt::Debug for KeeperService {
 }
 
 struct RegionService {
+    node_id: NodeId,
     ready: AtomicBool,
     archive_lock: Mutex<()>,
     recovery_cache: Mutex<Option<crate::formats::recovery::RecoveryState>>,
@@ -106,6 +112,8 @@ pub struct KeeperHost {
     runtime: Option<Runtime>,
     archiver: Option<BackgroundWorker>,
     compactor: Option<BackgroundWorker>,
+    control: Option<BackgroundWorker>,
+    _cluster_lock: Option<std::fs::File>,
 }
 
 impl fmt::Debug for KeeperHost {
@@ -406,6 +414,19 @@ impl KeeperHost {
         initialization: KeeperInitialization,
     ) -> Result<Self, String> {
         identity.validate()?;
+        if root.join("keeper/node.json").exists() {
+            return Err("distributed Keeper roots must be opened with start_node".into());
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+        let endpoint = format!(
+            "tcp://{}",
+            listener.local_addr().map_err(|e| e.to_string())?
+        );
+        let node = EmbeddedNode {
+            root,
+            cluster_id: &cluster_id,
+            endpoint: &endpoint,
+        };
         let (meta_path, region_path) = prepare_keeper_paths(root, identity.storage_shard_id)?;
         let meta_exists = inspect_keeper_store_file(&meta_path, "Meta Raft store")?;
         let region_exists = inspect_keeper_store_file(&region_path, "Region Raft store")?;
@@ -436,8 +457,13 @@ impl KeeperHost {
         } else {
             PersistentStateMachine::create(meta_log.database(), NODE_ID, GroupState::meta())?
         };
-        let meta_raft =
-            runtime.block_on(start_group("granatum-meta", meta_log, meta_state.clone()))?;
+        let meta_raft = runtime.block_on(start_group(
+            "granatum-meta",
+            node,
+            RaftGroup::Meta,
+            meta_log,
+            meta_state.clone(),
+        ))?;
         runtime
             .block_on(meta_raft.ensure_linearizable())
             .map_err(|e| format!("recover Meta registry: {e}"))?;
@@ -476,7 +502,7 @@ impl KeeperHost {
         let mut regions = BTreeMap::new();
         if registered.is_empty() {
             let region = runtime.block_on(open_region(
-                root,
+                node,
                 &identity,
                 false,
                 checkpoint,
@@ -487,7 +513,7 @@ impl KeeperHost {
         } else {
             for seed in registered.values() {
                 let region = runtime.block_on(open_region(
-                    root,
+                    node,
                     seed,
                     true,
                     None,
@@ -501,6 +527,9 @@ impl KeeperHost {
             return Err("bootstrap Region has a stale shard incarnation".into());
         }
         let service = Arc::new(KeeperService {
+            node_id: NODE_ID,
+            distributed: false,
+            cluster: None,
             handle: runtime.handle().clone(),
             cluster_id: cluster_id.clone(),
             meta_raft,
@@ -508,8 +537,7 @@ impl KeeperHost {
             regions: RwLock::new(regions),
             archive_reader: RwLock::new(None),
         });
-        let server = RpcServer::start(service.clone())?;
-        let endpoint = server.endpoint().to_string();
+        let server = RpcServer::from_listener(listener, service.clone())?;
         runtime.block_on(install_cluster_map(
             &service.meta_raft,
             &service.meta_state,
@@ -538,6 +566,8 @@ impl KeeperHost {
             runtime: Some(runtime),
             archiver: None,
             compactor: None,
+            control: None,
+            _cluster_lock: None,
         })
     }
 
@@ -575,6 +605,13 @@ impl KeeperHost {
     /// An interrupted, unpublished creation can be reopened by the same request;
     /// a registered Region's missing durable store is always an error.
     pub fn register_region(&self, identity: WalIdentityV1) -> Result<(), String> {
+        if self.service.distributed {
+            return self
+                .runtime
+                .as_ref()
+                .ok_or("Keeper is stopping")?
+                .block_on(self.service.register_cluster_region(identity));
+        }
         self.register_region_inner(identity, None)
     }
     pub fn register_recovered_region(
@@ -608,6 +645,9 @@ impl KeeperHost {
             Box<crate::formats::recovery::RecoveryRoot>,
         )>,
     ) -> Result<(), String> {
+        if self.service.distributed {
+            return Err("offline recovery import requires an isolated embedded target; distributed bootstrap from recovery is not implemented".into());
+        }
         identity.validate()?;
         let _management = self.management.lock().unwrap_or_else(|e| e.into_inner());
         let existing = self
@@ -647,7 +687,11 @@ impl KeeperHost {
         let region = match existing {
             Some(region) => region,
             None => runtime.block_on(open_region(
-                &self.root,
+                EmbeddedNode {
+                    root: &self.root,
+                    cluster_id: &self.service.cluster_id,
+                    endpoint: &self.endpoint,
+                },
                 seed,
                 registered.contains_key(&identity.storage_shard_id),
                 None,
@@ -685,10 +729,10 @@ impl KeeperHost {
 
 impl Drop for KeeperHost {
     fn drop(&mut self) {
+        self.control.take();
         // Join the archive worker while RPC/Raft/storage are still alive.
         self.compactor.take();
         self.archiver.take();
-        self.server.take();
         if let Some(runtime) = self.runtime.take() {
             let meta = self.service.meta_raft.clone();
             let regions = self
@@ -705,13 +749,23 @@ impl Drop for KeeperHost {
                 }
                 let _ = meta.shutdown().await;
             });
+            self.server.take();
             runtime.shutdown_timeout(Duration::from_secs(2));
         }
     }
 }
 
+#[derive(Clone, Copy)]
+struct EmbeddedNode<'a> {
+    root: &'a Path,
+    cluster_id: &'a str,
+    endpoint: &'a str,
+}
+
 async fn start_group(
     cluster_name: &str,
+    node: EmbeddedNode<'_>,
+    group: RaftGroup,
     log: FileLogStore,
     state: PersistentStateMachine,
 ) -> Result<AppRaft, String> {
@@ -731,15 +785,25 @@ async fn start_group(
             .validate()
             .map_err(|error| format!("validate {cluster_name} Raft config: {error}"))?,
     );
-    let raft = Raft::new(NODE_ID, config, SingleNodeNetworkFactory, log, state)
-        .await
-        .map_err(|error| format!("start {cluster_name} Raft: {error}"))?;
+    let raft = Raft::new(
+        NODE_ID,
+        config,
+        PeerNetworkFactory::new(
+            node.cluster_id,
+            group,
+            crate::keeper::rpc::RpcClient::default(),
+        ),
+        log,
+        state,
+    )
+    .await
+    .map_err(|error| format!("start {cluster_name} Raft: {error}"))?;
     if !raft
         .is_initialized()
         .await
         .map_err(|error| format!("inspect {cluster_name} Raft: {error}"))?
     {
-        raft.initialize(BTreeMap::from([(NODE_ID, BasicNode::new("single-node"))]))
+        raft.initialize(BTreeMap::from([(NODE_ID, BasicNode::new(node.endpoint))]))
             .await
             .map_err(|error| format!("initialize {cluster_name} Raft: {error}"))?;
     }
@@ -764,7 +828,7 @@ async fn wait_for_leader(raft: &AppRaft, cluster_name: &str) -> Result<(), Strin
 }
 
 async fn open_region(
-    root: &Path,
+    node: EmbeddedNode<'_>,
     seed: &WalIdentityV1,
     require_existing: bool,
     checkpoint: Option<Box<RegionCheckpoint>>,
@@ -774,7 +838,7 @@ async fn open_region(
     )>,
     meta_state: PersistentStateMachine,
 ) -> Result<Arc<RegionService>, String> {
-    let (_, path) = prepare_keeper_paths(root, seed.storage_shard_id)?;
+    let (_, path) = prepare_keeper_paths(node.root, seed.storage_shard_id)?;
     let exists = inspect_keeper_store_file(&path, "Region Raft store")?;
     if require_existing && !exists {
         return Err(format!(
@@ -802,11 +866,17 @@ async fn open_region(
     }
     let raft = start_group(
         &format!("granatum-region-{}", seed.storage_shard_id),
+        node,
+        RaftGroup::Region {
+            region_id: seed.storage_shard_id,
+            incarnation: seed.shard_incarnation,
+        },
         log.clone(),
         state.clone(),
     )
     .await?;
     Ok(Arc::new(RegionService {
+        node_id: NODE_ID,
         ready: AtomicBool::new(false),
         archive_lock: Mutex::new(()),
         recovery_cache: Mutex::new(None),

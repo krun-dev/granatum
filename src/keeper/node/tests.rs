@@ -1,4 +1,5 @@
 use super::*;
+mod multi;
 use crate::keeper::client::{AppendCommitRequest, CommitStatus, KeeperTransport};
 use crate::keeper::rpc::{InitializeBaseParams, RpcClient, TcpKeeperTransport};
 use crate::model::protocol::{
@@ -1222,7 +1223,11 @@ fn interrupted_region_registration_and_meta_snapshot_recover_all_groups() {
         // Crash after durable Meta publication, before inserting the live service.
         let pending = runtime
             .block_on(open_region(
-                &root,
+                EmbeddedNode {
+                    root: &root,
+                    cluster_id: &host.service.cluster_id,
+                    endpoint: host.endpoint(),
+                },
                 &third,
                 false,
                 None,

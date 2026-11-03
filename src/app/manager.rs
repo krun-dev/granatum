@@ -301,6 +301,41 @@ impl RuntimeManager {
             }),
         )
     }
+    /// Compute-only root; Keeper storage and quorum live on the selected nodes.
+    pub fn open_remote(
+        root: impl AsRef<Path>,
+        config: RuntimeManagerConfig,
+        bootstrap_identity: WalIdentityV1,
+        seed_keepers: Vec<String>,
+    ) -> Result<Self, RuntimeManagerError> {
+        bootstrap_identity
+            .validate()
+            .map_err(RuntimeManagerError::Invalid)?;
+        let per_runtime_limits = config.per_runtime_limits()?;
+        let root = root.as_ref().to_path_buf();
+        prepare_node_root(&root)?;
+        let node_lock = acquire_node_lock(&root)?;
+        let connection = KeeperConnection::connect_remote(
+            config.cluster_id.clone(),
+            bootstrap_identity.clone(),
+            config.storage_policy,
+            seed_keepers,
+        )
+        .map_err(RuntimeManagerError::Storage)?;
+        let manager = Self {
+            inner: Arc::new(RuntimeManagerInner {
+                root,
+                config,
+                per_runtime_limits,
+                connection,
+                state: Mutex::new(ManagerState::default()),
+                changed: Condvar::new(),
+                _node_lock: node_lock,
+            }),
+        };
+        drop(manager.acquire(bootstrap_identity)?);
+        Ok(manager)
+    }
     fn open_inner(
         root: impl AsRef<Path>,
         config: RuntimeManagerConfig,

@@ -424,33 +424,38 @@ use crate::model::sqlite_image::empty_sqlite_page;
 impl Runtime {
     pub fn compaction_status(&self) -> Result<crate::keeper::node::CompactionStatus, String> {
         self._keeper_connection
-            ._host
+            .local_host()?
             .compaction_status(self.identity.storage_shard_id)
     }
     pub fn archive_status(&self) -> Result<crate::keeper::node::ArchiveStatus, String> {
         self._keeper_connection
-            ._host
+            .local_host()?
             .archive_status(self.identity.storage_shard_id)
     }
     pub fn archive_read_stats(&self) -> crate::storage::reader::ReadStats {
-        self._keeper_connection._host.archive_read_stats()
+        self._keeper_connection
+            ._host
+            .as_ref()
+            .map_or_else(Default::default, |h| h.archive_read_stats())
     }
 
     pub fn journal_local_bytes(&self) -> Result<u64, String> {
         self._keeper_connection
-            ._host
+            .local_host()?
             .journal_local_bytes(self.identity.storage_shard_id)
     }
     pub fn journal_state(&self) -> Result<crate::formats::journal::JournalState, String> {
         self._keeper_connection
-            ._host
+            .local_host()?
             .journal_state(self.identity.storage_shard_id)
     }
     pub fn compact(&self) -> Result<Option<crate::keeper::node::CompactionResult>, String> {
         if self.storage_policy != StoragePolicy::S3Required {
             return Err("compaction requires S3Required storage".into());
         }
-        self._keeper_connection._host.compact(&self.identity)
+        self._keeper_connection
+            .local_host()?
+            .compact(&self.identity)
     }
     pub fn archive_journal(
         &self,
@@ -511,7 +516,7 @@ impl Runtime {
         if self.storage_policy != StoragePolicy::S3Required {
             return Err("RecoveryRoot requires S3 storage".into());
         }
-        self._keeper_connection._host.recovery_checkpoint(
+        self._keeper_connection.local_host()?.recovery_checkpoint(
             crate::formats::journal::Namespace {
                 cluster_id: self._keeper_connection.cluster_id.clone(),
                 region_id: self.identity.storage_shard_id,

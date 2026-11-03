@@ -485,7 +485,7 @@ impl PersistentStateMachine {
             commit_lsn: request.commit_lsn,
             request_id: request.request_id,
             request_digest: request.request_digest,
-            leader_id: self.node_id,
+            leader_id: log_id.leader_id.node_id,
             term: log_id.leader_id.term.max(1),
         };
         let old_floor = match changes.receipt_floors.get(&stream) {

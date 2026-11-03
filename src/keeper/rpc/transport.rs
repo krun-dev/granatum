@@ -111,6 +111,12 @@ impl RpcServer {
     pub fn bind(address: &str, handler: Arc<dyn RpcHandler>) -> Result<Self, String> {
         let listener =
             TcpListener::bind(address).map_err(|e| format!("bind Keeper RPC at {address}: {e}"))?;
+        Self::from_listener(listener, handler)
+    }
+    pub(crate) fn from_listener(
+        listener: TcpListener,
+        handler: Arc<dyn RpcHandler>,
+    ) -> Result<Self, String> {
         let address = listener.local_addr().map_err(|e| e.to_string())?;
         let mut wake = address;
         if wake.ip().is_unspecified() {

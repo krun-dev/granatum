@@ -11,6 +11,7 @@ test: check-structure
 	$(CARGO) build --locked --features test-failpoints
 	./scripts/test-integration.sh
 	./scripts/test-failpoints.sh
+	python3 tests/multinode_process.py target/debug/granatum
 	$(MAKE) test-chaos
 
 test-all: test fmt clippy
@@ -69,3 +70,8 @@ check-structure:
 test-recovery-failpoints:
 	$(CARGO) build --locked --features test-failpoints
 	python3 tests/recovery_failpoints.py target/debug/granatum
+
+.PHONY: test-multinode
+test-multinode:
+	$(CARGO) build --locked
+	python3 tests/multinode_process.py target/debug/granatum
