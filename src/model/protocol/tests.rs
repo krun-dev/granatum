@@ -138,12 +138,41 @@ pub(crate) fn page_batch_record(identity: WalIdentityV1, count: u32) -> WalTxnRe
 }
 
 #[test]
+#[ignore = "manual release-mode codec throughput comparison"]
+fn local_wal_codec_throughput() {
+    use std::hint::black_box;
+    use std::time::Instant;
+    for (pages, iterations) in [(1, 10_000), (16, 1_000)] {
+        let record = page_batch_record(identity(), pages);
+        let command = RaftCommandV1::CommitWal(Box::new(record));
+        let encoded = command.encode().unwrap();
+        let started = Instant::now();
+        for _ in 0..iterations {
+            black_box(black_box(&command).encode().unwrap());
+        }
+        let encode_seconds = started.elapsed().as_secs_f64();
+        let started = Instant::now();
+        for _ in 0..iterations {
+            black_box(RaftCommandV1::decode(black_box(&encoded)).unwrap());
+        }
+        let decode_seconds = started.elapsed().as_secs_f64();
+        println!(
+            "{}",
+            serde_json::json!({"pages":pages,"iterations":iterations,
+            "encoded_bytes":encoded.len(),"encode_seconds":encode_seconds,
+            "decode_seconds":decode_seconds,"encode_ops_per_second":iterations as f64/encode_seconds,
+            "decode_ops_per_second":iterations as f64/decode_seconds})
+        );
+    }
+}
+
+#[test]
 fn wal_record_and_command_round_trip_are_stable() {
     let record = record(0, 1, 1);
     let encoded = record.encode().unwrap();
     assert_eq!(
         hex::encode(Sha256::digest(&encoded)),
-        "78816e0f6f43a22c328b79ab42af9df64e5d2c4117a66bc5e2bcfaffe663ca6d"
+        "d6eb75cbc4dfd0085f68960f958054009791636c8668387511e86e05fc0ef295"
     );
     assert_eq!(WalTxnRecordV1::decode(&encoded).unwrap(), record);
     assert_eq!(
@@ -158,6 +187,67 @@ fn wal_record_and_command_round_trip_are_stable() {
         command_framed_len(&bytes[..ENVELOPE_SIZE]).unwrap(),
         bytes.len()
     );
+}
+
+#[test]
+fn command_uses_one_wal_envelope_and_rejects_nested_format() {
+    let record = page_batch_record(identity(), 16);
+    let encoded = record.encode().unwrap();
+    let command = RaftCommandV1::CommitWal(Box::new(record.clone()));
+    assert_eq!(command.encode().unwrap(), encoded);
+    let mut damaged = encoded.clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    assert!(RaftCommandV1::decode(&damaged).is_err());
+
+    let mut nested = Vec::new();
+    put_u32(&mut nested, 1);
+    put_blob(&mut nested, &encoded).unwrap();
+    let obsolete = encode_envelope(*b"RAFTCMD1", &nested).unwrap();
+    assert!(RaftCommandV1::decode(&obsolete).is_err());
+    assert!(command_framed_len(&obsolete[..ENVELOPE_SIZE]).is_err());
+    let mut obsolete = encoded.clone();
+    obsolete[8..12].copy_from_slice(&2_u32.to_le_bytes());
+    assert!(RaftCommandV1::decode(&obsolete).is_err());
+
+    // Offsets must still address the original page bytes after wrapper removal.
+    for (offset, frame) in record
+        .encoded_page_offsets()
+        .unwrap()
+        .into_iter()
+        .zip(&record.frames)
+    {
+        assert_eq!(
+            &encoded[offset as usize..offset as usize + 4096],
+            frame.page_bytes
+        );
+    }
+}
+
+#[test]
+fn canonical_digest_matches_encoding_with_and_without_client_request() {
+    for pages in [1, 16] {
+        for with_client in [false, true] {
+            let mut record = page_batch_record(identity(), pages);
+            if with_client {
+                record.client_request = Some(crate::model::request::RequestToken {
+                    id: [1; 16],
+                    digest: [2; 32],
+                });
+            }
+            record.assign_request_identity().unwrap();
+            let mut canonical = record.clone();
+            canonical.identity.placement_epoch = 1;
+            canonical.commit_timestamp_micros = 0;
+            canonical.request_id = [0; 16];
+            canonical.request_digest = [0; 32];
+            let expected: [u8; 32] = Sha256::digest(canonical.encode().unwrap()).into();
+            assert_eq!(record.request_digest, expected);
+            assert_eq!(
+                WalTxnRecordV1::decode(&record.encode().unwrap()).unwrap(),
+                record
+            );
+        }
+    }
 }
 
 #[test]

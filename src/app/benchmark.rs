@@ -1,0 +1,523 @@
+//! Opt-in performance runner. Both backends use the same linked SQLite and SQL trace.
+use super::manager::{ManagedDatabase, RuntimeLease, RuntimeManager, RuntimeManagerConfig};
+use crate::model::protocol::WalIdentityV1;
+use crate::sqlite::ffi;
+use serde_json::{json, Value};
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::ptr;
+use std::time::{Duration, Instant};
+
+struct Native(*mut ffi::sqlite3);
+impl Drop for Native {
+    fn drop(&mut self) {
+        unsafe { ffi::sqlite3_close(self.0) };
+    }
+}
+unsafe extern "C" fn capture(
+    target: *mut c_void,
+    count: c_int,
+    values: *mut *mut c_char,
+    _: *mut *mut c_char,
+) -> c_int {
+    if count > 0 && !unsafe { *values }.is_null() {
+        let value = unsafe { CStr::from_ptr(*values) }
+            .to_string_lossy()
+            .into_owned();
+        unsafe { *target.cast::<Option<String>>() = Some(value) };
+    }
+    0
+}
+impl Native {
+    fn open(path: &Path) -> Result<Self, String> {
+        let path = CString::new(path.to_str().ok_or("non-UTF8 benchmark path")?).unwrap();
+        let mut raw = ptr::null_mut();
+        let rc = unsafe {
+            ffi::sqlite3_open_v2(
+                path.as_ptr(),
+                &mut raw,
+                ffi::SQLITE_OPEN_READWRITE | ffi::SQLITE_OPEN_CREATE | ffi::SQLITE_OPEN_NOMUTEX,
+                ptr::null(),
+            )
+        };
+        let db = Self(raw);
+        if rc != ffi::SQLITE_OK {
+            return Err("open native SQLite failed".into());
+        }
+        unsafe {
+            ffi::sqlite3_busy_timeout(raw, 5000);
+            ffi::sqlite3_db_config(
+                raw,
+                ffi::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                1,
+                ptr::null_mut::<c_int>(),
+            );
+        }
+        db.query("PRAGMA page_size=4096; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=0; PRAGMA mmap_size=0; PRAGMA temp_store=FILE; PRAGMA cache_size=-2000;")?;
+        Ok(db)
+    }
+    fn query(&self, sql: &str) -> Result<Option<String>, String> {
+        let sql = CString::new(sql).map_err(|_| "NUL in SQL")?;
+        let mut value: Option<String> = None;
+        let mut error = ptr::null_mut();
+        let rc = unsafe {
+            ffi::sqlite3_exec(
+                self.0,
+                sql.as_ptr(),
+                Some(capture),
+                (&mut value as *mut Option<String>).cast(),
+                &mut error,
+            )
+        };
+        if rc != ffi::SQLITE_OK {
+            let message = unsafe { CStr::from_ptr(ffi::sqlite3_errmsg(self.0)) }
+                .to_string_lossy()
+                .into_owned();
+            if !error.is_null() {
+                unsafe { ffi::sqlite3_free(error.cast()) };
+            }
+            return Err(format!("native SQLite rc={rc}: {message}"));
+        }
+        Ok(value)
+    }
+}
+
+enum Connection {
+    Native(Native),
+    Granatum(ManagedDatabase),
+}
+impl Connection {
+    fn query(&self, sql: &str) -> Result<Option<String>, String> {
+        match self {
+            Self::Native(db) => db.query(sql),
+            Self::Granatum(db) => db.query_text(sql),
+        }
+    }
+    fn exec(&self, sql: &str) -> Result<(), String> {
+        match self {
+            Self::Native(db) => db.query(sql).map(|_| ()),
+            Self::Granatum(db) => db.exec(sql),
+        }
+    }
+}
+
+struct Session {
+    connection: Option<Connection>,
+    lease: Option<RuntimeLease>,
+    manager: Option<RuntimeManager>,
+    root: PathBuf,
+}
+impl Session {
+    fn open(backend: &str, root: &Path) -> Result<Self, String> {
+        fs::create_dir_all(root).map_err(|e| e.to_string())?;
+        if backend == "native" {
+            return Ok(Self {
+                connection: Some(Connection::Native(Native::open(
+                    &root.join("native.sqlite"),
+                )?)),
+                lease: None,
+                manager: None,
+                root: root.into(),
+            });
+        }
+        if backend != "granatum" {
+            return Err("backend must be native or granatum".into());
+        }
+        let identity = WalIdentityV1 {
+            tenant_id: "benchmark".into(),
+            db_id: "kv".into(),
+            timeline_id: "main".into(),
+            storage_shard_id: 1,
+            shard_incarnation: 1,
+            placement_epoch: 1,
+        };
+        let mut config = RuntimeManagerConfig::production_defaults(
+            std::env::var("BENCH_CLUSTER_ID").map_err(|_| "BENCH_CLUSTER_ID is required")?,
+        );
+        config.max_active_runtimes = 1;
+        config.node_page_cache_bytes = 4 * 1024 * 1024;
+        config.node_page_cache_pages = 1024;
+        config.node_compute_wal_bytes = 32 * 1024 * 1024;
+        config.wal_session_rotation_bytes = number("BENCH_ROTATE_BYTES", 1024 * 1024)? as u64;
+        config.archive.compaction_interval = Duration::ZERO;
+        config.archive.interval = if std::env::var("BENCH_BACKGROUND").as_deref() == Ok("true") {
+            Duration::from_millis(number("BENCH_ARCHIVE_INTERVAL_MS", 10_000)? as u64)
+        } else {
+            Duration::ZERO
+        };
+        let manager =
+            RuntimeManager::open(root, config, identity.clone()).map_err(|e| e.to_string())?;
+        let lease = manager.acquire(identity).map_err(|e| e.to_string())?;
+        let connection = lease.open_database()?;
+        Ok(Self {
+            connection: Some(Connection::Granatum(connection)),
+            lease: Some(lease),
+            manager: Some(manager),
+            root: root.into(),
+        })
+    }
+    fn db(&self) -> &Connection {
+        self.connection.as_ref().unwrap()
+    }
+    fn reopen(&mut self) -> Result<(), String> {
+        self.connection.take();
+        self.connection = Some(match &self.lease {
+            Some(lease) => Connection::Granatum(lease.open_database()?),
+            None => Connection::Native(Native::open(&self.root.join("native.sqlite"))?),
+        });
+        Ok(())
+    }
+    fn archive(&mut self) -> Result<Value, String> {
+        self.connection.take();
+        let started = Instant::now();
+        let mut batches = 0;
+        if let Some(manager) = &self.manager {
+            while manager.archive_journal(1)?.is_some() {
+                batches += 1;
+            }
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while self
+                .lease
+                .as_ref()
+                .unwrap()
+                .runtime()
+                .journal_local_bytes()?
+                != 0
+            {
+                if Instant::now() >= deadline {
+                    return Err("local journal pruning timed out".into());
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        Ok(json!({"batches":batches,"wall_ms":started.elapsed().as_secs_f64()*1000.0}))
+    }
+    fn stats(&self) -> Value {
+        match &self.lease {
+            Some(lease) => {
+                let runtime = lease.runtime();
+                let status = runtime.status();
+                json!({"vfs":{"commit_lsn":status.commit_lsn,"logical_db_bytes":status.logical_db_bytes,
+                    "remote_reads":status.remote_reads,"remote_read_bytes":status.remote_read_bytes,
+                    "page_cache_hits":status.page_cache_hits,"page_cache_misses":status.page_cache_misses,
+                    "page_cache_bytes":status.page_cache_bytes,"page_cache_max_bytes":status.page_cache_max_bytes,
+                    "wal_syncs":status.wal_syncs,"wal_write_bytes":status.wal_write_bytes},
+                    "archive_reads":runtime.archive_read_stats(),
+                    "s3_http":crate::storage::s3::S3Store::benchmark_http_stats(),
+                    "journal":runtime.journal_state().ok(),"journal_local_bytes":runtime.journal_local_bytes().ok(),
+                    "files":runtime.local_file_sizes(),"region":runtime.region_view().ok(),
+                    "archiver":runtime.archive_status().ok()})
+            }
+            None => {
+                json!({"db_bytes":fs::metadata(self.root.join("native.sqlite")).map(|m|m.len()).unwrap_or(0),
+                "wal_bytes":fs::metadata(self.root.join("native.sqlite-wal")).map(|m|m.len()).unwrap_or(0)})
+            }
+        }
+    }
+}
+
+fn number(name: &str, default: usize) -> Result<usize, String> {
+    match std::env::var(name) {
+        Ok(s) => s
+            .parse()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| format!("invalid {name}")),
+        Err(_) => Ok(default),
+    }
+}
+fn next(state: &mut u64) -> u64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    *state
+}
+fn payload(id: usize) -> Vec<u8> {
+    let mut state = id as u64 ^ 0x5a17_9274_39af_8bc1;
+    (0..128)
+        .flat_map(|_| next(&mut state).to_le_bytes())
+        .collect()
+}
+fn emit(mut output: Value, session: &Session, backend: &str, action: &str) {
+    output["backend"] = json!(backend);
+    output["action"] = json!(action);
+    output["after"] = session.stats();
+    println!("{output}");
+}
+fn latency(samples: &[f64], wall: Duration) -> Value {
+    let mut ordered = samples.to_vec();
+    ordered.sort_by(f64::total_cmp);
+    let at = |q: f64| ordered[((q * ordered.len() as f64).ceil() as usize).saturating_sub(1)];
+    json!({"count":samples.len(),"p50_ms":at(0.5),"p95_ms":at(0.95),"p99_ms":at(0.99),
+        "max_ms":ordered.last(),"samples_ms":samples,"wall_seconds":wall.as_secs_f64(),
+        "wall_ops_per_second":samples.len() as f64/wall.as_secs_f64()})
+}
+
+pub(super) fn run(args: &[String]) -> Result<(), String> {
+    if args.len() != 3 {
+        return Err("benchmark BACKEND ACTION ROOT".into());
+    }
+    let (backend, action, root) = (&args[0], args[1].as_str(), Path::new(&args[2]));
+    let rows = number("BENCH_ROWS", 65536)?;
+    let samples = number("BENCH_SAMPLES", 500)?;
+    let batch = number("BENCH_BATCH", 1)?;
+    let write_pct = number("BENCH_WRITE_PCT", 10)?;
+    if write_pct > 100 || !write_pct.is_multiple_of(10) {
+        return Err("BENCH_WRITE_PCT must be 10,20,...,100".into());
+    }
+    if action == "preflight" {
+        use crate::storage::objects::ObjectStore;
+        let store = crate::storage::s3::S3Store::from_env()?;
+        let key = "benchmark-probe/immutable";
+        store.put_immutable(key, b"abcdef", "application/octet-stream")?;
+        store.put_immutable(key, b"abcdef", "application/octet-stream")?;
+        if store
+            .put_immutable(key, b"collision", "application/octet-stream")
+            .is_ok()
+        {
+            return Err("immutable collision was accepted".into());
+        }
+        let range = store.read_range(key, 6, 1, 3)?;
+        let initial = store.compare_and_swap("benchmark-probe/pointer", None, b"A")?;
+        let update = store.compare_and_swap("benchmark-probe/pointer", Some(b"A"), b"B")?;
+        let stale = store.compare_and_swap("benchmark-probe/pointer", Some(b"A"), b"C")?;
+        let final_value = store.read_optional("benchmark-probe/pointer", 8192)?;
+        if range != b"bcd" || !initial || !update || stale || final_value.as_deref() != Some(b"B") {
+            return Err("S3 protocol preflight failed".into());
+        }
+        println!(
+            "{}",
+            json!({"action":"preflight","backend":"granatum","ok":true})
+        );
+        return Ok(());
+    }
+    let started = Instant::now();
+    let mut session = Session::open(backend, root)?;
+    let startup_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let before = session.stats();
+    if action == "init" {
+        if session
+            .db()
+            .query("SELECT count(*) FROM sqlite_schema WHERE name='kv'")?
+            .as_deref()
+            != Some("0")
+        {
+            return Err("init requires an empty benchmark database".into());
+        }
+        session.db().exec("CREATE TABLE kv(id INTEGER PRIMARY KEY,n INTEGER NOT NULL,payload BLOB NOT NULL); CREATE INDEX kv_n ON kv(n)")?;
+        let loading = Instant::now();
+        let mut maintenance = 0.0;
+        for first in (1..=rows).step_by(100) {
+            let mut sql = "BEGIN IMMEDIATE; INSERT INTO kv VALUES ".to_string();
+            for id in first..=(first + 99).min(rows) {
+                if id != first {
+                    sql.push(',');
+                }
+                sql.push_str(&format!("({id},{id},X'{}')", hex::encode(payload(id))));
+            }
+            sql.push_str(";COMMIT;");
+            session.db().exec(&sql)?;
+            session.reopen()?;
+            if first % 10_000 == 1 {
+                eprintln!("benchmark load: {}/{} rows", (first + 99).min(rows), rows);
+            }
+            if backend == "granatum"
+                && first + 99 < rows
+                && session
+                    .lease
+                    .as_ref()
+                    .unwrap()
+                    .runtime()
+                    .journal_state()?
+                    .unarchived_bytes
+                    >= 32 * 1024 * 1024
+            {
+                maintenance += session.archive()?["wall_ms"].as_f64().unwrap();
+                session.reopen()?;
+            }
+        }
+        let check = session.db().query("SELECT count(*)||':'||sum(n) FROM kv")?;
+        if check.as_deref() != Some(&format!("{rows}:{}", rows as u64 * (rows as u64 + 1) / 2)) {
+            return Err("load validation mismatch".into());
+        }
+        emit(
+            json!({"rows":rows,"payload_bytes":rows*1024,"startup_ms":startup_ms,
+            "load_wall_seconds":loading.elapsed().as_secs_f64(),"manual_archive_ms":maintenance,
+            "validation":check,"sqlite_sourceid":session.db().query("SELECT sqlite_source_id()")?,
+            "pager_cache_size":session.db().query("PRAGMA cache_size")?}),
+            &session,
+            backend,
+            action,
+        );
+        return Ok(());
+    }
+    if action == "archive" {
+        let result = session.archive()?;
+        if backend == "native" {
+            session.reopen()?;
+            session.db().query("PRAGMA wal_checkpoint(TRUNCATE)")?;
+        }
+        emit(
+            json!({"startup_ms":startup_ms,"archive":result,"before":before}),
+            &session,
+            backend,
+            action,
+        );
+        return Ok(());
+    }
+    if action == "compact" {
+        session.connection.take();
+        let compact = Instant::now();
+        let result = match &session.manager {
+            Some(manager) => {
+                serde_json::to_value(manager.compact(session.lease.as_ref().unwrap().identity())?)
+                    .map_err(|e| e.to_string())?
+            }
+            None => Value::Null,
+        };
+        emit(
+            json!({"startup_ms":startup_ms,"compaction_ms":compact.elapsed().as_secs_f64()*1000.0,"compaction":result,"before":before}),
+            &session,
+            backend,
+            action,
+        );
+        return Ok(());
+    }
+    let preparation = Instant::now();
+    if action == "mixed" {
+        // Populate the archiver's incremental projection before timing either
+        // mixed case; otherwise process restart adds historical replay only to
+        // the background-enabled variant.
+        session.archive()?;
+        session.reopen()?;
+    }
+    let preparation_ms = preparation.elapsed().as_secs_f64() * 1000.0;
+    if action == "hot" {
+        for id in 1..=rows.min(128) {
+            session
+                .db()
+                .query(&format!("SELECT length(payload) FROM kv WHERE id={id}"))?;
+        }
+    }
+    let measured_before = session.stats();
+    let mut rng = 0xf637_1aab_6c92_041d;
+    let mut durations = Vec::with_capacity(samples);
+    let mut read_durations = Vec::new();
+    let mut write_durations = Vec::new();
+    let mut maintenance = 0.0;
+    let mut expected_updates = 0u64;
+    let wall = Instant::now();
+    for index in 0..samples {
+        let random = next(&mut rng) as usize;
+        let is_write = action == "writes" || (action == "mixed" && index % 10 < write_pct / 10);
+        let (sql, expected) = if is_write {
+            let hot = rows.min(1024);
+            let mut sql = "BEGIN IMMEDIATE;".to_string();
+            for offset in 0..batch {
+                let id = 1 + (index * batch + offset) % hot;
+                sql.push_str(&format!("UPDATE kv SET n=n+1 WHERE id={id};"));
+            }
+            sql.push_str("COMMIT;");
+            expected_updates += batch as u64;
+            (sql, None)
+        } else if action == "range" {
+            let length = number("BENCH_RANGE", 100)?.min(rows);
+            let low = 1 + random % (rows - length + 1);
+            let high = low + length - 1;
+            (
+                format!("SELECT sum(length(payload)) FROM kv WHERE id BETWEEN {low} AND {high}"),
+                Some((length * 1024).to_string()),
+            )
+        } else if matches!(action, "hot" | "random" | "tail" | "mixed") {
+            let id = match action {
+                "hot" => 1 + random % rows.min(128),
+                "tail" => rows - random % rows.min(32),
+                _ => 1 + random % rows,
+            };
+            (
+                format!(
+                    "SELECT length(payload)||':'||hex(substr(payload,1,8)) FROM kv WHERE id={id}"
+                ),
+                Some(format!("1024:{}", hex::encode_upper(&payload(id)[..8]))),
+            )
+        } else {
+            return Err("unknown benchmark action".into());
+        };
+        let start = Instant::now();
+        let result = if is_write {
+            session.db().exec(&sql)?;
+            None
+        } else {
+            session.db().query(&sql)?
+        };
+        let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+        if result != expected {
+            return Err(format!("query result mismatch at sample {index}"));
+        }
+        durations.push(elapsed);
+        if is_write {
+            write_durations.push(elapsed);
+        } else {
+            read_durations.push(elapsed);
+        }
+        if is_write && index % 10 == 0 {
+            let pause = Instant::now();
+            session.reopen()?;
+            if backend == "granatum"
+                && session
+                    .lease
+                    .as_ref()
+                    .unwrap()
+                    .runtime()
+                    .journal_state()?
+                    .unarchived_bytes
+                    >= 32 * 1024 * 1024
+            {
+                session.archive()?;
+                session.reopen()?;
+            }
+            maintenance += pause.elapsed().as_secs_f64() * 1000.0;
+        }
+    }
+    let wall = wall.elapsed();
+    let measured_after = session.stats();
+    // RuntimeManager owns a strict root; benchmark bookkeeping is its sibling.
+    let state_path = root.with_extension("benchmark-increments.json");
+    let previous = if state_path.exists() {
+        serde_json::from_slice::<u64>(&fs::read(&state_path).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?
+    } else {
+        0
+    };
+    let total = previous + expected_updates;
+    // Reads validate their result at every sample. Only writes need an extra
+    // aggregate: they exclusively modify the first min(rows, 1024) records.
+    // The load phase already validated the full database's count and sum.
+    let validation = if expected_updates > 0 {
+        let hot = rows.min(1024) as u64;
+        let value = session.db().query(&format!(
+            "SELECT count(*)||':'||sum(n) FROM kv WHERE id<={hot}"
+        ))?;
+        let expected = format!("{hot}:{}", hot * (hot + 1) / 2 + total);
+        if value.as_deref() != Some(expected.as_str()) {
+            return Err(format!(
+                "updated-row aggregate mismatch: {value:?}, expected {expected}"
+            ));
+        }
+        value
+    } else {
+        Some("each query result verified".into())
+    };
+    fs::write(state_path, serde_json::to_vec(&total).unwrap()).map_err(|e| e.to_string())?;
+    emit(
+        json!({"rows":rows,"batch":batch,"write_pct":write_pct,"startup_ms":startup_ms,"before":before,
+        "measured_before":measured_before,"measured_after":measured_after,
+        "latency":latency(&durations,wall),"read_samples_ms":read_durations,"write_samples_ms":write_durations,
+        "maintenance_ms":maintenance,"preparation_ms":preparation_ms,"validation":validation,"expected_updates":expected_updates}),
+        &session,
+        backend,
+        action,
+    );
+    Ok(())
+}

@@ -389,8 +389,14 @@ fn records_are_paged_persisted_and_compacted_after_frozen_checkpoint() {
         let database = Arc::new(Database::create(&path).unwrap());
         let mut state = PersistentStateMachine::open_existing(database, 1).unwrap();
         assert!(matches!(
-            runtime.block_on(state.commit_status(&first, 1)).unwrap(),
+            runtime.block_on(state.commit_status(&first, &request_identity_for_test(&first), 1)).unwrap(),
             CommitStatus::Committed(receipt) if receipt.request_id == first.request_id
+        ));
+        let mut wrong_stream = request_identity_for_test(&first);
+        wrong_stream.db_id = "another-database".into();
+        assert!(matches!(
+            runtime.block_on(state.commit_status(&first, &wrong_stream, 1)),
+            Err(RpcError::Protocol(message)) if message.contains("stream identity")
         ));
         assert_eq!(
             runtime
@@ -442,7 +448,9 @@ fn records_are_paged_persisted_and_compacted_after_frozen_checkpoint() {
             Err(RpcError::HistoryCompacted { compacted_lsn: 2 })
         ));
         assert!(matches!(
-            runtime.block_on(state.commit_status(&first, 1)).unwrap(),
+            runtime
+                .block_on(state.commit_status(&first, &request_identity_for_test(&first), 1))
+                .unwrap(),
             CommitStatus::Committed(_)
         ));
     }
@@ -679,7 +687,7 @@ fn snapshot_round_trip_preserves_retained_tail_and_idempotency() {
     );
     assert!(matches!(
         runtime
-            .block_on(destination.commit_status(&first, 1))
+            .block_on(destination.commit_status(&first, &request_identity_for_test(&first), 1))
             .unwrap(),
         CommitStatus::Committed(receipt) if receipt.request_id == first.request_id
     ));
@@ -819,7 +827,11 @@ fn receipt_window_expires_independently_from_wal_payload() {
         runtime.block_on(state.apply(entries)).unwrap();
         assert!(matches!(
             runtime
-                .block_on(state.commit_status(&requests[0], 1))
+                .block_on(state.commit_status(
+                    &requests[0],
+                    &request_identity_for_test(&requests[0]),
+                    1
+                ))
                 .unwrap(),
             CommitStatus::Expired {
                 receipt_floor_lsn: 2
@@ -827,7 +839,11 @@ fn receipt_window_expires_independently_from_wal_payload() {
         ));
         assert!(matches!(
             runtime
-                .block_on(state.commit_status(&requests[2], 1))
+                .block_on(state.commit_status(
+                    &requests[2],
+                    &request_identity_for_test(&requests[2]),
+                    1
+                ))
                 .unwrap(),
             CommitStatus::Committed(_)
         ));
@@ -846,7 +862,11 @@ fn receipt_window_expires_independently_from_wal_payload() {
                 .unwrap();
         assert!(matches!(
             runtime
-                .block_on(state.commit_status(&requests[1], 1))
+                .block_on(state.commit_status(
+                    &requests[1],
+                    &request_identity_for_test(&requests[1]),
+                    1
+                ))
                 .unwrap(),
             CommitStatus::Expired {
                 receipt_floor_lsn: 2
@@ -854,7 +874,11 @@ fn receipt_window_expires_independently_from_wal_payload() {
         ));
         assert!(matches!(
             runtime
-                .block_on(state.commit_status(&requests[4], 1))
+                .block_on(state.commit_status(
+                    &requests[4],
+                    &request_identity_for_test(&requests[4]),
+                    1
+                ))
                 .unwrap(),
             CommitStatus::Committed(_)
         ));
@@ -1005,13 +1029,21 @@ fn one_region_isolates_two_streams_across_restart_and_gc() {
         );
         assert!(matches!(
             runtime
-                .block_on(state.commit_status(&request_a, 1))
+                .block_on(state.commit_status(
+                    &request_a,
+                    &request_identity_for_test(&request_a),
+                    1
+                ))
                 .unwrap(),
             CommitStatus::Committed(_)
         ));
         assert!(matches!(
             runtime
-                .block_on(state.commit_status(&request_b, 1))
+                .block_on(state.commit_status(
+                    &request_b,
+                    &request_identity_for_test(&request_b),
+                    1
+                ))
                 .unwrap(),
             CommitStatus::Committed(_)
         ));
@@ -2196,7 +2228,9 @@ fn confirmed_journal_pruning_preserves_live_tail_and_replays_an_older_snapshot()
         matches!(runtime.block_on(state.read_page(&identity,1,0,2)).unwrap(),PageLookup::Found { page,source_lsn:2 } if page==vec![2;512])
     );
     assert!(matches!(
-        runtime.block_on(state.commit_status(&first, 1)).unwrap(),
+        runtime
+            .block_on(state.commit_status(&first, &request_identity_for_test(&first), 1))
+            .unwrap(),
         CommitStatus::Committed(_)
     ));
     // Ordinary Raft recovery may start from an older snapshot and replay Decide/Confirm.
@@ -2348,7 +2382,9 @@ fn record_gc_does_not_apply_a_marker_captured_before_snapshot_installation() {
         PageLookup::Found { source_lsn: 1, .. }
     ));
     assert!(matches!(
-        runtime.block_on(state.commit_status(&first, 1)).unwrap(),
+        runtime
+            .block_on(state.commit_status(&first, &request_identity_for_test(&first), 1))
+            .unwrap(),
         CommitStatus::Committed(_)
     ));
     drop(state);
@@ -2408,7 +2444,9 @@ fn journal_backlog_rejection_does_not_publish_any_part_of_a_commit() {
     assert_eq!(journal_after.region_seq, journal_before.region_seq);
     assert_eq!(journal_after.event_digest, journal_before.event_digest);
     assert!(matches!(
-        runtime.block_on(state.commit_status(&rejected, 1)).unwrap(),
+        runtime
+            .block_on(state.commit_status(&rejected, &request_identity_for_test(&rejected), 1))
+            .unwrap(),
         CommitStatus::Absent { .. }
     ));
     drop(state);

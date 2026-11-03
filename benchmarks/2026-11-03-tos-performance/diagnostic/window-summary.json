@@ -1,0 +1,13 @@
+{
+  "diagnostic": true,
+  "excluded_from_benchmark": true,
+  "sampled_seconds": 30.12183916941285,
+  "initial_load_lsn": 658,
+  "before_lsn": 1042,
+  "after_lsn": 1975,
+  "diagnostic_commits_before_stop": 933,
+  "planned_iterations": 100000,
+  "startup_wait_seconds": 2,
+  "sample_window": "perf launched the workload with inheritance and a 2-second measurement delay, then stopped it after 32 seconds; all workload threads included; excludes startup and final validation",
+  "aggregate_validation": "1024:526118"
+}

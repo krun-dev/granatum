@@ -1,6 +1,6 @@
 use sha2::{Digest, Sha256};
 
-pub const ENVELOPE_SIZE: usize = 32;
+pub const ENVELOPE_SIZE: usize = 24;
 const WAL_FRAME_HEADER_SIZE: usize = 24;
 pub const MAX_RECORD_BYTES: usize = 64 * 1024 * 1024;
 /// The hard bound keeps both the frozen checkpoint input and the active
@@ -12,9 +12,8 @@ pub const MAX_CHECKPOINT_GENERATION_BYTES: u64 = 128 * 1024 * 1024;
 pub const MAX_LOGICAL_DATABASE_BYTES: u64 = 100 * 1024 * 1024 * 1024;
 pub const CATALOG_FORMAT_VERSION: u32 = 3;
 const WAL_RECORD_MAGIC: [u8; 8] = *b"WALTXN1\0";
-const COMMAND_MAGIC: [u8; 8] = *b"RAFTCMD1";
 const SNAPSHOT_MAGIC: [u8; 8] = *b"SHARDSN2";
-const FORMAT_VERSION: u32 = 2;
+const FORMAT_VERSION: u32 = 3;
 
 pub fn validate_logical_database_size(page_size: u32, page_count: u32) -> Result<(), String> {
     if !(512..=65_536).contains(&page_size) || !page_size.is_power_of_two() {
@@ -433,25 +432,39 @@ impl WalTxnRecordV1 {
     }
 
     fn content_digest(&self) -> Result<[u8; 32], String> {
-        let mut canonical = self.clone();
         // Routing placement and wall-clock observation may change while the
         // same logical WAL commit is retried. They must not change its
-        // idempotency digest.
-        canonical.identity.placement_epoch = 1;
-        canonical.commit_timestamp_micros = 0;
-        canonical.request_id = [0; 16];
-        canonical.request_digest = [0; 32];
-        Ok(Sha256::digest(canonical.encode()?).into())
+        // idempotency digest. Build canonical bytes directly: cloning the WAL
+        // and calling encode() revalidates every frame a second time.
+        let body = self.encoded_body(true)?;
+        let header = envelope_header(WAL_RECORD_MAGIC, &body)?;
+        let mut hasher = Sha256::new();
+        hasher.update(header);
+        hasher.update(&body);
+        Ok(hasher.finalize().into())
     }
 
-    fn encoded_prefix(&self) -> Result<Vec<u8>, String> {
+    fn encoded_prefix(&self, canonical: bool) -> Result<Vec<u8>, String> {
         let mut body = Vec::new();
-        put_identity(&mut body, &self.identity)?;
+        if canonical {
+            let mut identity = self.identity.clone();
+            identity.placement_epoch = 1;
+            put_identity(&mut body, &identity)?;
+        } else {
+            put_identity(&mut body, &self.identity)?;
+        }
         put_u64(&mut body, self.writer_epoch);
         put_u64(&mut body, self.wal_generation);
         put_u64(&mut body, self.previous_lsn);
         put_u64(&mut body, self.commit_lsn);
-        put_i64(&mut body, self.commit_timestamp_micros);
+        put_i64(
+            &mut body,
+            if canonical {
+                0
+            } else {
+                self.commit_timestamp_micros
+            },
+        );
         put_u32(&mut body, self.page_size);
         put_u32(&mut body, self.start_frame);
         put_u32(&mut body, self.end_frame);
@@ -464,8 +477,16 @@ impl WalTxnRecordV1 {
         put_u32(&mut body, self.checksum_end[0]);
         put_u32(&mut body, self.checksum_end[1]);
         body.extend_from_slice(&self.wal_header);
-        body.extend_from_slice(&self.request_id);
-        body.extend_from_slice(&self.request_digest);
+        body.extend_from_slice(if canonical {
+            &[0; 16]
+        } else {
+            &self.request_id
+        });
+        body.extend_from_slice(if canonical {
+            &[0; 32]
+        } else {
+            &self.request_digest
+        });
         match &self.client_request {
             Some(token) => {
                 put_u32(&mut body, 1);
@@ -480,7 +501,7 @@ impl WalTxnRecordV1 {
     /// Offsets point directly into encode() output; the prefix has one source of truth.
     pub fn encoded_page_offsets(&self) -> Result<Vec<u64>, String> {
         self.validate()?;
-        let prefix = ENVELOPE_SIZE + self.encoded_prefix()?.len();
+        let prefix = ENVELOPE_SIZE + self.encoded_prefix(false)?.len();
         let stride = 4 + WAL_FRAME_HEADER_SIZE + self.page_size as usize;
         Ok((0..self.frames.len())
             .map(|index| (prefix + index * stride + 4 + WAL_FRAME_HEADER_SIZE) as u64)
@@ -489,13 +510,33 @@ impl WalTxnRecordV1 {
 
     pub fn encode(&self) -> Result<Vec<u8>, String> {
         self.validate()?;
-        let mut body = self.encoded_prefix()?;
+        encode_envelope(WAL_RECORD_MAGIC, &self.encoded_body(false)?)
+    }
+
+    /// Shared byte layout for persistence and canonical request identity.
+    /// Callers perform semantic validation; this only builds bounded bytes.
+    fn encoded_body(&self, canonical: bool) -> Result<Vec<u8>, String> {
+        let mut body = self.encoded_prefix(canonical)?;
+        let frame_bytes = self
+            .frames
+            .len()
+            .checked_mul(4 + WAL_FRAME_HEADER_SIZE + self.page_size as usize)
+            .ok_or("persistent record length overflow")?;
+        let total = body
+            .len()
+            .checked_add(frame_bytes)
+            .and_then(|n| n.checked_add(ENVELOPE_SIZE))
+            .ok_or("persistent record length overflow")?;
+        if total > MAX_RECORD_BYTES {
+            return Err("persistent record exceeds maximum size".into());
+        }
+        body.reserve(frame_bytes);
         for frame in &self.frames {
             put_u32(&mut body, frame.frame_no);
             body.extend_from_slice(&frame.frame_header);
             body.extend_from_slice(&frame.page_bytes);
         }
-        encode_envelope(WAL_RECORD_MAGIC, &body)
+        Ok(body)
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
@@ -606,26 +647,16 @@ impl FrozenGenerationV1 {
 }
 
 impl RaftCommandV1 {
+    // WAL is the only command payload. Its envelope already supplies magic
+    // and length; an outer command envelope duplicates the same work.
     pub fn encode(&self) -> Result<Vec<u8>, String> {
-        let mut body = Vec::new();
         match self {
-            Self::CommitWal(record) => {
-                put_u32(&mut body, 1);
-                put_blob(&mut body, &record.encode()?)?;
-            }
+            Self::CommitWal(record) => record.encode(),
         }
-        encode_envelope(COMMAND_MAGIC, &body)
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        let body = decode_envelope(bytes, COMMAND_MAGIC)?;
-        let mut cursor = Cursor::new(body);
-        let command = match cursor.u32()? {
-            1 => Self::CommitWal(Box::new(WalTxnRecordV1::decode(cursor.blob()?)?)),
-            value => return Err(format!("unknown Raft command type {value}")),
-        };
-        cursor.finish()?;
-        Ok(command)
+        Ok(Self::CommitWal(Box::new(WalTxnRecordV1::decode(bytes)?)))
     }
 }
 
@@ -1098,37 +1129,41 @@ pub fn framed_len(header: &[u8], expected_magic: [u8; 8]) -> Result<usize, Strin
 }
 
 pub fn command_framed_len(header: &[u8]) -> Result<usize, String> {
-    framed_len(header, COMMAND_MAGIC)
+    framed_len(header, WAL_RECORD_MAGIC)
 }
 
-fn encode_envelope(magic: [u8; 8], body: &[u8]) -> Result<Vec<u8>, String> {
+fn envelope_header(magic: [u8; 8], body: &[u8]) -> Result<[u8; ENVELOPE_SIZE], String> {
     let total = ENVELOPE_SIZE
         .checked_add(body.len())
         .ok_or_else(|| "persistent record length overflow".to_string())?;
     if total > MAX_RECORD_BYTES {
         return Err("persistent record exceeds maximum size".to_string());
     }
-    let mut bytes = Vec::with_capacity(total);
-    bytes.extend_from_slice(&magic);
-    put_u32(&mut bytes, FORMAT_VERSION);
-    put_u32(&mut bytes, ENVELOPE_SIZE as u32);
-    put_u64(&mut bytes, total as u64);
-    put_u32(&mut bytes, crc32(body));
-    put_u32(&mut bytes, 0);
+    let mut header = [0; ENVELOPE_SIZE];
+    header[..8].copy_from_slice(&magic);
+    header[8..12].copy_from_slice(&FORMAT_VERSION.to_le_bytes());
+    header[12..16].copy_from_slice(&(ENVELOPE_SIZE as u32).to_le_bytes());
+    header[16..24].copy_from_slice(&(total as u64).to_le_bytes());
+    Ok(header)
+}
+
+fn encode_envelope(magic: [u8; 8], body: &[u8]) -> Result<Vec<u8>, String> {
+    let header = envelope_header(magic, body)?;
+    let mut bytes = Vec::with_capacity(ENVELOPE_SIZE + body.len());
+    bytes.extend_from_slice(&header);
     bytes.extend_from_slice(body);
     Ok(bytes)
 }
 
 fn decode_envelope(bytes: &[u8], magic: [u8; 8]) -> Result<&[u8], String> {
     let total = framed_len(bytes, magic)?;
-    if bytes.len() != total || bytes[28..32] != [0; 4] {
-        return Err("persistent record envelope length or reserved bytes are invalid".to_string());
+    if bytes.len() != total {
+        return Err("persistent record envelope length is invalid".to_string());
     }
-    let body = &bytes[ENVELOPE_SIZE..];
-    if crc32(body) != u32::from_le_bytes(bytes[24..28].try_into().unwrap()) {
-        return Err("persistent record checksum mismatch".to_string());
-    }
-    Ok(body)
+    // Bytes arrive through a digest-bearing commit, redb transaction, or an
+    // immutable recovery object. WAL validation checks SQLite's own frames;
+    // do not add another whole-body checksum at this framing layer.
+    Ok(&bytes[ENVELOPE_SIZE..])
 }
 
 fn put_identity(bytes: &mut Vec<u8>, identity: &WalIdentityV1) -> Result<(), String> {
@@ -1179,17 +1214,6 @@ fn put_u64(bytes: &mut Vec<u8>, value: u64) {
 
 fn put_i64(bytes: &mut Vec<u8>, value: i64) {
     bytes.extend_from_slice(&value.to_le_bytes());
-}
-
-fn crc32(bytes: &[u8]) -> u32 {
-    let mut crc = 0xffff_ffff_u32;
-    for byte in bytes {
-        crc ^= u32::from(*byte);
-        for _ in 0..8 {
-            crc = (crc >> 1) ^ (0xedb8_8320_u32 & (0_u32.wrapping_sub(crc & 1)));
-        }
-    }
-    !crc
 }
 
 fn wal_checksum_update(

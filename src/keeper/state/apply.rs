@@ -399,10 +399,7 @@ impl PersistentStateMachine {
         log_id: LogId<NodeId>,
         changes: &mut StateChanges,
     ) -> ApplyResult<CommitReceipt> {
-        request.validate().map_err(RpcError::Protocol)?;
-        request.validate_command().map_err(RpcError::Protocol)?;
-        let command = RaftCommandV1::decode(&request.command).map_err(RpcError::Protocol)?;
-        let RaftCommandV1::CommitWal(record) = &command;
+        let record = request.decode_command().map_err(RpcError::Protocol)?;
         let stream = Self::validate_region_identity(region, &record.identity)?;
         let mut head = self.current_head_for_apply(changes, &stream, log_id)?;
         validate_stream_placement(&head, &record.identity)?;
@@ -454,7 +451,7 @@ impl PersistentStateMachine {
             )
             .map_err(RpcError::Rejected)?;
         }
-        head.apply_encoded_commit(record, request.command.len())
+        head.apply_encoded_commit(&record, request.command.len())
             .map_err(RpcError::Rejected)?;
         let receipt = CommitReceipt {
             region_id: request.region_id,

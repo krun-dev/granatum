@@ -10,10 +10,12 @@ build = "build.rs"
 [features]
 default = []
 test-failpoints = []
+benchmarks = []
 
 [dependencies]
 bincode = "1.3.3"
 hex = "0.4.3"
+http = "1.5"
 openraft = { version = "=0.9.25", features = ["serde", "storage-v2"] }
 opendal = { version = "=0.59.1", default-features = false, features = ["blocking", "executors-tokio", "http-transport-reqwest", "services-s3", "layers-timeout"] }
 redb = "=4.3.0"
@@ -24,6 +26,9 @@ tokio = { version = "1.48.0", features = ["net", "rt-multi-thread", "sync", "tim
 
 [build-dependencies]
 cc = "1.2.44"
+
+[dev-dependencies]
+futures = "0.3"
 
 [profile.release]
 codegen-units = 1

@@ -1,4 +1,4 @@
-use crate::model::protocol::RaftCommandV1;
+use crate::model::protocol::{RaftCommandV1, WalTxnRecordV1};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -229,7 +229,9 @@ impl AppendCommitRequest {
         Ok(())
     }
 
-    pub(crate) fn validate_command(&self) -> Result<(), String> {
+    /// Validate the transport envelope and return the decoded WAL for reuse.
+    pub(crate) fn decode_command(&self) -> Result<Box<WalTxnRecordV1>, String> {
+        self.validate()?;
         let command = RaftCommandV1::decode(&self.command)?;
         let RaftCommandV1::CommitWal(record) = command;
         if record.identity.storage_shard_id != self.region_id
@@ -242,7 +244,7 @@ impl AppendCommitRequest {
         {
             return Err("AppendCommit envelope disagrees with CommitWal".to_string());
         }
-        Ok(())
+        Ok(record)
     }
 }
 
@@ -951,8 +953,7 @@ impl KeeperTransport for EmbeddedKeeperTransport {
         endpoint: &str,
         request: &AppendCommitRequest,
     ) -> Result<CommitReceipt, RpcError> {
-        request.validate().map_err(RpcError::Protocol)?;
-        request.validate_command().map_err(RpcError::Protocol)?;
+        request.decode_command().map_err(RpcError::Protocol)?;
         let route = self.route(request.region_id)?;
         let node_id = self
             .endpoint_node(endpoint)
@@ -995,8 +996,7 @@ impl KeeperTransport for EmbeddedKeeperTransport {
         endpoint: &str,
         request: &AppendCommitRequest,
     ) -> Result<CommitStatus, RpcError> {
-        request.validate().map_err(RpcError::Protocol)?;
-        request.validate_command().map_err(RpcError::Protocol)?;
+        request.decode_command().map_err(RpcError::Protocol)?;
         let route = self.route(request.region_id)?;
         let node_id = self
             .endpoint_node(endpoint)

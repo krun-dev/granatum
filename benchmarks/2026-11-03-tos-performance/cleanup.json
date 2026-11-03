@@ -1,0 +1,50 @@
+{
+  "scope": "all task-owned private TOS preflight, smoke, interrupted, formal and diagnostic run prefixes",
+  "runs": [
+    {
+      "prefix": "dev/sqlite/perf/run-20261103T034704Z-058eccdc26694c4a8bd7f12fc1ff8ca2/",
+      "deleted_versions": 1,
+      "deleted_version_bytes": 6,
+      "verified_empty": true
+    },
+    {
+      "prefix": "dev/sqlite/perf/run-20261103T035358Z-21d2b5a676b64e7ea9bdc8aaf43940e8/",
+      "deleted_versions": 7,
+      "deleted_version_bytes": 6176,
+      "verified_empty": true
+    },
+    {
+      "prefix": "dev/sqlite/perf/run-20261103T035715Z-aa03cb5e985d4204af05ab2d866f176b/",
+      "deleted_versions": 25,
+      "deleted_version_bytes": 6873456,
+      "verified_empty": true
+    },
+    {
+      "prefix": "dev/sqlite/perf/run-20261103T035815Z-166050c2802c4e12af50d2c17597b87b/",
+      "deleted_versions": 18,
+      "deleted_version_bytes": 102102936,
+      "verified_empty": true
+    },
+    {
+      "prefix": "dev/sqlite/perf/run-20261103T040350Z-c39e75833f4646bb8f280acb3dce648f/",
+      "deleted_versions": 25,
+      "deleted_version_bytes": 6873456,
+      "verified_empty": true
+    },
+    {
+      "prefix": "dev/sqlite/perf/run-20261103T040509Z-6fa47d479cfa46ddb399edc5f3cdb048/",
+      "deleted_versions": 88,
+      "deleted_version_bytes": 374926431,
+      "verified_empty": true
+    },
+    {
+      "prefix": "dev/sqlite/perf/run-20261103T042406Z-9c37556cc19a47998db52b9e6bb6dcbd/",
+      "deleted_versions": 106,
+      "deleted_version_bytes": 860559776,
+      "verified_empty": true
+    }
+  ],
+  "deleted_versions": 270,
+  "deleted_version_bytes": 1351342237,
+  "all_verified_empty": true
+}

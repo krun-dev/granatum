@@ -297,6 +297,8 @@ fn real_main() -> Result<(), String> {
         return sqlite_cli_compat(&args[1]);
     }
     match args.get(1).map(String::as_str) {
+        #[cfg(feature = "benchmarks")]
+        Some("benchmark") => super::benchmark::run(&args[2..]),
         Some("recovery-checkpoint") if args.len() == 3 => {
             let runtime = Runtime::open(&args[2], runtime_config_from_env()?)?;
             runtime.archive_journal()?;

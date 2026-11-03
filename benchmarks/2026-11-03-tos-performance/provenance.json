@@ -1,0 +1,382 @@
+{
+  "host": {
+    "platform": "Linux-5.4.250-9-velinux1u2-amd64-x86_64-with-debian-10.9",
+    "cpu_visible": 64,
+    "tools": {
+      "python3": "/usr/bin/python3",
+      "cargo": null,
+      "rustc": null,
+      "cc": "/usr/bin/cc",
+      "git": "/usr/bin/git",
+      "tar": "/usr/bin/tar"
+    },
+    "cgroup": {},
+    "disk": {
+      "total": 105376194560,
+      "used": 6943817728,
+      "free": 94047543296
+    },
+    "memory": {
+      "MemTotal": "259532580 kB",
+      "MemAvailable": "251873024 kB"
+    },
+    "proxy_env_present": {
+      "HTTP_PROXY": false,
+      "HTTPS_PROXY": false,
+      "ALL_PROXY": false
+    },
+    "filesystem": "ext2/ext3",
+    "cpu_affinity_count": 64,
+    "cpu_model": "INTEL(R) XEON(R) PLATINUM 8582C",
+    "cgroup_v1": {
+      "/sys/fs/cgroup/cpu/cpu.cfs_quota_us": "-1",
+      "/sys/fs/cgroup/cpu/cpu.cfs_period_us": "100000",
+      "/sys/fs/cgroup/memory/memory.limit_in_bytes": "9223372036854771712"
+    }
+  },
+  "build": {
+    "git_commit": "1c7c6f3b9fafffb0ec27405e106f8ad1411bdf80",
+    "source_files_sha256": {
+      "Cargo.toml": "de66f4c624d20d475f37b68f555388e137028c4634026e97015e63efec86e13d",
+      "Cargo.lock": "4470a942f2b37adc0f7cdf1a9019570bc488077a23261784986a65f6e6fc5dba",
+      "build.rs": "08507488fcdd9301e8ec436fb018c122460bf2887e0d655270d8e36c56136846",
+      "src/app/benchmark.rs": "89b2b7a767f1b9395939328c1bbb3f20a712752581efabc5f1ff0dd6f6f69b67",
+      "src/app/cli/tests.rs": "36b72189d1520dc8089c2eb4bc2f16123f60008c4db8124cd14a62dd5d51ce3d",
+      "src/app/cli.rs": "0090992663f5f4b76ab97daea67ad065907709855814c3e0cc7995feaa64e38f",
+      "src/app/manager/tests.rs": "2b40959c12ab76b95832d529e58a32563a8b4c2d470af0810a1903678cbf6a08",
+      "src/app/manager.rs": "51281b3878152a78a79b5704efeff7c3c965aff7927e366d4df1cfaf4f66c188",
+      "src/app/mod.rs": "8d0f319bdb3ea6594f96fca0adb474540a6e2f96cbea95aeb11885230572a9ed",
+      "src/app/restore/tests.rs": "9b322f92292b77f5fb855f48ee035bee0060f6f45042d9d762bd5aa79f701cf5",
+      "src/app/restore.rs": "e2acc79951a47b870eeb2f3379732f2774fc498c7c5d9f410bdf9efe193b896e",
+      "src/formats/journal/tests.rs": "e353d7256726f3c0074a816b1b9eb4b4b12a29e1f6756b2fea941b45a6bf8c14",
+      "src/formats/journal.rs": "4eb697c006fdea52c9ace955172af4e78e5feab839a6560997531db245618684",
+      "src/formats/mod.rs": "1fc9342b77de791007766cd13db36d19c5aa26be9951ac19a58f7a1e13d61d39",
+      "src/formats/page_base/tests.rs": "07633d8a3a68cba77cdf2b088ad742ac1a23de2d3d2180514da2f229b0d9f5d1",
+      "src/formats/page_base.rs": "4efecb90ae9f1fe1ee5a0eb1bfabf2fbdeb31eb7b4504a4ea2eaa1d1d93b8415",
+      "src/formats/recovery.rs": "9b9c756f4149bc352984a0ac88a439639154043e0c6618eb66eb7d7bb5bbfb04",
+      "src/keeper/client/tests.rs": "9f1da0bf289e5c64ad20b643201d32b352bb37e5eba5043670a082e085741204",
+      "src/keeper/client.rs": "e0d8c9fbc325c35a421aa002bb80ef8ca63d265e7582d13869ee60a35f0de37b",
+      "src/keeper/log/tests.rs": "e5e0aaffc277fe5930a4f445540466df003ca17509ef6f5387256373feda3fb9",
+      "src/keeper/log.rs": "6070ef0e24546975ef3ab51e0f44ccffa1cc9917222e61cb8cf6f9f637f372b8",
+      "src/keeper/mod.rs": "345205e6fa68dafe46087c76db7d33bf0cdbcf3b468253764d5ab98821772c42",
+      "src/keeper/node/archive.rs": "5c1d949446adba7a2fca130f90ac385f6adc0aa7748ad57d6f8d0caa1fa24ed6",
+      "src/keeper/node/compaction.rs": "3a9462be3709e614d03c7f1d5815c311443032ac6331d01ed92d3d507df74799",
+      "src/keeper/node/config.rs": "04900bf898fe82c21c13fa9403b2755aa57d89397b88165d0bfbc7319abbfd20",
+      "src/keeper/node/mod.rs": "4b7e615a31f581f50ab14244f74f799e77cdd066ed5356706e02004e53b7f662",
+      "src/keeper/node/network.rs": "fb3cb0a502222f30bbb03aa6842a5a87c028a1e6af596774b05aa5dbbcd76b5a",
+      "src/keeper/node/recovery.rs": "9ae41d7531ed1c5e359505cfb50f6444621a5e03a5b0d3820f492af0c958f465",
+      "src/keeper/node/service.rs": "32f07891fa7c1f26b82ae5c7c05964509321cce6fbd2ce99039e97d1066dc981",
+      "src/keeper/node/tests.rs": "4275cf00e3467e57ce76ef0ff7dcb15ed3bb4b8b9c60c64a0fb6d70fa56e13f4",
+      "src/keeper/node/workers.rs": "5d56da6c498d40f3b53bd6f87812051ccad793be1c9bba511af0d2fbcb111f32",
+      "src/keeper/rpc/tests.rs": "6cb284279a60ccbb472a0f1e149deac051a700358e9f9ab2751194639ab8e7d7",
+      "src/keeper/rpc.rs": "a90f3a5494c0a2daf958f271bdbd272ae2fa887fb7a3a9c4e192b57a864214ef",
+      "src/keeper/state/apply.rs": "fac57700e58b9b63b949a169f66a9b4b1ace648e7760f58b4a16a38e3aac3eac",
+      "src/keeper/state/archive.rs": "114f9f0264969d56b347aee3187a20daa8e723a2001d4191dbf2e1f9c1504ca6",
+      "src/keeper/state/commands.rs": "1d45270cb2630c4d8903445ef4393ef474b11e85c23d60583389c059d536bccc",
+      "src/keeper/state/compaction.rs": "fcd59624f6533f4f0b1e8c5f44364572c2901c4501f49b08ce6dce33fa2be42f",
+      "src/keeper/state/gc.rs": "3d6d485c72c5d4c3d6cd44636230785ff6518b56b16af8f212ba465b9fb0b3d1",
+      "src/keeper/state/mod.rs": "d723024540dad395f6cdb579c4b8d2aa922e6ee529477cd17e16eba2d106973a",
+      "src/keeper/state/open.rs": "bcf75cc891b59b8f08a0b8d292a8f0f9f4dfc541beb5a3f72c3dc7ecf573bd53",
+      "src/keeper/state/reads.rs": "55c74b0462c58f0c627fb6299d95a93076bc710de5259219c8a438201d305bc1",
+      "src/keeper/state/recovery.rs": "17f5a5b169640d9d6624f5a7f15cdad9b828f48c216fe234dab5f410b9ca5186",
+      "src/keeper/state/requests.rs": "655a6b04304de26b0c1647df505cd8ff88817a840d79bb40421e805cf60a7c12",
+      "src/keeper/state/schema.rs": "31387e51c24cdd8b68cd9091a9281ed150e7289576a588ac9ecbf007113af658",
+      "src/keeper/state/snapshots.rs": "e0dc32ca1925866bac1800bfbcfe2665b2b5b43751af90a9f590dac5ecfa43e9",
+      "src/keeper/state/tests.rs": "c6d0cb71d045514bb91c95cf253f54332b8ea49c4c786c4291e3c47657e80c95",
+      "src/lib.rs": "223c7f1f3a6f3738ab422a35da935fb676b8c5ff8f302dd237918085a2ee288f",
+      "src/main.rs": "75eb907ced0d71d2e78732ac2ad92d68312f8e76a7ecdc8e4fa19592e2f8adac",
+      "src/model/codec.rs": "74f207f67182fee0dd745d6bfb72c19d6c219eb1a668a3d59a104538e253319c",
+      "src/model/compaction/tests.rs": "e4d543bb71bc0f30ef716783d0f3bc577dc3b905804a83bac62963fac5ce73fd",
+      "src/model/compaction.rs": "fe3b44457c9d51f5b6f765d430d6d68ba0aef454f76b30bab8c973db7a4542cf",
+      "src/model/mod.rs": "41f23bce328296a42b7dc6318d6437fbb5063ef60c024091cbbdecafaa182b4e",
+      "src/model/objects.rs": "b27c52e75f8595af7adf815042b92fdad9e93d1d808c4c46feaea727a56fe24d",
+      "src/model/protocol/tests.rs": "9aa9d5925f6f24a7c81b315520c9c294bc49ae992f384561b0ad18c7fbc55ce5",
+      "src/model/protocol.rs": "afb803cc83d2ac70f849a0e2b44171ec6b7c4ff159b9ace632af21f1f28c67b1",
+      "src/model/request.rs": "46534803e585e30d545138e92f437cf3ed92b4e2b7b5bf84c67ece9a9e2d5582",
+      "src/model/sqlite_image.rs": "ade57b866c0f8f5f7e32d541b79e43b60828418bf3d159fae484545c09b51df9",
+      "src/runtime/engine/base.rs": "9e4ed2474e632a5c1335a12544ae096135b6142125d7f67744c8317257bd6d0c",
+      "src/runtime/engine/checkpoint.rs": "4620dea94fb53ca2fa2f8c0a799ca630ea835c78bd8fd2aaa84487683fdf8845",
+      "src/runtime/engine/config.rs": "47fadb3255b0f52639853bca0c92fc82890cff287e29e64913826e13d56b572b",
+      "src/runtime/engine/connection.rs": "cc1b48b8b448ab5a5fa310224f12d9ca40889dbb01390e77cc3289a8276368df",
+      "src/runtime/engine/mod.rs": "cff25d62634601e0934c40ffec8a836ebb6c8d6ea19a699a5d3e260afe09dabe",
+      "src/runtime/engine/product_tests.rs": "8e659fec504b109a911d81e18f044def8b66dd8e5347ac9232cb82dce7864fba",
+      "src/runtime/engine/recovery.rs": "09722e8dd47f650ab707a57df17f6f2f1634f232b46f004805dfac7e1ec3cd50",
+      "src/runtime/engine/wal.rs": "c4a852f1b6a90e61a397746eebe93bc1927361f87811aee025ebbb8a4ee8bc6c",
+      "src/runtime/mod.rs": "aa8d95e90d3d6bb72220cbafb6dfdd2fd9139d89476b41c875561e4afd36c574",
+      "src/sqlite/connection/requests.rs": "6dcb62c7d6cbcf3a73ebb21caeecb79b3cdc8057c76a2e676af5e82ad8efe3a7",
+      "src/sqlite/connection/tests.rs": "fc9c96191356fb6c323bff55318b2a4daea6e889dc1fe8e9f7c28697a8b0f988",
+      "src/sqlite/connection.rs": "bd6162ceb95ec7af406cab1f881fc461e6155f9dd72c22353461d2e560dca59f",
+      "src/sqlite/ffi.rs": "bc827b86e550a41e98ac0d02b0cf9d4fb8753d93c1e17d915fba3cccdb110a0c",
+      "src/sqlite/mod.rs": "cdc70da86195da8a733839baecd1e779b98bf83181ad5617b2d15caf155668d4",
+      "src/sqlite/vfs/tests.rs": "8ec760dedefd79b7eb9c989ccae5d45c1582046ef14b70d3903c5c71451bd765",
+      "src/sqlite/vfs.rs": "a4830519e2bb032725573776fb3620919330b4e6d90ce871dc1662eee2a117c0",
+      "src/storage/base_reader.rs": "453985f213148a14bbc1ad10ce0e95d62249763c1458b243037b9f802154ea16",
+      "src/storage/checkpoint/tests.rs": "8dcc4affe28793980ee5c6cbaa6e3c3687f05a15b5e4a9a7a1012636a5b40725",
+      "src/storage/checkpoint.rs": "4abfaecf6e975157d47fdb0b5189196edff64941e494340fbe199c6f33833c84",
+      "src/storage/compaction.rs": "498876e8cc1d3eb5569718f39ddb32e1698d6011e3c3aedd2388112ff19eb08a",
+      "src/storage/mod.rs": "af1c6682d5b598c89158770a1e3463e1169e02e3dd753689e5c7bb60c0a01d61",
+      "src/storage/objects.rs": "4b260477104d1104e0049fb82f98ff05958a2a718ded5a14052fdc6d6b3ae3f7",
+      "src/storage/page_cache/tests.rs": "46072cd275108040a48ccf2bf97ffa13d78d9c21ebd69afe560c453b30dfe864",
+      "src/storage/page_cache.rs": "3bdc205df8e351c363d0376b1fef98a5d802e8103f815477b7918d014c9f18f7",
+      "src/storage/reader/tests.rs": "b121137027433846e2dd41be646995e6182823f56313f6bc9d66718b29afc79e",
+      "src/storage/reader.rs": "40f9d760405a62c5a7f8856bd78dab0cb44c4c4c4939c61624e3b921639dfb21",
+      "src/storage/recovery/tests.rs": "59df1c2ee48886b055bec996cf094304d3a65a64c5b2b1b8417a18cd9df06c68",
+      "src/storage/recovery.rs": "74b3d3c888c848cf5a6b048bdef5cab8ca188b80ff63bf707d4c77d55328562e",
+      "src/storage/replay.rs": "0a33ff7d9efcb1104d6c126a15b527e42851a6cde75f1c6aca285c36e56a1772",
+      "src/storage/s3/tests.rs": "845b0698f709534e20fb918ad93d930569b2dd7e01030189ffcd37d528c9730d",
+      "src/storage/s3/transport.rs": "f444e74b9d1951e0c71ee1c3e5658e7250e823f4e33e68fe51e1ad4bf88bb6e8",
+      "src/storage/s3.rs": "da2899de94fa9ef2f3d7fb86478f0c639edf7bbb7807786126172e7680622554",
+      "src/support/failpoint.rs": "336d354ecf7073ee08f24d625faa0b5d7d972fae8b25d7a1faf6d62eaab7b401",
+      "src/support/mod.rs": "4089f3dd1daa036a8b72ba12efd0711a0441f2ea760cc40360658ac5fca9ad37",
+      "src/support/path_safety/tests.rs": "9148067029e8cd5b38826be3beada69cd3c8977a557a566c6658f3a82660c33e",
+      "src/support/path_safety.rs": "2325d3e21628731860e7ca97d3ca69525a9bd17905815021552db0b1050b9688",
+      "vendor/sqlite/sqlite3.c": "ea1849c224c4b43d2b8c3a531d9baf68c31729447edc07b0c4c9b589e2419395",
+      "vendor/sqlite/sqlite3.h": "4f35c470c1333dc360e234f21e1076a93fd9b32eef20e2882cfaa86c93df575c"
+    },
+    "runner_sha256": "0d4a4b8478ac4666bd30ae8401f7bcea36f664af173c56e424b6e1bbbd95fc6a",
+    "binary_sha256": "4d262be28229d5a5bf816c6d59eb2ea1565662ca831c50052e8b07986f7d7446",
+    "uncommitted_changes": true,
+    "build_command": "cargo build --offline --locked --release --features benchmarks",
+    "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)"
+  },
+  "network": {
+    "kind": "s3-network-preflight-no-object-operations",
+    "started_utc": "2026-11-03T03:41:15.115118+00:00",
+    "endpoint": "https://tos-s3-cn-beijing.ivolces.com",
+    "bucket": "example-benchmark-bucket",
+    "prefix": "dev/sqlite",
+    "network": {
+      "host": "example-benchmark-bucket.tos-s3-cn-beijing.ivolces.com",
+      "proxy_used": false,
+      "addresses": [
+        "[private-ip]",
+        "[private-ip]",
+        "[private-ip]",
+        "[private-ip]",
+        "[private-ip]",
+        "[private-ip]",
+        "[private-ip]",
+        "[private-ip]",
+        "[private-ip]",
+        "[private-ip]",
+        "[private-ip]"
+      ],
+      "checks": [
+        {
+          "address": "[private-ip]",
+          "globally_routable": false,
+          "tcp_ms": 4.506657,
+          "ok": true,
+          "tls": "TLSv1.2",
+          "tcp_tls_ms": 24.360018
+        },
+        {
+          "address": "[private-ip]",
+          "globally_routable": false,
+          "tcp_ms": 4.738781,
+          "ok": true,
+          "tls": "TLSv1.2",
+          "tcp_tls_ms": 22.701218
+        },
+        {
+          "address": "[private-ip]",
+          "globally_routable": false,
+          "tcp_ms": 4.71711,
+          "ok": true,
+          "tls": "TLSv1.2",
+          "tcp_tls_ms": 22.719064
+        },
+        {
+          "address": "[private-ip]",
+          "globally_routable": false,
+          "tcp_ms": 3.994783,
+          "ok": true,
+          "tls": "TLSv1.2",
+          "tcp_tls_ms": 24.360119
+        },
+        {
+          "address": "[private-ip]",
+          "globally_routable": false,
+          "tcp_ms": 4.197303,
+          "ok": true,
+          "tls": "TLSv1.2",
+          "tcp_tls_ms": 40.829358
+        },
+        {
+          "address": "[private-ip]",
+          "globally_routable": false,
+          "tcp_ms": 2.738641,
+          "ok": true,
+          "tls": "TLSv1.2",
+          "tcp_tls_ms": 20.450346
+        },
+        {
+          "address": "[private-ip]",
+          "globally_routable": false,
+          "tcp_ms": 2.661296,
+          "ok": true,
+          "tls": "TLSv1.2",
+          "tcp_tls_ms": 29.658631
+        },
+        {
+          "address": "[private-ip]",
+          "globally_routable": false,
+          "tcp_ms": 3.882792,
+          "ok": true,
+          "tls": "TLSv1.2",
+          "tcp_tls_ms": 22.690722
+        },
+        {
+          "address": "[private-ip]",
+          "globally_routable": false,
+          "tcp_ms": 3.021322,
+          "ok": true,
+          "tls": "TLSv1.2",
+          "tcp_tls_ms": 20.851121
+        },
+        {
+          "address": "[private-ip]",
+          "globally_routable": false,
+          "tcp_ms": 2.229564,
+          "ok": true,
+          "tls": "TLSv1.2",
+          "tcp_tls_ms": 14.525554
+        },
+        {
+          "address": "[private-ip]",
+          "globally_routable": false,
+          "tcp_ms": 3.010674,
+          "ok": true,
+          "tls": "TLSv1.2",
+          "tcp_tls_ms": 23.095433
+        }
+      ],
+      "ok": true
+    }
+  },
+  "selected_dataset": {
+    "endpoint": "https://tos-s3-cn-beijing.ivolces.com",
+    "bucket": "example-benchmark-bucket",
+    "binary": "/benchmark/work/source/target/release/granatum",
+    "smoke": false,
+    "proxy_disabled": true,
+    "sqlite_pager_kib": 2000,
+    "granatum_page_cache_bytes": 4194304,
+    "wal_autocheckpoint": 0,
+    "synchronous": "FULL",
+    "http_layer": false,
+    "native_os_page_cache": "not flushed",
+    "one_voter": true,
+    "sample_counts": {
+      "hot": 10000,
+      "read": 500,
+      "write_batch_1_10": 1000,
+      "write_batch_100": 100,
+      "mixed": 500,
+      "range": 20
+    },
+    "finished_utc": "2026-11-03T04:48:19.552688+00:00",
+    "run_id": "first-pass-2026-11-03",
+    "status": "complete",
+    "rows": [
+      65536,
+      262144
+    ],
+    "repeats": 1,
+    "derived_dataset": true,
+    "selected_cases": [
+      {
+        "source_run_id": "run-20261103T040509Z-6fa47d479cfa46ddb399edc5f3cdb048",
+        "rows": 65536,
+        "repeat": 0
+      },
+      {
+        "source_run_id": "run-20261103T042406Z-9c37556cc19a47998db52b9e6bb6dcbd",
+        "rows": 262144,
+        "repeat": 0
+      }
+    ],
+    "source_runs": [
+      {
+        "run_id": "run-20261103T040509Z-6fa47d479cfa46ddb399edc5f3cdb048",
+        "endpoint": "https://tos-s3-cn-beijing.ivolces.com",
+        "bucket": "example-benchmark-bucket",
+        "s3_root": "dev/sqlite/perf/run-20261103T040509Z-6fa47d479cfa46ddb399edc5f3cdb048",
+        "binary": "/benchmark/work/source/target/release/granatum",
+        "rows": [
+          65536,
+          262144
+        ],
+        "repeats": 3,
+        "smoke": false,
+        "status": "stopped",
+        "proxy_disabled": true,
+        "sqlite_pager_kib": 2000,
+        "granatum_page_cache_bytes": 4194304,
+        "wal_autocheckpoint": 0,
+        "synchronous": "FULL",
+        "http_layer": false,
+        "native_os_page_cache": "not flushed",
+        "one_voter": true,
+        "sample_counts": {
+          "hot": 10000,
+          "read": 500,
+          "write_batch_1_10": 1000,
+          "write_batch_100": 100,
+          "mixed": 500,
+          "range": 20
+        },
+        "finished_utc": "2026-11-03T04:23:56.533153+00:00",
+        "stop_reason": "User selected one completed pass per data size; stopped repetition 1, retaining all completed repetition 0 results.",
+        "completed_cases": [
+          {
+            "rows": 65536,
+            "repeat": 0
+          }
+        ],
+        "interrupted_case": {
+          "rows": 65536,
+          "repeat": 1
+        }
+      },
+      {
+        "run_id": "run-20261103T042406Z-9c37556cc19a47998db52b9e6bb6dcbd",
+        "endpoint": "https://tos-s3-cn-beijing.ivolces.com",
+        "bucket": "example-benchmark-bucket",
+        "s3_root": "dev/sqlite/perf/run-20261103T042406Z-9c37556cc19a47998db52b9e6bb6dcbd",
+        "binary": "/benchmark/work/source/target/release/granatum",
+        "rows": [
+          262144
+        ],
+        "repeats": 1,
+        "smoke": false,
+        "status": "complete",
+        "proxy_disabled": true,
+        "sqlite_pager_kib": 2000,
+        "granatum_page_cache_bytes": 4194304,
+        "wal_autocheckpoint": 0,
+        "synchronous": "FULL",
+        "http_layer": false,
+        "native_os_page_cache": "not flushed",
+        "one_voter": true,
+        "sample_counts": {
+          "hot": 10000,
+          "read": 500,
+          "write_batch_1_10": 1000,
+          "write_batch_100": 100,
+          "mixed": 500,
+          "range": 20
+        },
+        "finished_utc": "2026-11-03T04:48:19.552688+00:00"
+      }
+    ],
+    "note": "Only fully completed first-pass cases are selected. Interrupted repetitions are excluded. Original source reports remain intact."
+  },
+  "redaction": {
+    "credentials": "excluded",
+    "bucket": "anonymized",
+    "ssh_host": "excluded",
+    "private_addresses": "anonymized",
+    "machine_paths": "anonymized"
+  }
+}

@@ -8,7 +8,7 @@ mod workers;
 use crate::keeper::client::{ClusterMap, KeeperNode, RegionRoute, RpcError, MAX_HOSTED_REGIONS};
 use crate::keeper::log::{NodeId, RaftTypeConfig, RedbLogStore};
 use crate::keeper::rpc::{
-    request_identity, CommittedRegionRecord, KeeperMetrics, ReadPageEntry, ReadPageResult,
+    CommittedRegionRecord, KeeperMetrics, ReadPageEntry, ReadPageResult,
     RegionRecordsPage as RpcRegionRecordsPage, RegionView, RpcHandler, RpcRequest, RpcResponse,
     RpcServer, MAX_REGION_FETCH_BYTES, MAX_REGION_FETCH_RECORDS,
 };

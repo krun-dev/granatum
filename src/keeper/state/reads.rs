@@ -461,12 +461,15 @@ impl PersistentStateMachine {
     pub async fn commit_status(
         &self,
         request: &AppendCommitRequest,
+        expected_identity: &WalIdentityV1,
         term: u64,
     ) -> Result<CommitStatus, RpcError> {
-        request.validate().map_err(RpcError::Protocol)?;
-        request.validate_command().map_err(RpcError::Protocol)?;
-        let command = RaftCommandV1::decode(&request.command).map_err(RpcError::Protocol)?;
-        let RaftCommandV1::CommitWal(record) = command;
+        let record = request.decode_command().map_err(RpcError::Protocol)?;
+        if &record.identity != expected_identity {
+            return Err(RpcError::Protocol(
+                "GetCommitStatus stream identity disagrees with its command".into(),
+            ));
+        }
         let state_guard = self.state.read().await;
         let GroupState::Region(region) = &state_guard.group else {
             return Err(RpcError::Protocol(

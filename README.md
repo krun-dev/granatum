@@ -63,6 +63,8 @@ make test-journal-failpoints test-compaction-failpoints test-recovery-failpoints
 
 `make test-minio` 会启动真实 MinIO，并运行原有 S3 链路、Journal/Page Base 多 Region 测试，以及 Journal、compaction、RecoveryRoot 和请求回执的故障测试。
 
+真实对象存储的性能对照方案、采样条件及执行方法见 [benchmarks/README.md](benchmarks/README.md)。压测入口需显式开启 `--features benchmarks`；普通构建不包含该入口或 HTTP 请求计数。S3 默认使用 path-style 寻址，需要 virtual-host 寻址的服务（如本轮 TOS）可设置 `S3_VIRTUAL_HOST_STYLE=true`。
+
 常用命令：
 
 - `granatum run ROOT SQL_FILE`：执行 SQL 文件。

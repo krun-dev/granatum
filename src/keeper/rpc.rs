@@ -704,21 +704,7 @@ impl KeeperTransport for TcpKeeperTransport {
 }
 
 pub(crate) fn request_identity(request: &AppendCommitRequest) -> Result<WalIdentityV1, RpcError> {
-    let command = crate::model::protocol::RaftCommandV1::decode(&request.command)
-        .map_err(RpcError::Protocol)?;
-    let crate::model::protocol::RaftCommandV1::CommitWal(record) = command;
-    if record.identity.storage_shard_id != request.region_id
-        || record.identity.placement_epoch != request.placement_epoch
-        || record.writer_epoch != request.writer_epoch
-        || record.previous_lsn != request.previous_lsn
-        || record.commit_lsn != request.commit_lsn
-        || record.request_id != request.request_id
-        || record.request_digest != request.request_digest
-    {
-        return Err(RpcError::Protocol(
-            "Keeper commit envelope disagrees with its WAL command".to_string(),
-        ));
-    }
+    let record = request.decode_command().map_err(RpcError::Protocol)?;
     Ok(record.identity)
 }
 

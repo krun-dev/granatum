@@ -145,13 +145,12 @@ impl RegionService {
             )),
             RpcRequest::AppendCommit { identity, request } => {
                 self.check_region(request.region_id)?;
-                if request_identity(&request)? != identity {
+                let record = request.decode_command().map_err(RpcError::Protocol)?;
+                if record.identity != identity {
                     return Err(RpcError::Protocol(
                         "AppendCommit stream identity disagrees with its command".to_string(),
                     ));
                 }
-                let RaftCommandV1::CommitWal(record) =
-                    RaftCommandV1::decode(&request.command).map_err(RpcError::Protocol)?;
                 if let Some(token) = &record.client_request {
                     let now = crate::model::request::now_micros().map_err(RpcError::Protocol)?;
                     token.validate_at(now, 0).map_err(RpcError::Rejected)?;
@@ -159,6 +158,7 @@ impl RegionService {
                         return Err(RpcError::Rejected("commit clock skew".into()));
                     }
                 }
+                drop(record);
                 match self
                     .write_region(RaftAppRequest::Commit { request })
                     .await?
@@ -169,14 +169,12 @@ impl RegionService {
             }
             RpcRequest::GetCommitStatus { identity, request } => {
                 self.check_region(request.region_id)?;
-                if request_identity(&request)? != identity {
-                    return Err(RpcError::Protocol(
-                        "GetCommitStatus stream identity disagrees with its command".to_string(),
-                    ));
-                }
                 self.linearizable_region().await?;
                 let term = self.region_raft.metrics().borrow().current_term;
-                let status = self.region_state.commit_status(&request, term).await?;
+                let status = self
+                    .region_state
+                    .commit_status(&request, &identity, term)
+                    .await?;
                 Ok(RpcResponse::CommitStatus(status))
             }
             RpcRequest::FetchRegionRecords {

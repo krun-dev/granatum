@@ -162,6 +162,35 @@ fn valid_request() -> AppendCommitRequest {
     .unwrap()
 }
 
+#[test]
+fn decoded_commit_checks_transport_digest_and_all_wal_identity_fields() {
+    let valid = valid_request();
+    assert_eq!(valid.decode_command().unwrap().request_id, valid.request_id);
+    for field in 0..8 {
+        let mut wrong = valid.clone();
+        match field {
+            0 => wrong.region_id += 1,
+            1 => wrong.placement_epoch += 1,
+            2 => wrong.writer_epoch += 1,
+            3 => {
+                wrong.previous_lsn += 1;
+                wrong.commit_lsn += 1;
+            }
+            4 => wrong.request_id[0] ^= 1,
+            5 => wrong.request_digest[0] ^= 1,
+            6 => wrong.command_digest[0] ^= 1,
+            _ => {
+                *wrong.command.last_mut().unwrap() ^= 1;
+                wrong.command_digest = Sha256::digest(&wrong.command).into();
+            }
+        }
+        assert!(
+            wrong.decode_command().is_err(),
+            "accepted invalid field {field}"
+        );
+    }
+}
+
 fn receipt(request: &AppendCommitRequest, leader: NodeId) -> CommitReceipt {
     CommitReceipt {
         region_id: request.region_id,

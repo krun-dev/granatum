@@ -37,6 +37,8 @@ digest/checksum 用于内容标识、重复发布比较、协议一致性检查�
 
 对象和 RPC 各自只接受当前 schema/version；格式版本只用于识别错误输入，不提供 major/minor 兼容规则、feature-bit 协商或旧版本适配。历史 timeline、archive/recovery generation、幂等重试及同版本节点的崩溃恢复属于数据生命周期，仍按本文协议保留。SQLite SQL 语义与 S3 后端接口支持范围也不属于旧版本兼容分支。
 
+本地 WAL 业务记录和 ShardState envelope 当前使用 v3、24 字节头（magic、version、header length、total length），不携带自定义 CRC32；Raft command 直接承载 WAL record，不再增加一层嵌套 envelope。权威本地数据由 redb 事务持久化，传输和内容身份继续使用已有开源库 RustCrypto `sha2` 计算 SHA-256，SQLite WAL header/frame/salt/checksum/commit 边界验证也保留。同一次处理只解码一次并复用结果；身份、epoch、LSN、幂等及状态机约束仍在其职责边界检查。幂等摘要直接生成规范化字节，不复制整份 WAL 后递归编码和校验。旧 envelope 和嵌套 command 格式直接拒绝，不提供兼容读取；旧开发状态应重新创建。
+
 明确不采用：
 
 - FUSE 作为数据库正确性边界；

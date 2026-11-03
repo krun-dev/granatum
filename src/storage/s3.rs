@@ -10,6 +10,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::thread;
 use std::time::Duration;
+mod transport;
 
 const RETRY_DELAYS_MS: [u64; 5] = [50, 100, 200, 400, 800];
 const MAX_READ_RACE_RETRIES: usize = 3;
@@ -36,12 +37,24 @@ impl fmt::Debug for S3Store {
 }
 
 impl S3Store {
+    #[cfg(feature = "benchmarks")]
+    pub fn benchmark_http_stats() -> serde_json::Value {
+        let counts = transport::counters();
+        serde_json::json!({"get":counts[0],"head":counts[1],"put":counts[2],"post":counts[3],
+            "delete":counts[4],"other":counts[5],"http_errors":counts[6],"transport_errors":counts[7]})
+    }
+
     pub fn from_env() -> Result<Self, String> {
         opendal::install_default();
         let bucket = required_env("S3_BUCKET")?;
         let region = env::var("S3_REGION").unwrap_or_else(|_| "us-east-1".to_string());
         let object_root = env::var("S3_ROOT").unwrap_or_else(|_| "granatum".to_string());
         let endpoint = env::var("S3_ENDPOINT").ok();
+        let virtual_host_style = match env::var("S3_VIRTUAL_HOST_STYLE").as_deref() {
+            Ok("true") => true,
+            Ok("false") | Err(env::VarError::NotPresent) => false,
+            _ => return Err("S3_VIRTUAL_HOST_STYLE must be true or false".into()),
+        };
         let credentials = match (
             env::var("S3_ACCESS_KEY_ID").ok(),
             env::var("S3_SECRET_ACCESS_KEY").ok(),
@@ -60,6 +73,11 @@ impl S3Store {
             region.as_bytes(),
             object_root.as_bytes(),
             endpoint.as_deref().unwrap_or("").as_bytes(),
+            if virtual_host_style {
+                b"virtual".as_slice()
+            } else {
+                b"path".as_slice()
+            },
             credentials
                 .as_ref()
                 .map(|value| value.0.as_str())
@@ -91,6 +109,9 @@ impl S3Store {
         if let Some(endpoint) = endpoint {
             builder = builder.endpoint(&endpoint);
         }
+        if virtual_host_style {
+            builder = builder.enable_virtual_host_style();
+        }
         if let Some((access_key, secret_key)) = credentials {
             builder = builder
                 .access_key_id(&access_key)
@@ -107,6 +128,9 @@ impl S3Store {
             let _guard = runtime.enter();
             let asynchronous = Operator::new(builder)
                 .map_err(|error| format!("build OpenDAL S3 operator: {error}"))?
+                .with_context(opendal::OperationContext::new().with_http_transport(
+                    opendal::HttpTransporter::new(transport::ConditionalTransport::default()),
+                ))
                 .layer(opendal::layers::TimeoutLayer::new());
             BlockingOperator::new(asynchronous)
                 .map_err(|error| format!("build blocking OpenDAL operator: {error}"))?
