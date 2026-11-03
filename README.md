@@ -57,6 +57,12 @@ make test-journal-s3
 make test-journal-failpoints test-compaction-failpoints test-recovery-failpoints
 ```
 
+`make test-full` 在 `test-all` 基础上增加选定 SQLTest corpus 和匹配源码版本的 SQLite 官方 veryquick 测试，需要先准备 CI 所固定的外部源码和 SQLTest runner。SQLTest 经过 Granatum 的 Runtime/VFS；官方 veryquick 验证 SQLite 引擎基线，两者不能相互替代。
+
+当前不支持同一 SQLite 连接通过 `ATTACH` 跨库访问。混合测试文件中的 12 个相关用例在 [排除清单](tests/sqltest-exclusions.txt) 中逐一列出，runner 会显式报告为 skipped；同文件的其余用例继续执行，上游 corpus 不修改。清单中的名称失效或用例不再包含 ATTACH 时门禁失败，新增用例不会被自动忽略。请求测试另外验证 ATTACH 被拒绝时，整笔请求回滚且重复提交仍返回原失败回执。
+
+`make test-minio` 会启动真实 MinIO，并运行原有 S3 链路、Journal/Page Base 多 Region 测试，以及 Journal、compaction、RecoveryRoot 和请求回执的故障测试。
+
 常用命令：
 
 - `granatum run ROOT SQL_FILE`：执行 SQL 文件。

@@ -33,20 +33,10 @@ case "$(basename "$binary")" in
     ;;
 esac
 
-set --
-while IFS= read -r file || [ -n "$file" ]; do
-  case "$file" in
-    ''|'#'*) continue ;;
-  esac
-  path="$suite/$file"
-  if [ ! -f "$path" ]; then
-    printf '%s\n' "sqltest file not found: $path" >&2
-    exit 2
-  fi
-  set -- "$@" "$path"
-done <"$manifest"
-
-exec "$runner" run "$@" \
+# Only exact, reviewed ATTACH cases are annotated in an ephemeral copy. Their
+# skips remain visible; other tests in the same files continue to run.
+exec python3 "$project/scripts/run-sqltests.py" \
+  "$suite" "$manifest" "$project/tests/sqltest-exclusions.txt" "$runner" \
   --backend cli \
   --binary "$binary" \
   --jobs "${SQLTEST_JOBS:-1}" \

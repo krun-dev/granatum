@@ -1,5 +1,7 @@
 # Standard-SQLite-compatible corpus. Turso-only functions, MVCC, shell-output
-# snapshots, ATTACH and storage PRAGMAs intentionally live outside this gate.
+# snapshots and storage PRAGMAs intentionally live outside this gate.
+# Mixed files keep their single-database coverage; exact ATTACH exclusions
+# are declared in sqltest-exclusions.txt and reported explicitly as skipped.
 strict.sqltest
 alter_table.sqltest
 autoincr.sqltest

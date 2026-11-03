@@ -495,3 +495,11 @@ if [ -n "$minio_pid" ] && \
 fi
 
 printf '%s\n' 'granatum: full Raft-to-S3 chain, frozen-generation recovery, restore, and publication failpoints passed'
+
+# Keep the current Journal/Page Base/request-receipt recovery gates in the
+# same CI job and server lifetime as the original S3 publication tests.
+export S3_ROOT="$suite_prefix/journal-roundtrip"
+"${CARGO:-cargo}" test --locked app::manager::tests::region_journal_s3_roundtrip_ -- --ignored
+"$project/scripts/test-journal-failpoints.sh"
+"$project/scripts/test-compaction-failpoints.sh"
+python3 "$project/tests/recovery_failpoints.py" "$bin"

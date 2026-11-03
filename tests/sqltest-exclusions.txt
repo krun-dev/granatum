@@ -1,0 +1,14 @@
+# 精确到用例的产品边界，不按文件或名称通配符忽略失败。
+# ATTACH 跨库访问不属于当前一个 Runtime/一个数据库的持久化协议。
+alter_table.sqltest alter-table-rename-column-view-attached-db-qualified
+alter_table.sqltest alter-table-rename-column-trigger-attached-db-same-db
+alter_table.sqltest alter-table-rename-column-view-attached-db-same-db
+alter_table.sqltest alter-table-rename-column-temp-trigger-attached-cross-table
+alter_table.sqltest temp-trigger-attached-read-cross-table
+indexed_by.sqltest indexed-by-attached-qualified-table
+indexed_by.sqltest indexed-by-attached-update-delete
+temp_trigger.sqltest unqualified-temp-trigger-stays-with-attached-table
+update-from.sqltest update-from-attached-constant-where-literal-set
+update-from.sqltest update-from-attached-constant-where-zero
+update-from.sqltest update-from-attached-constant-where-one
+update-from.sqltest update-from-attached-constant-where-noop-set

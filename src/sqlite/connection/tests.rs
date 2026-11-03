@@ -304,6 +304,36 @@ fn full_request_idempotency_survives_reopen_and_no_wal() {
             db.query_text("SELECT count(*) FROM counter").unwrap(),
             Some("1".into())
         );
+        // ATTACH must not turn one logical database into an untracked second
+        // MAIN file; earlier writes in the same request must also roll back.
+        let attach = SqlRequest {
+            key: hex::encode(new_key(now_micros().unwrap()).unwrap()),
+            statements: vec![
+                SqlStatement {
+                    sql: "INSERT INTO counter VALUES (2)".into(),
+                    params: vec![],
+                },
+                SqlStatement {
+                    sql: "ATTACH DATABASE ':memory:' AS aux".into(),
+                    params: vec![],
+                },
+            ],
+        };
+        let rejected = db.execute_request(&attach).unwrap();
+        assert!(rejected
+            .receipt
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("not authorized"));
+        assert!(!rejected.receipt.had_wal);
+        let retry = db.execute_request(&attach).unwrap();
+        assert!(retry.replayed);
+        assert_eq!(retry.receipt, rejected.receipt);
+        assert_eq!(
+            db.query_text("SELECT count(*) FROM counter").unwrap(),
+            Some("1".into())
+        );
     }
     {
         let runtime = Arc::new(Runtime::open(&roots.0, config).unwrap());

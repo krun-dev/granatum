@@ -27,6 +27,7 @@ test-failpoints:
 	./scripts/test-failpoints.sh
 
 test-sqltests:
+	python3 tests/test_sqltest_gate.py
 	$(CARGO) build --locked
 	./scripts/test-sqltests.sh
 
