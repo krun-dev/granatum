@@ -27,10 +27,22 @@ pub const DEFAULT_REGION_FETCH_BYTES: u32 = MAX_REGION_FETCH_BYTES;
 // transfer plus durable Raft/redb apply; a five-second control-plane timeout
 // incorrectly made valid large commits look indeterminate on ordinary disks.
 pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
-const RPC_PROTOCOL_VERSION: u16 = 12;
+const RPC_PROTOCOL_VERSION: u16 = 13;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RpcRequest {
+    CheckRequest {
+        identity: WalIdentityV1,
+        token: crate::model::request::RequestToken,
+    },
+    CompleteRequest {
+        identity: WalIdentityV1,
+        token: crate::model::request::RequestToken,
+        error: Option<String>,
+    },
+    ExpireRequests {
+        identity: WalIdentityV1,
+    },
     GetClusterMap {
         cluster_id: String,
     },
@@ -104,7 +116,9 @@ impl RpcRequest {
     fn may_have_mutated_remote_state(&self) -> bool {
         matches!(
             self,
-            Self::AppendCommit { .. }
+            Self::CompleteRequest { .. }
+                | Self::ExpireRequests { .. }
+                | Self::AppendCommit { .. }
                 | Self::FreezeGeneration { .. }
                 | Self::RotateWalSession { .. }
                 | Self::DecideCheckpoint { .. }
@@ -191,6 +205,7 @@ pub struct KeeperMetrics {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RpcResponse {
+    ClientRequest(Option<crate::model::request::RequestReceipt>),
     ClusterMap(ClusterMap),
     CommitReceipt(CommitReceipt),
     CommitStatus(CommitStatus),

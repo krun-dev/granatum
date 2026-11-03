@@ -17,6 +17,16 @@ impl PersistentStateMachine {
         let mut transaction = w!(self.database.begin_write());
         w!(transaction.set_durability(Durability::Immediate));
         {
+            let mut table = w!(transaction.open_table(CLIENT_RECEIPT_TABLE));
+            for (key, value) in &changes.client_receipts {
+                if let Some(value) = value {
+                    w!(table.insert(key.as_slice(), value.as_slice()));
+                } else {
+                    w!(table.remove(key.as_slice()));
+                }
+            }
+        }
+        {
             let mut journal = w!(transaction.open_table(JOURNAL_TABLE));
             for (seq, event) in &changes.events {
                 let key = seq.to_be_bytes();
@@ -433,6 +443,17 @@ impl PersistentStateMachine {
             }
             .into());
         }
+        if let Some(token) = &record.client_request {
+            self.check_client_request(
+                region,
+                changes,
+                &stream,
+                token,
+                record.commit_timestamp_micros,
+                false,
+            )
+            .map_err(RpcError::Rejected)?;
+        }
         head.apply_encoded_commit(record, request.command.len())
             .map_err(RpcError::Rejected)?;
         let receipt = CommitReceipt {
@@ -455,6 +476,18 @@ impl PersistentStateMachine {
                 command: record.encode().map_err(RpcError::Protocol)?,
             },
         )?;
+        if let Some(token) = &record.client_request {
+            let receipt = crate::model::request::receipt_for(
+                &record.identity,
+                token.clone(),
+                region.journal.region_seq,
+                head.commit_lsn,
+                head.commit_digest,
+                head.writer_epoch,
+                true,
+            );
+            Self::insert_client_receipt(region, changes, receipt).map_err(RpcError::Rejected)?;
+        }
         changes.heads.insert(stream.clone(), head);
         changes.commits.insert(
             (stream.clone(), request.request_id),
@@ -478,6 +511,28 @@ impl PersistentStateMachine {
         changes: &mut StateChanges,
     ) -> Result<RaftAppResponse, StorageError<NodeId>> {
         Ok(match (&mut state.group, request) {
+            (GroupState::Region(region), RaftAppRequest::PrepareRecoveryRoot { bytes }) => {
+                RaftAppResponse::RecoveryRoot(Self::prepare_recovery_root(region, bytes))
+            }
+            (GroupState::Region(region), RaftAppRequest::ConfirmRecoveryRoot { digest }) => {
+                RaftAppResponse::RecoveryRoot(Self::confirm_recovery_root(region, digest))
+            }
+            (
+                GroupState::Region(region),
+                RaftAppRequest::CompleteRequest {
+                    identity,
+                    token,
+                    now,
+                    error,
+                },
+            ) => RaftAppResponse::ClientRequest(finish_apply_result(
+                self.complete_client_request(region, changes, &identity, token, now, error, log_id),
+            )?),
+            (GroupState::Region(region), RaftAppRequest::ExpireRequests { identity, cutoff }) => {
+                RaftAppResponse::ClientRequest(finish_apply_result(
+                    self.expire_client_requests(region, changes, &identity, cutoff),
+                )?)
+            }
             (GroupState::Region(region), RaftAppRequest::DecideArchive { commit_bytes }) => {
                 let result = self.decide_archive_for_apply(region, changes, log_id, commit_bytes);
                 RaftAppResponse::ArchiveDecision(finish_apply_result(result)?)
@@ -699,6 +754,7 @@ impl PersistentStateMachine {
             (
                 GroupState::Region(region),
                 RaftAppRequest::InitializeBase {
+                    created_at_micros,
                     identity,
                     decision_id,
                     catalog_commit_bytes,
@@ -761,6 +817,7 @@ impl PersistentStateMachine {
                                 region,
                                 changes,
                                 EventPayload::StreamCreated {
+                                    created_at_micros,
                                     identity: identity.clone(),
                                     manifest_digest,
                                 },

@@ -178,12 +178,14 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
             || !payload.archive_extents.is_empty()
             || !payload.page_bases.is_empty()
             || !payload.compaction_plans.is_empty()
+            || !payload.client_receipts.is_empty()
             || payload.archive_projection.is_some()
         {
             return Err("Meta snapshot contains Region data".to_string());
         }
         return Ok(());
     };
+    super::requests::validate_receipt_rows(&region.requests, &payload.client_receipts)?;
     if region.region_id == 0 || region.shard_incarnation == 0 {
         return Err("snapshot contains invalid Region metadata".to_string());
     }
@@ -213,6 +215,32 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
     }
     if heads.is_empty() {
         return Err("Region snapshot contains no database heads".to_string());
+    }
+    for (_, bytes) in &payload.client_receipts {
+        let receipt = RequestReceipt::decode(bytes)?;
+        let key = encode_stream_key(&receipt.stream)?;
+        let head = heads
+            .get(&key)
+            .ok_or("client receipt has no database head")?;
+        if receipt.commit_lsn > head.commit_lsn
+            || receipt.completed_region_seq > region.journal.region_seq
+            || receipt.writer_epoch > head.writer_epoch
+        {
+            return Err("client receipt is ahead of snapshot cut".into());
+        }
+    }
+    for bytes in [&region.recovery.current, &region.recovery.pending]
+        .into_iter()
+        .flatten()
+    {
+        let root = crate::formats::recovery::RecoveryRoot::decode(bytes)?;
+        if root.namespace.region_id != region.region_id
+            || root.namespace.incarnation != region.shard_incarnation
+            || root.cursor.seq > region.journal.archived_seq
+            || root.cursor.revision > region.journal.archive_revision
+        {
+            return Err("RecoveryRoot is ahead of snapshot archive cut".into());
+        }
     }
     let mut latest_bases = BTreeMap::new();
     for (key, bytes) in &payload.page_bases {
@@ -632,6 +660,7 @@ impl PersistentStateMachine {
         let archive_extents = bytes_rows!(ARCHIVE_EXTENT_TABLE);
         let page_bases = bytes_rows!(PAGE_BASE_TABLE);
         let compaction_plans = bytes_rows!(COMPACTION_PLAN_TABLE);
+        let client_receipts = bytes_rows!(CLIENT_RECEIPT_TABLE);
         let mut base_by_stream = BTreeMap::new();
         for (key, bytes) in &heads {
             let head: ShardStateV1 = r!(bincode::deserialize(bytes));
@@ -741,6 +770,7 @@ impl PersistentStateMachine {
             archive_extents,
             page_bases,
             compaction_plans,
+            client_receipts,
         };
         validate_snapshot_payload(&payload)
             .map_err(|error| storage_error(subject, ErrorVerb::Read, error))?;
@@ -799,6 +829,7 @@ impl PersistentStateMachine {
         replace_bytes!(ARCHIVE_EXTENT_TABLE, &payload.archive_extents);
         replace_bytes!(PAGE_BASE_TABLE, &payload.page_bases);
         replace_bytes!(COMPACTION_PLAN_TABLE, &payload.compaction_plans);
+        replace_bytes!(CLIENT_RECEIPT_TABLE, &payload.client_receipts);
         replace_bytes!(DB_HEAD_TABLE, &payload.heads);
         replace_bytes!(DB_CATALOG_TABLE, &payload.catalogs);
         replace_bytes!(REGION_RECORD_TABLE, &payload.records);

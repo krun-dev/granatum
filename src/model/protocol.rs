@@ -14,7 +14,7 @@ pub const CATALOG_FORMAT_VERSION: u32 = 3;
 const WAL_RECORD_MAGIC: [u8; 8] = *b"WALTXN1\0";
 const COMMAND_MAGIC: [u8; 8] = *b"RAFTCMD1";
 const SNAPSHOT_MAGIC: [u8; 8] = *b"SHARDSN2";
-const FORMAT_VERSION: u32 = 1;
+const FORMAT_VERSION: u32 = 2;
 
 pub fn validate_logical_database_size(page_size: u32, page_count: u32) -> Result<(), String> {
     if !(512..=65_536).contains(&page_size) || !page_size.is_power_of_two() {
@@ -185,6 +185,7 @@ pub struct WalTxnRecordV1 {
     pub frames: Vec<WalFrameV1>,
     pub request_id: [u8; 16],
     pub request_digest: [u8; 32],
+    pub client_request: Option<crate::model::request::RequestToken>,
 }
 
 impl WalTxnRecordV1 {
@@ -275,6 +276,7 @@ impl WalTxnRecordV1 {
             frames,
             request_id: [0; 16],
             request_digest: [0; 32],
+            client_request: None,
         };
         record.validate()?;
         Ok(record)
@@ -464,6 +466,13 @@ impl WalTxnRecordV1 {
         body.extend_from_slice(&self.wal_header);
         body.extend_from_slice(&self.request_id);
         body.extend_from_slice(&self.request_digest);
+        match &self.client_request {
+            Some(token) => {
+                put_u32(&mut body, 1);
+                put_blob(&mut body, &token.encode()?)?;
+            }
+            None => put_u32(&mut body, 0),
+        }
         put_u32(&mut body, self.frames.len() as u32);
         Ok(body)
     }
@@ -510,6 +519,11 @@ impl WalTxnRecordV1 {
         let wal_header = cursor.array()?;
         let request_id = cursor.array()?;
         let request_digest = cursor.array()?;
+        let client_request = match cursor.u32()? {
+            0 => None,
+            1 => Some(crate::model::request::RequestToken::decode(cursor.blob()?)?),
+            _ => return Err("invalid request token flag".into()),
+        };
         let frame_count = cursor.u32()? as usize;
         if frame_count > MAX_RECORD_BYTES / 512 {
             return Err("WAL record declares too many frames".to_string());
@@ -548,6 +562,7 @@ impl WalTxnRecordV1 {
             frames,
             request_id,
             request_digest,
+            client_request,
         };
         record.validate()?;
         Ok(record)
@@ -972,11 +987,12 @@ impl ShardStateV1 {
             self.writer_epoch,
             self.wal_generation,
             self.generation_start_lsn,
-            self.wal_session_command_bytes,
-            self.generation_command_bytes,
         ] {
             put_u64(&mut body, value);
         }
+        put_u32(&mut body, self.generation_start_page_count);
+        put_u64(&mut body, self.wal_session_command_bytes);
+        put_u64(&mut body, self.generation_command_bytes);
         match &self.frozen_generation {
             Some(frozen) => {
                 put_u32(&mut body, 1);

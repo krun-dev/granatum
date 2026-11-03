@@ -25,7 +25,7 @@ pub(super) fn archive_region(
             region.region_state.journal_batch().await
         })
         .map_err(|error| error.to_string())?;
-    let commit_bytes = if let Some(pending) = batch.state.pending {
+    let (commit_bytes, archived_events) = if let Some(pending) = batch.state.pending {
         let commit = ArchiveCommit::decode(&pending.bytes)?;
         if commit.namespace != namespace {
             return Err("pending archive namespace mismatch".into());
@@ -33,10 +33,11 @@ pub(super) fn archive_region(
         let segment = store
             .read_optional(&commit.segment.key, journal::MAX_SEGMENT_BYTES)?
             .ok_or("pending archive Segment is missing")?;
-        journal::decode_segment(&segment, &commit)?;
-        pending.bytes
+        let events = journal::decode_segment(&segment, &commit)?;
+        (pending.bytes, events)
     } else {
         if batch.events.is_empty() {
+            super::recovery::update_recovery_root(&region, handle, store, &namespace, false, None)?;
             return Ok(None);
         }
         let first_seq = batch
@@ -89,7 +90,7 @@ pub(super) fn archive_region(
             _ => return Err("unexpected Region archive decision response".into()),
         }
         crate::support::failpoint::crash("journal-after-decide");
-        bytes
+        (bytes, batch.events)
     };
     let commit = ArchiveCommit::decode(&commit_bytes)?;
     let key = namespace.commit_key(commit.revision)?;
@@ -122,6 +123,14 @@ pub(super) fn archive_region(
         return Err("local journal prune crash boundary was not reached".into());
     }
     crate::support::failpoint::crash("journal-after-confirm");
+    super::recovery::update_recovery_root(
+        &region,
+        handle,
+        store,
+        &namespace,
+        false,
+        Some((&commit, &archived_events)),
+    )?;
     Ok(Some(ArchiveResult {
         revision: commit.revision,
         archived_region_seq: commit.last_seq,

@@ -6,7 +6,7 @@ Granatum 致力于让应用通过 HTTP 使用独立的 SQLite 数据库，面向
 
 通过按需运行、共享计算资源，以及基于 OSS/S3 的日志和页面存储，Granatum 旨在降低数据库的托管与运维成本。每个数据库保留独立的 SQL、事务和数据空间，无需为每个库配置独立的服务进程或完整本地副本。具体成本优势将通过压测和成本模型验证。
 
-项目按阶段实现：当前已接通存储、归档和页面合并链路，HTTP 服务层、多节点 Raft 通信、成员管理及故障切换仍待实现。目标支持多节点部署，单节点与多节点共用同一套协议、状态机和对象格式。
+项目按阶段实现：当前已接通存储、归档、页面合并、请求幂等、S3-only 恢复和时间点恢复链路，HTTP 服务层、多节点 Raft 通信、成员管理及故障切换仍待实现。目标支持多节点部署，单节点与多节点共用同一套协议、状态机和对象格式。
 
 ## 代码结构
 
@@ -54,7 +54,7 @@ make fmt clippy
 
 ```sh
 make test-journal-s3
-make test-journal-failpoints test-compaction-failpoints
+make test-journal-failpoints test-compaction-failpoints test-recovery-failpoints
 ```
 
 常用命令：
@@ -63,5 +63,29 @@ make test-journal-failpoints test-compaction-failpoints
 - `granatum status ROOT`：查看运行状态。
 - `granatum journal-archive ROOT`：手动归档一批 Region 日志。
 - `granatum compact ROOT`：手动合并已归档页面并安装新基线。
+
+请求级接口使用 `granatum request-key` 生成带创建时间的 key，再通过 `granatum sql-request ROOT REQUEST_JSON` 提交完整事务，例如：
+
+```json
+{"key":"替换成 request-key 输出的 32 位十六进制值","statements":[{"sql":"INSERT INTO items(value) VALUES (?)","params":[{"type":"text","value":"hello"}]}]}
+```
+
+同一 key 在创建后的 1 小时内返回原状态及提交位置；不同 SQL/参数返回冲突，过期 key 永远不能重新执行。回执与 WAL 原子提交，零行更新、只读请求和已回滚的 SQL 失败使用独立完成事件。重试不重复返回原查询/RETURNING 行。事务边界由服务管理，用户 SQL 中的事务命令和 PRAGMA 会被拒绝。每 Region 当前最多保留 65,536 条、16 MiB 有效回执，达到容量时在执行前拒绝新请求，并在提交时再次检查；不会淘汰尚有效的回执。
+
+`granatum recovery-checkpoint ROOT` 发布已确认归档位置的 RecoveryRoot；普通启动发现已有远程历史时会拒绝静默新建空库。首次恢复根尚未发布的故障可在显式恢复时从完整 g0 归档链重建。后台归档也会自动发布，检查点间隔约一分钟，后续归档仍可恢复。恢复只读取 S3：
+
+```sh
+# 其余 S3、TENANT_ID、DB_ID、STORAGE_SHARD_ID 等配置与源 Region 一致。
+# 目标 CLUSTER_ID 必须是新的命名空间，本地 ROOT 必须没有 Keeper 数据。
+CLUSTER_ID=recovered granatum restore-region NEW_ROOT source-cluster
+# 指定 Unix 微秒时间，恢复到不晚于该时间的最后一个已归档完整事务。
+CLUSTER_ID=recovered granatum restore-region PITR_ROOT source-cluster 1793577600000000
+```
+
+默认 PITR 窗口为 30 天；`GRANATUM_PITR_RETENTION_SECS=60` 可用一分钟窗口验证恢复和窗口外拒绝，允许范围为 60 秒至 30 天。时间是 Region 单调提交时间，尚未归档的尾部不在 S3-only 恢复范围内；命令输出实际恢复切点。当前保留全部远程历史，尚未实施远程 GC。单个状态检查点目前上限为 256 MiB，面向大 Region 的元数据分片和流式检查点仍待实现。
+
+恢复会导入同一 Region 的全部数据库、页面目录和幂等回执，并启动新的本地 WAL 会话；不会下载完整数据库。本地导入后可以继续读写。多 Region 管理由 `RuntimeManager::open_recovered` 和 `register_recovered_region` 接入；调用方需要已知源 Region 标识。RecoveryRoot 已发布但本地初始化中断时，可以用 `recover-open` 在另一个新目录导入该根。此命令用于刚创建的恢复目标；再次从灾难中恢复一个已使用的集群，应选择另一个新的目标集群。
+
+当前恢复采用新集群隔离，原地在线切换、旧集群 writer fencing 和自动路由切换仍属于后续控制面工作。HTTP 服务需要调用 `Database::execute_request` 才能获得上述请求幂等语义；`run` 是 SQL 调试入口。
 
 已实现能力和剩余生产工作见[生产设计文档](docs/sqlite-remote-storage-production-design.md)。

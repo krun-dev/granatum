@@ -261,7 +261,7 @@ fn sqlite_cli_compat(database_arg: &str) -> Result<(), String> {
 
 fn usage(program: &str) {
     eprintln!(
-        "usage:\n  {program} run ROOT SQL_FILE\n  {program} checkpoint ROOT\n  {program} status ROOT\n  {program} archive ROOT REVISION [PREVIOUS_REVISION]\n  {program} restore ROOT\n  {program} set-current REVISION\n  {program} journal-archive ROOT\n  {program} journal-inspect\n  {program} compact ROOT"
+        "usage:\n  {program} run ROOT SQL_FILE\n  {program} checkpoint ROOT\n  {program} status ROOT\n  {program} archive ROOT REVISION [PREVIOUS_REVISION]\n  {program} restore ROOT\n  {program} set-current REVISION\n  {program} journal-archive ROOT\n  {program} journal-inspect\n  {program} compact ROOT\n  {program} request-key\n  {program} sql-request ROOT REQUEST_JSON\n  {program} recovery-checkpoint ROOT\n  {program} restore-region ROOT SOURCE_CLUSTER [UNIX_MICROS]\n  {program} recover-open ROOT"
     );
 }
 
@@ -278,7 +278,12 @@ fn real_main() -> Result<(), String> {
     if args.len() == 2
         && !matches!(
             args[1].as_str(),
-            "run"
+            "recovery-checkpoint"
+                | "restore-region"
+                | "recover-open"
+                | "request-key"
+                | "sql-request"
+                | "run"
                 | "checkpoint"
                 | "status"
                 | "archive"
@@ -292,6 +297,92 @@ fn real_main() -> Result<(), String> {
         return sqlite_cli_compat(&args[1]);
     }
     match args.get(1).map(String::as_str) {
+        Some("recovery-checkpoint") if args.len() == 3 => {
+            let runtime = Runtime::open(&args[2], runtime_config_from_env()?)?;
+            runtime.archive_journal()?;
+            let root = runtime
+                .recovery_checkpoint()?
+                .ok_or("no archived data to checkpoint")?;
+            println!(
+                "{}",
+                json!({"recovery_root":root.reference()?,"archived_region_seq":root.cursor.seq,"archive_revision":root.cursor.revision,"committed_at_micros":root.cursor.time})
+            );
+            Ok(())
+        }
+        Some("restore-region") if args.len() == 4 || args.len() == 5 => {
+            let config = runtime_config_from_env()?;
+            let source = journal::Namespace {
+                cluster_id: args[3].clone(),
+                region_id: config.identity.storage_shard_id,
+                incarnation: config.identity.shard_incarnation,
+            };
+            let time = args
+                .get(4)
+                .map(|t| {
+                    t.parse::<i64>()
+                        .map_err(|_| "target time must be Unix microseconds")
+                })
+                .transpose()?;
+            let store = s3_store::S3Store::from_env()?;
+            let (state, root) = crate::storage::recovery::prepare_restore(
+                &store,
+                &source,
+                &config.cluster_id,
+                time,
+                crate::model::request::now_micros()?,
+                crate::storage::recovery::retention_secs_from_env()?,
+            )?;
+            let identities: Vec<_> = state
+                .streams
+                .values()
+                .map(|s| s.head.identity.clone())
+                .collect();
+            let runtime = Runtime::open_recovered(&args[2], config, state, root.clone())?;
+            println!(
+                "{}",
+                json!({"restored_region_seq":root.cursor.seq,"restored_at_micros":root.cursor.time,"streams":identities,"commit_lsn":runtime.status().commit_lsn})
+            );
+            Ok(())
+        }
+        Some("recover-open") if args.len() == 3 => {
+            let config = runtime_config_from_env()?;
+            let store = s3_store::S3Store::from_env()?;
+            let namespace = journal::Namespace {
+                cluster_id: config.cluster_id.clone(),
+                region_id: config.identity.storage_shard_id,
+                incarnation: config.identity.shard_incarnation,
+            };
+            let root = crate::storage::recovery::current_root(&store, &namespace)?
+                .ok_or("RecoveryRoot is missing")?;
+            let state = crate::storage::recovery::checkpoint(&store, &root)?;
+            let runtime = Runtime::open_recovered(&args[2], config, state, root)?;
+            print_status(&runtime)
+        }
+        Some("request-key") if args.len() == 2 => {
+            println!(
+                "{}",
+                hex::encode(crate::model::request::new_key(
+                    crate::model::request::now_micros()?
+                )?)
+            );
+            Ok(())
+        }
+        Some("sql-request") if args.len() == 4 => {
+            let bytes = fs::read(&args[3]).map_err(|e| e.to_string())?;
+            if bytes.len() > 4 * 1024 * 1024 {
+                return Err("request exceeds 4 MiB".into());
+            }
+            let request: crate::model::request::SqlRequest =
+                serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            let runtime = Arc::new(Runtime::open(&args[2], runtime_config_from_env()?)?);
+            let vfs = Arc::new(RegisteredVfs::new(runtime)?);
+            let db = crate::sqlite::connection::Database::open(&vfs)?;
+            println!(
+                "{}",
+                serde_json::to_string(&db.execute_request(&request)?).map_err(|e| e.to_string())?
+            );
+            Ok(())
+        }
         Some("compact") if args.len() == 3 => {
             let runtime = Runtime::open(&args[2], runtime_config_from_env()?)?;
             println!(
@@ -319,13 +410,22 @@ fn real_main() -> Result<(), String> {
             let store = s3_store::S3Store::from_env()?;
             let mut streams = std::collections::BTreeMap::new();
             let (revision, seq) =
-                crate::storage::replay::replay_archive(&store, &namespace, |event| {
-                    streams.insert(
-                        protocol::StreamKeyV1::from(&event.payload.identity()?),
-                        event.payload.position()?.0,
-                    );
-                    Ok(())
-                })?;
+                if let Some(root) = crate::storage::recovery::current_root(&store, &namespace)? {
+                    let mut state = crate::storage::recovery::checkpoint(&store, &root)?;
+                    crate::storage::recovery::advance_to(&store, &mut state, None)?;
+                    for (stream, state) in state.streams {
+                        streams.insert(stream, state.head.commit_lsn);
+                    }
+                    (state.cursor.revision, state.cursor.seq)
+                } else {
+                    crate::storage::replay::replay_archive(&store, &namespace, |event| {
+                        streams.insert(
+                            protocol::StreamKeyV1::from(&event.payload.identity()?),
+                            event.payload.position()?.0,
+                        );
+                        Ok(())
+                    })?
+                };
             println!(
                 "{}",
                 json!({"command": "journal-inspect", "archive_revision": revision, "archived_region_seq": seq, "streams": streams.into_iter().map(|(stream, lsn)| json!({"stream": stream, "commit_lsn": lsn})).collect::<Vec<_>>()})
@@ -366,7 +466,12 @@ pub fn run() -> ExitCode {
     let sqlite_cli = arguments.len() == 2
         && !matches!(
             arguments[1].as_str(),
-            "run"
+            "recovery-checkpoint"
+                | "restore-region"
+                | "recover-open"
+                | "request-key"
+                | "sql-request"
+                | "run"
                 | "checkpoint"
                 | "status"
                 | "archive"

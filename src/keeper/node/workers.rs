@@ -127,7 +127,14 @@ pub(super) fn start_archiver(
                     Ok(state) if !state.checkpoint_used => state,
                     _ => continue,
                 };
-                if state.unarchived_bytes == 0 && state.pending.is_none() {
+                if state.unarchived_bytes == 0
+                    && state.pending.is_none()
+                    && !handle.block_on(
+                        region
+                            .region_state
+                            .recovery_needs_work(state.archived_seq, state.committed_at_micros),
+                    )
+                {
                     pending.remove(&region.region_id);
                     continue;
                 }

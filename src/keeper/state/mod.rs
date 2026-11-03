@@ -1,5 +1,9 @@
 #![allow(clippy::result_large_err)]
 mod commands;
+mod recovery;
+mod requests;
+use crate::model::request::{ReceiptState, RequestReceipt, RequestToken};
+pub use recovery::RecoveryPublication;
 mod open;
 mod schema;
 use commands::encode_response;
@@ -72,7 +76,22 @@ fn append_journal_event(
         .region_seq
         .checked_add(1)
         .ok_or_else(|| RpcError::Rejected("Region journal sequence overflow".into()))?;
+    let proposed_time = match &payload {
+        EventPayload::StreamCreated {
+            created_at_micros, ..
+        } => *created_at_micros,
+        EventPayload::CommitWal { command } => {
+            WalTxnRecordV1::decode(command)
+                .map_err(RpcError::Protocol)?
+                .commit_timestamp_micros
+        }
+        EventPayload::RequestCompleted { now, .. } => *now,
+        EventPayload::ReceiptExpiryAdvanced { cutoff, .. } => *cutoff,
+        _ => region.journal.committed_at_micros,
+    };
+    let committed_at_micros = proposed_time.max(region.journal.committed_at_micros);
     let event = RegionEvent {
+        committed_at_micros,
         region_seq: seq,
         previous_digest: region.journal.event_digest,
         payload,
@@ -83,6 +102,7 @@ fn append_journal_event(
         .ok_or_else(|| RpcError::Rejected("unarchived Region journal backlog limit reached; archive confirmation is required before accepting more writes".into()))?;
     region.journal.unarchived_bytes = unarchived_bytes;
     region.journal.region_seq = seq;
+    region.journal.committed_at_micros = committed_at_micros;
     region.journal.event_digest = crate::model::objects::digest(&bytes);
     changes.events.insert(seq, bytes);
     Ok(())
@@ -202,6 +222,8 @@ fn validate_journal_rows(
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RegionState {
     pub journal: JournalState,
+    pub requests: ReceiptState,
+    pub recovery: RecoveryPublication,
     pub region_id: u64,
     pub shard_incarnation: u64,
     /// Creation-only seed. Per-stream heads are persisted in DB_HEAD_TABLE and
@@ -390,6 +412,7 @@ fn finish_apply_result<T>(
 
 #[derive(Debug, Default)]
 struct StateChanges {
+    client_receipts: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
     events: BTreeMap<u64, Vec<u8>>,
     archive_projection: Option<journal::ArchiveProjection>,
     clear_archive_projection: bool,
@@ -419,6 +442,8 @@ impl RegionState {
             streams,
             catalogs: BTreeMap::new(),
             journal: JournalState::default(),
+            requests: ReceiptState::default(),
+            recovery: RecoveryPublication::default(),
         })
     }
 
@@ -529,6 +554,8 @@ impl GroupState {
             manifest_digest: checkpoint.manifest_digest,
         };
         Ok(Self::Region(Box::new(RegionState {
+            requests: ReceiptState::default(),
+            recovery: RecoveryPublication::default(),
             journal: JournalState {
                 checkpoint_used: true,
                 ..JournalState::default()
@@ -645,6 +672,7 @@ struct StateMachineSnapshot {
     archive_extents: Vec<(Vec<u8>, Vec<u8>)>,
     page_bases: Vec<(Vec<u8>, Vec<u8>)>,
     compaction_plans: Vec<(Vec<u8>, Vec<u8>)>,
+    client_receipts: Vec<(Vec<u8>, Vec<u8>)>,
     archive_projection: Option<journal::ArchiveProjection>,
 }
 

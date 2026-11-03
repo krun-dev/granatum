@@ -267,6 +267,46 @@ impl RuntimeManager {
         config: RuntimeManagerConfig,
         bootstrap_identity: WalIdentityV1,
     ) -> Result<Self, RuntimeManagerError> {
+        Self::open_inner(root, config, bootstrap_identity, None)
+    }
+    pub fn open_recovered(
+        root: impl AsRef<Path>,
+        config: RuntimeManagerConfig,
+        state: crate::formats::recovery::RecoveryState,
+        recovery_root: crate::formats::recovery::RecoveryRoot,
+    ) -> Result<Self, RuntimeManagerError> {
+        if config.storage_policy != StoragePolicy::S3Required
+            || config.cluster_id != state.namespace.cluster_id
+            || root.as_ref().join("keeper").exists()
+        {
+            return Err(RuntimeManagerError::Invalid(
+                "recovery requires fresh stores and target S3 cluster configuration".into(),
+            ));
+        }
+        let identity = state
+            .streams
+            .values()
+            .next()
+            .ok_or_else(|| RuntimeManagerError::Invalid("empty recovery Region".into()))?
+            .head
+            .identity
+            .clone();
+        Self::open_inner(
+            root,
+            config,
+            identity,
+            Some(KeeperInitialization::Recovered {
+                state: Box::new(state),
+                root: Box::new(recovery_root),
+            }),
+        )
+    }
+    fn open_inner(
+        root: impl AsRef<Path>,
+        config: RuntimeManagerConfig,
+        bootstrap_identity: WalIdentityV1,
+        recovered: Option<KeeperInitialization>,
+    ) -> Result<Self, RuntimeManagerError> {
         bootstrap_identity
             .validate()
             .map_err(RuntimeManagerError::Invalid)?;
@@ -274,7 +314,10 @@ impl RuntimeManager {
         let root = root.as_ref().to_path_buf();
         prepare_node_root(&root)?;
         let node_lock = acquire_node_lock(&root)?;
-        let initialization = keeper_initialization(&root, &bootstrap_identity)?;
+        let initialization = match recovered {
+            Some(init) => init,
+            None => keeper_initialization(&root, &bootstrap_identity)?,
+        };
         let connection = KeeperConnection::start_embedded(
             &root,
             config.cluster_id.clone(),
@@ -301,6 +344,16 @@ impl RuntimeManager {
         Ok(manager)
     }
 
+    pub fn register_recovered_region(
+        &self,
+        state: crate::formats::recovery::RecoveryState,
+        root: crate::formats::recovery::RecoveryRoot,
+    ) -> Result<(), RuntimeManagerError> {
+        self.inner
+            .connection
+            .register_recovered_region(state, root)
+            .map_err(RuntimeManagerError::Storage)
+    }
     /// Region registration is explicit; acquiring a database never invents a new Region.
     pub fn register_region(
         &self,

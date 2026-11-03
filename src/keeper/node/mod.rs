@@ -2,6 +2,7 @@ mod archive;
 mod compaction;
 mod config;
 mod network;
+mod recovery;
 mod service;
 mod workers;
 use crate::keeper::client::{ClusterMap, KeeperNode, RegionRoute, RpcError, MAX_HOSTED_REGIONS};
@@ -48,7 +49,13 @@ const LEADER_WAIT: Duration = Duration::from_secs(10);
 pub enum KeeperInitialization {
     New,
     Existing,
-    RestoredCheckpoint { checkpoint: Box<RegionCheckpoint> },
+    RestoredCheckpoint {
+        checkpoint: Box<RegionCheckpoint>,
+    },
+    Recovered {
+        state: Box<crate::formats::recovery::RecoveryState>,
+        root: Box<crate::formats::recovery::RecoveryRoot>,
+    },
 }
 
 type AppRaft = Raft<RaftTypeConfig>;
@@ -74,6 +81,7 @@ impl fmt::Debug for KeeperService {
 struct RegionService {
     ready: AtomicBool,
     archive_lock: Mutex<()>,
+    recovery_cache: Mutex<Option<crate::formats::recovery::RecoveryState>>,
     compaction_lock: Mutex<()>,
     archive_status: Mutex<ArchiveStatus>,
     compaction_status: Mutex<CompactionStatus>,
@@ -155,6 +163,33 @@ fn prepare_keeper_paths(root: &Path, region_id: u64) -> Result<(PathBuf, PathBuf
 }
 
 impl KeeperHost {
+    pub fn recovery_checkpoint(
+        &self,
+        namespace: crate::formats::journal::Namespace,
+        store: &dyn crate::storage::objects::ObjectStore,
+    ) -> Result<Option<crate::formats::recovery::RecoveryRoot>, String> {
+        let region = self
+            .service
+            .region(namespace.region_id)
+            .map_err(|e| e.to_string())?;
+        if namespace.cluster_id != self.service.cluster_id
+            || namespace.incarnation != region.incarnation
+        {
+            return Err("recovery namespace mismatch".into());
+        }
+        let _archive = region
+            .archive_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        recovery::update_recovery_root(
+            &region,
+            self.runtime.as_ref().ok_or("Keeper is stopping")?.handle(),
+            store,
+            &namespace,
+            true,
+            None,
+        )
+    }
     pub(crate) fn compact(
         &self,
         identity: &WalIdentityV1,
@@ -210,7 +245,11 @@ impl KeeperHost {
             .region(identity.storage_shard_id)
             .map_err(|e| e.to_string())?;
         let request = match event.payload {
+            EventPayload::RequestCompleted { .. } | EventPayload::ReceiptExpiryAdvanced { .. } => {
+                return Ok(())
+            }
             EventPayload::StreamCreated {
+                created_at_micros: _,
                 identity,
                 manifest_digest,
             } => {
@@ -222,6 +261,7 @@ impl KeeperHost {
                     return Err("replayed EmptyBase does not match canonical stream base".into());
                 }
                 RaftAppRequest::InitializeBase {
+                    created_at_micros: 0,
                     identity,
                     decision_id: base.decision_id,
                     catalog_commit_bytes: base.catalog_commit_bytes,
@@ -370,7 +410,9 @@ impl KeeperHost {
         let meta_exists = inspect_keeper_store_file(&meta_path, "Meta Raft store")?;
         let region_exists = inspect_keeper_store_file(&region_path, "Region Raft store")?;
         match &initialization {
-            KeeperInitialization::New | KeeperInitialization::RestoredCheckpoint { .. }
+            KeeperInitialization::New
+            | KeeperInitialization::RestoredCheckpoint { .. }
+            | KeeperInitialization::Recovered { .. }
                 if meta_exists || region_exists =>
             {
                 return Err(
@@ -411,14 +453,24 @@ impl KeeperHost {
         if !registered.is_empty() && !registered.contains_key(&identity.storage_shard_id) {
             return Err("bootstrap Region is not registered in this Keeper".into());
         }
-        let checkpoint = match initialization {
+        let (checkpoint, recovered) = match initialization {
             KeeperInitialization::RestoredCheckpoint { checkpoint } => {
                 if checkpoint.identity != identity {
                     return Err("restored Region checkpoint identity mismatch".into());
                 }
-                Some(checkpoint)
+                (Some(checkpoint), None)
             }
-            _ => None,
+            KeeperInitialization::Recovered { state, root } => {
+                if state.namespace.cluster_id != cluster_id
+                    || !state
+                        .streams
+                        .contains_key(&crate::model::protocol::StreamKeyV1::from(&identity))
+                {
+                    return Err("recovered Region namespace/seed mismatch".into());
+                }
+                (None, Some((state, root)))
+            }
+            _ => (None, None),
         };
 
         let mut regions = BTreeMap::new();
@@ -428,13 +480,20 @@ impl KeeperHost {
                 &identity,
                 false,
                 checkpoint,
+                recovered,
                 meta_state.clone(),
             ))?;
             regions.insert(identity.storage_shard_id, region);
         } else {
             for seed in registered.values() {
-                let region =
-                    runtime.block_on(open_region(root, seed, true, None, meta_state.clone()))?;
+                let region = runtime.block_on(open_region(
+                    root,
+                    seed,
+                    true,
+                    None,
+                    None,
+                    meta_state.clone(),
+                ))?;
                 regions.insert(seed.storage_shard_id, region);
             }
         }
@@ -516,6 +575,39 @@ impl KeeperHost {
     /// An interrupted, unpublished creation can be reopened by the same request;
     /// a registered Region's missing durable store is always an error.
     pub fn register_region(&self, identity: WalIdentityV1) -> Result<(), String> {
+        self.register_region_inner(identity, None)
+    }
+    pub fn register_recovered_region(
+        &self,
+        state: crate::formats::recovery::RecoveryState,
+        root: crate::formats::recovery::RecoveryRoot,
+    ) -> Result<(), String> {
+        if state.namespace.cluster_id != self.service.cluster_id
+            || state.namespace != root.namespace
+        {
+            return Err("recovered Region target cluster mismatch".into());
+        }
+        let identity = state
+            .streams
+            .values()
+            .next()
+            .ok_or("empty recovered Region")?
+            .head
+            .identity
+            .clone();
+        if self.hosted_regions().contains(&identity.storage_shard_id) {
+            return Err("cannot import over an existing Region".into());
+        }
+        self.register_region_inner(identity, Some((Box::new(state), Box::new(root))))
+    }
+    fn register_region_inner(
+        &self,
+        identity: WalIdentityV1,
+        recovered: Option<(
+            Box<crate::formats::recovery::RecoveryState>,
+            Box<crate::formats::recovery::RecoveryRoot>,
+        )>,
+    ) -> Result<(), String> {
         identity.validate()?;
         let _management = self.management.lock().unwrap_or_else(|e| e.into_inner());
         let existing = self
@@ -559,6 +651,7 @@ impl KeeperHost {
                 seed,
                 registered.contains_key(&identity.storage_shard_id),
                 None,
+                recovered,
                 self.service.meta_state.clone(),
             ))?,
         };
@@ -675,6 +768,10 @@ async fn open_region(
     seed: &WalIdentityV1,
     require_existing: bool,
     checkpoint: Option<Box<RegionCheckpoint>>,
+    recovered: Option<(
+        Box<crate::formats::recovery::RecoveryState>,
+        Box<crate::formats::recovery::RecoveryRoot>,
+    )>,
     meta_state: PersistentStateMachine,
 ) -> Result<Arc<RegionService>, String> {
     let (_, path) = prepare_keeper_paths(root, seed.storage_shard_id)?;
@@ -688,6 +785,8 @@ async fn open_region(
     let log = RedbLogStore::open(&path)?;
     let state = if exists {
         PersistentStateMachine::open_existing(log.database(), NODE_ID)?
+    } else if let Some((state, root)) = recovered {
+        PersistentStateMachine::create_recovered(log.database(), NODE_ID, &state, &root)?
     } else {
         let group = match checkpoint {
             Some(checkpoint) => GroupState::region_from_checkpoint(*checkpoint)?,
@@ -710,6 +809,7 @@ async fn open_region(
     Ok(Arc::new(RegionService {
         ready: AtomicBool::new(false),
         archive_lock: Mutex::new(()),
+        recovery_cache: Mutex::new(None),
         compaction_lock: Mutex::new(()),
         archive_status: Mutex::new(ArchiveStatus::default()),
         compaction_status: Mutex::new(CompactionStatus::default()),

@@ -60,9 +60,11 @@ fn fixture() -> (Vec<Vec<u8>>, ArchiveCommit, Vec<u8>) {
     let mut record = crate::model::protocol::tests::record(0, 1, 1);
     record.assign_request_identity().unwrap();
     let created = RegionEvent {
+        committed_at_micros: 1,
         region_seq: 1,
         previous_digest: [0; 32],
         payload: EventPayload::StreamCreated {
+            created_at_micros: 1,
             identity: record.identity.clone(),
             manifest_digest: [1; 32],
         },
@@ -70,6 +72,7 @@ fn fixture() -> (Vec<Vec<u8>>, ArchiveCommit, Vec<u8>) {
     .encode()
     .unwrap();
     let committed = RegionEvent {
+        committed_at_micros: 1,
         region_seq: 2,
         previous_digest: digest(&created),
         payload: EventPayload::CommitWal {
@@ -112,7 +115,7 @@ fn immutable_formats_round_trip_and_reject_invalid_extents_and_versions() {
     let (events, commit, segment) = fixture();
     assert_eq!(
         hex::encode(digest(&events[0])),
-        "bce68087803456a89f0a7bb0c5c6075bfe67ad3dca77f59d5ef0691725c9ec5b"
+        "c899cb49fe7fae4ae423d0f70adc4d45f413eefce4948eefdc4138d4d292a423"
     );
     assert_eq!(decode_segment(&segment, &commit).unwrap(), events);
     assert_eq!(

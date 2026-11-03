@@ -1,3 +1,4 @@
+mod requests;
 use crate::runtime::engine::Runtime;
 use crate::sqlite::ffi;
 use crate::sqlite::vfs::RegisteredVfs;
@@ -525,6 +526,12 @@ impl Database {
             progress: Box::new(ProgressState::default()),
             limits_enabled: false,
         };
+        // Concurrent connections may contend while their first PRAGMA opens the WAL.
+        check(
+            raw,
+            unsafe { ffi::sqlite3_busy_timeout(raw, 5_000) },
+            "busy timeout",
+        )?;
         set_db_config(
             raw,
             ffi::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
@@ -600,11 +607,6 @@ impl Database {
                 ));
             }
         }
-        check(
-            raw,
-            unsafe { ffi::sqlite3_busy_timeout(raw, 5_000) },
-            "busy timeout",
-        )?;
         check(
             raw,
             unsafe {

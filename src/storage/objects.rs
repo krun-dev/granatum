@@ -1,4 +1,14 @@
 pub trait ObjectStore: Send + Sync {
+    /// 原子比较完整的小指针；S3 实现使用 ETag + If-Match。
+    fn compare_and_swap(
+        &self,
+        _key: &str,
+        _expected: Option<&[u8]>,
+        _bytes: &[u8],
+    ) -> Result<bool, String> {
+        Err("conditional pointer writes are unsupported".into())
+    }
+
     fn read_range(
         &self,
         key: &str,
@@ -18,6 +28,19 @@ pub(crate) struct TestStore(pub std::sync::Arc<std::sync::Mutex<BTreeMap<String,
 
 #[cfg(test)]
 impl ObjectStore for TestStore {
+    fn compare_and_swap(
+        &self,
+        key: &str,
+        expected: Option<&[u8]>,
+        bytes: &[u8],
+    ) -> Result<bool, String> {
+        let mut objects = self.0.lock().unwrap();
+        if objects.get(key).map(Vec::as_slice) != expected {
+            return Ok(false);
+        }
+        objects.insert(key.to_owned(), bytes.to_vec());
+        Ok(true)
+    }
     fn read_range(
         &self,
         key: &str,

@@ -108,7 +108,7 @@ Rust 工程位于[仓库根目录](../)。当前代码已经证明 remote SQLite
 - 归档成功时同时推进 `base_lsn` 和 `archived_lsn`；
 - 每条 stream 的 `rN.json` catalog 作为主要 WAL 归档链；
 - `PACK_PAGES=64`，即每 256 KiB 页面创建一个 S3 对象；
-- 过渡 checkpoint 路径只生成 page pack；新 Journal 已接入日常页面读取，生产灾备切换和新 Page Bundle 基线仍需实现；
+- 过渡 checkpoint 路径只生成 page pack；新 Journal 已接入日常页面读取，新集群灾备导入和 Page Bundle 基线已接通，原地在线切换仍需实现；
 - 旧 frozen-checkpoint 命令仍使用 page-pack/JSON manifest；日常 Journal 路径已改用新的规范二进制 Page Bundle/Page Index/BaseManifest，不继续扩展旧 checkpoint 格式；
 - 把现有 Rust serialization 当作长期对象格式。
 
@@ -117,13 +117,13 @@ Rust 工程位于[仓库根目录](../)。当前代码已经证明 remote SQLite
 ### 3.3 上线前仍需完成
 
 1. 补齐 RegionEvent 控制事件、生产磁盘 reserve 和节点总积压策略；基础连续序号、cursor、字节背压、本地清理，以及按大小/等待时间触发的后台归档和退避重试已实现；
-2. Archive Index、Region State Checkpoint/RecoveryRoot；g0 跨库 Segment/ArchiveCommit、stream extent 目录、Segment 页索引和按页 Range 读取已实现；
+2. Archive Index 分片、archive generation 轮转和流式 checkpoint；Region State Checkpoint/RecoveryRoot 的当前实现见第 3.8 节，g0 跨库 Segment/ArchiveCommit、stream extent 目录、Segment 页索引和按页 Range 读取已实现；
 3. Page Bundle/Page Index/BaseManifest 已实现，包含按历史 LSN 选择基线、增量 chunk 复用及本机执行；压缩 codec 和更细读放大优化后置；
 4. 本机 Storage Compaction 执行器、finalizer、后台调度和 `InstallBase` Raft 安装已实现；远程 worker/分布式调度可后置，保留现有任务接口；
-5. HTTP、鉴权、参数绑定、请求事务、结果和资源限制；
+5. HTTP、鉴权与服务接入；参数绑定、受控请求事务、幂等和有界结果已提供核心 API/CLI；
 6. Controller、writer lease、自动放置与在线迁移；本机多 Region registry、重启恢复和请求路由已实现；
 7. 3-voter Raft、leader 切换、分区、成员变化和流式 Raft snapshot；
-8. 30 天时间回溯、snapshot、branch、GC 和删除协议；
+8. snapshot、branch、GC、删除协议和原地在线切换；30 天时间点到新集群的恢复已实现，分钟测试与规模限制见第 3.8 节；
 9. 独立 reader、bookmark 与可见水位；
 10. 100,000 注册库、多库并发、S3 限流和长时间容量测试。
 
@@ -139,11 +139,11 @@ OpenRaft snapshot 只包含 `archived_seq` 之后的 Journal 尾部，并以 `ar
 
 已使用 frozen checkpoint 的 Region 拒绝新 Journal 导出；进入新归档协议后拒绝再冻结 generation，避免两套水位协议混用。这是过渡实现的能力限制，不提供旧格式迁移或兼容 reader。
 
-当前 Journal 唯一版本为 v3：Segment 的 WAL 事件只存一份，另附每个 stream 独立的规范二进制页索引。索引记录事务 LSN、提交后页数、各页最后 frame 的精确字节 offset 和 digest，保留 truncate fence；Footer 仍能完整校验事件范围与页索引是否一致。正常冷读直接取目录引用的 stream 索引和页 Range，不读取其他库索引、不下载整个 Segment。已有测试覆盖多库同 Segment、PUT 成功但响应丢失、pending 期间继续提交、进程重启后继续相同决定、OpenRaft snapshot 转移，以及源本地状态全部删除后的隔离 Raft 重放与 SQL 结果比较。S3 集成门禁通过 `make test-journal-s3` 在独立测试 bucket/prefix 上执行；发布及本地清理的六个崩溃点通过 `make test-journal-failpoints` 验证；累计写入超过原 128 MiB 上限的 workload 通过 `make test-journal-cumulative` 单独执行。隔离重放测试不替代 Controller fencing、新 incarnation 切换和 RecoveryRoot 灾备协议。
+当前 Journal 唯一版本为 v4：Segment 的 WAL 事件只存一份，另附每个 stream 独立的规范二进制页索引。索引记录事务 LSN、提交后页数、各页最后 frame 的精确字节 offset 和 digest，保留 truncate fence；Footer 仍能完整校验事件范围与页索引是否一致。正常冷读直接取目录引用的 stream 索引和页 Range，不读取其他库索引、不下载整个 Segment。已有测试覆盖多库同 Segment、PUT 成功但响应丢失、pending 期间继续提交、进程重启后继续相同决定、OpenRaft snapshot 转移，以及源本地状态全部删除后的隔离 Raft 重放与 SQL 结果比较。S3 集成门禁通过 `make test-journal-s3` 在独立测试 bucket/prefix 上执行；发布及本地清理的六个崩溃点通过 `make test-journal-failpoints` 验证；累计写入超过原 128 MiB 上限的 workload 通过 `make test-journal-cumulative` 单独执行。隔离重放测试不替代 Controller fencing 和在线 incarnation 切换；RecoveryRoot 与新集群灾备验证另见第 3.8 节。
 
 `model/compaction.rs` 定义 Plan/Task/PageSource/OutputStore/Executor/Finalizer/Installer 接口；`formats/page_base.rs` 定义当前唯一版本的二进制 BaseManifest/Page Index/Bundle，`storage/base_reader.rs` 实现缓存读取，`storage/compaction.rs` 实现增量 chunk 复用、执行和输出验证。Keeper 将 authoritative plan 与基线历史单独持久化到 redb 表并纳入 OpenRaft snapshot；Raft apply 不访问 S3，原子校验并安装完整基线、追加 `BaseInstalled` Journal 事件。同一 Region 的归档和 compaction 使用不同锁及线程，页面读取/S3 上传不持有 Region 状态锁；仅 Plan/Install 经正常 Raft apply。远程 worker 服务后置。
 
-### 3.5 单节点多 Region 管理的当前能力
+### 3.5 本机多 Region 管理的当前能力
 
 一个 KeeperHost 复用一个 Meta Raft、一个 Tokio runtime 和一个 TCP RPC 入口；每个 Region 仍有自己的 Raft group、`keeper/regions/<id>/raft.redb`、Journal 序号、归档 cursor、pending decision 和本地 GC。RPC 按请求的 Region 路由后释放目录锁，再访问对应 Raft/存储；不同 Region 不共用 redb 写锁。Meta 位于 `keeper/meta/raft.redb`。当前每个 Host 最多承载 64 个 Region，所有 group 常驻，暂不增加 Region 淘汰/自动放置机制。
 
@@ -151,7 +151,7 @@ OpenRaft snapshot 只包含 `archived_seq` 之后的 Journal 尾部，并以 `ar
 
 注册先初始化本地 Region 存储，再通过一个 Meta Raft 命令原子登记 seed identity 并发布完整路由。命令必须保留既有 Region、校验 cluster/revision/identity；注册响应未知或失败时，已创建 group 保留为不可路由状态，重试复用同一组句柄。进程重启先完成 Meta 恢复，再打开所有已注册 Region、刷新共享 RPC 地址。注册前中断只允许重用相同 seed 的空存储；已注册 Region 的文件缺失或身份冲突明确报错，不自动创建空库替代。Meta/OpenRaft snapshot 保存注册表；未初始化的 seed 不生成 SQL 数据或 Journal 事件。
 
-已覆盖并发重复注册、跨 Region SQL/重启、Region A 持有写事务时 Region B 继续提交、跨 Region 配额/淘汰、归档 pending 相互隔离、注册边界恢复、Meta snapshot 转移，以及缺失持久文件拒绝启动。`make test-journal-s3` 同时覆盖单 Region 多库和双 Region 经真实 S3 接口隔离归档、清理，以及删除源本地状态后在隔离新节点上的 SQL 重放恢复。本机注册不等于 Controller、自动数据库放置、在线迁移或多节点 Raft 已完成；这些能力仍按后续阶段实现。当前本地持久 schema 和 RPC 直接使用 v12，Journal 对象使用 v3；不提供旧版本迁移。
+已覆盖并发重复注册、跨 Region SQL/重启、Region A 持有写事务时 Region B 继续提交、跨 Region 配额/淘汰、归档 pending 相互隔离、注册边界恢复、Meta snapshot 转移，以及缺失持久文件拒绝启动。`make test-journal-s3` 同时覆盖单 Region 多库和双 Region 经真实 S3 接口隔离归档、清理，以及删除源本地状态后在隔离新节点上的 SQL 重放恢复。本机注册不等于 Controller、自动数据库放置、在线迁移或多节点 Raft 已完成；这些能力仍按后续阶段实现。当前本地持久 schema 和 RPC 直接使用 v13，Journal 对象使用 v4；不提供旧版本迁移。
 
 ### 3.6 三层页面读取和共享后台归档的当前能力
 
@@ -186,6 +186,22 @@ worker 上传并复核 Manifest、所有 Page Index 和新 Bundle header；复�
 S3Required 节点默认独立运行一个可取消、可 join 的 compactor 线程，默认每 Region 每 60 秒处理一个候选库；`GRANATUM_COMPACTION_INTERVAL_MS` 可在 0–3600000 配置，0 为手动模式。归档 interval=0 与 compaction interval=0 分别控制两个 worker；故障门禁显式关闭两者。关闭时先取消/join compactor，再关闭归档/RPC/Raft；取消保留 pending plan 供重启继续。`compaction_background` 报告启用状态、尝试/成功/失败次数及最后错误。
 
 验证包含原始页面差分、未修改 chunk 精确复用、双 Region 后台合并、丢失上传响应后的相同 plan 重试、Page Base 的 Raft snapshot 转移、truncate/re-grow、旧读事务、连续两次 SQL 合并、清空 Compute 后 SQL/完整性检查和四个发布崩溃边界。`make test-journal-s3` 包含 SQL 集成门禁，`make test-compaction-failpoints` 覆盖 Plan/Output/Install 边界。
+
+### 3.8 本轮请求幂等与恢复实现
+
+本节记录当前可运行范围；后文 archive generation rollover、远程 GC 和在线 cutover 仍是后续目标，不能据此宣称已经具备。
+
+- `model/request.rs` 定义类型化请求、规范参数摘要、时间型 key 和回执。`Database::execute_request` 在每库请求锁内先查重，再用服务控制的 `BEGIN IMMEDIATE/COMMIT` 执行完整 batch；禁止用户事务命令、SAVEPOINT、ATTACH 和 PRAGMA。SQL 错误回滚后也记录完成状态。结果在提交前检查行数、字节和可编码性，重试仅返回原状态/位置，不重放原结果行。
+- `WalTxnRecordV1.client_request` 把请求与 WAL 原子绑定；`RequestCompleted` 覆盖没有 WAL 的请求；`ReceiptExpiryAdvanced` 复制过期切点。固定重试窗口为 key 创建后的 1 小时，允许 5 秒时钟偏差，每 Region 上限为 65,536 条/16 MiB；执行前与 apply 都检查容量，未过期回执不被驱逐。过期 key 不会因删除记录而重新执行。Raft snapshot 和 S3 checkpoint 都覆盖相同切点的回执与 expiry cutoff。
+- `formats/recovery.rs` 提供独立规范编码，包含恢复游标、所有 stream head、Page Base 历史、完整 extent directory、回执和过期切点；不保存 redb 文件或 bincode。投影只重放已发布 ArchiveCommit，绝不混入尚未归档的 live head。
+- 归档线程在 SQL 状态机锁之外构造检查点，执行 `上传 checkpoint → PrepareRecoveryRoot(Raft) → 不可变 root → RECOVERY_ROOT 的 ETag CAS → ConfirmRecoveryRoot(Raft)`。pending 保存精确 root bytes，崩溃后重试同一决定；旧发布者不能覆盖已推进的指针。后台约一分钟发布一次状态检查点，已归档 suffix 仍按 revision 连续探测恢复。
+- 状态检查点当前是单个有界对象（256 MiB），Raft snapshot 仍有既有的内存上限；大 Region 的 ArchiveIndex 分片与流式状态检查点尚未完成，因此本轮验证不代表已经达到 100,000 库的目标规模。
+- 当前不做远程删除，因而先保留 g0 ArchiveCommit 链，RecoveryRoot 的 generation 仅标识根的发布序列；尚未实施第 9.2 节的 archive generation 切换、CheckpointAnchor/ArchiveIndex 分片和旧链回收。这些是远程 GC 的前置工作，不影响当前从检查点与完整 suffix 恢复。
+- `storage/recovery.rs::prepare_restore` 仅接纳新目标集群命名空间，通过 root/checkpoint 与连续 ArchiveCommit 恢复全部数据库，不依赖本地缓存、Raft 文件或正常路径 LIST。首次恢复根尚未发布时，显式离线恢复可从已采用的 g0 ArchiveCommit 链开始；该入口以当前不删除 g0 为前提，根或其依赖读取失败不能降级成空库。普通启动在发现远程根或首个归档后拒绝新建同名空 Region。目标时间使用 Region 单调提交时间，选择不晚于目标的已归档完整事务；位于 Segment 内部时，仅为选中的事件前缀生成一个目标 Segment，页面目录、head 与回执共用同一切点。
+- 恢复后的 Region 导入全部 head、bases、extents 和 receipts，并启动新 WAL session，可继续写入；新集群与原集群使用不同 Journal/RecoveryRoot 命名空间。跨 Region 通过 `RuntimeManager::open_recovered/register_recovered_region` 导入，Region roster 由调用方提供。原地在线切换、源 writer fencing、自动路由 cutover 不包含在该接口内。
+- 默认接受 30 天内的时间点，测试配置可缩短至 60 秒，并支持注入 `now` 做分钟边界验证；未归档尾部按既定 RPO 丢失。当前保留全部远程历史，PITR 窗口约束恢复请求，物理 30 天淘汰要等待 GC。历史检查点目前沿 root lineage 选择，长窗口的查找开销仍可优化。
+
+后续冷读优化按请求量与延迟分开测量：已有 extent Bloom/range 摘要、8 MiB 索引缓存、Page Base chunk 缓存和 WAL 相邻页面 Range 合并；下一步优先合并同一不可变索引/chunk 的并发 miss，再测量热点预热、1 MiB chunk 大小与多页批量预取的请求数/读放大/p95 延迟。保留不受 Segment 总数预算限制的读取语义，避免重新引入“历史太多就拒读”。
 
 ## 4. 总体架构
 
@@ -1390,7 +1406,7 @@ Granatum 的远程分页、Region 跨库 Segment、无完整本地 DB 和分布�
 
 每个阶段交付代码和自动测试，不以写完新格式类型代替完整链路。3-voter 测试从“独立 Region 归档”阶段就加入，覆盖换主时 pending decision；不等所有功能写完才第一次跑多节点。单节点仍是同一实现的一个 voter 配置。
 
-“固定读视图与本地 WAL 重开”已经具备可运行的基础链路：配置目标为 64 MiB，但有效阈值不超过 Compute WAL 配额的一半（默认 32 MiB 配额对应 16 MiB），在空闲连接边界轮转；也可通过 `GRANATUM_WAL_SESSION_ROTATION_BYTES` 下调阈值做测试。“独立 Region 归档”已完成第 3.4 节的手动批次与重放基础；三层页面读取和后台归档已接通，页面基线与本机 compaction 已接通；后续先补容量管理和恢复根，再完成 PITR/远程 GC。远程 compaction 执行器可后置，接口随存储协议同步维护；不要继续扩展旧 frozen-generation checkpoint 对象格式。
+“固定读视图与本地 WAL 重开”已经具备可运行的基础链路：配置目标为 64 MiB，但有效阈值不超过 Compute WAL 配额的一半（默认 32 MiB 配额对应 16 MiB），在空闲连接边界轮转；也可通过 `GRANATUM_WAL_SESSION_ROTATION_BYTES` 下调阈值做测试。“独立 Region 归档”已完成第 3.4 节的手动批次与重放基础；三层页面读取和后台归档已接通，页面基线与本机 compaction 已接通；请求幂等、恢复根和新集群 PITR 导入的当前实现见第 3.8 节；后续补容量管理、archive generation 切换和远程 GC。远程 compaction 执行器可后置，接口随存储协议同步维护；不要继续扩展旧 frozen-generation checkpoint 对象格式。
 
 ### 23.2 按能力开放
 

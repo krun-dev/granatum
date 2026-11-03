@@ -6,17 +6,18 @@ impl PersistentStateMachine {
         node_id: NodeId,
         initial_group: GroupState,
     ) -> Result<Self, String> {
-        Self::open_inner(database, node_id, Some(initial_group))
+        Self::open_inner(database, node_id, Some(initial_group), None)
     }
 
     pub fn open_existing(database: Arc<Database>, node_id: NodeId) -> Result<Self, String> {
-        Self::open_inner(database, node_id, None)
+        Self::open_inner(database, node_id, None, None)
     }
 
     pub(super) fn open_inner(
         database: Arc<Database>,
         node_id: NodeId,
         initial_group: Option<GroupState>,
+        recovered: Option<&crate::formats::recovery::RecoveryState>,
     ) -> Result<Self, String> {
         let existing_tables = {
             let transaction = database
@@ -30,22 +31,24 @@ impl PersistentStateMachine {
             tables
         };
         let required = [
-            "raft_state_machine_v12",
-            "region_journal_v12",
-            "archive_extents_v12",
-            "page_bases_v12",
-            "compaction_plans_v12",
-            "region_records_v12",
-            "region_receipts_v12",
-            "region_request_index_v12",
-            "db_heads_v12",
-            "db_catalog_v12",
-            "db_receipt_floor_v12",
-            "db_record_gc_v12",
-            "db_receipt_gc_v12",
+            "raft_state_machine_v13",
+            "region_journal_v13",
+            "archive_extents_v13",
+            "page_bases_v13",
+            "compaction_plans_v13",
+            "client_receipts_v13",
+            "region_records_v13",
+            "region_receipts_v13",
+            "region_request_index_v13",
+            "db_heads_v13",
+            "db_catalog_v13",
+            "db_receipt_floor_v13",
+            "db_record_gc_v13",
+            "db_receipt_gc_v13",
         ];
         let is_state_family = |name: &str| {
-            name.starts_with("page_bases_")
+            name.starts_with("client_receipts_")
+                || name.starts_with("page_bases_")
                 || name.starts_with("compaction_plans_")
                 || name.starts_with("archive_extents_")
                 || name.starts_with("region_journal_")
@@ -66,7 +69,7 @@ impl PersistentStateMachine {
             .collect::<Vec<_>>();
         if !incompatible.is_empty() {
             return Err(format!(
-                "incompatible pre-release Raft state tables coexist with v12; clear the store: {}",
+                "incompatible pre-release Raft state tables coexist with v13; clear the store: {}",
                 incompatible.join(", ")
             ));
         }
@@ -94,6 +97,9 @@ impl PersistentStateMachine {
         transaction
             .set_durability(Durability::Immediate)
             .map_err(|error| format!("set Raft state durability: {error}"))?;
+        transaction
+            .open_table(CLIENT_RECEIPT_TABLE)
+            .map_err(|e| e.to_string())?;
         let (mut state, snapshot) = {
             let table = transaction
                 .open_table(STATE_TABLE)
@@ -194,6 +200,9 @@ impl PersistentStateMachine {
             .map_err(|error| format!("open receipt GC table: {error}"))?;
         if let Some(stored) = &snapshot {
             validate_stored_snapshot_against_state(stored, &state)?;
+        }
+        if let Some(recovered) = recovered {
+            Self::seed_recovery_tables(&transaction, recovered)?;
         }
         let encoded = bincode::serialize(&state)
             .map_err(|error| format!("encode initialized Raft state: {error}"))?;

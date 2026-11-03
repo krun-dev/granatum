@@ -32,7 +32,10 @@ impl KeeperService {
             RpcRequest::GetClusterMap { .. } => unreachable!(),
             RpcRequest::AppendCommit { request, .. }
             | RpcRequest::GetCommitStatus { request, .. } => request.region_id,
-            RpcRequest::FetchRegionRecords { identity, .. }
+            RpcRequest::CheckRequest { identity, .. }
+            | RpcRequest::CompleteRequest { identity, .. }
+            | RpcRequest::ExpireRequests { identity }
+            | RpcRequest::FetchRegionRecords { identity, .. }
             | RpcRequest::ReadPage { identity, .. }
             | RpcRequest::ReadPages { identity, .. }
             | RpcRequest::RegionView { identity }
@@ -84,6 +87,59 @@ impl RegionService {
 
     pub(super) async fn dispatch(&self, request: RpcRequest) -> Result<RpcResponse, RpcError> {
         match request {
+            RpcRequest::CheckRequest { identity, token } => {
+                self.linearizable_region().await?;
+                let now = crate::model::request::now_micros().map_err(RpcError::Protocol)?;
+                token.validate_at(now, 0).map_err(RpcError::Rejected)?;
+                if self.region_state.request_expiry_due(now).await {
+                    match self
+                        .write_region(RaftAppRequest::ExpireRequests {
+                            identity: identity.clone(),
+                            cutoff: now,
+                        })
+                        .await?
+                    {
+                        RaftAppResponse::ClientRequest(r) => {
+                            r?;
+                        }
+                        r => return Err(unexpected_raft_response("ExpireRequests", r)),
+                    }
+                }
+                self.region_state
+                    .check_request(&identity, &token, now)
+                    .await
+                    .map(RpcResponse::ClientRequest)
+            }
+            RpcRequest::CompleteRequest {
+                identity,
+                token,
+                error,
+            } => {
+                let now = crate::model::request::now_micros().map_err(RpcError::Protocol)?;
+                token.validate_at(now, 0).map_err(RpcError::Rejected)?;
+                match self
+                    .write_region(RaftAppRequest::CompleteRequest {
+                        identity,
+                        token,
+                        now,
+                        error,
+                    })
+                    .await?
+                {
+                    RaftAppResponse::ClientRequest(r) => r.map(RpcResponse::ClientRequest),
+                    r => Err(unexpected_raft_response("CompleteRequest", r)),
+                }
+            }
+            RpcRequest::ExpireRequests { identity } => {
+                let cutoff = crate::model::request::now_micros().map_err(RpcError::Protocol)?;
+                match self
+                    .write_region(RaftAppRequest::ExpireRequests { identity, cutoff })
+                    .await?
+                {
+                    RaftAppResponse::ClientRequest(r) => r.map(RpcResponse::ClientRequest),
+                    r => Err(unexpected_raft_response("ExpireRequests", r)),
+                }
+            }
             RpcRequest::GetClusterMap { .. } => Err(RpcError::Protocol(
                 "metadata request routed to a Region".into(),
             )),
@@ -93,6 +149,15 @@ impl RegionService {
                     return Err(RpcError::Protocol(
                         "AppendCommit stream identity disagrees with its command".to_string(),
                     ));
+                }
+                let RaftCommandV1::CommitWal(record) =
+                    RaftCommandV1::decode(&request.command).map_err(RpcError::Protocol)?;
+                if let Some(token) = &record.client_request {
+                    let now = crate::model::request::now_micros().map_err(RpcError::Protocol)?;
+                    token.validate_at(now, 0).map_err(RpcError::Rejected)?;
+                    if record.commit_timestamp_micros.abs_diff(now) > 5_000_000 {
+                        return Err(RpcError::Rejected("commit clock skew".into()));
+                    }
                 }
                 match self
                     .write_region(RaftAppRequest::Commit { request })
@@ -309,6 +374,8 @@ impl RegionService {
                 }
                 match self
                     .write_region(RaftAppRequest::InitializeBase {
+                        created_at_micros: crate::model::request::now_micros()
+                            .map_err(RpcError::Protocol)?,
                         identity: identity.clone(),
                         decision_id,
                         catalog_commit_bytes,

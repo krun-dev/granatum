@@ -77,6 +77,7 @@ pub(crate) fn record_with_page_size(
         }],
         request_id: [0; 16],
         request_digest: [0; 32],
+        client_request: None,
     }
 }
 
@@ -142,7 +143,7 @@ fn wal_record_and_command_round_trip_are_stable() {
     let encoded = record.encode().unwrap();
     assert_eq!(
         hex::encode(Sha256::digest(&encoded)),
-        "0e8221b0b2d87b5ea4e4f8b7493936157ce6ace833f9e065c8e25ea1a40856dc"
+        "78816e0f6f43a22c328b79ab42af9df64e5d2c4117a66bc5e2bcfaffe663ca6d"
     );
     assert_eq!(WalTxnRecordV1::decode(&encoded).unwrap(), record);
     assert_eq!(
@@ -323,4 +324,12 @@ fn object_namespace_is_fixed_length_and_isolates_every_stream_component() {
     ];
     let unique = namespaces.iter().collect::<std::collections::BTreeSet<_>>();
     assert_eq!(unique.len(), namespaces.len());
+}
+
+#[test]
+fn persistent_head_codec_preserves_wal_session_page_geometry() {
+    let mut state = ShardStateV1::new(identity()).unwrap();
+    state.initialize_base([1; 32], 4096, 1).unwrap();
+    let encoded = state.encode_snapshot().unwrap();
+    assert_eq!(ShardStateV1::decode_snapshot(&encoded).unwrap(), state);
 }

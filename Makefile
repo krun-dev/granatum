@@ -63,3 +63,8 @@ test-compaction-failpoints:
 
 check-structure:
 	python3 scripts/check-module-boundaries.py
+
+.PHONY: test-recovery-failpoints
+test-recovery-failpoints:
+	$(CARGO) build --locked --features test-failpoints
+	python3 tests/recovery_failpoints.py target/debug/granatum

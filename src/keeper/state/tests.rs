@@ -96,6 +96,7 @@ fn initialize_base_request(
     let (decision_id, catalog_commit_bytes) =
         catalog_commit_bytes(&identity, 1, None, 0, [0; 32], manifest_digest);
     RaftAppRequest::InitializeBase {
+        created_at_micros: 0,
         identity,
         decision_id,
         catalog_commit_bytes,
@@ -1779,7 +1780,7 @@ fn dropping_last_state_machine_joins_gc_before_immediate_reopen() {
 }
 
 #[test]
-fn old_state_tables_are_rejected_even_when_v12_tables_exist() {
+fn old_state_tables_are_rejected_even_when_v13_tables_exist() {
     const LEGACY_STATE: TableDefinition<&str, &[u8]> =
         TableDefinition::new("raft_state_machine_v5");
     let path = test_path("mixed-schema-rejected");
@@ -2538,4 +2539,129 @@ fn journal_cumulative_archived_bytes_can_exceed_backlog_budget() {
     );
     drop(state);
     let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn client_receipt_snapshot_expiry_and_wal_atomicity() {
+    use crate::model::request::*;
+    let path = test_path("client-receipts");
+    let target_path = test_path("client-receipts-snapshot");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut record = record(0, 1, 1);
+    let identity = record.identity.clone();
+    let now = now_micros().unwrap();
+    let mut state = PersistentStateMachine::create(
+        Arc::new(Database::create(&path).unwrap()),
+        1,
+        GroupState::region(identity.clone(), &[]).unwrap(),
+    )
+    .unwrap();
+    apply_response(
+        &runtime,
+        &mut state,
+        1,
+        initialize_base_request(identity.clone(), [1; 32], record.page_size, 1),
+    );
+    let token = RequestToken {
+        id: new_key(now).unwrap(),
+        digest: request_digest(b"write"),
+    };
+    record.client_request = Some(token.clone());
+    record.commit_timestamp_micros = now;
+    assert!(matches!(
+        apply_response(
+            &runtime,
+            &mut state,
+            2,
+            RaftAppRequest::Commit {
+                request: request(record)
+            }
+        ),
+        RaftAppResponse::Commit(Ok(_))
+    ));
+    let receipt = runtime
+        .block_on(state.check_request(&identity, &token, now))
+        .unwrap()
+        .unwrap();
+    assert!(receipt.had_wal);
+    assert_eq!(receipt.commit_lsn, 1);
+    let zero = RequestToken {
+        id: new_key(now).unwrap(),
+        digest: request_digest(b"no WAL"),
+    };
+    assert!(matches!(
+        apply_response(
+            &runtime,
+            &mut state,
+            3,
+            RaftAppRequest::CompleteRequest {
+                identity: identity.clone(),
+                token: zero.clone(),
+                now,
+                error: None
+            }
+        ),
+        RaftAppResponse::ClientRequest(Ok(Some(_)))
+    ));
+    let snapshot = runtime.block_on(state.build_snapshot()).unwrap();
+    let meta = snapshot.meta.clone();
+    let mut target = PersistentStateMachine::create(
+        Arc::new(Database::create(&target_path).unwrap()),
+        1,
+        GroupState::region(identity.clone(), &[]).unwrap(),
+    )
+    .unwrap();
+    runtime
+        .block_on(target.install_snapshot(&meta, snapshot.snapshot))
+        .unwrap();
+    assert_eq!(
+        runtime
+            .block_on(target.check_request(&identity, &token, now))
+            .unwrap()
+            .unwrap(),
+        receipt
+    );
+    assert!(
+        !runtime
+            .block_on(target.check_request(&identity, &zero, now))
+            .unwrap()
+            .unwrap()
+            .had_wal
+    );
+    let future = now + RETRY_WINDOW_MICROS + 1;
+    assert!(matches!(
+        apply_response(
+            &runtime,
+            &mut target,
+            4,
+            RaftAppRequest::ExpireRequests {
+                identity: identity.clone(),
+                cutoff: future
+            }
+        ),
+        RaftAppResponse::ClientRequest(Ok(None))
+    ));
+    assert!(runtime
+        .block_on(target.check_request(&identity, &token, future))
+        .unwrap_err()
+        .to_string()
+        .contains("IdempotencyExpired"));
+    let state_guard = runtime.block_on(target.state.read());
+    let GroupState::Region(region) = &state_guard.group else {
+        panic!()
+    };
+    assert_eq!(region.requests.count, 0);
+    assert_eq!(region.requests.bytes, 0);
+    drop(state_guard);
+    runtime.block_on(target.build_snapshot()).unwrap();
+    drop(target);
+    drop(state);
+    fs_remove_test(&path);
+    fs_remove_test(&target_path);
+}
+fn fs_remove_test(path: &std::path::Path) {
+    std::fs::remove_file(path).unwrap();
 }

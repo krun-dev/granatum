@@ -67,6 +67,7 @@ fn fixture_records(
         .enumerate()
         .map(|(i, record)| {
             let bytes = RegionEvent {
+                committed_at_micros: 1,
                 region_seq: i as u64 + 1,
                 previous_digest: chain,
                 payload: EventPayload::CommitWal {

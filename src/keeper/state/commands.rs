@@ -2,6 +2,22 @@
 use super::*;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum RaftAppRequest {
+    PrepareRecoveryRoot {
+        bytes: Vec<u8>,
+    },
+    ConfirmRecoveryRoot {
+        digest: [u8; 32],
+    },
+    CompleteRequest {
+        identity: WalIdentityV1,
+        token: RequestToken,
+        now: i64,
+        error: Option<String>,
+    },
+    ExpireRequests {
+        identity: WalIdentityV1,
+        cutoff: i64,
+    },
     PlanCompaction {
         plan: CompactionPlan,
     },
@@ -50,6 +66,7 @@ pub enum RaftAppRequest {
         decision_id: [u8; 32],
     },
     InitializeBase {
+        created_at_micros: i64,
         identity: WalIdentityV1,
         decision_id: [u8; 32],
         catalog_commit_bytes: Vec<u8>,
@@ -61,6 +78,8 @@ pub enum RaftAppRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum RaftAppResponse {
+    RecoveryRoot(Result<[u8; 32], RpcError>),
+    ClientRequest(Result<Option<RequestReceipt>, RpcError>),
     Compaction(Result<[u8; 32], RpcError>),
     ArchiveDecision(Result<[u8; 32], RpcError>),
     ArchiveConfirmed(Result<[u8; 32], RpcError>),

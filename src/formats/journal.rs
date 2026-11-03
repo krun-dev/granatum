@@ -12,11 +12,22 @@ pub const MAX_EVENTS: usize = 32_768;
 pub const MAX_COMMIT_BYTES: usize = 1024 * 1024;
 /// Durable, not-yet-archived backlog budget; confirmation releases this admission capacity.
 pub const MAX_UNARCHIVED_JOURNAL_BYTES: u64 = 128 * 1024 * 1024;
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 const TRAILER_BYTES: usize = 8 + 8 + 8;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum EventPayload {
+    RequestCompleted {
+        identity: WalIdentityV1,
+        receipt: Vec<u8>,
+        now: i64,
+    },
+    ReceiptExpiryAdvanced {
+        identity: WalIdentityV1,
+        cutoff: i64,
+        head_lsn: u64,
+        head_digest: [u8; 32],
+    },
     BaseInstalled {
         identity: WalIdentityV1,
         head_lsn: u64,
@@ -25,6 +36,7 @@ pub enum EventPayload {
         manifest_bytes: Vec<u8>,
     },
     StreamCreated {
+        created_at_micros: i64,
         identity: WalIdentityV1,
         manifest_digest: [u8; 32],
     },
@@ -41,7 +53,9 @@ pub enum EventPayload {
 impl EventPayload {
     pub fn identity(&self) -> Result<WalIdentityV1, String> {
         match self {
-            Self::BaseInstalled { identity, .. }
+            Self::RequestCompleted { identity, .. }
+            | Self::ReceiptExpiryAdvanced { identity, .. }
+            | Self::BaseInstalled { identity, .. }
             | Self::StreamCreated { identity, .. }
             | Self::WalSessionRotated { identity, .. } => Ok(identity.clone()),
             Self::CommitWal { command } => Ok(WalTxnRecordV1::decode(command)?.identity),
@@ -50,6 +64,15 @@ impl EventPayload {
 
     pub fn position(&self) -> Result<(u64, [u8; 32]), String> {
         match self {
+            Self::RequestCompleted { receipt, .. } => {
+                let r = crate::model::request::RequestReceipt::decode(receipt)?;
+                Ok((r.commit_lsn, r.commit_digest))
+            }
+            Self::ReceiptExpiryAdvanced {
+                head_lsn,
+                head_digest,
+                ..
+            } => Ok((*head_lsn, *head_digest)),
             Self::StreamCreated { .. } => Ok((0, [0; 32])),
             Self::BaseInstalled {
                 head_lsn,
@@ -72,6 +95,7 @@ impl EventPayload {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegionEvent {
     pub region_seq: u64,
+    pub committed_at_micros: i64,
     pub previous_digest: [u8; 32],
     pub payload: EventPayload,
 }
@@ -84,7 +108,37 @@ impl RegionEvent {
         let mut w = Writer::versioned(b"GREVENT1", VERSION);
         w.u64(self.region_seq);
         w.raw(&self.previous_digest);
+        w.u64(self.committed_at_micros as u64);
         match &self.payload {
+            EventPayload::RequestCompleted {
+                identity,
+                receipt,
+                now,
+            } => {
+                let r = crate::model::request::RequestReceipt::decode(receipt)?;
+                if r.stream != StreamKeyV1::from(identity)
+                    || r.completed_region_seq != self.region_seq
+                    || r.had_wal
+                {
+                    return Err("invalid no-WAL request event".into());
+                }
+                w.u32(5);
+                w.identity(identity)?;
+                w.blob(receipt)?;
+                w.u64(*now as u64);
+            }
+            EventPayload::ReceiptExpiryAdvanced {
+                identity,
+                cutoff,
+                head_lsn,
+                head_digest,
+            } => {
+                w.u32(6);
+                w.identity(identity)?;
+                w.u64(*cutoff as u64);
+                w.u64(*head_lsn);
+                w.raw(head_digest);
+            }
             EventPayload::BaseInstalled {
                 identity,
                 head_lsn,
@@ -113,6 +167,7 @@ impl RegionEvent {
                 w.blob(manifest_bytes)?;
             }
             EventPayload::StreamCreated {
+                created_at_micros,
                 identity,
                 manifest_digest,
             } => {
@@ -122,6 +177,7 @@ impl RegionEvent {
                 w.u32(1);
                 w.identity(identity)?;
                 w.raw(manifest_digest);
+                w.u64(*created_at_micros as u64);
             }
             EventPayload::CommitWal { command } => {
                 WalTxnRecordV1::decode(command)?;
@@ -152,7 +208,19 @@ impl RegionEvent {
         let mut r = Reader::versioned(bytes, b"GREVENT1", MAX_SEGMENT_BYTES, VERSION)?;
         let region_seq = r.u64()?;
         let previous_digest = r.array()?;
+        let committed_at_micros = r.u64()? as i64;
         let payload = match r.u32()? {
+            5 => EventPayload::RequestCompleted {
+                identity: r.identity()?,
+                receipt: r.blob(8192)?.to_vec(),
+                now: r.u64()? as i64,
+            },
+            6 => EventPayload::ReceiptExpiryAdvanced {
+                identity: r.identity()?,
+                cutoff: r.u64()? as i64,
+                head_lsn: r.u64()?,
+                head_digest: r.array()?,
+            },
             4 => EventPayload::BaseInstalled {
                 identity: r.identity()?,
                 head_lsn: r.u64()?,
@@ -169,6 +237,7 @@ impl RegionEvent {
             1 => EventPayload::StreamCreated {
                 identity: r.identity()?,
                 manifest_digest: r.array()?,
+                created_at_micros: r.u64()? as i64,
             },
             2 => EventPayload::CommitWal {
                 command: r.blob(crate::model::protocol::MAX_RECORD_BYTES)?.to_vec(),
@@ -183,6 +252,7 @@ impl RegionEvent {
         r.finish()?;
         let event = Self {
             region_seq,
+            committed_at_micros,
             previous_digest,
             payload,
         };
@@ -330,6 +400,7 @@ pub struct ArchiveProjection {
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct JournalState {
+    pub committed_at_micros: i64,
     pub unarchived_bytes: u64,
     pub region_seq: u64,
     pub event_digest: [u8; 32],
@@ -895,3 +966,70 @@ pub fn decode_segment(bytes: &[u8], commit: &ArchiveCommit) -> Result<Vec<Vec<u8
 
 #[cfg(test)]
 mod tests;
+
+impl ArchiveExtent {
+    pub fn encode_recovery(&self) -> Result<Vec<u8>, String> {
+        let mut w = Writer::versioned(b"GREXTR01", 1);
+        w.u64(self.first_lsn);
+        w.u64(self.last_lsn);
+        w.text(&self.segment.key)?;
+        w.u64(self.segment.size);
+        w.raw(&self.segment.digest);
+        w.u64(self.index.offset);
+        w.u64(self.index.length);
+        w.raw(&self.index.digest);
+        w.u32(self.pages.first_page);
+        w.u32(self.pages.last_page);
+        w.u32(self.pages.minimum_db_size);
+        for word in self.pages.bloom {
+            w.u64(word);
+        }
+        w.u32(self.logical_page_count);
+        Ok(w.0)
+    }
+    pub fn decode_recovery(bytes: &[u8]) -> Result<Self, String> {
+        let mut r = Reader::versioned(bytes, b"GREXTR01", 8192, 1)?;
+        let first_lsn = r.u64()?;
+        let last_lsn = r.u64()?;
+        let segment = ObjectRef {
+            key: r.text(1024)?,
+            size: r.u64()?,
+            digest: r.array()?,
+        };
+        let index = RangeRef {
+            offset: r.u64()?,
+            length: r.u64()?,
+            digest: r.array()?,
+        };
+        let first_page = r.u32()?;
+        let last_page = r.u32()?;
+        let minimum_db_size = r.u32()?;
+        let mut bloom = [0; 32];
+        for word in &mut bloom {
+            *word = r.u64()?;
+        }
+        let logical_page_count = r.u32()?;
+        r.finish()?;
+        let value = Self {
+            first_lsn,
+            last_lsn,
+            segment,
+            index,
+            pages: PageSummary {
+                first_page,
+                last_page,
+                minimum_db_size,
+                bloom,
+            },
+            logical_page_count,
+        };
+        if !value.pages.is_valid()
+            || value.first_lsn == 0
+            || value.first_lsn > value.last_lsn
+            || value.encode_recovery()? != bytes
+        {
+            return Err("invalid checkpoint extent".into());
+        }
+        Ok(value)
+    }
+}

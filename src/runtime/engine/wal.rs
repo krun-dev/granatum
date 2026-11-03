@@ -98,6 +98,13 @@ impl Runtime {
             checksum_start,
             payload,
         )?;
+        record.client_request = self
+            .request_context
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .filter(|(owner, _)| *owner == std::thread::current().id())
+            .map(|(_, token)| token.clone());
         record.assign_request_identity()?;
         let request_id = record.request_id;
         let encoded = RaftCommandV1::CommitWal(Box::new(record.clone())).encode()?;

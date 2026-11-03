@@ -119,6 +119,7 @@ pub const SQLITE_NOTFOUND: c_int = 12;
 pub const SQLITE_FULL: c_int = 13;
 pub const SQLITE_CANTOPEN: c_int = 14;
 pub const SQLITE_ROW: c_int = 100;
+pub const SQLITE_DONE: c_int = 101;
 pub const SQLITE_DENY: c_int = 1;
 pub const SQLITE_PRAGMA: c_int = 19;
 
@@ -265,6 +266,33 @@ unsafe extern "C" {
         statement: *mut *mut sqlite3_stmt,
         tail: *mut *const c_char,
     ) -> c_int;
+    pub fn sqlite3_bind_null(s: *mut sqlite3_stmt, i: c_int) -> c_int;
+    pub fn sqlite3_bind_int64(s: *mut sqlite3_stmt, i: c_int, v: i64) -> c_int;
+    pub fn sqlite3_bind_double(s: *mut sqlite3_stmt, i: c_int, v: f64) -> c_int;
+    pub fn sqlite3_bind_text(
+        s: *mut sqlite3_stmt,
+        i: c_int,
+        v: *const c_char,
+        n: c_int,
+        d: Option<unsafe extern "C" fn(*mut c_void)>,
+    ) -> c_int;
+    pub fn sqlite3_bind_blob(
+        s: *mut sqlite3_stmt,
+        i: c_int,
+        v: *const c_void,
+        n: c_int,
+        d: Option<unsafe extern "C" fn(*mut c_void)>,
+    ) -> c_int;
+    pub fn sqlite3_bind_parameter_count(s: *mut sqlite3_stmt) -> c_int;
+    pub fn sqlite3_column_count(s: *mut sqlite3_stmt) -> c_int;
+    pub fn sqlite3_column_name(s: *mut sqlite3_stmt, c: c_int) -> *const c_char;
+    pub fn sqlite3_column_type(s: *mut sqlite3_stmt, c: c_int) -> c_int;
+    pub fn sqlite3_column_int64(s: *mut sqlite3_stmt, c: c_int) -> i64;
+    pub fn sqlite3_column_double(s: *mut sqlite3_stmt, c: c_int) -> f64;
+    pub fn sqlite3_column_text(s: *mut sqlite3_stmt, c: c_int) -> *const c_uchar;
+    pub fn sqlite3_column_blob(s: *mut sqlite3_stmt, c: c_int) -> *const c_void;
+    pub fn sqlite3_column_bytes(s: *mut sqlite3_stmt, c: c_int) -> c_int;
+    pub fn sqlite3_total_changes64(db: *mut sqlite3) -> i64;
     pub fn sqlite3_bind_int(statement: *mut sqlite3_stmt, index: c_int, value: c_int) -> c_int;
     pub fn sqlite3_step(statement: *mut sqlite3_stmt) -> c_int;
     pub fn sqlite3_column_int(statement: *mut sqlite3_stmt, column: c_int) -> c_int;

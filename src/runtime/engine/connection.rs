@@ -3,6 +3,7 @@ use super::*;
 #[derive(Debug)]
 pub(crate) struct KeeperConnection {
     pub(super) cluster_id: String,
+    storage_policy: StoragePolicy,
     pub(super) region_id: u64,
     pub(super) shard_incarnation: u64,
     pub(super) endpoint: String,
@@ -56,6 +57,11 @@ impl KeeperConnection {
     ) -> Result<Arc<Self>, String> {
         identity.validate()?;
         archive_config.validate()?;
+        if matches!(&initialization, KeeperInitialization::New)
+            && policy == StoragePolicy::S3Required
+        {
+            Self::ensure_unused_s3_namespace(&cluster_id, &identity)?;
+        }
         let mut host =
             KeeperHost::start(root, cluster_id.clone(), identity.clone(), initialization)?;
         if policy == StoragePolicy::S3Required {
@@ -77,6 +83,7 @@ impl KeeperConnection {
         )?);
         Ok(Arc::new(Self {
             cluster_id,
+            storage_policy: policy,
             region_id: identity.storage_shard_id,
             shard_incarnation: identity.shard_incarnation,
             endpoint,
@@ -96,7 +103,47 @@ impl KeeperConnection {
         self._host.hosted_regions()
     }
 
+    pub(crate) fn register_recovered_region(
+        &self,
+        state: crate::formats::recovery::RecoveryState,
+        root: crate::formats::recovery::RecoveryRoot,
+    ) -> Result<(), String> {
+        self._host.register_recovered_region(state, root)?;
+        self.client
+            .refresh_cluster_map()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    fn ensure_unused_s3_namespace(cluster: &str, identity: &WalIdentityV1) -> Result<(), String> {
+        use crate::storage::objects::ObjectStore;
+        let store = crate::storage::s3::S3Store::from_env()?;
+        let namespace = crate::formats::journal::Namespace {
+            cluster_id: cluster.to_owned(),
+            region_id: identity.storage_shard_id,
+            incarnation: identity.shard_incarnation,
+        };
+        if crate::storage::recovery::current_root(&store, &namespace)?.is_some()
+            || store
+                .read_optional(
+                    &namespace.commit_key(1)?,
+                    crate::formats::journal::MAX_COMMIT_BYTES,
+                )?
+                .is_some()
+        {
+            return Err("Region already has S3 history; explicit S3-only restore into a fresh cluster is required".into());
+        }
+        Ok(())
+    }
     pub(crate) fn register_region(&self, identity: WalIdentityV1) -> Result<(), String> {
+        if self.storage_policy == StoragePolicy::S3Required
+            && !self
+                ._host
+                .hosted_regions()
+                .contains(&identity.storage_shard_id)
+        {
+            Self::ensure_unused_s3_namespace(&self.cluster_id, &identity)?;
+        }
+
         self._host.register_region(identity)?;
         self.client
             .refresh_cluster_map()
@@ -109,6 +156,7 @@ impl KeeperConnection {
         self._host.validate_region(identity)?;
         Ok(Arc::new(Self {
             cluster_id: self.cluster_id.clone(),
+            storage_policy: self.storage_policy,
             region_id: identity.storage_shard_id,
             shard_incarnation: identity.shard_incarnation,
             endpoint: self.endpoint.clone(),

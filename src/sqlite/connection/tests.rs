@@ -230,3 +230,155 @@ fn progress_deadline_is_fail_closed_and_context_is_stable() {
     drop(guard);
     assert_eq!(unsafe { progress_callback(context) }, 1);
 }
+
+#[test]
+fn full_request_idempotency_survives_reopen_and_no_wal() {
+    use crate::model::request::*;
+    let roots = TestRoots::new();
+    let config = runtime_config("requests", 801);
+    let key = hex::encode(new_key(now_micros().unwrap()).unwrap());
+    let request = SqlRequest {
+        key: key.clone(),
+        statements: vec![SqlStatement {
+            sql: "INSERT INTO counter VALUES (?) RETURNING value".into(),
+            params: vec![SqlValue::Integer(9223372036854775807)],
+        }],
+    };
+    {
+        let runtime = Arc::new(Runtime::open(&roots.0, config.clone()).unwrap());
+        let vfs = Arc::new(RegisteredVfs::new(runtime).unwrap());
+        let db = Database::open(&vfs).unwrap();
+        db.exec("CREATE TABLE counter(value INTEGER)").unwrap();
+        let check = SqlRequest {
+            key: hex::encode(new_key(now_micros().unwrap()).unwrap()),
+            statements: vec![SqlStatement {
+                sql: "SELECT 42; -- trailing comment".into(),
+                params: vec![],
+            }],
+        };
+        let checked = db.execute_request(&check).unwrap();
+        assert!(checked.receipt.error.is_none());
+        assert_eq!(checked.results[0].rows[0][0], SqlValue::Integer(42));
+        let first = db.execute_request(&request).unwrap();
+        assert!(!first.replayed);
+        assert!(first.receipt.had_wal);
+        assert_eq!(first.results[0].changed_rows, 1);
+        assert_eq!(first.results[0].rows[0][0], SqlValue::Integer(i64::MAX));
+        let second = db.execute_request(&request).unwrap();
+        assert!(second.replayed);
+        assert_eq!(first.receipt, second.receipt);
+        let mut conflict = request.clone();
+        conflict.statements[0].params[0] = SqlValue::Integer(1);
+        assert!(db
+            .execute_request(&conflict)
+            .unwrap_err()
+            .contains("IdempotencyConflict"));
+        for sql in [
+            "UPDATE counter SET value=1 WHERE 0",
+            "SELECT * FROM missing_table",
+            "COMMIT",
+            "INSERT INTO counter VALUES (1); COMMIT",
+        ] {
+            let r = SqlRequest {
+                key: hex::encode(new_key(now_micros().unwrap()).unwrap()),
+                statements: vec![SqlStatement {
+                    sql: sql.into(),
+                    params: vec![],
+                }],
+            };
+            let a = db.execute_request(&r).unwrap();
+            assert!(!a.receipt.had_wal);
+            let b = db.execute_request(&r).unwrap();
+            assert!(b.replayed);
+            assert_eq!(a.receipt, b.receipt);
+        }
+        let expired = SqlRequest {
+            key: hex::encode(new_key(now_micros().unwrap() - RETRY_WINDOW_MICROS - 1).unwrap()),
+            ..request.clone()
+        };
+        assert!(db
+            .execute_request(&expired)
+            .unwrap_err()
+            .contains("IdempotencyExpired"));
+        assert_eq!(
+            db.query_text("SELECT count(*) FROM counter").unwrap(),
+            Some("1".into())
+        );
+    }
+    {
+        let runtime = Arc::new(Runtime::open(&roots.0, config).unwrap());
+        let vfs = Arc::new(RegisteredVfs::new(runtime).unwrap());
+        let db = Database::open(&vfs).unwrap();
+        assert!(db.execute_request(&request).unwrap().replayed);
+        assert_eq!(
+            db.query_text("SELECT count(*) FROM counter").unwrap(),
+            Some("1".into())
+        );
+    }
+}
+
+#[test]
+fn concurrent_identical_sql_requests_execute_once() {
+    use crate::model::request::*;
+    let roots = TestRoots::new();
+    let runtime =
+        Arc::new(Runtime::open(&roots.0, runtime_config("concurrent-requests", 802)).unwrap());
+    let vfs = Arc::new(RegisteredVfs::new(runtime).unwrap());
+    {
+        let db = Database::open(&vfs).unwrap();
+        db.exec("CREATE TABLE data(value INTEGER)").unwrap();
+    }
+    let request = Arc::new(SqlRequest {
+        key: hex::encode(new_key(now_micros().unwrap()).unwrap()),
+        statements: vec![SqlStatement {
+            sql: "INSERT INTO data VALUES(1)".into(),
+            params: vec![],
+        }],
+    });
+    let barrier = Arc::new(std::sync::Barrier::new(4));
+    let mut workers = Vec::new();
+    for _ in 0..4 {
+        let vfs = vfs.clone();
+        let request = request.clone();
+        let barrier = barrier.clone();
+        workers.push(thread::spawn(move || {
+            barrier.wait();
+            let db = Database::open(&vfs).unwrap();
+            db.execute_request(&request).unwrap().replayed
+        }));
+    }
+    assert_eq!(
+        workers
+            .into_iter()
+            .map(|w| w.join().unwrap())
+            .filter(|replayed| !*replayed)
+            .count(),
+        1
+    );
+    let db = Database::open(&vfs).unwrap();
+    assert_eq!(
+        db.query_text("SELECT count(*) FROM data").unwrap(),
+        Some("1".into())
+    );
+}
+
+#[test]
+fn request_context_does_not_tag_another_threads_debug_transaction() {
+    use crate::model::request::*;
+    let roots = TestRoots::new();
+    let runtime = Arc::new(Runtime::open(&roots.0, runtime_config("request-owner", 803)).unwrap());
+    let vfs = Arc::new(RegisteredVfs::new(runtime.clone()).unwrap());
+    let token = RequestToken {
+        id: new_key(now_micros().unwrap()).unwrap(),
+        digest: request_digest(b"owner"),
+    };
+    *runtime.request_context.lock().unwrap() = Some((thread::current().id(), token.clone()));
+    thread::spawn(move || {
+        let db = Database::open(&vfs).unwrap();
+        db.exec("CREATE TABLE data(value INTEGER)").unwrap();
+    })
+    .join()
+    .unwrap();
+    *runtime.request_context.lock().unwrap() = None;
+    assert!(runtime.client_request_rpc(token, None).unwrap().is_none());
+}

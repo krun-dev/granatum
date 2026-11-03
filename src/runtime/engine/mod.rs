@@ -202,6 +202,9 @@ pub struct Runtime {
     main_lifecycle: MainLifecycle,
     state: Mutex<RuntimeState>,
     commit_guard: Mutex<()>,
+    pub(crate) request_gate: Mutex<()>,
+    pub(crate) request_context:
+        Mutex<Option<(std::thread::ThreadId, crate::model::request::RequestToken)>>,
     maintenance_guard: Mutex<()>,
     keeper: Arc<KeeperClient>,
     keeper_rpc: RpcClient,
@@ -467,6 +470,56 @@ impl Runtime {
         )
     }
 
+    pub fn open_recovered(
+        root: impl AsRef<Path>,
+        config: RuntimeConfig,
+        state: crate::formats::recovery::RecoveryState,
+        recovery_root: crate::formats::recovery::RecoveryRoot,
+    ) -> Result<Self, String> {
+        let path = root.as_ref();
+        if path.join("keeper").exists() {
+            return Err("recovery import requires absent Keeper stores".into());
+        }
+        if config.storage_policy != StoragePolicy::S3Required
+            || config.cluster_id != state.namespace.cluster_id
+        {
+            return Err("recovery requires the target S3 cluster configuration".into());
+        }
+        ensure_direct_runtime_identity(path, &config.identity)?;
+        let connection = KeeperConnection::start_embedded(
+            path,
+            config.cluster_id.clone(),
+            config.identity.clone(),
+            KeeperInitialization::Recovered {
+                state: Box::new(state),
+                root: Box::new(recovery_root),
+            },
+            config.storage_policy,
+            crate::keeper::node::ArchiveConfig::from_env()?,
+        )?;
+        Self::open_inner(
+            path,
+            config,
+            None,
+            runtime_resource_limits_from_env()?,
+            Some(connection),
+        )
+    }
+    pub fn recovery_checkpoint(
+        &self,
+    ) -> Result<Option<crate::formats::recovery::RecoveryRoot>, String> {
+        if self.storage_policy != StoragePolicy::S3Required {
+            return Err("RecoveryRoot requires S3 storage".into());
+        }
+        self._keeper_connection._host.recovery_checkpoint(
+            crate::formats::journal::Namespace {
+                cluster_id: self._keeper_connection.cluster_id.clone(),
+                region_id: self.identity.storage_shard_id,
+                incarnation: self.identity.shard_incarnation,
+            },
+            &crate::storage::s3::S3Store::from_env()?,
+        )
+    }
     pub fn open_restored(
         root: impl AsRef<Path>,
         config: RuntimeConfig,
@@ -638,6 +691,8 @@ impl Runtime {
             main_lifecycle: MainLifecycle::default(),
             state: Mutex::new(state),
             commit_guard: Mutex::new(()),
+            request_gate: Mutex::new(()),
+            request_context: Mutex::new(None),
             maintenance_guard: Mutex::new(()),
             keeper,
             keeper_rpc,
@@ -870,6 +925,33 @@ impl Runtime {
                 self.anchor_path.display()
             ))),
         )
+    }
+
+    pub(crate) fn client_request_rpc(
+        &self,
+        token: crate::model::request::RequestToken,
+        completion: Option<Option<String>>,
+    ) -> Result<Option<crate::model::request::RequestReceipt>, String> {
+        use crate::keeper::rpc::{RpcRequest, RpcResponse};
+        let request = match completion {
+            Some(error) => RpcRequest::CompleteRequest {
+                identity: self.identity.clone(),
+                token,
+                error,
+            },
+            None => RpcRequest::CheckRequest {
+                identity: self.identity.clone(),
+                token,
+            },
+        };
+        match self
+            .keeper_rpc
+            .call(&self.keeper_endpoint, request)
+            .map_err(|e| e.to_string())?
+        {
+            RpcResponse::ClientRequest(r) => Ok(r),
+            _ => Err("invalid request response".into()),
+        }
     }
 
     pub fn keeper_metrics(&self) -> Result<crate::keeper::rpc::KeeperMetrics, String> {

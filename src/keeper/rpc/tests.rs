@@ -32,6 +32,11 @@ struct LoopbackHandler {
 impl RpcHandler for LoopbackHandler {
     fn handle(&self, request: RpcRequest) -> Result<RpcResponse, RpcError> {
         match request {
+            RpcRequest::CheckRequest { .. }
+            | RpcRequest::CompleteRequest { .. }
+            | RpcRequest::ExpireRequests { .. } => {
+                Err(RpcError::Protocol("unsupported in test mock".into()))
+            }
             RpcRequest::GetClusterMap { cluster_id }
                 if cluster_id == self.cluster_map.cluster_id =>
             {

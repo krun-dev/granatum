@@ -304,6 +304,14 @@ fn slow_s3_read_does_not_hold_the_region_write_lock_or_drift_its_snapshot() {
         block: AtomicBool,
     }
     impl ObjectStore for BlockRange {
+        fn compare_and_swap(
+            &self,
+            key: &str,
+            expected: Option<&[u8]>,
+            bytes: &[u8],
+        ) -> Result<bool, String> {
+            self.store.compare_and_swap(key, expected, bytes)
+        }
         fn put_immutable(&self, key: &str, bytes: &[u8]) -> Result<(), String> {
             self.store.put_immutable(key, bytes)
         }
@@ -442,6 +450,14 @@ fn compaction_resumes_persisted_plan_and_snapshot_preserves_new_page_base() {
         fail: AtomicBool,
     }
     impl ObjectStore for LostResponse {
+        fn compare_and_swap(
+            &self,
+            key: &str,
+            expected: Option<&[u8]>,
+            bytes: &[u8],
+        ) -> Result<bool, String> {
+            self.store.compare_and_swap(key, expected, bytes)
+        }
         fn put_immutable(&self, key: &str, bytes: &[u8]) -> Result<(), String> {
             self.store.put_immutable(key, bytes)?;
             if key.contains("/bundle-") && self.fail.swap(false, Ordering::SeqCst) {
@@ -655,6 +671,14 @@ fn new_tail_waits_a_fresh_interval_after_the_previous_batch_is_published() {
         release: Arc<(Mutex<bool>, Condvar)>,
     }
     impl ObjectStore for PauseFirstSegment {
+        fn compare_and_swap(
+            &self,
+            key: &str,
+            expected: Option<&[u8]>,
+            bytes: &[u8],
+        ) -> Result<bool, String> {
+            self.store.compare_and_swap(key, expected, bytes)
+        }
         fn put_immutable(&self, key: &str, bytes: &[u8]) -> Result<(), String> {
             self.store.put_immutable(key, bytes)?;
             if key.contains("/segments/") && self.pause.swap(false, Ordering::SeqCst) {
@@ -736,6 +760,14 @@ fn background_archiver_uses_age_retries_pending_and_does_not_block_other_regions
         lose: AtomicBool,
     }
     impl ObjectStore for LostResponse {
+        fn compare_and_swap(
+            &self,
+            key: &str,
+            expected: Option<&[u8]>,
+            bytes: &[u8],
+        ) -> Result<bool, String> {
+            self.store.compare_and_swap(key, expected, bytes)
+        }
         fn read_range(
             &self,
             key: &str,
@@ -813,6 +845,14 @@ fn background_size_trigger_and_restart_pending_do_not_wait_for_age_limit() {
         lose: AtomicBool,
     }
     impl ObjectStore for LostResponse {
+        fn compare_and_swap(
+            &self,
+            key: &str,
+            expected: Option<&[u8]>,
+            bytes: &[u8],
+        ) -> Result<bool, String> {
+            self.store.compare_and_swap(key, expected, bytes)
+        }
         fn read_range(
             &self,
             key: &str,
@@ -976,6 +1016,14 @@ fn region_archives_and_pending_decisions_are_independent() {
         lose: AtomicBool,
     }
     impl ObjectStore for LostResponse {
+        fn compare_and_swap(
+            &self,
+            key: &str,
+            expected: Option<&[u8]>,
+            bytes: &[u8],
+        ) -> Result<bool, String> {
+            self.store.compare_and_swap(key, expected, bytes)
+        }
         fn read_range(
             &self,
             key: &str,
@@ -1177,6 +1225,7 @@ fn interrupted_region_registration_and_meta_snapshot_recover_all_groups() {
                 &root,
                 &third,
                 false,
+                None,
                 None,
                 host.service.meta_state.clone(),
             ))

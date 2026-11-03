@@ -541,7 +541,13 @@ fn region_journal_s3_roundtrip_recovers_multiple_regions() {
     }
     drop(manager);
     fs::remove_dir_all(&source.0).unwrap();
-    let recovered = RuntimeManager::open(&destination.0, configuration(), first.clone()).unwrap();
+    let recovery_configuration = || {
+        let mut c = configuration();
+        c.cluster_id.push_str("-diagnostic");
+        c
+    };
+    let recovered =
+        RuntimeManager::open(&destination.0, recovery_configuration(), first.clone()).unwrap();
     recovered.register_region(second.clone()).unwrap();
     for id in [&first, &second] {
         let namespace = journal::Namespace {
@@ -560,7 +566,8 @@ fn region_journal_s3_roundtrip_recovers_multiple_regions() {
         );
     }
     drop(recovered);
-    let recovered = RuntimeManager::open(&destination.0, configuration(), second.clone()).unwrap();
+    let recovered =
+        RuntimeManager::open(&destination.0, recovery_configuration(), second.clone()).unwrap();
     assert_eq!(recovered.hosted_regions(), vec![71, 72]);
     for (id, expected) in [(first, "11"), (second, "22")] {
         assert_eq!(
@@ -692,6 +699,14 @@ fn journal_roundtrip(
         fail: AtomicBool,
     }
     impl ObjectStore for LoseCommitResponse {
+        fn compare_and_swap(
+            &self,
+            key: &str,
+            expected: Option<&[u8]>,
+            bytes: &[u8],
+        ) -> Result<bool, String> {
+            self.store.compare_and_swap(key, expected, bytes)
+        }
         fn read_range(
             &self,
             key: &str,
@@ -866,7 +881,13 @@ fn journal_roundtrip(
     drop(manager);
     // Lose every local source file. The only remaining recovery material is immutable OSS.
     std::fs::remove_dir_all(&source.0).unwrap();
-    let recovered = RuntimeManager::open(&destination.0, configuration(), first.clone()).unwrap();
+    let recovery_configuration = || {
+        let mut c = configuration();
+        c.cluster_id.push_str("-diagnostic");
+        c
+    };
+    let recovered =
+        RuntimeManager::open(&destination.0, recovery_configuration(), first.clone()).unwrap();
     let (revision, _) = crate::storage::replay::replay_archive(&store, &namespace, |event| {
         recovered.inner.connection.replay_journal_event(event)
     })
@@ -874,7 +895,8 @@ fn journal_roundtrip(
     assert_eq!(revision, 2);
     // Recovery completes before exposing Compute: discard the bootstrap Runtime view.
     drop(recovered);
-    let recovered = RuntimeManager::open(&destination.0, configuration(), first.clone()).unwrap();
+    let recovered =
+        RuntimeManager::open(&destination.0, recovery_configuration(), first.clone()).unwrap();
     assert_eq!(
         recovered
             .acquire(first.clone())
@@ -1005,4 +1027,193 @@ fn region_journal_s3_roundtrip_compaction_keeps_old_readers_and_reopens_from_bun
         );
         assert!(lease.runtime().region_view().unwrap().base_lsn > 0);
     }
+}
+
+#[test]
+#[ignore = "requires configured S3 endpoint and an isolated S3_ROOT"]
+fn region_journal_s3_roundtrip_formal_recovery_pitr_and_request_receipts() {
+    use crate::formats::journal::Namespace;
+    use crate::model::request::*;
+    use crate::storage::recovery::*;
+    let configuration = |cluster: &str| {
+        let mut c = config(3);
+        c.cluster_id = cluster.into();
+        c.storage_policy = StoragePolicy::S3Required;
+        c.wal_session_rotation_bytes = 1;
+        c
+    };
+    let source = TestRoot::new();
+    let latest_destination = TestRoot::new();
+    let historical_destination = TestRoot::new();
+    let first = identity("formal-recovery-one");
+    let second = identity("formal-recovery-two");
+    let mut third = identity("formal-recovery-other-region");
+    third.storage_shard_id += 1;
+    let namespace = |id: &WalIdentityV1| Namespace {
+        cluster_id: "formal-source".into(),
+        region_id: id.storage_shard_id,
+        incarnation: id.shard_incarnation,
+    };
+    let store = crate::storage::s3::S3Store::from_env().unwrap();
+    let request = SqlRequest {
+        key: hex::encode(new_key(now_micros().unwrap()).unwrap()),
+        statements: vec![SqlStatement {
+            sql: "INSERT INTO data VALUES (1)".into(),
+            params: vec![],
+        }],
+    };
+    let zero = SqlRequest {
+        key: hex::encode(new_key(now_micros().unwrap()).unwrap()),
+        statements: vec![SqlStatement {
+            sql: "UPDATE data SET value=7 WHERE 0".into(),
+            params: vec![],
+        }],
+    };
+    let source_config = configuration("formal-source");
+    let manager = RuntimeManager::open(&source.0, source_config, first.clone()).unwrap();
+    manager.register_region(third.clone()).unwrap();
+    for id in [&first, &second, &third] {
+        let db = manager
+            .acquire(id.clone())
+            .unwrap()
+            .open_database()
+            .unwrap();
+        db.exec("CREATE TABLE data(value INTEGER)").unwrap();
+        db.execute_request(&request).unwrap();
+    }
+    manager
+        .acquire(first.clone())
+        .unwrap()
+        .open_database()
+        .unwrap()
+        .execute_request(&zero)
+        .unwrap();
+    manager.archive_journal(first.storage_shard_id).unwrap();
+    manager.archive_journal(third.storage_shard_id).unwrap();
+    let cut = manager
+        .acquire(first.clone())
+        .unwrap()
+        .runtime()
+        .journal_state()
+        .unwrap()
+        .committed_at_micros;
+    // Materialize a base after the historical cut, then append a later change in the same Region.
+    manager.compact(&first).unwrap();
+    manager.compact(&second).unwrap();
+    manager
+        .acquire(first.clone())
+        .unwrap()
+        .open_database()
+        .unwrap()
+        .exec("INSERT INTO data VALUES(2)")
+        .unwrap();
+    manager.archive_journal(first.storage_shard_id).unwrap();
+    manager
+        .acquire(first.clone())
+        .unwrap()
+        .runtime()
+        .recovery_checkpoint()
+        .unwrap();
+    drop(manager);
+    fs::remove_dir_all(&source.0).unwrap();
+    let now = now_micros().unwrap();
+    let (latest, root) =
+        prepare_restore(&store, &namespace(&first), "formal-latest", None, now, 60).unwrap();
+    let recovered = RuntimeManager::open_recovered(
+        &latest_destination.0,
+        configuration("formal-latest"),
+        latest,
+        root,
+    )
+    .unwrap();
+    let (extra, root) =
+        prepare_restore(&store, &namespace(&third), "formal-latest", None, now, 60).unwrap();
+    recovered.register_recovered_region(extra, root).unwrap();
+    for (id, expected) in [(&first, "2"), (&second, "1"), (&third, "1")] {
+        let db = recovered
+            .acquire(id.clone())
+            .unwrap()
+            .open_database()
+            .unwrap();
+        assert_eq!(
+            db.query_text("SELECT count(*) FROM data").unwrap(),
+            Some(expected.into())
+        );
+        assert!(db.execute_request(&request).unwrap().replayed);
+    }
+    assert!(
+        recovered
+            .acquire(first.clone())
+            .unwrap()
+            .open_database()
+            .unwrap()
+            .execute_request(&zero)
+            .unwrap()
+            .replayed
+    );
+    recovered
+        .acquire(first.clone())
+        .unwrap()
+        .open_database()
+        .unwrap()
+        .exec("INSERT INTO data VALUES(3)")
+        .unwrap();
+    recovered.archive_journal(first.storage_shard_id).unwrap();
+    drop(recovered);
+    let recovered = RuntimeManager::open(
+        &latest_destination.0,
+        configuration("formal-latest"),
+        first.clone(),
+    )
+    .unwrap();
+    assert_eq!(recovered.hosted_regions().len(), 2);
+    assert_eq!(
+        recovered
+            .acquire(first.clone())
+            .unwrap()
+            .open_database()
+            .unwrap()
+            .query_text("SELECT count(*) FROM data")
+            .unwrap(),
+        Some("3".into())
+    );
+    drop(recovered);
+    let (historical, root) = prepare_restore(
+        &store,
+        &namespace(&first),
+        "formal-pitr",
+        Some(cut),
+        now,
+        60,
+    )
+    .unwrap();
+    let historical = RuntimeManager::open_recovered(
+        &historical_destination.0,
+        configuration("formal-pitr"),
+        historical,
+        root,
+    )
+    .unwrap();
+    for id in [&first, &second] {
+        let db = historical
+            .acquire(id.clone())
+            .unwrap()
+            .open_database()
+            .unwrap();
+        assert_eq!(
+            db.query_text("SELECT count(*) FROM data").unwrap(),
+            Some("1".into())
+        );
+        assert!(db.execute_request(&request).unwrap().replayed);
+    }
+    assert!(
+        historical
+            .acquire(first.clone())
+            .unwrap()
+            .open_database()
+            .unwrap()
+            .execute_request(&zero)
+            .unwrap()
+            .replayed
+    );
 }

@@ -115,6 +115,8 @@ impl S3Store {
         if !capability.stat
             || !capability.read
             || !capability.write
+            || !capability.write_with_if_match
+            || !capability.read_with_if_match
             || !capability.write_with_if_not_exists
         {
             return Err(
@@ -355,6 +357,69 @@ fn required_env(name: &str) -> Result<String, String> {
 }
 
 impl ObjectStore for crate::storage::s3::S3Store {
+    fn compare_and_swap(
+        &self,
+        key: &str,
+        expected: Option<&[u8]>,
+        bytes: &[u8],
+    ) -> Result<bool, String> {
+        use opendal::options::ReadOptions;
+        if bytes.len() > 8192 || expected.is_some_and(|v| v.len() > 8192) {
+            return Err("pointer exceeds 8 KiB".into());
+        }
+        let options = match self.inner.op.stat(key) {
+            Ok(metadata) => {
+                if expected.is_none() {
+                    return Ok(false);
+                }
+                if metadata.content_length() > 8192 {
+                    return Err("pointer exceeds 8 KiB".into());
+                }
+                let etag = metadata.etag().ok_or("S3 pointer has no ETag")?.to_owned();
+                let old = match self.inner.op.read_options(
+                    key,
+                    ReadOptions {
+                        if_match: Some(etag.clone()),
+                        ..Default::default()
+                    },
+                ) {
+                    Ok(b) => b.to_vec(),
+                    Err(e) if e.kind() == ErrorKind::ConditionNotMatch => return Ok(false),
+                    Err(e) => return Err(format!("read CAS pointer: {e}")),
+                };
+                if Some(old.as_slice()) != expected {
+                    return Ok(false);
+                }
+                WriteOptions {
+                    if_match: Some(etag),
+                    ..Default::default()
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                if expected.is_some() {
+                    return Ok(false);
+                }
+                WriteOptions {
+                    if_not_exists: true,
+                    ..Default::default()
+                }
+            }
+            Err(e) => return Err(format!("stat CAS pointer: {e}")),
+        };
+        // A timed-out PUT can have succeeded. Resolve its exact bytes before reporting failure.
+        match self.inner.op.write_options(key, bytes.to_vec(), options) {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == ErrorKind::ConditionNotMatch => Ok(false),
+            Err(e) => {
+                if self.read_optional_bounded(key, 8192)?.as_deref() == Some(bytes) {
+                    Ok(true)
+                } else {
+                    Err(format!("write CAS pointer: {e}"))
+                }
+            }
+        }
+    }
+
     fn read_range(
         &self,
         key: &str,
