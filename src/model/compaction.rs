@@ -213,7 +213,7 @@ pub trait CompactionPageSource {
 }
 
 /// Writes only new objects under task.output_id; has no delete or install capability.
-pub trait CompactionOutputStore {
+pub trait CompactionOutputStore: Sync {
     fn put(
         &self,
         task: &CompactionTask,

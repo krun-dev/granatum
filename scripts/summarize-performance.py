@@ -16,8 +16,8 @@ def percentile(values, fraction):
 
 
 def delta(item, section, field):
-    before = item.get("measured_before", {}).get(section, {}).get(field, 0)
-    after = item.get("measured_after", {}).get(section, {}).get(field, 0)
+    before = item.get("measured_before", item.get("before", {})).get(section, {}).get(field, 0)
+    after = item.get("measured_after", item.get("after", {})).get(section, {}).get(field, 0)
     return after - before
 
 
@@ -35,6 +35,7 @@ def main():
     records = []
     for item in samples:
         count = item.get("latency", {}).get("count", 0)
+        measured = bool(item.get("measured_before", item.get("before")))
         record = {key: item[key] for key in ("backend", "stage", "rows", "repeat")}
         record.update(samples=count, payload_mib=item["rows"] / 1024,
                       startup_ms=item.get("startup_ms"),
@@ -54,23 +55,29 @@ def main():
             for label, fraction in (("p50", .5), ("p95", .95), ("p99", .99)):
                 record[operation + "_" + label + "_ms"] = percentile(values, fraction)
         for field in ("get", "head", "put", "post", "delete", "http_errors", "transport_errors"):
-            record["http_" + field] = delta(item, "s3_http", field) if count else None
+            record["http_" + field] = delta(item, "s3_http", field) if measured else None
         for field in ("range_requests", "base_range_requests", "range_bytes",
                       "index_cache_hits", "base_cache_hits", "summary_skips"):
-            record[field] = delta(item, "archive_reads", field) if count else None
+            record[field] = delta(item, "archive_reads", field) if measured else None
         record["http_get_per_query"] = record["http_get"] / count if count else None
         record["page_bytes_per_query"] = record["range_bytes"] / count if count else None
         record["base_requests_per_query"] = record["base_range_requests"] / count if count else None
         record["page_cache_hits"] = delta(item, "vfs", "page_cache_hits") if count else None
         record["page_cache_misses"] = delta(item, "vfs", "page_cache_misses") if count else None
         for field in ("calls", "connects", "reused"):
-            record["rpc_" + field] = delta(item, "rpc", field) if count else None
+            record["rpc_" + field] = delta(item, "rpc", field) if measured else None
         for field in ("close_ms", "open_ms", "archive_work_ms", "gc_wait_ms", "reopens"):
             record["connection_" + field] = delta(item, "connection_maintenance", field) if count else None
+        phases = ("rpc", "raft_wait", "raft_append", "raft_metadata", "apply", "apply_metadata", "payload_sync", "archive", "archive_build", "archive_upload", "archive_decide", "archive_confirm", "recovery", "compaction", "compaction_source", "compaction_upload", "range_read", "object_get", "object_put")
+        for phase in phases:
+            before = item.get("measured_before", item.get("before", {})).get("timing", {}).get(phase, {})
+            after = item.get("measured_after", item.get("after", {})).get("timing", {}).get(phase, {})
+            for field in ("calls", "ms", "bytes"):
+                record["timing_" + phase + "_" + field] = after.get(field, 0) - before.get(field, 0) if measured else None
         for field in ("commit_lsn", "archived_lsn", "base_lsn"):
-            record[field] = item.get("measured_before", {}).get("region", {}).get(field)
-        archiver_before = item.get("measured_before", {}).get("archiver", {})
-        archiver_after = item.get("measured_after", {}).get("archiver", {})
+            record[field] = item.get("measured_before", item.get("before", {})).get("region", {}).get(field)
+        archiver_before = item.get("measured_before", item.get("before", {})).get("archiver", {})
+        archiver_after = item.get("measured_after", item.get("after", {})).get("archiver", {})
         for field in ("attempts", "completed_batches", "failures"):
             record["archiver_" + field] = archiver_after.get(field, 0) - archiver_before.get(field, 0)
         records.append(record)

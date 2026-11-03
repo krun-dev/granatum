@@ -76,6 +76,7 @@ impl RegionService {
         request: RaftAppRequest,
     ) -> Result<RaftAppResponse, RpcError> {
         let bytes = encode_request(&request).map_err(RpcError::Protocol)?;
+        let _timing = crate::support::timing::Timer::start(crate::support::timing::Phase::RaftWait);
         let response = self
             .region_raft
             .client_write(bytes)

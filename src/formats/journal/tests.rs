@@ -172,3 +172,55 @@ fn replay_uses_only_adopted_objects_and_missing_segment_is_not_a_chain_end() {
         .unwrap_err()
         .contains("missing"));
 }
+
+#[test]
+fn prepared_archive_reuses_summary_and_preserves_chain_boundaries() {
+    let (events, commit, original) = fixture();
+    let (bytes, summary) =
+        build_segment_with_summary(&commit.namespace, commit.previous_segment_digest, &events)
+            .unwrap();
+    assert_eq!(bytes, original);
+    assert_eq!(
+        summary,
+        summarize(
+            &events,
+            commit.first_seq,
+            commit.first_previous_event_digest
+        )
+        .unwrap()
+    );
+    assert_eq!(decode_segment(&bytes, &commit).unwrap(), events);
+    let (_, checked) = analyze_segment(&commit, &events).unwrap();
+    assert_eq!(checked, summary);
+    let mut wrong = commit.clone();
+    wrong.first_previous_event_digest = [99; 32];
+    assert!(analyze_segment(&wrong, &events).is_err());
+    wrong = commit.clone();
+    wrong.first_seq += 1;
+    wrong.last_seq += 1;
+    assert!(analyze_segment(&wrong, &events).is_err());
+}
+
+#[test]
+fn metadata_access_does_not_weaken_event_frame_validation() {
+    let mut record = crate::model::protocol::tests::record(0, 1, 1);
+    record.assign_request_identity().unwrap();
+    let command = record.encode().unwrap();
+    assert_eq!(
+        WalTxnRecordV1::encoded_identity(&command).unwrap(),
+        record.identity
+    );
+    assert_eq!(
+        WalTxnRecordV1::encoded_position(&command).unwrap(),
+        (record.commit_lsn, record.digest().unwrap())
+    );
+    let event = RegionEvent {
+        region_seq: 1,
+        committed_at_micros: 1,
+        previous_digest: [0; 32],
+        payload: EventPayload::CommitWal { command },
+    };
+    let mut bytes = event.encode().unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    assert!(RegionEvent::decode(&bytes).is_err());
+}

@@ -1,5 +1,7 @@
 # 2026-11-03 读链路优化：真实 TOS 内网复测
 
+后续归档去重解析、Range 合并和 compaction 流水线优化见[最新复测](2026-11-03-archive-compaction-performance.md)。下文保留本轮历史结果。
+
 本轮接通持久 RPC、普通 SQL 的连续读页预取、Region WAL 记录的页位置缓存，以及 64 KiB Page Base 校验块与相邻块合并读取。Raft 和内容文件同步、事务引用发布及幂等回执语义保持原有边界。
 
 在相同 Linux 机器、北京 TOS 内网端点，对 64/256 MiB payload 各跑一轮；基线为[上一轮顺序文件存储版本](2026-11-03-file-storage-performance.md)。SQL、随机种子、计时样本数、原有页面/索引/块缓存字节预算、连接重开频率和默认快照阈值不变。新增每 Region 最多 8 MiB 的 WAL 页位置缓存，内存不是严格等额对照。单 voter、单连接 SQLite/VFS 路径，不含 HTTP 和多节点复制。构建是 `8fb71a2` 基础上的未提交改动，全部源码及二进制 SHA-256 见 [provenance.json](2026-11-03-read-path-performance/provenance.json)。

@@ -62,24 +62,40 @@ struct Cache {
 
 pub struct ArchiveReader {
     store: Arc<dyn ObjectStore>,
-    pub(crate) bases: crate::storage::base_reader::BaseReader,
-    cache: Mutex<Cache>,
-    requests: AtomicU64,
-    bytes: AtomicU64,
-    hits: AtomicU64,
-    skips: AtomicU64,
+    pub(crate) bases: Arc<crate::storage::base_reader::BaseReader>,
+    cache: Arc<Mutex<Cache>>,
+    ranges: Arc<crate::storage::prefetch::RangeStats>,
+    prefetch: Option<crate::storage::prefetch::RangePrefetch>,
+    hits: Arc<AtomicU64>,
+    skips: Arc<AtomicU64>,
 }
 
 impl ArchiveReader {
     pub fn new(store: Arc<dyn ObjectStore>) -> Self {
         Self {
-            bases: crate::storage::base_reader::BaseReader::new(store.clone()),
+            bases: Arc::new(crate::storage::base_reader::BaseReader::new(store.clone())),
             store,
-            cache: Mutex::new(Cache::default()),
-            requests: AtomicU64::new(0),
-            bytes: AtomicU64::new(0),
-            hits: AtomicU64::new(0),
-            skips: AtomicU64::new(0),
+            cache: Arc::new(Mutex::new(Cache::default())),
+            ranges: Arc::new(crate::storage::prefetch::RangeStats::default()),
+            prefetch: None,
+            hits: Arc::new(AtomicU64::new(0)),
+            skips: Arc::new(AtomicU64::new(0)),
+        }
+    }
+    /// Task-scoped physical windows, with shared metadata and physical I/O metrics.
+    /// Foreground reads keep their original narrow ranges.
+    pub(crate) fn for_compaction(&self) -> Self {
+        Self {
+            store: self.store.clone(),
+            bases: self.bases.clone(),
+            cache: self.cache.clone(),
+            ranges: self.ranges.clone(),
+            hits: self.hits.clone(),
+            skips: self.skips.clone(),
+            prefetch: Some(crate::storage::prefetch::RangePrefetch::new(
+                self.store.clone(),
+                self.ranges.clone(),
+            )),
         }
     }
     pub(crate) fn object_store(&self) -> Arc<dyn ObjectStore> {
@@ -90,22 +106,23 @@ impl ArchiveReader {
         ReadStats {
             base_cache_hits: base_hits,
             base_range_requests: base_requests,
-            range_requests: self.requests.load(Ordering::Relaxed) + base_requests,
-            range_bytes: self.bytes.load(Ordering::Relaxed) + base_bytes,
+            range_requests: self.ranges.requests.load(Ordering::Relaxed) + base_requests,
+            range_bytes: self.ranges.bytes.load(Ordering::Relaxed) + base_bytes,
             index_cache_hits: self.hits.load(Ordering::Relaxed),
             summary_skips: self.skips.load(Ordering::Relaxed),
         }
     }
     fn range(&self, extent: &ArchiveExtent, offset: u64, length: u64) -> Result<Vec<u8>, String> {
-        let bytes =
-            self.store
-                .read_range(&extent.segment.key, extent.segment.size, offset, length)?;
-        self.requests.fetch_add(1, Ordering::Relaxed);
-        self.bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
-        if bytes.len() as u64 != length {
-            return Err("short archive range response".into());
+        if let Some(prefetch) = &self.prefetch {
+            return prefetch.read(&extent.segment.key, extent.segment.size, offset, length);
         }
-        Ok(bytes)
+        self.ranges.read(
+            self.store.as_ref(),
+            &extent.segment.key,
+            extent.segment.size,
+            offset,
+            length,
+        )
     }
     pub(crate) fn index(
         &self,
@@ -195,15 +212,16 @@ impl ArchiveReader {
                     return Err("page reconstruction cancelled".into());
                 }
                 let index = self.index(extent, &plan.identity)?;
+                let mut frames = Vec::new();
+                let mut selected = vec![false; plan.page_nos.len()];
                 for tx in index
                     .transactions
                     .iter()
                     .rev()
                     .filter(|tx| tx.lsn > plan.base_lsn && tx.lsn <= plan.at_lsn)
                 {
-                    let mut frames = Vec::new();
                     for (position, &page_no) in plan.page_nos.iter().enumerate() {
-                        if plan.local[position].is_some() {
+                        if plan.local[position].is_some() || selected[position] {
                             continue;
                         }
                         if tx.db_size < page_no {
@@ -212,45 +230,45 @@ impl ArchiveReader {
                             .frames
                             .binary_search_by_key(&page_no, |frame| frame.page_no)
                         {
-                            frames.push((position, &tx.frames[i]));
+                            selected[position] = true;
+                            frames.push((position, &tx.frames[i], tx.lsn));
                         }
                     }
-                    frames.sort_by_key(|(_, frame)| frame.offset);
-                    let mut first = 0;
-                    while first < frames.len() {
-                        if cancelled() {
-                            return Err("page reconstruction cancelled".into());
-                        }
-                        let start = frames[first].1.offset;
-                        let mut end = start + index.page_size as u64;
-                        let mut last = first + 1;
-                        // Read adjacent WAL frames together, including their small
-                        // record headers. This keeps bulk compaction from issuing
-                        // one object-store request per 4 KiB page.
-                        while last < frames.len() {
-                            let next = frames[last].1.offset;
-                            if next > end + 128
-                                || next + index.page_size as u64 - start > 1024 * 1024
-                            {
-                                break;
-                            }
-                            end = next + index.page_size as u64;
-                            last += 1;
-                        }
-                        let bytes = self.range(extent, start, end - start)?;
-                        for (position, frame) in &frames[first..last] {
-                            let offset = (frame.offset - start) as usize;
-                            let page = &bytes[offset..offset + index.page_size as usize];
-                            if crate::model::objects::digest(page) != frame.digest {
-                                return Err("indexed page digest disagrees with range bytes".into());
-                            }
-                            plan.local[*position] = Some(PageLookup::Found {
-                                page: page.to_vec(),
-                                source_lsn: tx.lsn,
-                            });
-                        }
-                        first = last;
+                }
+                frames.sort_by_key(|(_, frame, _)| frame.offset);
+                let mut first = 0;
+                while first < frames.len() {
+                    if cancelled() {
+                        return Err("page reconstruction cancelled".into());
                     }
+                    let start = frames[first].1.offset;
+                    let mut end = start + index.page_size as u64;
+                    let mut last = first + 1;
+                    // Read adjacent WAL frames together, including their small
+                    // record headers. This keeps bulk compaction from issuing
+                    // one object-store request per 4 KiB page.
+                    while last < frames.len() {
+                        let next = frames[last].1.offset;
+                        if next > end + 4096 || next + index.page_size as u64 - start > 1024 * 1024
+                        {
+                            break;
+                        }
+                        end = next + index.page_size as u64;
+                        last += 1;
+                    }
+                    let bytes = self.range(extent, start, end - start)?;
+                    for (position, frame, source_lsn) in &frames[first..last] {
+                        let offset = (frame.offset - start) as usize;
+                        let page = &bytes[offset..offset + index.page_size as usize];
+                        if crate::model::objects::digest(page) != frame.digest {
+                            return Err("indexed page digest disagrees with range bytes".into());
+                        }
+                        plan.local[*position] = Some(PageLookup::Found {
+                            page: page.to_vec(),
+                            source_lsn: *source_lsn,
+                        });
+                    }
+                    first = last;
                 }
             }
             if plan.local.iter().all(Option::is_some) {

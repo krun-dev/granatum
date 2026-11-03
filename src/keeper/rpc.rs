@@ -284,6 +284,7 @@ impl RpcClient {
     }
 
     pub fn call(&self, endpoint: &str, request: RpcRequest) -> Result<RpcResponse, RpcError> {
+        let _timing = crate::support::timing::Timer::start(crate::support::timing::Phase::Rpc);
         let mutation = request.may_have_mutated_remote_state();
         let payload = encode(&RequestEnvelope {
             version: RPC_PROTOCOL_VERSION,

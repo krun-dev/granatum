@@ -194,10 +194,12 @@ impl BaseReader {
             let mut last = first + 1;
             while last < chunks.len()
                 && chunks[last].bundle == chunks[first].bundle
-                && chunks[last].offset == end
-                && end + chunks[last].count as u64 * PAGE_BYTES as u64 - start <= 1024 * 1024
+                && chunks[last].offset >= end
+                && chunks[last].offset <= end + 64 * 1024
+                && chunks[last].offset + chunks[last].count as u64 * PAGE_BYTES as u64 - start
+                    <= 1024 * 1024
             {
-                end += chunks[last].count as u64 * PAGE_BYTES as u64;
+                end = chunks[last].offset + chunks[last].count as u64 * PAGE_BYTES as u64;
                 last += 1;
             }
             let bytes = self.read(&chunks[first].bundle, start, end - start)?;

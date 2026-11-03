@@ -1,0 +1,125 @@
+//! Inclusive benchmark-only timings; parallel/nested spans must not be added as wall time.
+#[derive(Clone, Copy)]
+#[repr(usize)]
+pub enum Phase {
+    Rpc,
+    RaftWait,
+    RaftAppend,
+    RaftMetadata,
+    Apply,
+    ApplyMetadata,
+    PayloadSync,
+    Archive,
+    ArchiveBuild,
+    ArchiveUpload,
+    ArchiveDecide,
+    ArchiveConfirm,
+    Recovery,
+    Compaction,
+    CompactionSource,
+    CompactionUpload,
+    RangeRead,
+    ObjectGet,
+    ObjectPut,
+}
+#[cfg(feature = "benchmarks")]
+const PHASES: [&str; 19] = [
+    "rpc",
+    "raft_wait",
+    "raft_append",
+    "raft_metadata",
+    "apply",
+    "apply_metadata",
+    "payload_sync",
+    "archive",
+    "archive_build",
+    "archive_upload",
+    "archive_decide",
+    "archive_confirm",
+    "recovery",
+    "compaction",
+    "compaction_source",
+    "compaction_upload",
+    "range_read",
+    "object_get",
+    "object_put",
+];
+#[cfg(feature = "benchmarks")]
+struct Counter {
+    calls: std::sync::atomic::AtomicU64,
+    ns: std::sync::atomic::AtomicU64,
+    bytes: std::sync::atomic::AtomicU64,
+}
+#[cfg(feature = "benchmarks")]
+static COUNTERS: [Counter; 19] = [const {
+    Counter {
+        calls: std::sync::atomic::AtomicU64::new(0),
+        ns: std::sync::atomic::AtomicU64::new(0),
+        bytes: std::sync::atomic::AtomicU64::new(0),
+    }
+}; 19];
+pub struct Timer {
+    #[cfg(feature = "benchmarks")]
+    phase: Phase,
+    #[cfg(feature = "benchmarks")]
+    start: std::time::Instant,
+}
+impl Timer {
+    #[inline]
+    pub fn start(phase: Phase) -> Self {
+        let _ = phase;
+        Self {
+            #[cfg(feature = "benchmarks")]
+            phase,
+            #[cfg(feature = "benchmarks")]
+            start: std::time::Instant::now(),
+        }
+    }
+}
+impl Drop for Timer {
+    fn drop(&mut self) {
+        #[cfg(feature = "benchmarks")]
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+            let c = &COUNTERS[self.phase as usize];
+            c.calls.fetch_add(1, Relaxed);
+            c.ns.fetch_add(
+                self.start.elapsed().as_nanos().min(u64::MAX as u128) as u64,
+                Relaxed,
+            );
+        }
+    }
+}
+#[inline]
+pub fn bytes(phase: Phase, size: usize) {
+    let _ = (phase, size);
+    #[cfg(feature = "benchmarks")]
+    COUNTERS[phase as usize]
+        .bytes
+        .fetch_add(size as u64, std::sync::atomic::Ordering::Relaxed);
+}
+#[cfg(feature = "benchmarks")]
+#[derive(serde::Serialize)]
+pub struct Sample {
+    calls: u64,
+    ms: f64,
+    bytes: u64,
+}
+#[cfg(feature = "benchmarks")]
+pub fn snapshot() -> std::collections::BTreeMap<&'static str, Sample> {
+    use std::sync::atomic::Ordering::Relaxed;
+    PHASES
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            (
+                *name,
+                Sample {
+                    calls: COUNTERS[i].calls.load(Relaxed),
+                    ms: COUNTERS[i].ns.load(Relaxed) as f64 / 1e6,
+                    bytes: COUNTERS[i].bytes.load(Relaxed),
+                },
+            )
+        })
+        .collect()
+}

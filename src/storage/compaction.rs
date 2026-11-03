@@ -5,6 +5,30 @@ use crate::model::protocol::WalIdentityV1;
 use crate::storage::base_reader::BaseReader;
 use crate::storage::objects::ObjectStore;
 use std::sync::Arc;
+type PendingUpload<'a> = (
+    std::thread::ScopedJoinHandle<'a, Result<ObjectRef, String>>,
+    Vec<(u32, u32, u64, [u8; 32])>,
+);
+fn finish_upload(
+    upload: Option<PendingUpload<'_>>,
+    chunks: &mut Vec<ChunkRef>,
+) -> Result<(), String> {
+    if let Some((worker, entries)) = upload {
+        let object = worker
+            .join()
+            .map_err(|_| "compaction upload worker panicked")??;
+        for (first, count, offset, checksum) in entries {
+            chunks.push(ChunkRef {
+                first,
+                count,
+                offset,
+                checksum,
+                bundle: object.clone(),
+            });
+        }
+    }
+    Ok(())
+}
 pub struct LocalExecutor<'a> {
     pub reader: &'a BaseReader,
     pub previous: Option<BaseManifest>,
@@ -17,101 +41,104 @@ impl CompactionExecutor for LocalExecutor<'_> {
         source: &dyn CompactionPageSource,
         output: &dyn CompactionOutputStore,
     ) -> Result<TaskOutput, String> {
-        plan.validate()?;
-        if !plan.tasks.contains(task) {
-            return Err("executor received an unregistered task".into());
-        }
-        let mut chunks = Vec::new();
-        let mut pending = Vec::new();
-        let mut bundle = bundle_header(&plan.identity, task.output_id);
-        let flush = |bundle: &mut Vec<u8>,
-                     pending: &mut Vec<(u32, u32, u64, [u8; 32])>,
-                     chunks: &mut Vec<ChunkRef>|
-         -> Result<(), String> {
-            if pending.is_empty() {
-                return Ok(());
+        std::thread::scope(|scope| {
+            plan.validate()?;
+            if !plan.tasks.contains(task) {
+                return Err("executor received an unregistered task".into());
             }
-            let object = output.put(task, "bundle", bundle)?;
-            for (first, count, offset, checksum) in pending.drain(..) {
-                chunks.push(ChunkRef {
-                    first,
-                    count,
-                    bundle: object.clone(),
-                    offset,
-                    checksum,
-                });
-            }
-            *bundle = bundle_header(&plan.identity, task.output_id);
-            Ok(())
-        };
-        let mut first = task.pages.first;
-        let mut input: Option<(u32, Vec<u8>)> = None;
-        while first < task.pages.end_exclusive {
-            let count = CHUNK_PAGES.min(task.pages.end_exclusive - first);
-            let reusable = self
-                .previous
-                .as_ref()
-                .filter(|old| {
-                    first + count - 1 <= old.logical_page_count
-                        && !source.dirty(first, first + count)
-                })
-                .map(|old| self.reader.chunk(old, first))
-                .transpose()?
-                .filter(|c| c.first == first && c.count == count);
-            if let Some(chunk) = reusable {
-                chunks.push(chunk);
-            } else {
-                if bundle.len() + count as usize * PAGE_BYTES > BUNDLE_TARGET + HEADER_BYTES {
-                    flush(&mut bundle, &mut pending, &mut chunks)?;
+            let mut chunks = Vec::new();
+            let mut pending = Vec::new();
+            let mut bundle = bundle_header(&plan.identity, task.output_id);
+            let mut upload = None;
+            let mut flush = |bundle: &mut Vec<u8>,
+                             pending: &mut Vec<(u32, u32, u64, [u8; 32])>,
+                             chunks: &mut Vec<ChunkRef>|
+             -> Result<(), String> {
+                if pending.is_empty() {
+                    return Ok(());
                 }
-                if !input.as_ref().is_some_and(|(start, bytes)| {
-                    first >= *start && (first - start + count) as usize * PAGE_BYTES <= bytes.len()
-                }) {
-                    // Verification blocks are small; source reconstruction still
-                    // batches up to 64 pages, stopping before reusable clean blocks.
-                    let mut read_end = first + count;
-                    while read_end < task.pages.end_exclusive && read_end - first < 64 {
-                        let next_end = (read_end + CHUNK_PAGES).min(task.pages.end_exclusive);
-                        if self.previous.as_ref().is_some_and(|old| {
-                            next_end - 1 <= old.logical_page_count
-                                && !source.dirty(read_end, next_end)
-                        }) {
-                            break;
+                finish_upload(upload.take(), chunks)?;
+                let bytes =
+                    std::mem::replace(bundle, bundle_header(&plan.identity, task.output_id));
+                let entries = std::mem::take(pending);
+                upload = Some((
+                    scope.spawn(move || output.put(task, "bundle", &bytes)),
+                    entries,
+                ));
+                Ok(())
+            };
+            let mut first = task.pages.first;
+            let mut input: Option<(u32, Vec<u8>)> = None;
+            while first < task.pages.end_exclusive {
+                let count = CHUNK_PAGES.min(task.pages.end_exclusive - first);
+                let reusable = self
+                    .previous
+                    .as_ref()
+                    .filter(|old| {
+                        first + count - 1 <= old.logical_page_count
+                            && !source.dirty(first, first + count)
+                    })
+                    .map(|old| self.reader.chunk(old, first))
+                    .transpose()?
+                    .filter(|c| c.first == first && c.count == count);
+                if let Some(chunk) = reusable {
+                    chunks.push(chunk);
+                } else {
+                    if bundle.len() + count as usize * PAGE_BYTES > BUNDLE_TARGET + HEADER_BYTES {
+                        flush(&mut bundle, &mut pending, &mut chunks)?;
+                    }
+                    if !input.as_ref().is_some_and(|(start, bytes)| {
+                        first >= *start
+                            && (first - start + count) as usize * PAGE_BYTES <= bytes.len()
+                    }) {
+                        // Verification blocks are small; source reconstruction still
+                        // batches up to 256 pages, stopping before reusable clean blocks.
+                        let mut read_end = first + count;
+                        while read_end < task.pages.end_exclusive && read_end - first < 256 {
+                            let next_end = (read_end + CHUNK_PAGES).min(task.pages.end_exclusive);
+                            if self.previous.as_ref().is_some_and(|old| {
+                                next_end - 1 <= old.logical_page_count
+                                    && !source.dirty(read_end, next_end)
+                            }) {
+                                break;
+                            }
+                            read_end = next_end;
                         }
-                        read_end = next_end;
+                        let bytes = source.read_pages(plan, first, read_end - first)?;
+                        if bytes.len() != (read_end - first) as usize * PAGE_BYTES {
+                            return Err("compactor PageSource returned a short input batch".into());
+                        }
+                        input = Some((first, bytes));
                     }
-                    let bytes = source.read_pages(plan, first, read_end - first)?;
-                    if bytes.len() != (read_end - first) as usize * PAGE_BYTES {
-                        return Err("compactor PageSource returned a short input batch".into());
+                    let (start, bytes) = input.as_ref().unwrap();
+                    let offset = (first - start) as usize * PAGE_BYTES;
+                    let bytes = &bytes[offset..offset + count as usize * PAGE_BYTES];
+                    if bytes.len() != count as usize * PAGE_BYTES {
+                        return Err("compactor PageSource returned a short chunk".into());
                     }
-                    input = Some((first, bytes));
+                    pending.push((first, count, bundle.len() as u64, digest(bytes)));
+                    bundle.extend_from_slice(bytes);
                 }
-                let (start, bytes) = input.as_ref().unwrap();
-                let offset = (first - start) as usize * PAGE_BYTES;
-                let bytes = &bytes[offset..offset + count as usize * PAGE_BYTES];
-                if bytes.len() != count as usize * PAGE_BYTES {
-                    return Err("compactor PageSource returned a short chunk".into());
-                }
-                pending.push((first, count, bundle.len() as u64, digest(bytes)));
-                bundle.extend_from_slice(bytes);
+                first += count;
             }
-            first += count;
-        }
-        flush(&mut bundle, &mut pending, &mut chunks)?;
-        chunks.sort_by_key(|c| c.first);
-        let index = PageIndex {
-            tenant_id: plan.identity.tenant_id.clone(),
-            db_id: plan.identity.db_id.clone(),
-            pages: task.pages,
-            chunks,
-        };
-        let bytes = index.encode()?;
-        PageIndex::decode(&bytes, &plan.identity, task.pages)?;
-        Ok(TaskOutput {
-            output_id: task.output_id,
-            pages: task.pages,
-            input_root: task.input_root,
-            page_index: output.put(task, "index", &bytes)?,
+            flush(&mut bundle, &mut pending, &mut chunks)?;
+            drop(flush);
+            finish_upload(upload.take(), &mut chunks)?;
+            chunks.sort_by_key(|c| c.first);
+            let index = PageIndex {
+                tenant_id: plan.identity.tenant_id.clone(),
+                db_id: plan.identity.db_id.clone(),
+                pages: task.pages,
+                chunks,
+            };
+            let bytes = index.encode()?;
+            PageIndex::decode(&bytes, &plan.identity, task.pages)?;
+            Ok(TaskOutput {
+                output_id: task.output_id,
+                pages: task.pages,
+                input_root: task.input_root,
+                page_index: output.put(task, "index", &bytes)?,
+            })
         })
     }
 }
@@ -122,6 +149,8 @@ pub struct OutputStore {
 }
 impl CompactionOutputStore for OutputStore {
     fn put(&self, task: &CompactionTask, name: &str, bytes: &[u8]) -> Result<ObjectRef, String> {
+        let _timing =
+            crate::support::timing::Timer::start(crate::support::timing::Phase::CompactionUpload);
         if !matches!(name, "index" | "bundle") {
             return Err("invalid compaction output role".into());
         }

@@ -451,13 +451,28 @@ impl ObjectStore for crate::storage::s3::S3Store {
         offset: u64,
         length: u64,
     ) -> Result<Vec<u8>, String> {
-        self.read_range_exact(key, object_size, offset, length)
+        let _timing =
+            crate::support::timing::Timer::start(crate::support::timing::Phase::RangeRead);
+        let result = self.read_range_exact(key, object_size, offset, length);
+        if let Ok(bytes) = &result {
+            crate::support::timing::bytes(crate::support::timing::Phase::RangeRead, bytes.len());
+        }
+        result
     }
     fn put_immutable(&self, key: &str, bytes: &[u8]) -> Result<(), String> {
+        let _timing =
+            crate::support::timing::Timer::start(crate::support::timing::Phase::ObjectPut);
+        crate::support::timing::bytes(crate::support::timing::Phase::ObjectPut, bytes.len());
         self.put_immutable(key, bytes, "application/octet-stream")
     }
     fn read_optional(&self, key: &str, limit: usize) -> Result<Option<Vec<u8>>, String> {
-        self.read_optional_bounded(key, limit as u64)
+        let _timing =
+            crate::support::timing::Timer::start(crate::support::timing::Phase::ObjectGet);
+        let result = self.read_optional_bounded(key, limit as u64);
+        if let Ok(Some(bytes)) = &result {
+            crate::support::timing::bytes(crate::support::timing::Phase::ObjectGet, bytes.len());
+        }
+        result
     }
 }
 

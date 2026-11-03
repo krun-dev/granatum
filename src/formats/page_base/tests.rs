@@ -124,6 +124,19 @@ fn canonical_bases_reuse_clean_chunks_and_reject_broken_coverage() {
         random.stats().1 < 128 * 1024,
         "random reads must not fetch a 1 MiB chunk"
     );
+    let gaps = BaseReader::new(store.clone());
+    gaps.read_page(&base, 17).unwrap(); // middle 64 KiB block is already cached
+    let before = gaps.stats().0;
+    gaps.prefetch(&base, &[1, 33]).unwrap();
+    assert_eq!(
+        gaps.stats().0 - before,
+        1,
+        "cached middle blocks must not split a bounded GET"
+    );
+    for page in [1, 17, 33] {
+        assert_eq!(gaps.read_page(&base, page).unwrap()[0], (page % 251) as u8);
+    }
+    assert_eq!(gaps.stats().0 - before, 1);
     let cold = BaseReader::new(store);
     assert_eq!(cold.read_page(&next, 2).unwrap(), vec![99; PAGE_BYTES]);
     assert_eq!(
@@ -137,4 +150,35 @@ fn canonical_bases_reuse_clean_chunks_and_reject_broken_coverage() {
     let mut bytes = bytes;
     bytes[11] = 1;
     assert!(BaseManifest::decode(&bytes).is_err());
+}
+
+#[test]
+fn upload_failure_does_not_publish_an_index_or_leave_an_unjoined_upload() {
+    struct Failed(std::sync::atomic::AtomicBool);
+    impl CompactionOutputStore for Failed {
+        fn put(&self, _: &CompactionTask, name: &str, _: &[u8]) -> Result<ObjectRef, String> {
+            assert_eq!(name, "bundle", "failed bundle must never be indexed");
+            self.0.store(true, std::sync::atomic::Ordering::Release);
+            Err("injected upload failure".into())
+        }
+    }
+    let identity = crate::model::protocol::tests::record(0, 1, 1).identity;
+    let plan = plan(
+        identity,
+        1,
+        BaseVersion {
+            lsn: 0,
+            manifest_digest: [1; 32],
+        },
+    );
+    let reader = BaseReader::new(Arc::new(crate::storage::objects::TestStore::default()));
+    let output = Failed(std::sync::atomic::AtomicBool::new(false));
+    let error = LocalExecutor {
+        reader: &reader,
+        previous: None,
+    }
+    .execute(&plan, &plan.tasks[0], &Pages { changed: false }, &output)
+    .unwrap_err();
+    assert!(error.contains("injected upload failure"));
+    assert!(output.0.load(std::sync::atomic::Ordering::Acquire));
 }

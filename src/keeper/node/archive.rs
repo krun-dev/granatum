@@ -7,6 +7,7 @@ pub(super) fn archive_region(
     store: &dyn crate::storage::objects::ObjectStore,
 ) -> Result<Option<crate::formats::journal::ArchiveResult>, String> {
     use crate::formats::journal::{self, ArchiveCommit, ArchiveResult};
+    let _timing = crate::support::timing::Timer::start(crate::support::timing::Phase::Archive);
     let region = service
         .region(namespace.region_id)
         .map_err(|e| e.to_string())?;
@@ -48,10 +49,14 @@ pub(super) fn archive_region(
         let last_seq = first_seq
             .checked_add(batch.events.len() as u64 - 1)
             .ok_or("archive sequence overflow")?;
-        let (event_range_digest, last_event_digest, watermarks) =
-            journal::summarize(&batch.events, first_seq, batch.state.archived_event_digest)?;
-        let segment =
-            journal::build_segment(&namespace, batch.state.segment_digest, &batch.events)?;
+        let build_timer =
+            crate::support::timing::Timer::start(crate::support::timing::Phase::ArchiveBuild);
+        let (segment, (event_range_digest, last_event_digest, watermarks)) =
+            journal::build_segment_with_summary(
+                &namespace,
+                batch.state.segment_digest,
+                &batch.events,
+            )?;
         let segment_digest = crate::model::objects::digest(&segment);
         let commit = ArchiveCommit {
             namespace: namespace.clone(),
@@ -75,9 +80,15 @@ pub(super) fn archive_region(
             },
         };
         let bytes = commit.encode()?;
-        journal::decode_segment(&segment, &commit)?;
-        store.put_immutable(&commit.segment.key, &segment)?;
+        drop(build_timer);
+        {
+            let _upload =
+                crate::support::timing::Timer::start(crate::support::timing::Phase::ArchiveUpload);
+            store.put_immutable(&commit.segment.key, &segment)?;
+        }
         crate::support::failpoint::crash("journal-after-segment");
+        let decide_timer =
+            crate::support::timing::Timer::start(crate::support::timing::Phase::ArchiveDecide);
         let response = runtime
             .block_on(region.write_region(RaftAppRequest::DecideArchive {
                 commit_bytes: bytes.clone(),
@@ -89,6 +100,7 @@ pub(super) fn archive_region(
             RaftAppResponse::ArchiveDecision(Err(error)) => return Err(error.to_string()),
             _ => return Err("unexpected Region archive decision response".into()),
         }
+        drop(decide_timer);
         crate::support::failpoint::crash("journal-after-decide");
         (bytes, batch.events)
     };
@@ -104,6 +116,8 @@ pub(super) fn archive_region(
     }
     crate::support::failpoint::crash("journal-after-commit");
     let hash = crate::model::objects::digest(&commit_bytes);
+    let confirm_timer =
+        crate::support::timing::Timer::start(crate::support::timing::Phase::ArchiveConfirm);
     let response = runtime
         .block_on(region.write_region(RaftAppRequest::ConfirmArchiveCommit {
             decision_digest: hash,
@@ -114,6 +128,8 @@ pub(super) fn archive_region(
         RaftAppResponse::ArchiveConfirmed(Err(error)) => return Err(error.to_string()),
         _ => return Err("unexpected Region archive confirmation response".into()),
     }
+    drop(confirm_timer);
+    let _recovery = crate::support::timing::Timer::start(crate::support::timing::Phase::Recovery);
     if crate::support::failpoint::active("journal-after-local-prune-batch") {
         // Keep the test process alive until the owned asynchronous worker reaches the crash boundary.
         let until = Instant::now() + Duration::from_secs(10);

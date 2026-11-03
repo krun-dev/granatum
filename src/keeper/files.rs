@@ -153,6 +153,8 @@ impl FileBatch<'_> {
             .map_err(|e| format!("append local payload: {e}"))
     }
     pub fn sync(&self) -> Result<(), String> {
+        let _timing =
+            crate::support::timing::Timer::start(crate::support::timing::Phase::PayloadSync);
         if let Some((_, file, _)) = &self.writer.active {
             file.sync_all()
                 .map_err(|e| format!("sync local segment: {e}"))?;

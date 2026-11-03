@@ -14,6 +14,7 @@ impl PersistentStateMachine {
             };
         }
         let state_bytes = w!(bincode::serialize(state));
+        let _timing = crate::support::timing::Timer::start(crate::support::timing::Phase::Apply);
         let _pin = self.database.files.pin();
         let mut transaction = w!(self.database.begin_write());
         w!(transaction.set_durability(Durability::Immediate));
@@ -207,7 +208,11 @@ impl PersistentStateMachine {
         if !changes.commits.is_empty() {
             crate::support::failpoint::crash("files-after-wal-payload-sync");
         }
-        w!(transaction.commit());
+        {
+            let _metadata =
+                crate::support::timing::Timer::start(crate::support::timing::Phase::ApplyMetadata);
+            w!(transaction.commit());
+        }
         if !changes.commits.is_empty() {
             crate::support::failpoint::crash("files-after-wal-reference-commit");
         }

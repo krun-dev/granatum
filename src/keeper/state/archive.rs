@@ -157,12 +157,8 @@ impl PersistentStateMachine {
                 );
             }
         }
-        let (range, last, watermarks) = journal::summarize(
-            &events,
-            commit.first_seq,
-            commit.first_previous_event_digest,
-        )
-        .map_err(RpcError::Protocol)?;
+        let (extents, (range, last, watermarks)) =
+            journal::analyze_segment(&commit, &events).map_err(RpcError::Protocol)?;
         if range != commit.event_range_digest
             || last != commit.last_event_digest
             || journal::summary_digest(&watermarks) != commit.stream_summary_digest
@@ -172,7 +168,6 @@ impl PersistentStateMachine {
             )
             .into());
         }
-        let extents = journal::segment_extents(&commit, &events).map_err(RpcError::Protocol)?;
         changes.archive_projection = Some(journal::ArchiveProjection {
             watermarks,
             extents,

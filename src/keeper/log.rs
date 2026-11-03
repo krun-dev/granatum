@@ -132,6 +132,8 @@ impl FileLogStore {
         value: Option<&T>,
         subject: ErrorSubject<NodeId>,
     ) -> Result<(), StorageError<NodeId>> {
+        let _timing =
+            crate::support::timing::Timer::start(crate::support::timing::Phase::RaftMetadata);
         let encoded = value
             .map(bincode::serialize)
             .transpose()
@@ -166,6 +168,8 @@ impl FileLogStore {
     }
 
     fn append_transaction(&self, entries: &[Entry<RaftTypeConfig>]) -> Result<(), String> {
+        let _timing =
+            crate::support::timing::Timer::start(crate::support::timing::Phase::RaftAppend);
         let encoded = entries
             .iter()
             .map(|entry| {
@@ -195,6 +199,8 @@ impl FileLogStore {
             }
             files.sync()?;
         }
+        let _metadata =
+            crate::support::timing::Timer::start(crate::support::timing::Phase::RaftMetadata);
         transaction
             .commit()
             .map_err(|error| format!("commit Raft log append: {error}"))

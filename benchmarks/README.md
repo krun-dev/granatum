@@ -2,7 +2,7 @@
 
 本轮目标：在同一台机器、同一份 SQLite amalgamation、相同 SQL/参数和数据分布下，对比 Granatum 与本地 SQLite。MinIO 只用于验证测试工具，不作为真实 OSS 的性能结果。
 
-最新结果见[读链路优化复测](2026-11-03-read-path-performance.md)。历史结果：[顺序文件存储复测](2026-11-03-file-storage-performance.md)、[首轮 TOS 内网性能报告](2026-11-03-tos-performance.md)、[编解码优化复测及写放大诊断](2026-11-03-tos-codec-rerun.md)、[本地 WAL 编解码简化](2026-11-03-codec-review.md)。
+最新结果见[完整性能与正确性验证：两档各三轮](2026-11-03-full-performance-validation.md)。历史结果：[compaction 物理窗口与后台预取复测](2026-11-03-compaction-prefetch-performance.md)、[归档与 compaction 优化复测](2026-11-03-archive-compaction-performance.md)、[读链路优化复测](2026-11-03-read-path-performance.md)、[顺序文件存储复测](2026-11-03-file-storage-performance.md)、[首轮 TOS 内网性能报告](2026-11-03-tos-performance.md)、[编解码优化复测及写放大诊断](2026-11-03-tos-codec-rerun.md)、[本地 WAL 编解码简化](2026-11-03-codec-review.md)。
 
 ## 当前测试目标：火山北京 TOS，限内网
 
@@ -45,9 +45,9 @@ TOS 已实测支持所需条件写，本轮继续使用现有 RecoveryRoot CAS �
 
 ## 数据与次数
 
-先用约 1 MiB 数据校验整条流程；正式使用约 64 MiB、256 MiB 两档，均超过配置缓存。SQLite pager 使用约 2 MiB，两端一致；Granatum 本地页缓存另设 4 MiB；另有 Segment 索引缓存最多 8 MiB、Page Base 索引缓存最多 8 MiB、最多 128 个 64 KiB 的 Base chunk 缓存（总计最多 8 MiB）。缓存预算并不相等，需披露内存峰值和命中率。
+先用约 1 MiB 数据校验整条流程；正式使用约 64 MiB、256 MiB 两档，均超过配置缓存。SQLite pager 使用约 2 MiB，两端一致；Granatum 本地页缓存另设 4 MiB；另有 Segment 索引缓存最多 8 MiB、Page Base 索引缓存最多 8 MiB、最多 128 个 64 KiB 的 Base chunk 缓存（总计最多 8 MiB）。执行 compaction 时另使用 32 MiB 的物理窗口缓存，执行结束后释放。缓存预算并不相等，需披露内存峰值和命中率。
 
-常规计划为每档固定 SQL trace、3 次独立重复。首组 64 MiB 发现明显退化后，用户选择先交付 64/256 MiB 各一轮的报告；本轮不报告重复间波动，也不据此推导 SLA。各组样本数仍为：热读每次 10,000 次，冷读每次 500 次，batch=1/10 各 1,000 笔事务，batch=100 为 100 笔事务（10,000 行更新）；大批事务的冒烟耗时较高，先限制该组样本量，后续性能修复后再做重复验证。该组 p99 样本有限，不作为 SLA。多次重复时先报告各次结果，再给中位数及范围；保留原始样本。失败/超时单列，不计成成功请求。
+正式验证为每档固定 SQL trace、3 次独立重复。早期退化阶段先交付各档一轮的历史报告；最新完整报告已补齐两档各三轮，并展示各轮统计的中位数和最小/最大值。各组样本数仍为：热读每次 10,000 次，冷读每次 500 次，batch=1/10 各 1,000 笔事务，batch=100 为 100 笔事务（10,000 行更新）。该组 p99 样本有限，不作为 SLA。保留每轮结果和原始样本，不将独立重复池化；失败/超时单列，不计成成功请求。
 
 首轮先完成点查、范围查询、三层读取、小事务/批量写、读写混合这五组；幂等与多库并发放到第二轮。1 MiB 冒烟通过后先测 64 MiB，再扩展 256 MiB；任一阶段数据校验或来源校验失败都停止该阶段跑分。
 
@@ -59,7 +59,7 @@ TOS 已实测支持所需条件写，本轮继续使用现有 RecoveryRoot CAS �
 | 新连接与进程重开 | pager 冷，OS cache 状态披露 | pager、页缓存和索引缓存重置 | 首次查询和恢复的代价 |
 | 本地未归档尾部读取 | 相同数据的 WAL 视图 | live Region tail，核对来源 | 本地 Keeper 读取代价 |
 | 归档后冷随机点查 | 相同主键 trace | 轮转本地 WAL，固定归档水位并验证实际 Segment GET | 冷页每次需要多少请求和字节 |
-| Page Base 后冷随机点查 | 相同主键 trace | compaction 后清空读缓存 | 1 MiB chunk 的预取收益与读放大 |
+| Page Base 后冷随机点查 | 相同主键 trace | compaction 后清空读缓存 | 64 KiB chunk 与 1 MiB 顺序预取的收益、读放大 |
 | 顺序范围与聚合 | 本轮覆盖 100、1,000 行 | 同范围，分别测 Segment/Base | 合并 Range、顺序读取和 CPU 开销 |
 | 小事务与批量写 | 每笔 1、10、100 行，FULL | 相同事务，计 ACK 与归档滞后 | 批处理收益及提交固定成本 |
 | 幂等请求与重试 | 普通 SQLite 事务，语义差异明确标出 | 新 key、重复 key、冲突 key | 幂等层的增量成本，不能算作纯 VFS 差距 |

@@ -244,20 +244,33 @@ def main() -> int:
         expected_blob_count = len(blobs)
         expected_blob_bytes = sum(size for size, _ in blobs.values())
         expected_blob_versions = sum(version for _, version in blobs.values())
-        statements.extend(
-            [
-                f"SELECT granatum_assert((SELECT count(*) FROM kv)={expected_count},'chaos count');",
-                f"SELECT granatum_assert((SELECT coalesce(sum(id),0) FROM kv)={expected_ids},'chaos id sum');",
-                f"SELECT granatum_assert((SELECT coalesce(sum(value),0) FROM kv)={expected_values},'chaos value sum');",
-                f"SELECT granatum_assert((SELECT coalesce(sum(version),0) FROM kv)={expected_versions},'chaos version sum');",
-                f"SELECT granatum_assert((SELECT count(*) FROM audit)={audit_count},'chaos trigger count');",
-                f"SELECT granatum_assert((SELECT count(*) FROM blobs)={expected_blob_count},'chaos blob count');",
-                f"SELECT granatum_assert((SELECT coalesce(sum(length(payload)),0) FROM blobs)={expected_blob_bytes},'chaos blob bytes');",
-                f"SELECT granatum_assert((SELECT coalesce(sum(version),0) FROM blobs)={expected_blob_versions},'chaos blob versions');",
-                f"SELECT granatum_assert(NOT EXISTS(SELECT 1 FROM kv WHERE id={sentinel}),'savepoint rollback');",
-                "SELECT granatum_assert((SELECT integrity_check FROM pragma_integrity_check)='ok','chaos integrity');",
-            ]
-        )
+        checks = [
+            f"SELECT granatum_assert((SELECT count(*) FROM kv)={expected_count},'chaos count');",
+            f"SELECT granatum_assert((SELECT coalesce(sum(id),0) FROM kv)={expected_ids},'chaos id sum');",
+            f"SELECT granatum_assert((SELECT coalesce(sum(value),0) FROM kv)={expected_values},'chaos value sum');",
+            f"SELECT granatum_assert((SELECT coalesce(sum(version),0) FROM kv)={expected_versions},'chaos version sum');",
+            f"SELECT granatum_assert((SELECT count(*) FROM audit)={audit_count},'chaos trigger count');",
+            f"SELECT granatum_assert((SELECT count(*) FROM blobs)={expected_blob_count},'chaos blob count');",
+            f"SELECT granatum_assert((SELECT coalesce(sum(length(payload)),0) FROM blobs)={expected_blob_bytes},'chaos blob bytes');",
+            f"SELECT granatum_assert((SELECT coalesce(sum(version),0) FROM blobs)={expected_blob_versions},'chaos blob versions');",
+            f"SELECT granatum_assert(NOT EXISTS(SELECT 1 FROM kv WHERE id={sentinel}),'savepoint rollback');",
+            "SELECT granatum_assert((SELECT integrity_check FROM pragma_integrity_check)='ok','chaos integrity');",
+        ]
+        # Aggregates can miss swapped values and payload length alone cannot
+        # detect damaged bytes. Compare each committed row with the Python model.
+        for row_id, (value, version) in sorted(model.items()):
+            checks.append(
+                "SELECT granatum_assert(EXISTS(SELECT 1 FROM kv "
+                f"WHERE id={row_id} AND value={value} AND version={version} "
+                f"AND label='{row_id}:{value}'),'chaos row {row_id}');"
+            )
+        for row_id, (size, version) in sorted(blobs.items()):
+            checks.append(
+                "SELECT granatum_assert(EXISTS(SELECT 1 FROM blobs "
+                f"WHERE id={row_id} AND payload=zeroblob({size}) AND version={version}),"
+                f"'chaos blob {row_id}');"
+            )
+        statements.extend(checks)
         run_sql("\n".join(statements))
 
         if batch["create_blob_index"]:
@@ -277,12 +290,14 @@ def main() -> int:
                 pages.rmdir()
             (database_root / "wal-service" / "state").unlink(missing_ok=True)
             command("status", str(database_root))
+            run_sql("\n".join(checks))
         if batch["corrupt_compute"]:
             wal = database_root / "compute" / "main.anchor-wal"
             wal.parent.mkdir(parents=True, exist_ok=True)
             with wal.open("ab") as output:
                 output.write(b"torn-compute-tail")
             command("status", str(database_root))
+            run_sql("\n".join(checks))
 
     command("status", str(database_root))
     print(

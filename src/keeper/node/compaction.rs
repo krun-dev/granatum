@@ -35,6 +35,8 @@ impl crate::model::compaction::CompactionPageSource for LocalPageSource {
         first: u32,
         count: u32,
     ) -> Result<Vec<u8>, String> {
+        let _timing =
+            crate::support::timing::Timer::start(crate::support::timing::Phase::CompactionSource);
         if self
             .cancel
             .as_ref()
@@ -44,21 +46,42 @@ impl crate::model::compaction::CompactionPageSource for LocalPageSource {
         }
         let pages = (first..first + count).collect::<Vec<_>>();
         let mut resolved = Vec::with_capacity(pages.len());
-        for batch in pages.chunks(crate::keeper::client::MAX_REGION_READ_PAGES) {
-            let read = self
-                .handle
-                .block_on(self.region.region_state.page_read_plan(
-                    &plan.identity,
-                    batch,
-                    0,
-                    plan.target.lsn,
-                ))
-                .map_err(|e| e.to_string())?;
-            resolved.extend(self.reader.resolve_cancellable(read, || {
-                self.cancel
-                    .as_ref()
-                    .is_some_and(|s| *s.0.lock().unwrap_or_else(|e| e.into_inner()))
-            })?);
+        // Four bounded independent reads overlap object-store latency. Each
+        // plan retains its exact LSN and the same cancellation/read-pin rules.
+        for wave in pages.chunks(crate::keeper::client::MAX_REGION_READ_PAGES * 4) {
+            let values = std::thread::scope(|scope| {
+                let workers = wave
+                    .chunks(crate::keeper::client::MAX_REGION_READ_PAGES)
+                    .map(|batch| {
+                        scope.spawn(move || {
+                            let read = self
+                                .handle
+                                .block_on(self.region.region_state.page_read_plan(
+                                    &plan.identity,
+                                    batch,
+                                    0,
+                                    plan.target.lsn,
+                                ))
+                                .map_err(|e| e.to_string())?;
+                            self.reader.resolve_cancellable(read, || {
+                                self.cancel
+                                    .as_ref()
+                                    .is_some_and(|s| *s.0.lock().unwrap_or_else(|e| e.into_inner()))
+                            })
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                workers
+                    .into_iter()
+                    .map(|w| {
+                        w.join()
+                            .map_err(|_| "compaction read worker panicked".to_string())?
+                    })
+                    .collect::<Result<Vec<_>, String>>()
+            })?;
+            for batch in values {
+                resolved.extend(batch);
+            }
         }
         let mut result = Vec::with_capacity(count as usize * 4096);
         for (page, value) in pages.into_iter().zip(resolved) {
@@ -258,6 +281,8 @@ fn compact_database_inner(
         }
     }
     drop(read);
+    let reader = Arc::new(reader.for_compaction());
+    let _timing = crate::support::timing::Timer::start(crate::support::timing::Phase::Compaction);
     let source = LocalPageSource {
         region: region.clone(),
         handle: handle.clone(),

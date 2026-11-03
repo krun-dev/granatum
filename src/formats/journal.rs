@@ -58,7 +58,7 @@ impl EventPayload {
             | Self::BaseInstalled { identity, .. }
             | Self::StreamCreated { identity, .. }
             | Self::WalSessionRotated { identity, .. } => Ok(identity.clone()),
-            Self::CommitWal { command } => Ok(WalTxnRecordV1::decode(command)?.identity),
+            Self::CommitWal { command } => WalTxnRecordV1::encoded_identity(command),
         }
     }
 
@@ -84,10 +84,7 @@ impl EventPayload {
                 head_digest,
                 ..
             } => Ok((*head_lsn, *head_digest)),
-            Self::CommitWal { command } => {
-                let record = WalTxnRecordV1::decode(command)?;
-                Ok((record.commit_lsn, record.digest()?))
-            }
+            Self::CommitWal { command } => WalTxnRecordV1::encoded_position(command),
         }
     }
 }
@@ -205,6 +202,9 @@ impl RegionEvent {
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+        Self::decode_with_record(bytes).map(|(event, _)| event)
+    }
+    fn decode_with_record(bytes: &[u8]) -> Result<(Self, Option<WalTxnRecordV1>), String> {
         let mut r = Reader::versioned(bytes, b"GREVENT1", MAX_SEGMENT_BYTES, VERSION)?;
         let region_seq = r.u64()?;
         let previous_digest = r.array()?;
@@ -256,10 +256,19 @@ impl RegionEvent {
             previous_digest,
             payload,
         };
-        if event.encode()? != bytes {
-            return Err("non-canonical journal event".into());
+        if event.region_seq == 0 {
+            return Err("journal event sequence must be positive".into());
         }
-        Ok(event)
+        let record = match &event.payload {
+            EventPayload::CommitWal { command } => Some(WalTxnRecordV1::decode(command)?),
+            _ => {
+                if event.encode()? != bytes {
+                    return Err("non-canonical journal event".into());
+                }
+                None
+            }
+        };
+        Ok((event, record))
     }
 }
 
@@ -692,7 +701,12 @@ struct StreamIndexLayout {
     pages: PageSummary,
     logical_page_count: u32,
 }
+pub type BatchSummary = ([u8; 32], [u8; 32], StreamWatermarks);
+
 struct SegmentLayout {
+    summary: BatchSummary,
+    first_seq: u64,
+    previous_event_digest: [u8; 32],
     header: Vec<u8>,
     event_end: u64,
     indexes: BTreeMap<StreamKeyV1, StreamIndexLayout>,
@@ -707,22 +721,57 @@ fn segment_layout(
     events: &[Vec<u8>],
 ) -> Result<SegmentLayout, String> {
     namespace.prefix()?;
-    let first = RegionEvent::decode(events.first().ok_or("empty Segment")?)?;
-    summarize(events, first.region_seq, first.previous_digest)?;
+    if events.is_empty() || events.len() > MAX_EVENTS {
+        return Err("invalid Segment event count".into());
+    }
+    let first = RegionEvent::decode_with_record(&events[0])?;
+    let mut chain = first.0.previous_digest;
+    let previous_event_digest = chain;
+    let mut range = Sha256::new();
+    range.update(b"granatum-event-range-1");
+    let mut watermarks = BTreeMap::new();
+    let first_seq = first.0.region_seq;
+    let mut first_event = Some(first);
     let mut header = Writer::versioned(b"GRSEG002", VERSION);
     header.u64(namespace.region_id);
     header.u64(namespace.incarnation);
     header.raw(&previous_segment);
-    header.u64(first.region_seq);
-    header.u64(first.region_seq + events.len() as u64 - 1);
+    header.u64(first_seq);
+    header.u64(
+        first_seq
+            .checked_add(events.len() as u64 - 1)
+            .ok_or("Segment sequence overflow")?,
+    );
     header.u32(events.len() as u32);
     let mut offset = header.0.len() as u64;
     let mut footer = Writer::versioned(b"GRFOOT02", VERSION);
     footer.u32(events.len() as u32);
     let mut streams: BTreeMap<StreamKeyV1, StreamPageIndex> = BTreeMap::new();
-    for bytes in events {
-        let event = RegionEvent::decode(bytes)?;
-        let identity = event.payload.identity()?;
+    for (position, bytes) in events.iter().enumerate() {
+        let (event, record) = match first_event.take() {
+            Some(first) => first,
+            None => RegionEvent::decode_with_record(bytes)?,
+        };
+        if event.region_seq
+            != first_seq
+                .checked_add(position as u64)
+                .ok_or("Segment sequence overflow")?
+            || event.previous_digest != chain
+        {
+            return Err("journal sequence or event digest chain has a hole".into());
+        }
+        let identity = record
+            .as_ref()
+            .map_or_else(|| event.payload.identity(), |r| Ok(r.identity.clone()))?;
+        let position = match &event.payload {
+            EventPayload::CommitWal { command } => {
+                (record.as_ref().unwrap().commit_lsn, digest(command))
+            }
+            _ => event.payload.position()?,
+        };
+        chain = digest(bytes);
+        range.update(chain);
+        watermarks.insert(StreamKeyV1::from(&identity), position);
         if identity.storage_shard_id != namespace.region_id
             || identity.shard_incarnation != namespace.incarnation
         {
@@ -730,12 +779,12 @@ fn segment_layout(
         }
         footer.u64(event.region_seq);
         footer.raw(&StreamKeyV1::from(&identity).digest());
-        footer.u64(event.payload.position()?.0);
+        footer.u64(position.0);
         footer.u64(offset);
         footer.u64(bytes.len() as u64);
-        footer.raw(&digest(bytes));
+        footer.raw(&chain);
         if let EventPayload::CommitWal { command } = &event.payload {
-            let record = WalTxnRecordV1::decode(command)?;
+            let record = record.as_ref().unwrap();
             let command_offset = offset + (bytes.len() - command.len()) as u64;
             let entry = streams
                 .entry(StreamKeyV1::from(&identity))
@@ -812,6 +861,9 @@ fn segment_layout(
         return Err("Segment or footer exceeds limit".into());
     }
     Ok(SegmentLayout {
+        summary: (range.finalize().into(), chain, watermarks),
+        first_seq,
+        previous_event_digest,
         header: header.0,
         event_end,
         indexes,
@@ -825,27 +877,45 @@ pub fn segment_extents(
     commit: &ArchiveCommit,
     events: &[Vec<u8>],
 ) -> Result<BTreeMap<StreamKeyV1, ArchiveExtent>, String> {
+    analyze_segment(commit, events).map(|(extents, _)| extents)
+}
+
+pub fn analyze_segment(
+    commit: &ArchiveCommit,
+    events: &[Vec<u8>],
+) -> Result<(BTreeMap<StreamKeyV1, ArchiveExtent>, BatchSummary), String> {
     let layout = segment_layout(&commit.namespace, commit.previous_segment_digest, events)?;
-    if layout.total != commit.segment.size {
+    if layout.total != commit.segment.size
+        || layout.first_seq != commit.first_seq
+        || layout.previous_event_digest != commit.first_previous_event_digest
+        || commit
+            .last_seq
+            .checked_sub(commit.first_seq)
+            .and_then(|n| n.checked_add(1))
+            != Some(events.len() as u64)
+    {
         return Err("archive Segment layout size mismatch".into());
     }
-    Ok(layout
-        .indexes
-        .into_iter()
-        .map(|(key, layout)| {
-            (
-                key,
-                ArchiveExtent {
-                    first_lsn: layout.first,
-                    last_lsn: layout.last,
-                    segment: commit.segment.clone(),
-                    index: layout.range,
-                    pages: layout.pages,
-                    logical_page_count: layout.logical_page_count,
-                },
-            )
-        })
-        .collect())
+    Ok((
+        layout
+            .indexes
+            .into_iter()
+            .map(|(key, layout)| {
+                (
+                    key,
+                    ArchiveExtent {
+                        first_lsn: layout.first,
+                        last_lsn: layout.last,
+                        segment: commit.segment.clone(),
+                        index: layout.range,
+                        pages: layout.pages,
+                        logical_page_count: layout.logical_page_count,
+                    },
+                )
+            })
+            .collect(),
+        layout.summary,
+    ))
 }
 
 /// WAL bytes appear once. Each stream has its own independently readable page index.
@@ -854,6 +924,14 @@ pub fn build_segment(
     previous_segment: [u8; 32],
     events: &[Vec<u8>],
 ) -> Result<Vec<u8>, String> {
+    build_segment_with_summary(namespace, previous_segment, events).map(|(bytes, _)| bytes)
+}
+
+pub fn build_segment_with_summary(
+    namespace: &Namespace,
+    previous_segment: [u8; 32],
+    events: &[Vec<u8>],
+) -> Result<(Vec<u8>, BatchSummary), String> {
     let layout = segment_layout(namespace, previous_segment, events)?;
     let mut w = Writer(layout.header);
     for bytes in events {
@@ -866,7 +944,7 @@ pub fn build_segment(
     w.u64(layout.footer_offset);
     w.u64(layout.footer.len() as u64);
     w.raw(b"GRENDS02");
-    Ok(w.0)
+    Ok((w.0, layout.summary))
 }
 
 pub fn decode_segment(bytes: &[u8], commit: &ArchiveCommit) -> Result<Vec<Vec<u8>>, String> {
@@ -950,11 +1028,10 @@ pub fn decode_segment(bytes: &[u8], commit: &ArchiveCommit) -> Result<Vec<Vec<u8
             return Err("Segment page index disagrees with WAL".into());
         }
     }
-    let (range, last, watermarks) = summarize(
-        &events,
-        commit.first_seq,
-        commit.first_previous_event_digest,
-    )?;
+    if layout.previous_event_digest != commit.first_previous_event_digest {
+        return Err("Segment previous event digest mismatch".into());
+    }
+    let (range, last, watermarks) = layout.summary;
     if range != commit.event_range_digest
         || last != commit.last_event_digest
         || summary_digest(&watermarks) != commit.stream_summary_digest

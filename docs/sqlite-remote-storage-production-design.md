@@ -185,11 +185,15 @@ Rust 调用通过 `RuntimeManagerConfig.archive` 配置 interval/target_bytes，
 
 RPC v14 使用阻塞监听和显式关闭唤醒，移除 5 ms accept 轮询；一条 TCP 连接可顺序处理多个请求。客户端共享最多 32 条空闲连接，15 秒过期；服务端最多保留 128 条活动连接，关闭时中断空闲 socket 并 join worker。只读请求遇到失效复用连接可重新连接重试一次；写请求不做透明重试，仍按 OutcomeUnknown 和请求回执协议处理。该传输适用于远端 Keeper，不依赖进程内调用。
 
+归档元信息读取不再为获取 identity/LSN 复制并验证整份 WAL；事件读取边界仍完整验证 WAL frame。Segment 构建同一轮解析同时生成事件摘要、stream 水位及页索引，发送端复用构建产物，不再完整解码自己刚生成的 Segment；已有对象读取、Raft DecideArchive 和恢复仍各自校验。Raft apply 复用同一份 Segment layout 验证摘要并安装 extent，不增加持久格式或兼容分支。
+
+仅在 `benchmarks` feature 下启用 RPC、Raft 排队/追加、元数据提交、payload sync、归档构建/上传/Decide/Confirm、compaction Source/上传和 S3 Range 的累计计时、次数与字节计数。计时包括嵌套与并行跨度，不能相加当成互斥墙钟分解；普通构建没有时钟采集或原子计数开销。
+
 ### 3.7 Page Base 与本机 compaction 的当前能力
 
 `Runtime::compact()`、`RuntimeManager::compact(identity)` 和 CLI `compact ROOT` 对已经归档的 WAL 前缀做合并；不会为了合并额外等待或强制归档前台事务。没有新归档 WAL 时返回空结果。任务目标固定为创建 plan 时的 archived LSN/digest，输入绑定当前 base CAS 和确切 ArchiveCommit anchor（该 anchor 递归绑定完整不可变归档前缀），不是可变 latest。首版每个 Region 同时执行一个本机任务，完整 plan 在 Raft 中登记；跨库候选按 stream 轮转，失败库不长期饿死后面的库。一个 plan 可有多个不重叠 task；每 task 最多 4,096 个 chunk，即 256 MiB 逻辑页面，依次处理，不物化整个库。
 
-Page Base Manifest/Index/Bundle 使用 v2，不兼容旧 v1 对象。每个 chunk 最多 16 个 4 KiB 页面，单次 PageSource 批量读取不超过现有 64 页限制；同一事务的相邻 WAL frame 合并为至多 1 MiB 的 Range，逐页验证后拆分，避免每 4 KiB 一个请求；最多缓冲一个约 64 MiB Bundle 和当前 chunk。未被 WAL 修改、未受 truncate fence 影响且几何一致的旧 chunk 直接复用精确引用。Bundle/Index key 包含唯一 output-id 和内容摘要；Bundle header、Index 内容绑定 tenant/db，基线 Manifest 绑定 timeline、安装 epoch、目标 LSN/digest 和完整有序 Index 图。当前 codec=0，不压缩；冷单页读取最多拉取一个 64 KiB chunk（另计冷索引读取）。Page Base 批量读将相邻所需 chunk 合并为至多 1 MiB 的 Range，再逐块校验；检测到至少 16 个连续页时，预取其对齐的 1 MiB 窗口供后续批次复用，随机单页只取一个 64 KiB 块；节点共享 BaseReader 的 Index 和 chunk LRU 分别限制为 8 MiB，不能按库无限复制缓存；`archive_reads` 包括基线 Range 请求和 `base_range_requests/base_cache_hits`。
+Page Base Manifest/Index/Bundle 使用 v2，不兼容旧 v1 对象。每个 chunk 最多 16 个 4 KiB 页面；PageSource 内部以最多 4 个并行的 64 页固定视图读取组成一个最多 256 页的输入批次；先确定每页在固定 LSN 的最终版本和 truncate fence，再跨事务合并相邻 WAL frame 为至多 1 MiB 的 Range（最多跨过 4 KiB 间隙），逐页验证后拆分，避免每 4 KiB 一个请求；compaction 专用读取器再将 Segment Range 对齐到 2 MiB 物理窗口，以 16 个窗口（32 MiB）LRU 跨逻辑批次复用；相同不可变对象 key/size/offset 的并发 miss 合并为一次 GET，接近窗口末尾时用独立线程预取下一窗口，最多一个预取在途和一个排队描述符。窗口预留包含在预算内，失败/短响应不缓存，EOF 截断；取消或退出会关闭队列并 join 线程。普通查询仍使用原有窄 Range。执行器最多持有两个约 64 MiB Bundle（一个上传、一个构建）和约 1 MiB 输入批次，另有上述 32 MiB 物理缓存；并发消费者暂时持有的已淘汰窗口最多另占约 8 MiB，SDK 自身拷贝和分配器容量不计在该缓冲说明内。未被 WAL 修改、未受 truncate fence 影响且几何一致的旧 chunk 直接复用精确引用。Bundle/Index key 包含唯一 output-id 和内容摘要；Bundle header、Index 内容绑定 tenant/db，基线 Manifest 绑定 timeline、安装 epoch、目标 LSN/digest 和完整有序 Index 图。当前 codec=0，不压缩；冷单页读取最多拉取一个 64 KiB chunk（另计冷索引读取）。Page Base 批量读将所需 chunk 合并为至多 1 MiB 的 Range（可跨过一个已缓存的 64 KiB 块，避免缓存命中把请求打碎），再逐块校验；检测到至少 16 个连续页时，预取其对齐的 1 MiB 窗口供后续批次复用，随机单页只取一个 64 KiB 块；节点共享 BaseReader 的 Index 和 chunk LRU 分别限制为 8 MiB，不能按库无限复制缓存；`archive_reads` 包括基线 Range 请求和 `base_range_requests/base_cache_hits`。
 
 worker 上传并复核 Manifest、所有 Page Index 和新 Bundle header；复用 chunk 必须精确来自 pinned 旧 base。安装请求携带有界规范 Manifest bytes 和 task outputs。Raft apply 根据已登记 plan 校验 identity/epoch、三水位、base CAS、目标、任务范围及输出引用，完整安装后追加规范二进制 `BaseInstalled` 事件；不先推进 base 再补对象。上传成功但未安装的输出只是 orphan，不能被普通读路径采用；失败重启复用同一持久 plan/output-id。新基线安装后继续正常归档，只有已归档控制事件才可作为未来 GC 的授权前提。
 

@@ -609,6 +609,20 @@ impl WalTxnRecordV1 {
         Ok(record)
     }
 
+    /// Read metadata without allocating/copying frame bodies. The caller validates
+    /// a record at its trust boundary; metadata access must not revalidate all pages.
+    pub fn encoded_identity(bytes: &[u8]) -> Result<WalIdentityV1, String> {
+        read_identity(&mut Cursor::new(decode_envelope(bytes, WAL_RECORD_MAGIC)?))
+    }
+    pub fn encoded_position(bytes: &[u8]) -> Result<(u64, [u8; 32]), String> {
+        let mut cursor = Cursor::new(decode_envelope(bytes, WAL_RECORD_MAGIC)?);
+        read_identity(&mut cursor)?;
+        for _ in 0..3 {
+            cursor.u64()?;
+        }
+        Ok((cursor.u64()?, Sha256::digest(bytes).into()))
+    }
+
     pub fn digest(&self) -> Result<[u8; 32], String> {
         Ok(Sha256::digest(self.encode()?).into())
     }

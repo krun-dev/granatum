@@ -165,6 +165,40 @@ fn ranges_are_stream_scoped_snapshot_fixed_and_preserve_truncate_fences() {
     assert_eq!(reader.stats().range_requests, before);
 }
 #[test]
+fn compaction_windows_preserve_snapshot_truncation_and_shared_physical_metrics() {
+    let (store, identity, extent, _) = fixture();
+    let foreground = ArchiveReader::new(store.clone());
+    // Fill metadata using the original narrow index read before compaction.
+    foreground.index(&extent, &identity).unwrap();
+    let compact = foreground.for_compaction();
+    assert!(
+        matches!(&compact.resolve(plan(identity.clone(), extent.clone(), 1, 2)).unwrap()[0],
+        PageLookup::Found { page, source_lsn: 1 } if page == &vec![7;4096])
+    );
+    assert!(
+        matches!(&compact.resolve(plan(identity.clone(), extent.clone(), 3, 1)).unwrap()[0],
+        PageLookup::Found { page, source_lsn: 3 } if page == &vec![9;4096])
+    );
+    assert_eq!(
+        compact
+            .resolve(plan(identity.clone(), extent.clone(), 3, 2))
+            .unwrap(),
+        vec![PageLookup::PageAbsent]
+    );
+    assert_eq!(foreground.stats().range_requests, 2);
+    assert_eq!(store.reads.lock().unwrap().len(), 2);
+    // Cancelling a fresh reconstruction must not issue even a speculative GET.
+    assert!(compact
+        .resolve_cancellable(plan(identity.clone(), extent.clone(), 1, 2), || true)
+        .is_err());
+    assert_eq!(foreground.stats().range_requests, 2);
+    drop(compact);
+    foreground.resolve(plan(identity, extent, 1, 2)).unwrap();
+    assert_eq!(foreground.stats().range_requests, 3);
+    assert_eq!(store.reads.lock().unwrap().last().unwrap().2, 4096);
+}
+
+#[test]
 fn short_index_or_page_ranges_fail_without_falling_back_to_an_older_page() {
     let (store, identity, extent, _) = fixture();
     let reader = ArchiveReader::new(store.clone());
@@ -277,5 +311,38 @@ fn summaries_keep_truncation_visible_across_segments_and_historical_cuts() {
     assert_eq!(reader.stats().range_requests, 1);
     assert!(
         matches!(&reader.resolve(plan(identity,old,1,2)).unwrap()[0],PageLookup::Found {page,source_lsn:1} if page==&vec![7;4096])
+    );
+}
+
+#[test]
+fn selected_pages_across_transactions_share_one_range_and_keep_their_lsn() {
+    let identity = crate::model::protocol::tests::record(0, 1, 1).identity;
+    let (store, extents) = fixture_records(vec![
+        page_record(identity.clone(), 0, 1, 1, 2, 11),
+        page_record(identity.clone(), 1, 2, 2, 2, 22),
+    ]);
+    let extent = extents[&StreamKeyV1::from(&identity)].clone();
+    let reader = ArchiveReader::new(store);
+    let mut read = plan(identity, extent, 2, 1);
+    read.page_nos = vec![1, 2];
+    read.local = vec![None, None];
+    let result = reader.resolve(read).unwrap();
+    assert_eq!(
+        result,
+        vec![
+            PageLookup::Found {
+                page: vec![11; 4096],
+                source_lsn: 1
+            },
+            PageLookup::Found {
+                page: vec![22; 4096],
+                source_lsn: 2
+            }
+        ]
+    );
+    assert_eq!(
+        reader.stats().range_requests,
+        2,
+        "one index and one cross-transaction range"
     );
 }

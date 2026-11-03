@@ -3,6 +3,7 @@ pub mod checkpoint;
 pub mod compaction;
 pub mod objects;
 pub mod page_cache;
+mod prefetch;
 pub mod reader;
 pub mod recovery;
 pub mod replay;
