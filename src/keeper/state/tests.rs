@@ -205,7 +205,7 @@ fn meta_registration_is_atomic_additive_idempotent_and_preserved_in_snapshots() 
         .build()
         .unwrap();
     let mut state = PersistentStateMachine::create(
-        Arc::new(Database::create(&path).unwrap()),
+        Arc::new(LocalStore::open(&path).unwrap()),
         1,
         GroupState::meta(),
     )
@@ -277,7 +277,7 @@ fn meta_registration_is_atomic_additive_idempotent_and_preserved_in_snapshots() 
     );
     let snapshot = runtime.block_on(state.build_snapshot()).unwrap();
     let mut target = PersistentStateMachine::create(
-        Arc::new(Database::create(&target_path).unwrap()),
+        Arc::new(LocalStore::open(&target_path).unwrap()),
         1,
         GroupState::meta(),
     )
@@ -292,7 +292,7 @@ fn meta_registration_is_atomic_additive_idempotent_and_preserved_in_snapshots() 
     drop(target);
     drop(state);
     let state =
-        PersistentStateMachine::open_existing(Arc::new(Database::create(&path).unwrap()), 1)
+        PersistentStateMachine::open_existing(Arc::new(LocalStore::open(&path).unwrap()), 1)
             .unwrap();
     assert_eq!(
         runtime.block_on(state.registered_regions()).unwrap(),
@@ -327,7 +327,7 @@ fn records_are_paged_persisted_and_compacted_after_frozen_checkpoint() {
         .unwrap();
 
     {
-        let database = Arc::new(Database::create(&path).unwrap());
+        let database = Arc::new(LocalStore::open(&path).unwrap());
         let mut state = PersistentStateMachine::create(
             database,
             1,
@@ -386,7 +386,7 @@ fn records_are_paged_persisted_and_compacted_after_frozen_checkpoint() {
     }
 
     {
-        let database = Arc::new(Database::create(&path).unwrap());
+        let database = Arc::new(LocalStore::open(&path).unwrap());
         let mut state = PersistentStateMachine::open_existing(database, 1).unwrap();
         assert!(matches!(
             runtime.block_on(state.commit_status(&first, &request_identity_for_test(&first), 1)).unwrap(),
@@ -456,7 +456,7 @@ fn records_are_paged_persisted_and_compacted_after_frozen_checkpoint() {
     }
 
     {
-        let database = Arc::new(Database::create(&path).unwrap());
+        let database = Arc::new(LocalStore::open(&path).unwrap());
         let state = PersistentStateMachine::open_existing(database, 1).unwrap();
         let view = runtime.block_on(state.region_view(&identity)).unwrap();
         assert_eq!(view.base_lsn, 2);
@@ -496,7 +496,7 @@ fn page_lookup_does_not_resurrect_a_page_after_shrink_and_grow() {
         .enable_all()
         .build()
         .unwrap();
-    let database = Arc::new(Database::create(&path).unwrap());
+    let database = Arc::new(LocalStore::open(&path).unwrap());
     let mut state = PersistentStateMachine::create(
         database,
         1,
@@ -574,7 +574,7 @@ fn snapshot_round_trip_preserves_retained_tail_and_idempotency() {
         .build()
         .unwrap();
     let mut source = PersistentStateMachine::create(
-        Arc::new(Database::create(&source_path).unwrap()),
+        Arc::new(LocalStore::open(&source_path).unwrap()),
         1,
         GroupState::region(identity.clone(), &[]).unwrap(),
     )
@@ -646,7 +646,7 @@ fn snapshot_round_trip_preserves_retained_tail_and_idempotency() {
     );
     drop(source);
     let mut reopened =
-        PersistentStateMachine::open_existing(Arc::new(Database::create(&source_path).unwrap()), 1)
+        PersistentStateMachine::open_existing(Arc::new(LocalStore::open(&source_path).unwrap()), 1)
             .unwrap();
     assert_eq!(
         runtime
@@ -669,7 +669,7 @@ fn snapshot_round_trip_preserves_retained_tail_and_idempotency() {
     drop(reopened);
 
     let mut destination = PersistentStateMachine::create(
-        Arc::new(Database::create(&destination_path).unwrap()),
+        Arc::new(LocalStore::open(&destination_path).unwrap()),
         2,
         GroupState::region(identity.clone(), &[]).unwrap(),
     )
@@ -711,7 +711,7 @@ fn restart_and_raft_snapshot_preserve_frozen_and_active_generations() {
         .build()
         .unwrap();
     let mut source = PersistentStateMachine::create(
-        Arc::new(Database::create(&source_path).unwrap()),
+        Arc::new(LocalStore::open(&source_path).unwrap()),
         1,
         GroupState::region(identity.clone(), &[]).unwrap(),
     )
@@ -751,7 +751,7 @@ fn restart_and_raft_snapshot_preserve_frozen_and_active_generations() {
     drop(source);
 
     let reopened =
-        PersistentStateMachine::open_existing(Arc::new(Database::create(&source_path).unwrap()), 1)
+        PersistentStateMachine::open_existing(Arc::new(LocalStore::open(&source_path).unwrap()), 1)
             .unwrap();
     assert_eq!(
         runtime.block_on(reopened.region_view(&identity)).unwrap(),
@@ -760,7 +760,7 @@ fn restart_and_raft_snapshot_preserve_frozen_and_active_generations() {
     drop(reopened);
 
     let mut destination = PersistentStateMachine::create(
-        Arc::new(Database::create(&destination_path).unwrap()),
+        Arc::new(LocalStore::open(&destination_path).unwrap()),
         2,
         GroupState::region(identity.clone(), &[]).unwrap(),
     )
@@ -807,7 +807,7 @@ fn receipt_window_expires_independently_from_wal_payload() {
         .unwrap();
     {
         let mut state = PersistentStateMachine::create(
-            Arc::new(Database::create(&path).unwrap()),
+            Arc::new(LocalStore::open(&path).unwrap()),
             1,
             GroupState::region(identity.clone(), &[]).unwrap(),
         )
@@ -858,7 +858,7 @@ fn receipt_window_expires_independently_from_wal_payload() {
     }
     {
         let state =
-            PersistentStateMachine::open_existing(Arc::new(Database::create(&path).unwrap()), 1)
+            PersistentStateMachine::open_existing(Arc::new(LocalStore::open(&path).unwrap()), 1)
                 .unwrap();
         assert!(matches!(
             runtime
@@ -912,7 +912,7 @@ fn one_region_isolates_two_streams_across_restart_and_gc() {
         .unwrap();
     {
         let mut state = PersistentStateMachine::create(
-            Arc::new(Database::create(&path).unwrap()),
+            Arc::new(LocalStore::open(&path).unwrap()),
             1,
             GroupState::region(identity_a.clone(), &[]).unwrap(),
         )
@@ -963,7 +963,7 @@ fn one_region_isolates_two_streams_across_restart_and_gc() {
 
     {
         let mut state =
-            PersistentStateMachine::open_existing(Arc::new(Database::create(&path).unwrap()), 1)
+            PersistentStateMachine::open_existing(Arc::new(LocalStore::open(&path).unwrap()), 1)
                 .unwrap();
         assert_eq!(
             runtime
@@ -1051,7 +1051,7 @@ fn one_region_isolates_two_streams_across_restart_and_gc() {
 
     {
         let state =
-            PersistentStateMachine::open_existing(Arc::new(Database::create(&path).unwrap()), 1)
+            PersistentStateMachine::open_existing(Arc::new(LocalStore::open(&path).unwrap()), 1)
                 .unwrap();
         assert_eq!(
             runtime
@@ -1089,7 +1089,7 @@ fn checkpoint_three_stage_protocol_is_exactly_idempotent_and_rejects_conflicts()
         .build()
         .unwrap();
     let mut state = PersistentStateMachine::create(
-        Arc::new(Database::create(&path).unwrap()),
+        Arc::new(LocalStore::open(&path).unwrap()),
         1,
         GroupState::region(identity.clone(), &[]).unwrap(),
     )
@@ -1229,7 +1229,7 @@ fn frozen_checkpoint_allows_active_commits_and_confirms_without_moving_head() {
         .build()
         .unwrap();
     let mut state = PersistentStateMachine::create(
-        Arc::new(Database::create(&path).unwrap()),
+        Arc::new(LocalStore::open(&path).unwrap()),
         1,
         GroupState::region(identity.clone(), &[]).unwrap(),
     )
@@ -1339,7 +1339,7 @@ fn frozen_checkpoint_allows_active_commits_and_confirms_without_moving_head() {
     assert_eq!(tail.commands, vec![second.command, third.command]);
     drop(state);
     let reopened =
-        PersistentStateMachine::open_existing(Arc::new(Database::create(&path).unwrap()), 1)
+        PersistentStateMachine::open_existing(Arc::new(LocalStore::open(&path).unwrap()), 1)
             .unwrap();
     let reopened_view = runtime.block_on(reopened.region_view(&identity)).unwrap();
     assert_eq!(reopened_view, after_confirm);
@@ -1359,7 +1359,7 @@ fn active_commit_continues_while_frozen_checkpoint_is_pending() {
         .build()
         .unwrap();
     let mut state = PersistentStateMachine::create(
-        Arc::new(Database::create(&path).unwrap()),
+        Arc::new(LocalStore::open(&path).unwrap()),
         1,
         GroupState::region(identity.clone(), &[]).unwrap(),
     )
@@ -1471,7 +1471,7 @@ fn snapshot_and_restart_preserve_independent_pending_and_sealed_catalogs() {
         .build()
         .unwrap();
     let mut source = PersistentStateMachine::create(
-        Arc::new(Database::create(&source_path).unwrap()),
+        Arc::new(LocalStore::open(&source_path).unwrap()),
         1,
         GroupState::region(identity_a.clone(), &[]).unwrap(),
     )
@@ -1591,13 +1591,13 @@ fn snapshot_and_restart_preserve_independent_pending_and_sealed_catalogs() {
     drop(source);
 
     let reopened =
-        PersistentStateMachine::open_existing(Arc::new(Database::create(&source_path).unwrap()), 1)
+        PersistentStateMachine::open_existing(Arc::new(LocalStore::open(&source_path).unwrap()), 1)
             .unwrap();
     assert_transitions(&reopened);
     drop(reopened);
 
     let mut destination = PersistentStateMachine::create(
-        Arc::new(Database::create(&destination_path).unwrap()),
+        Arc::new(LocalStore::open(&destination_path).unwrap()),
         2,
         GroupState::region(identity_a.clone(), &[]).unwrap(),
     )
@@ -1628,7 +1628,7 @@ fn corrupt_head_receipt_or_catalog_stops_apply_without_advancing_or_partial_writ
         identity_b.db_id = format!("uncommitted-{corruption}");
         identity_b.timeline_id = "other".to_string();
         let mut state = PersistentStateMachine::create(
-            Arc::new(Database::create(&path).unwrap()),
+            Arc::new(LocalStore::open(&path).unwrap()),
             1,
             GroupState::region(identity_a.clone(), &[]).unwrap(),
         )
@@ -1717,7 +1717,7 @@ fn reopen_resumes_durable_gc_markers_without_building_a_full_snapshot() {
     let identity = record(0, 1, 1).identity;
     let stream_key = encode_stream_key(&StreamKeyV1::from(&identity)).unwrap();
     {
-        let database = Arc::new(Database::create(&path).unwrap());
+        let database = Arc::new(LocalStore::open(&path).unwrap());
         let state = PersistentStateMachine::create(
             database,
             1,
@@ -1727,7 +1727,7 @@ fn reopen_resumes_durable_gc_markers_without_building_a_full_snapshot() {
         drop(state);
     }
     {
-        let database = Database::create(&path).unwrap();
+        let database = LocalStore::open(&path).unwrap();
         let mut transaction = database.begin_write().unwrap();
         transaction.set_durability(Durability::Immediate).unwrap();
         transaction
@@ -1749,7 +1749,7 @@ fn reopen_resumes_durable_gc_markers_without_building_a_full_snapshot() {
         .build()
         .unwrap();
     let state =
-        PersistentStateMachine::open_existing(Arc::new(Database::create(&path).unwrap()), 1)
+        PersistentStateMachine::open_existing(Arc::new(LocalStore::open(&path).unwrap()), 1)
             .unwrap();
     assert_eq!(state.snapshot_index.load(Ordering::Relaxed), 0);
     assert!(runtime.block_on(state.current_snapshot.read()).is_none());
@@ -1766,7 +1766,7 @@ fn dropping_last_state_machine_joins_gc_before_immediate_reopen() {
     let stream = StreamKeyV1::from(&identity);
     let stream_key = encode_stream_key(&stream).unwrap();
     let state = PersistentStateMachine::create(
-        Arc::new(Database::create(&path).unwrap()),
+        Arc::new(LocalStore::open(&path).unwrap()),
         1,
         GroupState::region(identity, &[]).unwrap(),
     )
@@ -1775,11 +1775,15 @@ fn dropping_last_state_machine_joins_gc_before_immediate_reopen() {
         let mut transaction = state.database.begin_write().unwrap();
         transaction.set_durability(Durability::None).unwrap();
         {
+            let _pin = state.database.files.pin();
+            let mut files = state.database.files.batch();
+            let reference = files.append(&[0x5a; 64], false).unwrap();
+            files.sync().unwrap();
             let mut records = transaction.open_table(REGION_RECORD_TABLE).unwrap();
             for lsn in 1..=4096_u64 {
                 let key = stream_record_key(&stream, lsn).unwrap();
                 records
-                    .insert(key.as_slice(), [0x5a; 64].as_slice())
+                    .insert(key.as_slice(), reference.as_slice())
                     .unwrap();
             }
         }
@@ -1796,7 +1800,7 @@ fn dropping_last_state_machine_joins_gc_before_immediate_reopen() {
     // Drop must synchronously cancel/join the worker and release its Arc
     // to redb. Reopen is immediate: no sleeps or retry loop are allowed.
     let state =
-        PersistentStateMachine::open_existing(Arc::new(Database::create(&path).unwrap()), 1)
+        PersistentStateMachine::open_existing(Arc::new(LocalStore::open(&path).unwrap()), 1)
             .unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1805,21 +1809,21 @@ fn dropping_last_state_machine_joins_gc_before_immediate_reopen() {
     runtime.block_on(wait_for_gc(&state));
     drop(state);
     let reopened =
-        PersistentStateMachine::open_existing(Arc::new(Database::create(&path).unwrap()), 1)
+        PersistentStateMachine::open_existing(Arc::new(LocalStore::open(&path).unwrap()), 1)
             .unwrap();
     drop(reopened);
     let _ = std::fs::remove_file(path);
 }
 
 #[test]
-fn old_state_tables_are_rejected_even_when_v13_tables_exist() {
+fn old_state_tables_are_rejected_even_when_v14_tables_exist() {
     const LEGACY_STATE: TableDefinition<&str, &[u8]> =
         TableDefinition::new("raft_state_machine_v5");
     let path = test_path("mixed-schema-rejected");
     let identity = record(0, 1, 1).identity;
     {
         let state = PersistentStateMachine::create(
-            Arc::new(Database::create(&path).unwrap()),
+            Arc::new(LocalStore::open(&path).unwrap()),
             1,
             GroupState::region(identity, &[]).unwrap(),
         )
@@ -1827,7 +1831,7 @@ fn old_state_tables_are_rejected_even_when_v13_tables_exist() {
         drop(state);
     }
     {
-        let database = Database::create(&path).unwrap();
+        let database = LocalStore::open(&path).unwrap();
         let transaction = database.begin_write().unwrap();
         transaction
             .open_table(LEGACY_STATE)
@@ -1837,7 +1841,7 @@ fn old_state_tables_are_rejected_even_when_v13_tables_exist() {
         transaction.commit().unwrap();
     }
     let error =
-        PersistentStateMachine::open_existing(Arc::new(Database::create(&path).unwrap()), 1)
+        PersistentStateMachine::open_existing(Arc::new(LocalStore::open(&path).unwrap()), 1)
             .unwrap_err();
     assert!(error.contains("incompatible pre-release"));
     let _ = std::fs::remove_file(path);
@@ -1875,7 +1879,7 @@ fn archive_pending_survives_raft_snapshot_and_confirm_keeps_base_behind_head() {
     let first = request(record(0, 1, 1));
     let identity = request_identity_for_test(&first);
     let mut state = PersistentStateMachine::create(
-        Arc::new(Database::create(&path).unwrap()),
+        Arc::new(LocalStore::open(&path).unwrap()),
         1,
         GroupState::region(identity.clone(), &[]).unwrap(),
     )
@@ -1973,7 +1977,7 @@ fn archive_pending_survives_raft_snapshot_and_confirm_keeps_base_behind_head() {
     let snapshot = runtime.block_on(state.build_snapshot()).unwrap();
     let meta = snapshot.meta.clone();
     let mut target = PersistentStateMachine::create(
-        Arc::new(Database::create(&target_path).unwrap()),
+        Arc::new(LocalStore::open(&target_path).unwrap()),
         1,
         GroupState::region(identity.clone(), &[]).unwrap(),
     )
@@ -2051,7 +2055,7 @@ fn archive_pending_survives_raft_snapshot_and_confirm_keeps_base_behind_head() {
     drop(target);
     drop(state);
     let target =
-        PersistentStateMachine::open_existing(Arc::new(Database::create(&target_path).unwrap()), 1)
+        PersistentStateMachine::open_existing(Arc::new(LocalStore::open(&target_path).unwrap()), 1)
             .unwrap();
     let batch = runtime.block_on(target.journal_batch()).unwrap();
     assert_eq!(batch.state.archive_revision, 1);
@@ -2060,7 +2064,7 @@ fn archive_pending_survives_raft_snapshot_and_confirm_keeps_base_behind_head() {
     let snapshot = runtime.block_on(target.build_snapshot()).unwrap();
     let restored_path = test_path("archive-summary-snapshot-restored");
     let mut restored = PersistentStateMachine::create(
-        Arc::new(Database::create(&restored_path).unwrap()),
+        Arc::new(LocalStore::open(&restored_path).unwrap()),
         1,
         GroupState::region(identity.clone(), &[]).unwrap(),
     )
@@ -2138,7 +2142,7 @@ fn confirmed_journal_pruning_preserves_live_tail_and_replays_an_older_snapshot()
     let first = request(record(0, 1, 1));
     let identity = request_identity_for_test(&first);
     let mut state = PersistentStateMachine::create(
-        Arc::new(Database::create(&path).unwrap()),
+        Arc::new(LocalStore::open(&path).unwrap()),
         1,
         GroupState::region(identity.clone(), &[]).unwrap(),
     )
@@ -2213,7 +2217,7 @@ fn confirmed_journal_pruning_preserves_live_tail_and_replays_an_older_snapshot()
     );
     drop(state);
     let state =
-        PersistentStateMachine::open_existing(Arc::new(Database::create(&path).unwrap()), 1)
+        PersistentStateMachine::open_existing(Arc::new(LocalStore::open(&path).unwrap()), 1)
             .unwrap();
     runtime.block_on(wait_for_gc(&state));
     assert_eq!(
@@ -2235,7 +2239,7 @@ fn confirmed_journal_pruning_preserves_live_tail_and_replays_an_older_snapshot()
     ));
     // Ordinary Raft recovery may start from an older snapshot and replay Decide/Confirm.
     let mut target = PersistentStateMachine::create(
-        Arc::new(Database::create(&target_path).unwrap()),
+        Arc::new(LocalStore::open(&target_path).unwrap()),
         1,
         GroupState::region(identity.clone(), &[]).unwrap(),
     )
@@ -2299,7 +2303,7 @@ fn record_gc_does_not_apply_a_marker_captured_before_snapshot_installation() {
     let first = request(record(0, 1, 1));
     let identity = request_identity_for_test(&first);
     let mut state = PersistentStateMachine::create(
-        Arc::new(Database::create(&path).unwrap()),
+        Arc::new(LocalStore::open(&path).unwrap()),
         1,
         GroupState::region(identity.clone(), &[]).unwrap(),
     )
@@ -2401,7 +2405,7 @@ fn journal_backlog_rejection_does_not_publish_any_part_of_a_commit() {
     let first = request(record(0, 1, 1));
     let identity = request_identity_for_test(&first);
     let mut state = PersistentStateMachine::create(
-        Arc::new(Database::create(&path).unwrap()),
+        Arc::new(LocalStore::open(&path).unwrap()),
         1,
         GroupState::region(identity.clone(), &[]).unwrap(),
     )
@@ -2464,7 +2468,7 @@ fn journal_cumulative_archived_bytes_can_exceed_backlog_budget() {
     let template = crate::model::protocol::tests::record_with_page_size(0, 1, 1, 65536);
     let identity = template.identity.clone();
     let mut state = PersistentStateMachine::create(
-        Arc::new(Database::create(&path).unwrap()),
+        Arc::new(LocalStore::open(&path).unwrap()),
         1,
         GroupState::region(identity.clone(), &[]).unwrap(),
     )
@@ -2558,7 +2562,7 @@ fn journal_cumulative_archived_bytes_can_exceed_backlog_budget() {
         .is_empty());
     drop(state);
     let state =
-        PersistentStateMachine::open_existing(Arc::new(Database::create(&path).unwrap()), 1)
+        PersistentStateMachine::open_existing(Arc::new(LocalStore::open(&path).unwrap()), 1)
             .unwrap();
     assert_eq!(
         runtime
@@ -2592,7 +2596,7 @@ fn client_receipt_snapshot_expiry_and_wal_atomicity() {
     let identity = record.identity.clone();
     let now = now_micros().unwrap();
     let mut state = PersistentStateMachine::create(
-        Arc::new(Database::create(&path).unwrap()),
+        Arc::new(LocalStore::open(&path).unwrap()),
         1,
         GroupState::region(identity.clone(), &[]).unwrap(),
     )
@@ -2647,7 +2651,7 @@ fn client_receipt_snapshot_expiry_and_wal_atomicity() {
     let snapshot = runtime.block_on(state.build_snapshot()).unwrap();
     let meta = snapshot.meta.clone();
     let mut target = PersistentStateMachine::create(
-        Arc::new(Database::create(&target_path).unwrap()),
+        Arc::new(LocalStore::open(&target_path).unwrap()),
         1,
         GroupState::region(identity.clone(), &[]).unwrap(),
     )

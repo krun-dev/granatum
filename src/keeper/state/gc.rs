@@ -23,7 +23,9 @@ impl PersistentStateMachine {
         decode_journal_counter(value.value())
     }
 
-    pub(super) fn journal_gc_pending_on(database: &Database) -> Result<bool, StorageError<NodeId>> {
+    pub(super) fn journal_gc_pending_on(
+        database: &LocalStore,
+    ) -> Result<bool, StorageError<NodeId>> {
         let subject = ErrorSubject::StateMachine;
         let tx = database
             .begin_read()
@@ -41,7 +43,7 @@ impl PersistentStateMachine {
     /// Deletes only the Journal copy adopted by a confirmed ArchiveCommit. Page-read WAL,
     /// request receipts and the Raft log have independent retention and are untouched.
     pub(super) fn prune_journal_batch_on(
-        database: &Database,
+        database: &LocalStore,
         max_rows: usize,
         max_bytes: usize,
     ) -> Result<bool, StorageError<NodeId>> {
@@ -52,7 +54,7 @@ impl PersistentStateMachine {
             };
         }
         let mut tx = w!(database.begin_write());
-        w!(tx.set_durability(Durability::None));
+        w!(tx.set_durability(Durability::Immediate));
         // Re-read intent under the write transaction: snapshot installation may have
         // replaced the Region since the worker's read-only pending check.
         let (through, local_bytes) = {
@@ -99,13 +101,14 @@ impl PersistentStateMachine {
                 let (key, value) = w!(row);
                 if !keys.is_empty()
                     && (keys.len() >= max_rows
-                        || bytes.saturating_add(value.value().len() as u64) > max_bytes as u64)
+                        || bytes.saturating_add(w!(FileRef::decode(value.value())).length)
+                            > max_bytes as u64)
                 {
                     exhausted = false;
                     break;
                 }
                 bytes = bytes
-                    .checked_add(value.value().len() as u64)
+                    .checked_add(w!(FileRef::decode(value.value())).length)
                     .ok_or_else(|| {
                         storage_error(
                             subject.clone(),
@@ -138,6 +141,7 @@ impl PersistentStateMachine {
             }
         }
         w!(tx.commit());
+        database.files.request_gc();
         crate::support::failpoint::crash("journal-after-local-prune-batch");
         Ok(true)
     }
@@ -150,7 +154,7 @@ impl PersistentStateMachine {
     }
 
     pub(super) fn next_gc_marker_on(
-        database: &Database,
+        database: &LocalStore,
         definition: TableDefinition<&[u8], u64>,
     ) -> Result<Option<GcMarker>, StorageError<NodeId>> {
         let subject = ErrorSubject::StateMachine;
@@ -193,7 +197,7 @@ impl PersistentStateMachine {
     }
 
     pub(super) fn gc_record_batch_on(
-        database: &Database,
+        database: &LocalStore,
         marker: GcMarker,
         max_records: usize,
         max_bytes: usize,
@@ -206,7 +210,7 @@ impl PersistentStateMachine {
             .begin_write()
             .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
         transaction
-            .set_durability(Durability::None)
+            .set_durability(Durability::Immediate)
             .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
         if !Self::gc_marker_is_current(&transaction, DB_RECORD_GC_TABLE, &marker_key, through)? {
             return Ok(true);
@@ -224,7 +228,11 @@ impl PersistentStateMachine {
             for row in iterator {
                 let (key, value) =
                     row.map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
-                let next_bytes = bytes.saturating_add(value.value().len());
+                let next_bytes = bytes.saturating_add(
+                    FileRef::decode(value.value())
+                        .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?
+                        .length as usize,
+                );
                 if !keys.is_empty() && (keys.len() >= max_records || next_bytes > max_bytes) {
                     exhausted = false;
                     break;
@@ -254,11 +262,12 @@ impl PersistentStateMachine {
         transaction
             .commit()
             .map_err(|error| storage_error(subject, ErrorVerb::Write, error))?;
+        database.files.request_gc();
         Ok(true)
     }
 
     pub(super) fn gc_one_batch_on(
-        database: &Database,
+        database: &LocalStore,
         max_records: usize,
         max_bytes: usize,
     ) -> Result<bool, StorageError<NodeId>> {
@@ -287,7 +296,7 @@ impl PersistentStateMachine {
                 .begin_write()
                 .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
             transaction
-                .set_durability(Durability::None)
+                .set_durability(Durability::Immediate)
                 .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
             if !Self::gc_marker_is_current(&transaction, DB_RECEIPT_GC_TABLE, &marker_key, through)?
             {
@@ -352,29 +361,35 @@ impl PersistentStateMachine {
                 .map_err(|error| storage_error(subject, ErrorVerb::Write, error))?;
             return Ok(true);
         }
-        Ok(false)
+        database
+            .gc_files()
+            .map_err(|e| storage_error(ErrorSubject::StateMachine, ErrorVerb::Delete, e))
     }
 
     pub(super) fn schedule_gc(&self) {
+        self.gc.schedule(self.database.clone());
+    }
+}
+
+impl GcController {
+    pub(crate) fn schedule(&self, database: Arc<LocalStore>) {
         let mut worker_slot = self
-            .gc
             .worker
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        self.gc.signals.requested.store(true, Ordering::Release);
-        if self.gc.signals.running.load(Ordering::Acquire) {
+        self.signals.requested.store(true, Ordering::Release);
+        if self.signals.running.load(Ordering::Acquire) {
             return;
         }
         if let Some(previous) = worker_slot.take() {
             let _ = previous.join();
         }
-        if self.gc.signals.cancelled.load(Ordering::Acquire) {
+        if self.signals.cancelled.load(Ordering::Acquire) {
             return;
         }
-        self.gc.signals.running.store(true, Ordering::Release);
+        self.signals.running.store(true, Ordering::Release);
 
-        let database = self.database.clone();
-        let signals = self.gc.signals.clone();
+        let signals = self.signals.clone();
         let worker = std::thread::spawn(move || {
             let _running = GcRunGuard {
                 signals: signals.clone(),
@@ -385,7 +400,7 @@ impl PersistentStateMachine {
                     if signals.cancelled.load(Ordering::Acquire) {
                         return;
                     }
-                    match Self::gc_one_batch_on(&database, 256, 4 * 1024 * 1024) {
+                    match PersistentStateMachine::gc_one_batch_on(&database, 256, 4 * 1024 * 1024) {
                         Ok(true) => std::thread::yield_now(),
                         Ok(false) => {
                             // Publish idle before checking requests so an enqueue racing

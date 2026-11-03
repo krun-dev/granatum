@@ -45,16 +45,24 @@ impl PersistentStateMachine {
                 .get(key.as_slice())
                 .map_err(|e| RpcError::Protocol(e.to_string()))?
                 .ok_or_else(|| RpcError::Protocol("Region journal has a hole".into()))?;
+            let length = FileRef::decode(row.value())
+                .map_err(RpcError::Protocol)?
+                .length as usize;
             if !events.is_empty()
                 && (events.len() >= journal::MAX_EVENTS
-                    || bytes.saturating_add(row.value().len()) > journal::TARGET_SEGMENT_BYTES)
+                    || bytes.saturating_add(length) > journal::TARGET_SEGMENT_BYTES)
             {
                 break;
             }
             bytes = bytes
-                .checked_add(row.value().len())
+                .checked_add(length)
                 .ok_or_else(|| RpcError::Protocol("journal byte count overflow".into()))?;
-            events.push(row.value().to_vec());
+            events.push(
+                self.database
+                    .files
+                    .read(row.value())
+                    .map_err(RpcError::Protocol)?,
+            );
         }
         Ok(JournalBatch {
             state: journal_state,
@@ -142,7 +150,11 @@ impl PersistentStateMachine {
                             "journal event missing",
                         )
                     })?;
-                events.push(row.value().to_vec());
+                events.push(
+                    self.database.files.read(row.value()).map_err(|e| {
+                        storage_error(ErrorSubject::Apply(log_id), ErrorVerb::Read, e)
+                    })?,
+                );
             }
         }
         let (range, last, watermarks) = journal::summarize(
@@ -213,7 +225,11 @@ impl PersistentStateMachine {
                             "pending archive projection missing",
                         )
                     })?;
-                bincode::deserialize(value.value())
+                let bytes =
+                    self.database.files.read(value.value()).map_err(|e| {
+                        storage_error(ErrorSubject::Apply(log_id), ErrorVerb::Read, e)
+                    })?;
+                bincode::deserialize(&bytes)
                     .map_err(|e| storage_error(ErrorSubject::Apply(log_id), ErrorVerb::Read, e))?
             }
         };

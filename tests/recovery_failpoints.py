@@ -62,7 +62,7 @@ with tempfile.TemporaryDirectory(prefix='granatum-recovery-crashes-', dir='/priv
     target_env = dict(env, CLUSTER_ID='recovered')
     run(['restore-region', case / 'destination', 'source'], target_env)
     assert json.loads(run(['sql-request', case / 'destination', path], target_env))['replayed']
-    for point in ['request-after-commit', 'request-after-receipt']:
+    for point in ['request-after-commit', 'request-after-receipt', 'files-after-wal-payload-sync', 'files-after-wal-reference-commit']:
         case = directory / point
         case.mkdir()
         source = case / 'source'
@@ -72,4 +72,4 @@ with tempfile.TemporaryDirectory(prefix='granatum-recovery-crashes-', dir='/priv
         assert json.loads(run(['sql-request', source, path], env))['replayed']
         query = request(case, env, ['SELECT count(*) FROM data'])
         assert json.loads(run(['sql-request', source, query], env))['results'][0]['rows'] == [[{'type': 'integer', 'value': 1}]]
-print('granatum: 5 RecoveryRoot, first-root permanent loss and 2 request ACK-loss crash boundaries passed')
+print('granatum: 5 RecoveryRoot, first-root permanent loss and 4 request/file-apply crash boundaries passed')

@@ -1,4 +1,5 @@
 #![allow(clippy::result_large_err)]
+use crate::keeper::files::{FileRef, LocalStore};
 mod commands;
 mod recovery;
 mod requests;
@@ -40,7 +41,7 @@ use openraft::{
     BasicNode, Entry, EntryPayload, ErrorSubject, ErrorVerb, LogId, RaftSnapshotBuilder,
     SnapshotMeta, StorageError, StoredMembership,
 };
-use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableDefinition, TableHandle};
+use redb::{Durability, ReadableTable, TableDefinition, TableHandle};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -736,7 +737,7 @@ pub struct RegionStorageStats {
 
 #[derive(Debug)]
 pub struct PersistentStateMachine {
-    database: Arc<Database>,
+    database: Arc<LocalStore>,
     state: Arc<RwLock<PersistentState>>,
     current_snapshot: Arc<RwLock<Option<StoredSnapshot>>>,
     snapshot_index: Arc<AtomicU64>,
@@ -744,8 +745,35 @@ pub struct PersistentStateMachine {
     node_id: NodeId,
 }
 
+pub(crate) fn retained_file_ids(
+    tx: &redb::ReadTransaction,
+) -> Result<std::collections::BTreeSet<u64>, String> {
+    let mut ids = std::collections::BTreeSet::new();
+    if !tx
+        .list_tables()
+        .map_err(|e| e.to_string())?
+        .any(|t| t.name() == STATE_TABLE.name())
+    {
+        return Ok(ids);
+    }
+    for definition in [JOURNAL_TABLE, REGION_RECORD_TABLE] {
+        let table = tx.open_table(definition).map_err(|e| e.to_string())?;
+        for row in table.iter().map_err(|e| e.to_string())? {
+            let (_, value) = row.map_err(|e| e.to_string())?;
+            ids.insert(FileRef::decode(value.value())?.id);
+        }
+    }
+    let table = tx.open_table(STATE_TABLE).map_err(|e| e.to_string())?;
+    for key in [SNAPSHOT_KEY, ARCHIVE_PROJECTION_KEY] {
+        if let Some(value) = table.get(key).map_err(|e| e.to_string())? {
+            ids.insert(FileRef::decode(value.value())?.id);
+        }
+    }
+    Ok(ids)
+}
+
 #[derive(Debug)]
-struct GcController {
+pub(crate) struct GcController {
     signals: Arc<GcSignals>,
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
 }

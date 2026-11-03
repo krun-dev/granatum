@@ -626,17 +626,25 @@ impl PersistentStateMachine {
                         let (key, value) = row.map_err(|error| {
                             storage_error(subject.clone(), ErrorVerb::Read, error)
                         })?;
-                        Ok((key.value().to_vec(), value.value().to_vec()))
+                        let bytes = if $definition.name() == JOURNAL_TABLE.name() {
+                            r!(self.database.files.read(value.value()))
+                        } else {
+                            value.value().to_vec()
+                        };
+                        Ok((key.value().to_vec(), bytes))
                     })
                     .collect::<Result<Vec<_>, StorageError<NodeId>>>()?
             }};
         }
         let archive_projection = {
             let table = r!(transaction.open_table(STATE_TABLE));
-            r!(table.get(ARCHIVE_PROJECTION_KEY))
-                .map(|value| bincode::deserialize(value.value()))
-                .transpose()
-                .map_err(|e| storage_error(subject.clone(), ErrorVerb::Read, e))?
+            match r!(table.get(ARCHIVE_PROJECTION_KEY)) {
+                Some(value) => Some(r!(bincode::deserialize(&r!(self
+                    .database
+                    .files
+                    .read(value.value()))))),
+                None => None,
+            }
         };
         let journal = match &state.group {
             GroupState::Region(region) => {
@@ -649,7 +657,10 @@ impl PersistentStateMachine {
                 .map(|row| {
                     let (key, value) =
                         row.map_err(|e| storage_error(subject.clone(), ErrorVerb::Read, e))?;
-                    Ok((key.value().to_vec(), value.value().to_vec()))
+                    Ok((
+                        key.value().to_vec(),
+                        r!(self.database.files.read(value.value())),
+                    ))
                 })
                 .collect::<Result<Vec<_>, StorageError<NodeId>>>()?
             }
@@ -705,7 +716,10 @@ impl PersistentStateMachine {
                     continue;
                 }
                 byte_count = byte_count
-                    .checked_add(key.len().saturating_add(value.value().len()))
+                    .checked_add(
+                        key.len()
+                            .saturating_add(r!(FileRef::decode(value.value())).length as usize),
+                    )
                     .ok_or_else(|| {
                         storage_error(subject.clone(), ErrorVerb::Read, "snapshot size overflow")
                     })?;
@@ -716,7 +730,7 @@ impl PersistentStateMachine {
                         "Raft snapshot exceeds the in-memory safety limit",
                     ));
                 }
-                rows.push((key.to_vec(), value.value().to_vec()));
+                rows.push((key.to_vec(), r!(self.database.files.read(value.value()))));
             }
             rows
         };
@@ -802,8 +816,10 @@ impl PersistentStateMachine {
         let snapshot_bytes = w!(bincode::serialize(stored));
         ensure_snapshot_budget(snapshot_bytes.len())
             .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
+        let _pin = self.database.files.pin();
         let mut transaction = w!(self.database.begin_write());
         w!(transaction.set_durability(Durability::Immediate));
+        let mut files = self.database.files.batch();
         macro_rules! replace_bytes {
             ($definition:expr, $rows:expr) => {{
                 let keys = {
@@ -821,7 +837,16 @@ impl PersistentStateMachine {
                     w!(table.remove(key.as_slice()));
                 }
                 for (key, value) in $rows {
-                    w!(table.insert(key.as_slice(), value.as_slice()));
+                    let reference;
+                    let bytes = if $definition.name() == JOURNAL_TABLE.name()
+                        || $definition.name() == REGION_RECORD_TABLE.name()
+                    {
+                        reference = w!(files.append(value, false));
+                        reference.as_slice()
+                    } else {
+                        value.as_slice()
+                    };
+                    w!(table.insert(key.as_slice(), bytes));
                 }
             }};
         }
@@ -901,7 +926,8 @@ impl PersistentStateMachine {
         {
             let mut table = w!(transaction.open_table(STATE_TABLE));
             w!(table.insert(STATE_KEY, state_bytes.as_slice()));
-            w!(table.insert(SNAPSHOT_KEY, snapshot_bytes.as_slice()));
+            let reference = w!(files.append(&snapshot_bytes, true));
+            w!(table.insert(SNAPSHOT_KEY, reference.as_slice()));
             w!(table.remove(JOURNAL_GC_KEY));
             let local_bytes = payload.journal.iter().try_fold(0u64, |total, (_, bytes)| {
                 total.checked_add(bytes.len() as u64).ok_or_else(|| {
@@ -919,10 +945,14 @@ impl PersistentStateMachine {
             w!(table.remove(ARCHIVE_PROJECTION_KEY));
             if let Some(projection) = &payload.archive_projection {
                 let bytes = w!(bincode::serialize(projection));
-                w!(table.insert(ARCHIVE_PROJECTION_KEY, bytes.as_slice()));
+                let reference = w!(files.append(&bytes, true));
+                w!(table.insert(ARCHIVE_PROJECTION_KEY, reference.as_slice()));
             }
         }
+        w!(files.sync());
+        drop(files);
         w!(transaction.commit());
+        self.database.request_file_gc();
         Ok(())
     }
 }
@@ -949,6 +979,7 @@ impl RaftSnapshotBuilder<RaftTypeConfig> for PersistentStateMachine {
             data: data.clone(),
         };
         self.persist_snapshot(&stored)?;
+        self.database.request_file_gc();
         *self.current_snapshot.write().await = Some(stored);
         Ok(Snapshot {
             meta,

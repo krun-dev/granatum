@@ -2,19 +2,19 @@
 use super::*;
 impl PersistentStateMachine {
     pub fn create(
-        database: Arc<Database>,
+        database: Arc<LocalStore>,
         node_id: NodeId,
         initial_group: GroupState,
     ) -> Result<Self, String> {
         Self::open_inner(database, node_id, Some(initial_group), None)
     }
 
-    pub fn open_existing(database: Arc<Database>, node_id: NodeId) -> Result<Self, String> {
+    pub fn open_existing(database: Arc<LocalStore>, node_id: NodeId) -> Result<Self, String> {
         Self::open_inner(database, node_id, None, None)
     }
 
     pub(super) fn open_inner(
-        database: Arc<Database>,
+        database: Arc<LocalStore>,
         node_id: NodeId,
         initial_group: Option<GroupState>,
         recovered: Option<&crate::formats::recovery::RecoveryState>,
@@ -31,20 +31,20 @@ impl PersistentStateMachine {
             tables
         };
         let required = [
-            "raft_state_machine_v13",
-            "region_journal_v13",
-            "archive_extents_v13",
-            "page_bases_v13",
-            "compaction_plans_v13",
-            "client_receipts_v13",
-            "region_records_v13",
-            "region_receipts_v13",
-            "region_request_index_v13",
-            "db_heads_v13",
-            "db_catalog_v13",
-            "db_receipt_floor_v13",
-            "db_record_gc_v13",
-            "db_receipt_gc_v13",
+            "raft_state_machine_v14",
+            "region_journal_v14",
+            "archive_extents_v14",
+            "page_bases_v14",
+            "compaction_plans_v14",
+            "client_receipts_v14",
+            "region_records_v14",
+            "region_receipts_v14",
+            "region_request_index_v14",
+            "db_heads_v14",
+            "db_catalog_v14",
+            "db_receipt_floor_v14",
+            "db_record_gc_v14",
+            "db_receipt_gc_v14",
         ];
         let is_state_family = |name: &str| {
             name.starts_with("client_receipts_")
@@ -69,7 +69,7 @@ impl PersistentStateMachine {
             .collect::<Vec<_>>();
         if !incompatible.is_empty() {
             return Err(format!(
-                "incompatible pre-release Raft state tables coexist with v13; clear the store: {}",
+                "incompatible pre-release Raft state tables coexist with v14; clear the store: {}",
                 incompatible.join(", ")
             ));
         }
@@ -128,8 +128,9 @@ impl PersistentStateMachine {
                 .get(SNAPSHOT_KEY)
                 .map_err(|error| format!("read Raft snapshot: {error}"))?
                 .map(|value| {
-                    ensure_snapshot_budget(value.value().len())?;
-                    bincode::deserialize(value.value())
+                    let bytes = database.files.read(value.value())?;
+                    ensure_snapshot_budget(bytes.len())?;
+                    bincode::deserialize(&bytes)
                         .map_err(|error| format!("decode Raft snapshot: {error}"))
                 })
                 .transpose()?;
@@ -239,6 +240,7 @@ impl PersistentStateMachine {
             gc: Arc::new(GcController::new()),
             node_id,
         };
+        machine.database.register_gc(&machine.gc);
         machine.validate_opened_state(&validation_state)?;
         let has_pending_gc = Self::journal_gc_pending_on(&machine.database)
             .map_err(|error| error.to_string())?
@@ -250,7 +252,7 @@ impl PersistentStateMachine {
                 .next_gc_marker(DB_RECEIPT_GC_TABLE)
                 .map_err(|error| format!("read pending receipt GC: {error}"))?
                 .is_some();
-        if has_pending_gc {
+        if has_pending_gc || machine.database.files.dirty_for_gc() {
             machine.schedule_gc();
         }
         Ok(machine)

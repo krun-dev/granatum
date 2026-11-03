@@ -14,8 +14,10 @@ impl PersistentStateMachine {
             };
         }
         let state_bytes = w!(bincode::serialize(state));
+        let _pin = self.database.files.pin();
         let mut transaction = w!(self.database.begin_write());
         w!(transaction.set_durability(Durability::Immediate));
+        let mut files = self.database.files.batch();
         {
             let mut table = w!(transaction.open_table(CLIENT_RECEIPT_TABLE));
             for (key, value) in &changes.client_receipts {
@@ -30,7 +32,8 @@ impl PersistentStateMachine {
             let mut journal = w!(transaction.open_table(JOURNAL_TABLE));
             for (seq, event) in &changes.events {
                 let key = seq.to_be_bytes();
-                w!(journal.insert(key.as_slice(), event.as_slice()));
+                let reference = w!(files.append(event, false));
+                w!(journal.insert(key.as_slice(), reference.as_slice()));
             }
         }
         {
@@ -104,7 +107,8 @@ impl PersistentStateMachine {
                     ));
                 }
                 let key = w!(stream_record_key(stream, effect.receipt.commit_lsn));
-                w!(records.insert(key.as_slice(), effect.command.as_slice()));
+                let reference = w!(files.append(&effect.command, false));
+                w!(records.insert(key.as_slice(), reference.as_slice()));
             }
         }
         {
@@ -193,11 +197,21 @@ impl PersistentStateMachine {
             }
             if let Some(projection) = &changes.archive_projection {
                 let bytes = w!(bincode::serialize(projection));
-                w!(table.insert(ARCHIVE_PROJECTION_KEY, bytes.as_slice()));
+                let reference = w!(files.append(&bytes, true));
+                w!(table.insert(ARCHIVE_PROJECTION_KEY, reference.as_slice()));
             }
             w!(table.insert(STATE_KEY, state_bytes.as_slice()));
         }
+        w!(files.sync());
+        drop(files);
+        if !changes.commits.is_empty() {
+            crate::support::failpoint::crash("files-after-wal-payload-sync");
+        }
         w!(transaction.commit());
+        if !changes.commits.is_empty() {
+            crate::support::failpoint::crash("files-after-wal-reference-commit");
+        }
+        crate::support::failpoint::crash("files-after-reference-commit");
         Ok(())
     }
 
@@ -207,6 +221,7 @@ impl PersistentStateMachine {
         bytes: &[u8],
         subject: ErrorSubject<NodeId>,
     ) -> Result<(), StorageError<NodeId>> {
+        let _pin = self.database.files.pin();
         let mut transaction = self
             .database
             .begin_write()
@@ -215,11 +230,18 @@ impl PersistentStateMachine {
             .set_durability(Durability::Immediate)
             .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
         {
+            let mut files = self.database.files.batch();
+            let reference = files
+                .append(bytes, true)
+                .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
+            files
+                .sync()
+                .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
             let mut table = transaction
                 .open_table(STATE_TABLE)
                 .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
             table
-                .insert(key, bytes)
+                .insert(key, reference.as_slice())
                 .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
         }
         transaction

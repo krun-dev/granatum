@@ -169,9 +169,11 @@ impl PersistentStateMachine {
             let (lsn, command) = record
                 .map_err(|error| RpcError::Protocol(format!("read Region record: {error}")))?;
             let lsn = record_key_lsn(&stream, lsn.value()).map_err(RpcError::Protocol)?;
-            let command = command.value();
+            let length = FileRef::decode(command.value())
+                .map_err(RpcError::Protocol)?
+                .length as usize;
             if commands.len() == max_records
-                || (!commands.is_empty() && total_bytes.saturating_add(command.len()) > max_bytes)
+                || (!commands.is_empty() && total_bytes.saturating_add(length) > max_bytes)
             {
                 has_more = true;
                 break;
@@ -180,8 +182,13 @@ impl PersistentStateMachine {
             // limit. The first record may be larger, but remains bounded by
             // the protocol-wide command/RPC limits. Otherwise lowering the
             // client target could make committed history impossible to fetch.
-            total_bytes += command.len();
-            commands.push(command.to_vec());
+            total_bytes += length;
+            commands.push(
+                self.database
+                    .files
+                    .read(command.value())
+                    .map_err(RpcError::Protocol)?,
+            );
             next_lsn = lsn;
         }
         if next_lsn < commit_lsn && !has_more {
@@ -319,7 +326,12 @@ impl PersistentStateMachine {
             if source_lsn > at_lsn || source_lsn <= archive_cut {
                 continue;
             }
-            let command = RaftCommandV1::decode(command.value()).map_err(RpcError::Protocol)?;
+            let bytes = self
+                .database
+                .files
+                .read(command.value())
+                .map_err(RpcError::Protocol)?;
+            let command = RaftCommandV1::decode(&bytes).map_err(RpcError::Protocol)?;
             let RaftCommandV1::CommitWal(record) = command;
             let mut frames = BTreeMap::new();
             for frame in record.frames.iter().rev() {
@@ -350,7 +362,7 @@ impl PersistentStateMachine {
         let archive_cursor: Option<Box<dyn crate::storage::reader::ExtentCursor>> =
             if use_archive && !unresolved.is_empty() && archive_cut > base_lsn {
                 Some(Box::new(ArchiveExtentCursor {
-                    transaction,
+                    transaction: transaction.into_metadata(),
                     stream,
                     before_lsn: archive_cut,
                     expected_cut: archive_cut,
@@ -446,7 +458,11 @@ impl PersistentStateMachine {
             oldest_lsn
                 .get_or_insert(record_key_lsn(&stream, lsn.value()).map_err(RpcError::Protocol)?);
             retained_records = retained_records.saturating_add(1);
-            retained_bytes = retained_bytes.saturating_add(command.value().len() as u64);
+            retained_bytes = retained_bytes.saturating_add(
+                FileRef::decode(command.value())
+                    .map_err(RpcError::Protocol)?
+                    .length,
+            );
         }
         let result = RegionStorageStats {
             compacted_lsn,

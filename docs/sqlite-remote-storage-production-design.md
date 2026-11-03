@@ -37,7 +37,13 @@ digest/checksum 用于内容标识、重复发布比较、协议一致性检查�
 
 对象和 RPC 各自只接受当前 schema/version；格式版本只用于识别错误输入，不提供 major/minor 兼容规则、feature-bit 协商或旧版本适配。历史 timeline、archive/recovery generation、幂等重试及同版本节点的崩溃恢复属于数据生命周期，仍按本文协议保留。SQLite SQL 语义与 S3 后端接口支持范围也不属于旧版本兼容分支。
 
-本地 WAL 业务记录和 ShardState envelope 当前使用 v3、24 字节头（magic、version、header length、total length），不携带自定义 CRC32；Raft command 直接承载 WAL record，不再增加一层嵌套 envelope。权威本地数据由 redb 事务持久化，传输和内容身份继续使用已有开源库 RustCrypto `sha2` 计算 SHA-256，SQLite WAL header/frame/salt/checksum/commit 边界验证也保留。同一次处理只解码一次并复用结果；身份、epoch、LSN、幂等及状态机约束仍在其职责边界检查。幂等摘要直接生成规范化字节，不复制整份 WAL 后递归编码和校验。旧 envelope 和嵌套 command 格式直接拒绝，不提供兼容读取；旧开发状态应重新创建。
+本地 WAL 业务记录和 ShardState envelope 当前使用 v3、24 字节头（magic、version、header length、total length），不携带自定义 CRC32；Raft command 直接承载 WAL record，不再增加一层嵌套 envelope。本地内容先落盘到顺序文件，再由 redb 事务发布文件位置和小状态，传输和内容身份继续使用已有开源库 RustCrypto `sha2` 计算 SHA-256，SQLite WAL header/frame/salt/checksum/commit 边界验证也保留。同一次处理只解码一次并复用结果；身份、epoch、LSN、幂等及状态机约束仍在其职责边界检查。幂等摘要直接生成规范化字节，不复制整份 WAL 后递归编码和校验。旧 envelope 和嵌套 command 格式直接拒绝，不提供兼容读取；旧开发状态应重新创建。
+
+本地持久化当前采用状态机 schema v14、Raft 索引 v2：`keeper/{meta,regions/<id>}/raft.redb` 保存小状态及 32 字节文件引用，旁边的 `raft.files/` 保存内容。Raft entry、Region WAL record 和 Journal event 追加到约 16 MiB 轮转的 `segment-*.dat`；单条完整记录超过轮转目标时独占较大段，不切断事务。OpenRaft 快照和 pending archive projection 各自写入独立 `object-*.dat`，不与热计数器混存。内容引用包含文件 ID、偏移和长度；文件帧只有 magic 和长度，没有额外自定义 CRC。
+
+发布顺序为内容写入、文件和新目录项同步、redb `Immediate` 事务提交引用及关联状态。崩溃时未发布的内容不具备可见性，可作为孤立文件回收；已提交引用只能指向事先落盘的完整内容。文件引用和幂等回执、数据库 head、Journal 水位仍在同一 redb 事务中发布，OpenRaft 的 append/read/truncate/purge/vote 接口及共识确认边界保持原有职责。redb 元数据仍参与本地持久性，不能当作缓存删除；此实现不承诺仅凭本地内容文件重建丢失的元数据。
+
+文件清理复用 Region 已有后台 GC worker：先持久删除引用，再按当前 Raft/Journal/WAL/快照/projection 引用集合删除整段无引用文件，每批最多四个文件。读取事务及尚未提交的写入持有文件 pin，防止旧视图或待发布引用被误清理；只保留归档目录的 cursor 不持有文件 pin。当前活跃追加段保留到轮转，含有效引用的段整体保留，因此磁盘回收可落后于逻辑字节释放。启动不复用不确定的旧尾部，而是新建段继续追加；仅在元数据尚未创建且目录没有内容文件时允许恢复空初始化。旧 redb-only 状态直接拒绝，不做格式迁移。
 
 明确不采用：
 
@@ -88,9 +94,9 @@ Rust 工程位于[仓库根目录](../)。当前代码已经证明 remote SQLite
 - MAIN、WAL、SHM、TEMP 的文件角色分流；
 - WAL header、frame、salt、checksum、commit frame 和 FULL-sync padding 校验；
 - 一个完整 SQLite WAL 事务作为 `CommitWal` 原子提交单位；
-- Region 级连续 `region_seq`、事件摘要链和独立 Journal 表；`StreamCreated/CommitWal/WalSessionRotated` 与对应状态变化在同一次 Raft apply/redb transaction 持久化，重复提交不重复分配序号；
+- Region 级连续 `region_seq`、事件摘要链和独立 Journal 索引表；`StreamCreated/CommitWal/WalSessionRotated` 与对应状态变化在同一次 Raft apply/redb transaction 持久化，重复提交不重复分配序号；
 - g0 Region Segment/ArchiveCommit 的显式二进制编码、跨库聚合、`DecideArchive/ConfirmArchiveCommit` 和 pending 的重启/OpenRaft snapshot 恢复；归档确认只推进 archived 水位，不安装 Page Base；
-- VFS `xSync -> TCP RPC -> OpenRaft -> redb 状态机 -> ACK` 链路；
+- VFS `xSync -> TCP RPC -> OpenRaft -> 内容文件同步 + redb 状态机引用提交 -> ACK` 链路；
 - `RotateWalSession` 通过同一 Region Raft 状态机做 head/digest CAS，本地 WAL 达到阈值后可在空闲连接边界切换固定 MAIN 视图，不推进 S3/Base 水位；
 - request idempotency、commit digest、identity 和 epoch/fencing 框架；
 - 本地不物化完整 `main.db`，MAIN 按页远程读取；固定目标 LSN 的页面已可从旧页面基线、S3 Journal 和 Region live tail 三层解析；

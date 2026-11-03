@@ -1,9 +1,10 @@
 #![allow(clippy::result_large_err)]
+use crate::keeper::files::LocalStore;
 
 use crate::support::path_safety::reject_symlink_components;
 use openraft::storage::{LogFlushed, LogState, RaftLogReader, RaftLogStorage};
 use openraft::{BasicNode, Entry, ErrorSubject, ErrorVerb, LogId, StorageError, Vote};
-use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableDefinition};
+use redb::{Durability, ReadableTable, TableDefinition};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use std::fmt::{self, Debug};
@@ -22,27 +23,27 @@ openraft::declare_raft_types!(
         Node = BasicNode,
 );
 
-const META_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("raft_meta_v1");
-const LOG_TABLE: TableDefinition<u64, &[u8]> = TableDefinition::new("raft_log_v1");
+const META_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("raft_meta_v2");
+const LOG_TABLE: TableDefinition<u64, &[u8]> = TableDefinition::new("raft_log_v2");
 
 const VOTE_KEY: &str = "vote";
 const COMMITTED_KEY: &str = "committed";
 const LAST_PURGED_KEY: &str = "last_purged";
 
 #[derive(Clone)]
-pub struct RedbLogStore {
-    database: Arc<Database>,
+pub struct FileLogStore {
+    database: Arc<LocalStore>,
 }
 
-impl Debug for RedbLogStore {
+impl Debug for FileLogStore {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("RedbLogStore")
+            .debug_struct("FileLogStore")
             .finish_non_exhaustive()
     }
 }
 
-impl RedbLogStore {
+impl FileLogStore {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, String> {
         let path = path.as_ref();
         let parent = path
@@ -77,7 +78,7 @@ impl RedbLogStore {
                 return Err(format!("inspect Raft store {}: {error}", path.display()));
             }
         }
-        let database = Database::create(path)
+        let database = LocalStore::open(path)
             .map_err(|error| format!("open Raft redb {}: {error}", path.display()))?;
         let mut transaction = database
             .begin_write()
@@ -101,7 +102,7 @@ impl RedbLogStore {
         })
     }
 
-    pub(crate) fn database(&self) -> Arc<Database> {
+    pub(crate) fn database(&self) -> Arc<LocalStore> {
         self.database.clone()
     }
 
@@ -173,6 +174,7 @@ impl RedbLogStore {
                     .map_err(|error| format!("serialize Raft log {}: {error}", entry.log_id))
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let _pin = self.database.files.pin();
         let mut transaction = self
             .database
             .begin_write()
@@ -181,14 +183,17 @@ impl RedbLogStore {
             .set_durability(Durability::Immediate)
             .map_err(|error| format!("set Raft log durability: {error}"))?;
         {
+            let mut files = self.database.files.batch();
             let mut table = transaction
                 .open_table(LOG_TABLE)
                 .map_err(|error| format!("open Raft log table: {error}"))?;
             for (index, bytes) in &encoded {
+                let reference = files.append(bytes, false)?;
                 table
-                    .insert(index, bytes.as_slice())
+                    .insert(index, reference.as_slice())
                     .map_err(|error| format!("insert Raft log {index}: {error}"))?;
             }
+            files.sync()?;
         }
         transaction
             .commit()
@@ -196,7 +201,7 @@ impl RedbLogStore {
     }
 }
 
-impl RaftLogReader<RaftTypeConfig> for RedbLogStore {
+impl RaftLogReader<RaftTypeConfig> for FileLogStore {
     async fn try_get_log_entries<RB>(
         &mut self,
         range: RB,
@@ -218,7 +223,12 @@ impl RaftLogReader<RaftTypeConfig> for RedbLogStore {
         for record in records {
             let (_, value) = record
                 .map_err(|error| storage_error(ErrorSubject::Logs, ErrorVerb::Read, error))?;
-            let entry = bincode::deserialize(value.value())
+            let bytes = self
+                .database
+                .files
+                .read(value.value())
+                .map_err(|error| storage_error(ErrorSubject::Logs, ErrorVerb::Read, error))?;
+            let entry = bincode::deserialize(&bytes)
                 .map_err(|error| storage_error(ErrorSubject::Logs, ErrorVerb::Read, error))?;
             entries.push(entry);
         }
@@ -226,7 +236,7 @@ impl RaftLogReader<RaftTypeConfig> for RedbLogStore {
     }
 }
 
-impl RaftLogStorage<RaftTypeConfig> for RedbLogStore {
+impl RaftLogStorage<RaftTypeConfig> for FileLogStore {
     type LogReader = Self;
 
     async fn get_log_state(&mut self) -> Result<LogState<RaftTypeConfig>, StorageError<NodeId>> {
@@ -243,7 +253,11 @@ impl RaftLogStorage<RaftTypeConfig> for RedbLogStore {
             .map_err(|error| storage_error(ErrorSubject::Logs, ErrorVerb::Read, error))?
         {
             Some((_, value)) => {
-                let entry: Entry<RaftTypeConfig> = bincode::deserialize(value.value())
+                let bytes =
+                    self.database.files.read(value.value()).map_err(|error| {
+                        storage_error(ErrorSubject::Logs, ErrorVerb::Read, error)
+                    })?;
+                let entry: Entry<RaftTypeConfig> = bincode::deserialize(&bytes)
                     .map_err(|error| storage_error(ErrorSubject::Logs, ErrorVerb::Read, error))?;
                 Some(entry.log_id)
             }
@@ -330,7 +344,9 @@ impl RaftLogStorage<RaftTypeConfig> for RedbLogStore {
         }
         transaction
             .commit()
-            .map_err(|error| storage_error(subject, ErrorVerb::Delete, error))
+            .map_err(|error| storage_error(subject, ErrorVerb::Delete, error))?;
+        self.database.request_file_gc();
+        Ok(())
     }
 
     async fn purge(&mut self, log_id: LogId<NodeId>) -> Result<(), StorageError<NodeId>> {
@@ -373,7 +389,9 @@ impl RaftLogStorage<RaftTypeConfig> for RedbLogStore {
         }
         transaction
             .commit()
-            .map_err(|error| storage_error(subject, ErrorVerb::Delete, error))
+            .map_err(|error| storage_error(subject, ErrorVerb::Delete, error))?;
+        self.database.request_file_gc();
+        Ok(())
     }
 }
 

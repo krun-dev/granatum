@@ -107,7 +107,7 @@ impl PersistentStateMachine {
         Ok(hash)
     }
     pub fn create_recovered(
-        database: Arc<Database>,
+        database: Arc<LocalStore>,
         node_id: NodeId,
         recovered: &RecoveryState,
         root: &RecoveryRoot,

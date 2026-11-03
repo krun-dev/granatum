@@ -1,5 +1,7 @@
 # 2026-11-03 新 WAL 编码：真实 TOS 内网复测
 
+后续已实现顺序内容文件和独立快照文件，见[最新存储布局复测](2026-11-03-file-storage-performance.md)。下文保留本轮历史结果及当时的诊断结论。
+
 本轮使用提交 `a77db61`，在与首轮相同的 Linux 测试机和 TOS 北京内网端点，对 64/256 MiB payload 各运行一轮。SQL、样本数、缓存与 WAL 轮转参数沿用首轮。它是单连接 SQLite/VFS 测试，未包含 HTTP 或多节点复制；单轮结果不构成持续容量或 SLA。
 
 主测试保留默认 Raft snapshot 策略，未关闭持久性检查。构建、源码 SHA-256、运行参数、完整计时样本与清理结果见 [原始资料](2026-11-03-tos-codec-rerun/provenance.json)。机器路径、私有地址和 bucket 已匿名化。

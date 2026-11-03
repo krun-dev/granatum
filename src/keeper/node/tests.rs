@@ -538,7 +538,7 @@ fn compaction_resumes_persisted_plan_and_snapshot_preserves_new_page_base() {
         let mut state = region.region_state.clone();
         let snapshot = runtime.block_on(state.build_snapshot()).unwrap();
         let mut target = PersistentStateMachine::create(
-            Arc::new(redb::Database::create(&path).unwrap()),
+            Arc::new(crate::keeper::files::LocalStore::open(&path).unwrap()),
             NODE_ID,
             GroupState::region(id.clone(), &[]).unwrap(),
         )
@@ -1209,7 +1209,7 @@ fn interrupted_region_registration_and_meta_snapshot_recover_all_groups() {
         let runtime = host.runtime.as_ref().unwrap();
         // Crash after local initialization, before publishing Meta registration.
         let (_, path) = prepare_keeper_paths(&root, second.storage_shard_id).unwrap();
-        let log = RedbLogStore::open(&path).unwrap();
+        let log = FileLogStore::open(&path).unwrap();
         let state = PersistentStateMachine::create(
             log.database(),
             NODE_ID,

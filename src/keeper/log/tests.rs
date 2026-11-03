@@ -32,7 +32,7 @@ fn raft_store_rejects_file_and_parent_symlinks() {
     std::fs::write(&target, b"sentinel").unwrap();
     let file_link = test_path("symlink-file");
     symlink(&target, &file_link).unwrap();
-    assert!(RedbLogStore::open(&file_link).is_err());
+    assert!(FileLogStore::open(&file_link).is_err());
     assert_eq!(std::fs::read(&target).unwrap(), b"sentinel");
 
     let parent_target = std::env::temp_dir().join(format!(
@@ -47,7 +47,7 @@ fn raft_store_rejects_file_and_parent_symlinks() {
         NEXT_PATH.fetch_add(1, Ordering::Relaxed)
     ));
     symlink(&parent_target, &parent_link).unwrap();
-    assert!(RedbLogStore::open(parent_link.join("raft.redb")).is_err());
+    assert!(FileLogStore::open(parent_link.join("raft.redb")).is_err());
     assert!(!parent_target.join("raft.redb").exists());
 
     std::fs::remove_file(file_link).unwrap();
@@ -66,11 +66,11 @@ fn vote_is_durable_across_reopen() {
     let vote = Vote::new_committed(7, 1);
 
     {
-        let mut store = RedbLogStore::open(&path).unwrap();
+        let mut store = FileLogStore::open(&path).unwrap();
         runtime.block_on(store.save_vote(&vote)).unwrap();
     }
     {
-        let mut reopened = RedbLogStore::open(&path).unwrap();
+        let mut reopened = FileLogStore::open(&path).unwrap();
         assert_eq!(runtime.block_on(reopened.read_vote()).unwrap(), Some(vote));
     }
 
@@ -86,7 +86,7 @@ fn logs_committed_truncate_and_purge_are_durable() {
         .unwrap();
 
     {
-        let mut store = RedbLogStore::open(&path).unwrap();
+        let mut store = FileLogStore::open(&path).unwrap();
         store
             .append_transaction(&[entry(1), entry(2), entry(3)])
             .unwrap();
@@ -96,7 +96,7 @@ fn logs_committed_truncate_and_purge_are_durable() {
         runtime.block_on(store.truncate(log_id(3))).unwrap();
     }
     {
-        let mut reopened = RedbLogStore::open(&path).unwrap();
+        let mut reopened = FileLogStore::open(&path).unwrap();
         assert_eq!(
             runtime.block_on(reopened.read_committed()).unwrap(),
             Some(log_id(2))
@@ -108,7 +108,7 @@ fn logs_committed_truncate_and_purge_are_durable() {
         runtime.block_on(reopened.purge(log_id(1))).unwrap();
     }
     {
-        let mut reopened = RedbLogStore::open(&path).unwrap();
+        let mut reopened = FileLogStore::open(&path).unwrap();
         assert_eq!(
             runtime.block_on(reopened.get_log_state()).unwrap(),
             LogState {

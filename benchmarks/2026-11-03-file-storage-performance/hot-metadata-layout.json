@@ -1,0 +1,48 @@
+{
+  "region_metadata_file_bytes": 430080,
+  "payload_file_bytes": 59442079,
+  "hot_metadata_layouts": [
+    {
+      "offset": 204800,
+      "page_bytes": 4096,
+      "keys": [
+        "journal_local_bytes",
+        "snapshot",
+        "state"
+      ],
+      "value_sizes": [
+        8,
+        32,
+        807
+      ]
+    },
+    {
+      "offset": 319488,
+      "page_bytes": 4096,
+      "keys": [
+        "journal_local_bytes",
+        "snapshot",
+        "state"
+      ],
+      "value_sizes": [
+        8,
+        32,
+        807
+      ]
+    },
+    {
+      "offset": 417792,
+      "page_bytes": 4096,
+      "keys": [
+        "journal_local_bytes",
+        "snapshot",
+        "state"
+      ],
+      "value_sizes": [
+        8,
+        32,
+        807
+      ]
+    }
+  ]
+}

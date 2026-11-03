@@ -26,7 +26,7 @@ app → sqlite → runtime → keeper → storage → formats → model
 | `src/runtime/engine/` | 单库的本地 WAL、MAIN 视图、资源配置、Keeper 连接和重启恢复 |
 | `src/keeper/node/` | Region 生命周期、RPC 服务、归档发布、compaction 编排和后台调度 |
 | `src/keeper/state/` | Raft 命令应用、元数据、归档与合并决策、固定视图读取、本地 GC 和 Raft 快照 |
-| `src/keeper/{client,rpc,log}.rs` | 路由与客户端协议、TCP 通信协议、基于 redb 的 Raft 日志存储 |
+| `src/keeper/{client,rpc,log,files}.rs` | 路由与客户端协议、TCP 通信协议、顺序日志文件和 redb 元数据索引 |
 | `src/storage/` | 对象存储接口与 S3 实现、页面和索引缓存、归档与基线读取、compaction 执行和日志重放 |
 | `src/formats/` | Journal、Segment、Page Base、Index、Bundle 的规范编码，不执行存储 I/O |
 | `src/model/` | WAL、身份与状态类型、对象引用、二进制编解码及 compaction 接口约定 |

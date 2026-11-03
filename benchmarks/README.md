@@ -2,7 +2,7 @@
 
 本轮目标：在同一台机器、同一份 SQLite amalgamation、相同 SQL/参数和数据分布下，对比 Granatum 与本地 SQLite。MinIO 只用于验证测试工具，不作为真实 OSS 的性能结果。
 
-首轮结果见 [2026-11-03 TOS 内网性能报告](2026-11-03-tos-performance.md)。新版本完整复测见 [TOS 编解码优化复测及写放大诊断](2026-11-03-tos-codec-rerun.md)。随后编解码优化及本机局部对照见 [本地 WAL 编解码简化](2026-11-03-codec-review.md)。
+最新结果见[顺序文件存储复测](2026-11-03-file-storage-performance.md)。历史结果：[首轮 TOS 内网性能报告](2026-11-03-tos-performance.md)、[编解码优化复测及写放大诊断](2026-11-03-tos-codec-rerun.md)、[本地 WAL 编解码简化](2026-11-03-codec-review.md)。
 
 ## 当前测试目标：火山北京 TOS，限内网
 

@@ -6,7 +6,7 @@ mod recovery;
 mod service;
 mod workers;
 use crate::keeper::client::{ClusterMap, KeeperNode, RegionRoute, RpcError, MAX_HOSTED_REGIONS};
-use crate::keeper::log::{NodeId, RaftTypeConfig, RedbLogStore};
+use crate::keeper::log::{FileLogStore, NodeId, RaftTypeConfig};
 use crate::keeper::rpc::{
     CommittedRegionRecord, KeeperMetrics, ReadPageEntry, ReadPageResult,
     RegionRecordsPage as RpcRegionRecordsPage, RegionView, RpcHandler, RpcRequest, RpcResponse,
@@ -90,7 +90,7 @@ struct RegionService {
     region_raft: AppRaft,
     meta_state: PersistentStateMachine,
     region_state: PersistentStateMachine,
-    region_log: RedbLogStore,
+    region_log: FileLogStore,
     client_writes: AtomicU64,
     rpc_requests: AtomicU64,
     fetch_rpc_requests: AtomicU64,
@@ -430,7 +430,7 @@ impl KeeperHost {
             .enable_all()
             .build()
             .map_err(|e| format!("create Keeper Tokio runtime: {e}"))?;
-        let meta_log = RedbLogStore::open(&meta_path)?;
+        let meta_log = FileLogStore::open(&meta_path)?;
         let meta_state = if meta_exists {
             PersistentStateMachine::open_existing(meta_log.database(), NODE_ID)?
         } else {
@@ -712,7 +712,7 @@ impl Drop for KeeperHost {
 
 async fn start_group(
     cluster_name: &str,
-    log: RedbLogStore,
+    log: FileLogStore,
     state: PersistentStateMachine,
 ) -> Result<AppRaft, String> {
     let snapshot_logs = std::env::var("GRANATUM_RAFT_SNAPSHOT_LOGS")
@@ -782,7 +782,7 @@ async fn open_region(
             seed.storage_shard_id
         ));
     }
-    let log = RedbLogStore::open(&path)?;
+    let log = FileLogStore::open(&path)?;
     let state = if exists {
         PersistentStateMachine::open_existing(log.database(), NODE_ID)?
     } else if let Some((state, root)) = recovered {
