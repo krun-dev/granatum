@@ -133,7 +133,10 @@ impl BaseReader {
             }
             let bytes = Arc::new(bytes);
             cache = self.chunks.lock().unwrap_or_else(|e| e.into_inner());
-            while cache.len() >= 8 {
+            while cache.len() >= 128
+                || cache.iter().map(|(_, _, bytes)| bytes.len()).sum::<usize>() + bytes.len()
+                    > 8 * 1024 * 1024
+            {
                 cache.pop_front();
             }
             cache.push_back((chunk.bundle.clone(), chunk.offset, bytes.clone()));
@@ -141,5 +144,86 @@ impl BaseReader {
         };
         let offset = (page - chunk.first) as usize * PAGE_BYTES;
         Ok(bytes[offset..offset + PAGE_BYTES].to_vec())
+    }
+
+    /// Coalesce adjacent requested verification blocks into bounded Range GETs.
+    /// A random single-page miss still downloads only one 64 KiB block.
+    pub(crate) fn prefetch(&self, base: &BaseManifest, pages: &[u32]) -> Result<(), String> {
+        let mut wanted = pages.to_vec();
+        // Retain small random reads, but amortize GET latency for a proven
+        // sequential run by reading its aligned 1 MiB window once into cache.
+        let mut windows = std::collections::BTreeSet::new();
+        for run in pages.windows(16) {
+            if run.windows(2).all(|pair| pair[1] == pair[0] + 1)
+                && (run[0] - 1) / 256 == (run[15] - 1) / 256
+            {
+                windows.insert((run[0] - 1) / 256);
+            }
+        }
+        for window in windows {
+            let first = window * 256 + 1;
+            let end = (first + 256).min(base.logical_page_count + 1);
+            wanted.extend((first..end).step_by(CHUNK_PAGES as usize));
+        }
+        let mut chunks = Vec::new();
+        for &page in &wanted {
+            let chunk = self.chunk(base, page)?;
+            if !chunks
+                .iter()
+                .any(|c: &ChunkRef| c.bundle == chunk.bundle && c.offset == chunk.offset)
+                && !self
+                    .chunks
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .iter()
+                    .any(|(object, offset, _)| object == &chunk.bundle && *offset == chunk.offset)
+            {
+                chunks.push(chunk);
+            }
+        }
+        chunks.sort_by(|a, b| {
+            a.bundle
+                .key
+                .cmp(&b.bundle.key)
+                .then(a.offset.cmp(&b.offset))
+        });
+        let mut first = 0;
+        while first < chunks.len() {
+            let start = chunks[first].offset;
+            let mut end = start + chunks[first].count as u64 * PAGE_BYTES as u64;
+            let mut last = first + 1;
+            while last < chunks.len()
+                && chunks[last].bundle == chunks[first].bundle
+                && chunks[last].offset == end
+                && end + chunks[last].count as u64 * PAGE_BYTES as u64 - start <= 1024 * 1024
+            {
+                end += chunks[last].count as u64 * PAGE_BYTES as u64;
+                last += 1;
+            }
+            let bytes = self.read(&chunks[first].bundle, start, end - start)?;
+            for chunk in &chunks[first..last] {
+                let offset = (chunk.offset - start) as usize;
+                let data = &bytes[offset..offset + chunk.count as usize * PAGE_BYTES];
+                if digest(data) != chunk.checksum {
+                    return Err("Page Bundle block digest mismatch".into());
+                }
+                let mut cache = self.chunks.lock().unwrap_or_else(|e| e.into_inner());
+                if cache
+                    .iter()
+                    .any(|(object, offset, _)| object == &chunk.bundle && *offset == chunk.offset)
+                {
+                    continue;
+                }
+                while cache.len() >= 128
+                    || cache.iter().map(|(_, _, b)| b.len()).sum::<usize>() + data.len()
+                        > 8 * 1024 * 1024
+                {
+                    cache.pop_front();
+                }
+                cache.push_back((chunk.bundle.clone(), chunk.offset, Arc::new(data.to_vec())));
+            }
+            first = last;
+        }
+        Ok(())
     }
 }

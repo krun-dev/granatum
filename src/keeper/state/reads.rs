@@ -326,28 +326,23 @@ impl PersistentStateMachine {
             if source_lsn > at_lsn || source_lsn <= archive_cut {
                 continue;
             }
-            let bytes = self
-                .database
-                .files
-                .read(command.value())
-                .map_err(RpcError::Protocol)?;
-            let command = RaftCommandV1::decode(&bytes).map_err(RpcError::Protocol)?;
-            let RaftCommandV1::CommitWal(record) = command;
-            let mut frames = BTreeMap::new();
-            for frame in record.frames.iter().rev() {
-                if unresolved.contains_key(&frame.page_no) {
-                    frames.entry(frame.page_no).or_insert(frame);
-                }
-            }
+            let index = self.record_index(command.value())?;
             let pending = unresolved.keys().copied().collect::<Vec<_>>();
             for page_no in pending {
-                let result = if record.db_size_after_commit < page_no {
+                let result = if index.db_size < page_no {
                     Some(PageLookup::PageAbsent)
                 } else {
-                    frames.get(&page_no).map(|frame| PageLookup::Found {
-                        page: frame.page_bytes.clone(),
-                        source_lsn,
-                    })
+                    match index.offset(page_no) {
+                        Some(offset) => Some(PageLookup::Found {
+                            page: self
+                                .database
+                                .files
+                                .read_range(command.value(), offset, head.page_size as usize)
+                                .map_err(RpcError::Protocol)?,
+                            source_lsn,
+                        }),
+                        None => None,
+                    }
                 };
                 if let Some(result) = result {
                     let index = unresolved.remove(&page_no).expect("pending page exists");

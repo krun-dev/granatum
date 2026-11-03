@@ -1,3 +1,4 @@
+mod transport;
 use crate::keeper::client::{
     AppendCommitRequest, ClusterMap, CommitReceipt, CommitStatus, KeeperTransport, NodeId,
     RequestDigest, RequestId, RpcError, MAX_REGION_READ_PAGES,
@@ -8,10 +9,8 @@ use bincode::Options;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
-use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 // One RPC must carry any command accepted by the storage protocol. The extra
@@ -27,7 +26,7 @@ pub const DEFAULT_REGION_FETCH_BYTES: u32 = MAX_REGION_FETCH_BYTES;
 // transfer plus durable Raft/redb apply; a five-second control-plane timeout
 // incorrectly made valid large commits look indeterminate on ordinary disks.
 pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
-const RPC_PROTOCOL_VERSION: u16 = 13;
+const RPC_PROTOCOL_VERSION: u16 = 14;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RpcRequest {
@@ -258,6 +257,7 @@ pub trait RpcHandler: Send + Sync + fmt::Debug + 'static {
 #[derive(Debug, Clone)]
 pub struct RpcClient {
     timeout: Duration,
+    pool: Arc<transport::ConnectionPool>,
 }
 
 #[derive(Debug)]
@@ -277,27 +277,20 @@ impl Default for RpcClient {
 
 impl RpcClient {
     pub fn new(timeout: Duration) -> Self {
-        Self { timeout }
+        Self {
+            timeout,
+            pool: Arc::default(),
+        }
     }
 
     pub fn call(&self, endpoint: &str, request: RpcRequest) -> Result<RpcResponse, RpcError> {
-        let mut stream = connect(endpoint, self.timeout)?;
-        stream
-            .set_read_timeout(Some(self.timeout))
-            .and_then(|_| stream.set_write_timeout(Some(self.timeout)))
-            .and_then(|_| stream.set_nodelay(true))
-            .map_err(|error| RpcError::Unavailable(format!("configure {endpoint}: {error}")))?;
-
         let mutation = request.may_have_mutated_remote_state();
         let payload = encode(&RequestEnvelope {
             version: RPC_PROTOCOL_VERSION,
             request,
         })
         .map_err(RpcError::Protocol)?;
-        write_frame(&mut stream, &payload)
-            .map_err(|error| post_connect_error(endpoint, mutation, "write request", error))?;
-        let response = read_frame(&mut stream)
-            .map_err(|error| post_connect_error(endpoint, mutation, "read response", error))?;
+        let (stream, response) = transport::exchange(self, endpoint, &payload, mutation)?;
         let envelope: ResponseEnvelope = decode(&response).map_err(|error| {
             if mutation {
                 RpcError::OutcomeUnknown(format!("decode response from {endpoint}: {error}"))
@@ -318,6 +311,7 @@ impl RpcClient {
                 ))
             });
         }
+        self.pool.put(endpoint, stream);
         envelope.response
     }
 
@@ -708,123 +702,7 @@ pub(crate) fn request_identity(request: &AppendCommitRequest) -> Result<WalIdent
     Ok(record.identity)
 }
 
-pub struct RpcServer {
-    endpoint: String,
-    shutdown: Arc<AtomicBool>,
-    accept_thread: Option<JoinHandle<()>>,
-}
-
-impl fmt::Debug for RpcServer {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("RpcServer")
-            .field("endpoint", &self.endpoint)
-            .finish_non_exhaustive()
-    }
-}
-
-impl RpcServer {
-    pub fn start(handler: Arc<dyn RpcHandler>) -> Result<Self, String> {
-        Self::bind("127.0.0.1:0", handler)
-    }
-
-    pub fn bind(bind_address: &str, handler: Arc<dyn RpcHandler>) -> Result<Self, String> {
-        let listener = TcpListener::bind(bind_address)
-            .map_err(|error| format!("bind Keeper RPC at {bind_address}: {error}"))?;
-        listener
-            .set_nonblocking(true)
-            .map_err(|error| format!("configure Keeper RPC listener: {error}"))?;
-        let local_address = listener
-            .local_addr()
-            .map_err(|error| format!("read Keeper RPC listener address: {error}"))?;
-        let endpoint = format!("tcp://{local_address}");
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let thread_shutdown = shutdown.clone();
-        let accept_thread = thread::Builder::new()
-            .name("granatum-keeper-rpc".to_string())
-            .spawn(move || accept_loop(listener, handler, thread_shutdown))
-            .map_err(|error| format!("start Keeper RPC thread: {error}"))?;
-        Ok(Self {
-            endpoint,
-            shutdown,
-            accept_thread: Some(accept_thread),
-        })
-    }
-
-    pub fn endpoint(&self) -> &str {
-        &self.endpoint
-    }
-}
-
-impl Drop for RpcServer {
-    fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::Release);
-        if let Some(thread) = self.accept_thread.take() {
-            let _ = thread.join();
-        }
-    }
-}
-
-fn accept_loop(listener: TcpListener, handler: Arc<dyn RpcHandler>, shutdown: Arc<AtomicBool>) {
-    let mut connections = Vec::new();
-    while !shutdown.load(Ordering::Acquire) {
-        match listener.accept() {
-            Ok((stream, _)) => {
-                let handler = handler.clone();
-                match thread::Builder::new()
-                    .name("granatum-keeper-rpc-connection".to_string())
-                    .spawn(move || handle_connection(stream, handler))
-                {
-                    Ok(thread) => connections.push(thread),
-                    Err(_) => break,
-                }
-            }
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                let mut index = 0;
-                while index < connections.len() {
-                    if connections[index].is_finished() {
-                        let thread = connections.swap_remove(index);
-                        let _ = thread.join();
-                    } else {
-                        index += 1;
-                    }
-                }
-                thread::sleep(Duration::from_millis(5));
-            }
-            Err(_) => break,
-        }
-    }
-    for thread in connections {
-        let _ = thread.join();
-    }
-}
-
-fn handle_connection(mut stream: TcpStream, handler: Arc<dyn RpcHandler>) {
-    // The listener is nonblocking so the accept loop can observe shutdown.
-    // Accepted sockets may inherit that mode on some platforms; RPC framing
-    // uses blocking read_exact/write_all with explicit deadlines.
-    if stream.set_nonblocking(false).is_err() {
-        return;
-    }
-    let _ = stream.set_read_timeout(Some(DEFAULT_RPC_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(DEFAULT_RPC_TIMEOUT));
-    let response = match read_frame(&mut stream).and_then(|bytes| {
-        decode::<RequestEnvelope>(&bytes)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
-    }) {
-        Ok(envelope) if envelope.version == RPC_PROTOCOL_VERSION => {
-            handler.handle(envelope.request)
-        }
-        Ok(envelope) => Err(RpcError::Protocol(format!(
-            "unsupported request version {}",
-            envelope.version
-        ))),
-        Err(error) => Err(RpcError::Protocol(format!(
-            "decode Keeper RPC request: {error}"
-        ))),
-    };
-    let _ = write_response(&mut stream, response);
-}
+pub use transport::{RpcServer, RpcStats};
 
 fn write_response(
     stream: &mut TcpStream,

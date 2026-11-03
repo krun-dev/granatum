@@ -1,5 +1,7 @@
 # 2026-11-03 顺序文件存储：真实 TOS 内网复测
 
+后续 RPC、SQL 批量读页和 Page Base 读取优化见[读链路复测](2026-11-03-read-path-performance.md)。下文保留本轮历史结果。
+
 Keeper 已改为顺序文件保存 Raft entry、Region WAL 和 Journal 内容，独立文件保存大快照及归档 projection，redb 保存小状态和 32 字节文件位置。原先更新 8 字节计数器却反复重写 32 MiB 页的问题已消除。
 
 本轮在相同 Linux 测试机、TOS 北京内网端点，用相同 SQL、数据和样本量跑 64/256 MiB payload 各一轮。对照基线是[上一轮编解码优化版本](2026-11-03-tos-codec-rerun.md)，已经包含 CRC/envelope 简化。保留默认 Raft snapshot 阈值 1,024，未推迟或关闭快照。单 voter、单连接 SQLite/VFS 路径，未测 HTTP 或多节点复制。

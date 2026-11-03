@@ -282,7 +282,21 @@ impl FileStore {
         }
     }
     pub fn read(&self, encoded: &[u8]) -> Result<Vec<u8>, String> {
+        self.read_range(encoded, 0, FileRef::decode(encoded)?.length as usize)
+    }
+    pub fn read_range(
+        &self,
+        encoded: &[u8],
+        offset: u64,
+        length: usize,
+    ) -> Result<Vec<u8>, String> {
         let reference = FileRef::decode(encoded)?;
+        if offset
+            .checked_add(length as u64)
+            .is_none_or(|end| end > reference.length)
+        {
+            return Err("local payload range is out of bounds".into());
+        }
         let file = {
             let mut cache = self.readers.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(i) = cache.iter().position(|(id, _)| *id == reference.id) {
@@ -313,8 +327,8 @@ impl FileStore {
         {
             return Err("local payload framing disagrees with reference".into());
         }
-        let mut bytes = vec![0; reference.length as usize];
-        read_at(&file, &mut bytes, reference.offset).map_err(|e| e.to_string())?;
+        let mut bytes = vec![0; length];
+        read_at(&file, &mut bytes, reference.offset + offset).map_err(|e| e.to_string())?;
         Ok(bytes)
     }
     pub fn dirty_for_gc(&self) -> bool {

@@ -102,7 +102,16 @@ impl Connection {
     }
 }
 
+#[derive(Default, serde::Serialize)]
+struct Maintenance {
+    close_ms: f64,
+    open_ms: f64,
+    archive_work_ms: f64,
+    gc_wait_ms: f64,
+    reopens: u64,
+}
 struct Session {
+    maintenance: Maintenance,
     connection: Option<Connection>,
     lease: Option<RuntimeLease>,
     manager: Option<RuntimeManager>,
@@ -113,6 +122,7 @@ impl Session {
         fs::create_dir_all(root).map_err(|e| e.to_string())?;
         if backend == "native" {
             return Ok(Self {
+                maintenance: Maintenance::default(),
                 connection: Some(Connection::Native(Native::open(
                     &root.join("native.sqlite"),
                 )?)),
@@ -151,6 +161,7 @@ impl Session {
         let lease = manager.acquire(identity).map_err(|e| e.to_string())?;
         let connection = lease.open_database()?;
         Ok(Self {
+            maintenance: Maintenance::default(),
             connection: Some(Connection::Granatum(connection)),
             lease: Some(lease),
             manager: Some(manager),
@@ -160,22 +171,32 @@ impl Session {
     fn db(&self) -> &Connection {
         self.connection.as_ref().unwrap()
     }
-    fn reopen(&mut self) -> Result<(), String> {
+    fn close(&mut self) {
+        let started = Instant::now();
         self.connection.take();
+        self.maintenance.close_ms += started.elapsed().as_secs_f64() * 1000.0;
+    }
+    fn reopen(&mut self) -> Result<(), String> {
+        self.close();
+        let started = Instant::now();
         self.connection = Some(match &self.lease {
             Some(lease) => Connection::Granatum(lease.open_database()?),
             None => Connection::Native(Native::open(&self.root.join("native.sqlite"))?),
         });
+        self.maintenance.open_ms += started.elapsed().as_secs_f64() * 1000.0;
+        self.maintenance.reopens += 1;
         Ok(())
     }
     fn archive(&mut self) -> Result<Value, String> {
-        self.connection.take();
+        self.close();
         let started = Instant::now();
         let mut batches = 0;
         if let Some(manager) = &self.manager {
             while manager.archive_journal(1)?.is_some() {
                 batches += 1;
             }
+            self.maintenance.archive_work_ms += started.elapsed().as_secs_f64() * 1000.0;
+            let wait_started = Instant::now();
             let deadline = Instant::now() + Duration::from_secs(30);
             while self
                 .lease
@@ -190,6 +211,7 @@ impl Session {
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
+            self.maintenance.gc_wait_ms += wait_started.elapsed().as_secs_f64() * 1000.0;
         }
         Ok(json!({"batches":batches,"wall_ms":started.elapsed().as_secs_f64()*1000.0}))
     }
@@ -203,6 +225,7 @@ impl Session {
                     "page_cache_hits":status.page_cache_hits,"page_cache_misses":status.page_cache_misses,
                     "page_cache_bytes":status.page_cache_bytes,"page_cache_max_bytes":status.page_cache_max_bytes,
                     "wal_syncs":status.wal_syncs,"wal_write_bytes":status.wal_write_bytes},
+                    "rpc":runtime.rpc_stats(),"connection_maintenance":self.maintenance,
                     "archive_reads":runtime.archive_read_stats(),
                     "s3_http":crate::storage::s3::S3Store::benchmark_http_stats(),
                     "journal":runtime.journal_state().ok(),"journal_local_bytes":runtime.journal_local_bytes().ok(),
@@ -210,7 +233,7 @@ impl Session {
                     "archiver":runtime.archive_status().ok()})
             }
             None => {
-                json!({"db_bytes":fs::metadata(self.root.join("native.sqlite")).map(|m|m.len()).unwrap_or(0),
+                json!({"connection_maintenance":self.maintenance,"db_bytes":fs::metadata(self.root.join("native.sqlite")).map(|m|m.len()).unwrap_or(0),
                 "wal_bytes":fs::metadata(self.root.join("native.sqlite-wal")).map(|m|m.len()).unwrap_or(0)})
             }
         }

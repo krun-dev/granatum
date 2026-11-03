@@ -21,6 +21,40 @@ pub(super) enum BaseImage {
 #[derive(Debug, Clone)]
 pub struct PinnedBase {
     image: BaseImage,
+    readahead: Arc<Mutex<ReadAhead>>,
+}
+
+#[derive(Debug, Default)]
+struct ReadAhead {
+    next: u64,
+    window: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ReadAhead;
+    #[test]
+    fn readahead_requires_continuity_and_respects_small_cache_quotas() {
+        let mut read = ReadAhead::default();
+        assert_eq!(read.count(100, 1024), 1);
+        assert_eq!(read.count(101, 1024), 16);
+        assert_eq!(read.count(117, 1024), 64);
+        assert_eq!(read.count(900, 1024), 1);
+        assert_eq!(read.count(901, 4), 1);
+        assert_eq!(ReadAhead::default().count(1, 1), 1);
+    }
+}
+impl ReadAhead {
+    fn count(&mut self, page: u64, capacity: usize) -> usize {
+        self.window = if self.next == page {
+            (self.window * 4).clamp(16, 64)
+        } else {
+            1
+        };
+        let count = self.window.min((capacity / 4).max(1));
+        self.next = page.saturating_add(count as u64);
+        count
+    }
 }
 
 #[derive(Debug, Default)]
@@ -82,6 +116,10 @@ impl BaseImage {
 }
 
 impl Runtime {
+    #[cfg(feature = "benchmarks")]
+    pub fn rpc_stats(&self) -> crate::keeper::rpc::RpcStats {
+        self.keeper_rpc.stats()
+    }
     pub fn main_logical_size(&self) -> u64 {
         self.base
             .read()
@@ -105,6 +143,7 @@ impl Runtime {
         lifecycle.active = lifecycle.active.saturating_add(1);
         drop(lifecycle);
         PinnedBase {
+            readahead: Arc::default(),
             image: self
                 .base
                 .read()
@@ -236,25 +275,54 @@ impl Runtime {
                 } => {
                     let page_no = u32::try_from(key.page_no)
                         .map_err(|_| "SQLite page number does not fit u32".to_string())?;
-                    match self
+                    let count = pinned
+                        .readahead
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .count(key.page_no, self.page_cache.usage()?.max_pages);
+                    let end = key
+                        .page_no
+                        .saturating_add(count as u64)
+                        .min(logical_size / *page_size as u64 + 1);
+                    let pages = (key.page_no..end)
+                        .filter(|page| {
+                            *page == key.page_no
+                                || !self.page_cache.contains(PageKey {
+                                    version,
+                                    page_no: *page,
+                                })
+                        })
+                        .map(|p| p as u32)
+                        .collect();
+                    let entries = self
                         .keeper_rpc
-                        .read_page(
+                        .read_pages(
                             &self.keeper_endpoint,
                             &self.identity,
-                            page_no,
+                            pages,
                             *base_lsn,
                             *head_lsn,
                         )
-                        .map_err(|error| format!("read Region overlay page: {error}"))?
-                    {
-                        ReadPageResult::Found { page, .. } => Ok(page),
-                        ReadPageResult::PageAbsent => Ok(vec![0; *page_size as usize]),
-                        ReadPageResult::NotInTail => match base {
-                            Some(snapshot) => self.read_snapshot_page(snapshot, key),
-                            None if key.page_no == 1 => Ok(empty_sqlite_page()),
-                            None => Err("empty base only contains SQLite page 1".to_string()),
-                        },
+                        .map_err(|e| format!("read Region overlay pages: {e}"))?;
+                    let mut requested = None;
+                    for entry in entries {
+                        let page_key = PageKey::new(version, entry.page_no as u64)?;
+                        let result = match entry.result {
+                            ReadPageResult::Found { page, .. } => Ok(page),
+                            ReadPageResult::PageAbsent => Ok(vec![0; *page_size as usize]),
+                            ReadPageResult::NotInTail => match base {
+                                Some(snapshot) => self.read_snapshot_page(snapshot, page_key),
+                                None if entry.page_no == 1 => Ok(empty_sqlite_page()),
+                                None => Err("empty base only contains SQLite page 1".to_string()),
+                            },
+                        };
+                        if entry.page_no == page_no {
+                            requested = Some(result?);
+                        } else if let Ok(bytes) = result {
+                            let _ = self.page_cache.try_put(page_key, &bytes)?;
+                        }
                     }
+                    requested.ok_or_else(|| "Region batch omitted requested page".to_string())
                 }
             })?;
         let mut state = self.lock_state();

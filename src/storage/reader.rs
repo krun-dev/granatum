@@ -273,6 +273,15 @@ impl ArchiveReader {
             {
                 return Err("Page Base read plan has a foreign identity/cut".into());
             }
+            let missing = plan
+                .page_nos
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|(i, p)| plan.local[*i].is_none() && *p <= manifest.logical_page_count)
+                .map(|(_, p)| p)
+                .collect::<Vec<_>>();
+            self.bases.prefetch(&manifest, &missing)?;
             for (i, page) in plan.page_nos.iter().copied().enumerate() {
                 if cancelled() {
                     return Err("page reconstruction cancelled".into());

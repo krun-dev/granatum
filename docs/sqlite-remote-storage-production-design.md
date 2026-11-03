@@ -159,7 +159,7 @@ OpenRaft snapshot 只包含 `archived_seq` 之后的 Journal 尾部，并以 `ar
 
 注册先初始化本地 Region 存储，再通过一个 Meta Raft 命令原子登记 seed identity 并发布完整路由。命令必须保留既有 Region、校验 cluster/revision/identity；注册响应未知或失败时，已创建 group 保留为不可路由状态，重试复用同一组句柄。进程重启先完成 Meta 恢复，再打开所有已注册 Region、刷新共享 RPC 地址。注册前中断只允许重用相同 seed 的空存储；已注册 Region 的文件缺失或身份冲突明确报错，不自动创建空库替代。Meta/OpenRaft snapshot 保存注册表；未初始化的 seed 不生成 SQL 数据或 Journal 事件。
 
-已覆盖并发重复注册、跨 Region SQL/重启、Region A 持有写事务时 Region B 继续提交、跨 Region 配额/淘汰、归档 pending 相互隔离、注册边界恢复、Meta snapshot 转移，以及缺失持久文件拒绝启动。`make test-journal-s3` 同时覆盖单 Region 多库和双 Region 经真实 S3 接口隔离归档、清理，以及删除源本地状态后在隔离新节点上的 SQL 重放恢复。本机注册不等于 Controller、自动数据库放置、在线迁移或多节点 Raft 已完成；这些能力仍按后续阶段实现。当前本地持久 schema 和 RPC 直接使用 v13，Journal 对象使用 v4；不提供旧版本迁移。
+已覆盖并发重复注册、跨 Region SQL/重启、Region A 持有写事务时 Region B 继续提交、跨 Region 配额/淘汰、归档 pending 相互隔离、注册边界恢复、Meta snapshot 转移，以及缺失持久文件拒绝启动。`make test-journal-s3` 同时覆盖单 Region 多库和双 Region 经真实 S3 接口隔离归档、清理，以及删除源本地状态后在隔离新节点上的 SQL 重放恢复。本机注册不等于 Controller、自动数据库放置、在线迁移或多节点 Raft 已完成；这些能力仍按后续阶段实现。当前本地持久 schema 和 RPC 直接使用 v14，Journal 对象使用 v4；不提供旧版本迁移。
 
 ### 3.6 三层页面读取和共享后台归档的当前能力
 
@@ -181,11 +181,15 @@ Rust 调用通过 `RuntimeManagerConfig.archive` 配置 interval/target_bytes，
 
 已有测试覆盖 stream 索引隔离、按页 Range、短读拒绝、跨层 truncate/re-grow、旧目标 LSN、清理后 snapshot/重启、S3 慢读与并发提交、时间/大小触发、pending 重启与重试，以及多 Region S3 SQL 读写/旧读事务/清空 Compute 后恢复。Archive Index、RecoveryRoot/PITR、远程 GC 和完整 receipt 事件仍未实现，不把本阶段标记为整个产品完成。
 
+当前普通 SQL 页缓存未命中已接入 `ReadPages`：每个固定 MAIN 视图独立判断连续访问，首次或随机跳转只读一个页面，连续未命中时窗口由 16 页增至最多 64 页，并限制在 Compute 页缓存容量的四分之一内；预取页面按同一固定版本写入缓存，不改变读事务 LSN。Region 本地尾部使用可丢弃的位置缓存（每 Region 最多 8 MiB、4,096 条记录），首次解析 WAL 后缓存页号、文件偏移及 truncate 大小，后续仅范围读取命中的页；它仍会遍历候选记录的元数据，不是完整的跨记录页版本索引。
+
+RPC v14 使用阻塞监听和显式关闭唤醒，移除 5 ms accept 轮询；一条 TCP 连接可顺序处理多个请求。客户端共享最多 32 条空闲连接，15 秒过期；服务端最多保留 128 条活动连接，关闭时中断空闲 socket 并 join worker。只读请求遇到失效复用连接可重新连接重试一次；写请求不做透明重试，仍按 OutcomeUnknown 和请求回执协议处理。该传输适用于远端 Keeper，不依赖进程内调用。
+
 ### 3.7 Page Base 与本机 compaction 的当前能力
 
-`Runtime::compact()`、`RuntimeManager::compact(identity)` 和 CLI `compact ROOT` 对已经归档的 WAL 前缀做合并；不会为了合并额外等待或强制归档前台事务。没有新归档 WAL 时返回空结果。任务目标固定为创建 plan 时的 archived LSN/digest，输入绑定当前 base CAS 和确切 ArchiveCommit anchor（该 anchor 递归绑定完整不可变归档前缀），不是可变 latest。首版每个 Region 同时执行一个本机任务，完整 plan 在 Raft 中登记；跨库候选按 stream 轮转，失败库不长期饿死后面的库。一个 plan 可有多个不重叠 task；每 task 最多 256 个 chunk，即 256 MiB 逻辑页面，依次处理，不物化整个库。
+`Runtime::compact()`、`RuntimeManager::compact(identity)` 和 CLI `compact ROOT` 对已经归档的 WAL 前缀做合并；不会为了合并额外等待或强制归档前台事务。没有新归档 WAL 时返回空结果。任务目标固定为创建 plan 时的 archived LSN/digest，输入绑定当前 base CAS 和确切 ArchiveCommit anchor（该 anchor 递归绑定完整不可变归档前缀），不是可变 latest。首版每个 Region 同时执行一个本机任务，完整 plan 在 Raft 中登记；跨库候选按 stream 轮转，失败库不长期饿死后面的库。一个 plan 可有多个不重叠 task；每 task 最多 4,096 个 chunk，即 256 MiB 逻辑页面，依次处理，不物化整个库。
 
-每个 chunk 最多 256 个 4 KiB 页面，单次 PageSource 批量读取不超过现有 64 页限制；同一事务的相邻 WAL frame 合并为至多 1 MiB 的 Range，逐页验证后拆分，避免每 4 KiB 一个请求；最多缓冲一个约 64 MiB Bundle 和当前 chunk。未被 WAL 修改、未受 truncate fence 影响且几何一致的旧 chunk 直接复用精确引用。Bundle/Index key 包含唯一 output-id 和内容摘要；Bundle header、Index 内容绑定 tenant/db，基线 Manifest 绑定 timeline、安装 epoch、目标 LSN/digest 和完整有序 Index 图。当前 codec=0，不压缩；冷单页读取最多拉取一个 1 MiB chunk。节点共享 BaseReader 的 Index 和 chunk LRU 分别限制为 8 MiB，不能按库无限复制缓存；`archive_reads` 包括基线 Range 请求和 `base_range_requests/base_cache_hits`。
+Page Base Manifest/Index/Bundle 使用 v2，不兼容旧 v1 对象。每个 chunk 最多 16 个 4 KiB 页面，单次 PageSource 批量读取不超过现有 64 页限制；同一事务的相邻 WAL frame 合并为至多 1 MiB 的 Range，逐页验证后拆分，避免每 4 KiB 一个请求；最多缓冲一个约 64 MiB Bundle 和当前 chunk。未被 WAL 修改、未受 truncate fence 影响且几何一致的旧 chunk 直接复用精确引用。Bundle/Index key 包含唯一 output-id 和内容摘要；Bundle header、Index 内容绑定 tenant/db，基线 Manifest 绑定 timeline、安装 epoch、目标 LSN/digest 和完整有序 Index 图。当前 codec=0，不压缩；冷单页读取最多拉取一个 64 KiB chunk（另计冷索引读取）。Page Base 批量读将相邻所需 chunk 合并为至多 1 MiB 的 Range，再逐块校验；检测到至少 16 个连续页时，预取其对齐的 1 MiB 窗口供后续批次复用，随机单页只取一个 64 KiB 块；节点共享 BaseReader 的 Index 和 chunk LRU 分别限制为 8 MiB，不能按库无限复制缓存；`archive_reads` 包括基线 Range 请求和 `base_range_requests/base_cache_hits`。
 
 worker 上传并复核 Manifest、所有 Page Index 和新 Bundle header；复用 chunk 必须精确来自 pinned 旧 base。安装请求携带有界规范 Manifest bytes 和 task outputs。Raft apply 根据已登记 plan 校验 identity/epoch、三水位、base CAS、目标、任务范围及输出引用，完整安装后追加规范二进制 `BaseInstalled` 事件；不先推进 base 再补对象。上传成功但未安装的输出只是 orphan，不能被普通读路径采用；失败重启复用同一持久 plan/output-id。新基线安装后继续正常归档，只有已归档控制事件才可作为未来 GC 的授权前提。
 
@@ -209,7 +213,7 @@ S3Required 节点默认独立运行一个可取消、可 join 的 compactor 线�
 - 恢复后的 Region 导入全部 head、bases、extents 和 receipts，并启动新 WAL session，可继续写入；新集群与原集群使用不同 Journal/RecoveryRoot 命名空间。跨 Region 通过 `RuntimeManager::open_recovered/register_recovered_region` 导入，Region roster 由调用方提供。原地在线切换、源 writer fencing、自动路由 cutover 不包含在该接口内。
 - 默认接受 30 天内的时间点，测试配置可缩短至 60 秒，并支持注入 `now` 做分钟边界验证；未归档尾部按既定 RPO 丢失。当前保留全部远程历史，PITR 窗口约束恢复请求，物理 30 天淘汰要等待 GC。历史检查点目前沿 root lineage 选择，长窗口的查找开销仍可优化。
 
-后续冷读优化按请求量与延迟分开测量：已有 extent Bloom/range 摘要、8 MiB 索引缓存、Page Base chunk 缓存和 WAL 相邻页面 Range 合并；下一步优先合并同一不可变索引/chunk 的并发 miss，再测量热点预热、1 MiB chunk 大小与多页批量预取的请求数/读放大/p95 延迟。保留不受 Segment 总数预算限制的读取语义，避免重新引入“历史太多就拒读”。
+后续冷读优化按请求量与延迟分开测量：已有 extent Bloom/range 摘要、8 MiB 索引缓存、Page Base chunk 缓存和 WAL 相邻页面 Range 合并；下一步优先合并同一不可变索引/chunk 的并发 miss，再测量热点预热、64 KiB 校验块与多页批量预取的请求数/读放大/p95 延迟。保留不受 Segment 总数预算限制的读取语义，避免重新引入“历史太多就拒读”。
 
 ## 4. 总体架构
 
@@ -659,7 +663,7 @@ Header、Footer、block count、event count、stream count 和所有 offset 都�
 
 目标布局分为两层：
 
-- **logical page chunk**：首发固定 1 MiB，即 256 个 4 KiB 页面；尾 chunk 可以更小；
+- **logical page chunk**：当前固定 64 KiB，即 16 个 4 KiB 页面；尾 chunk 可以更小；
 - **physical page bundle**：目标约 64 MiB，可在 64–128 MiB 范围调整；
 - 一个 bundle 可以装同一数据库/timeline 的多个、不连续 dirty chunks；
 - 每个 chunk 独立 checksum，可用 Range GET 读取；当前首版只支持 codec=0 的原始页面，压缩 codec 后置；
@@ -857,7 +861,7 @@ Segment footer 只解决“在一个对象内查找”，不能让每个冷页�
 - 先用这种简单目录和 footer cache；历史目录分批遍历、命中页面即停止，单次 Range、缓存和并发保持有界，不因历史 Segment 数或累计读取量达到固定值而拒绝读取。冷读放大和旧日志年龄用于提高 compaction 优先级，不能把未完成 compaction 作为数据不可读的理由。
 - 保留窗口边界和窗口内 base 的生成频率应控制回放成本；历史查询可使用较低优先级的异步恢复，并支持请求超时/取消，不能用固定历史扫描量代替正常的数据读取。
 
-这使首发无需实现完整远程页版本 B-tree。若压力测试仍无法满足冷读延迟，再增加层级页索引；对象格式允许扩展索引，不改变 WAL 数据。1 MiB chunk 对单页读取存在最高约 256 倍未压缩读取放大，64 MiB bundle 只减少对象数量，不自动减少 Range GET QPS；必须测冷随机读并评估更小的独立压缩 block。
+这使首发无需实现完整远程页版本 B-tree。若压力测试仍无法满足冷读延迟，再增加层级页索引；对象格式允许扩展索引，不改变 WAL 数据。64 KiB chunk 对单页读取存在最高约 16 倍未压缩读取放大，64 MiB bundle 只减少对象数量，不自动减少 Range GET QPS；必须测冷随机读并评估更小的独立压缩 block。
 
 本地只允许：
 

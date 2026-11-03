@@ -140,6 +140,17 @@ fn missing_payload_directory_is_not_silently_recreated() {
 }
 
 #[test]
+fn frame_range_reads_are_bounded_by_the_original_published_record() {
+    let root = Root::new();
+    let store = LocalStore::open(root.db()).unwrap();
+    let first = put(&store, 1, b"abcdef", false);
+    put(&store, 2, b"another record", false);
+    assert_eq!(store.files.read_range(&first, 2, 3).unwrap(), b"cde");
+    assert!(store.files.read_range(&first, 5, 2).is_err());
+    assert!(store.files.read_range(&first, u64::MAX, 1).is_err());
+}
+
+#[test]
 fn pending_file_publication_is_pinned_until_metadata_commit() {
     let root = Root::new();
     let store = LocalStore::open(root.db()).unwrap();

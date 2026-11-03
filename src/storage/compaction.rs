@@ -45,6 +45,7 @@ impl CompactionExecutor for LocalExecutor<'_> {
             Ok(())
         };
         let mut first = task.pages.first;
+        let mut input: Option<(u32, Vec<u8>)> = None;
         while first < task.pages.end_exclusive {
             let count = CHUNK_PAGES.min(task.pages.end_exclusive - first);
             let reusable = self
@@ -63,12 +64,36 @@ impl CompactionExecutor for LocalExecutor<'_> {
                 if bundle.len() + count as usize * PAGE_BYTES > BUNDLE_TARGET + HEADER_BYTES {
                     flush(&mut bundle, &mut pending, &mut chunks)?;
                 }
-                let bytes = source.read_pages(plan, first, count)?;
+                if !input.as_ref().is_some_and(|(start, bytes)| {
+                    first >= *start && (first - start + count) as usize * PAGE_BYTES <= bytes.len()
+                }) {
+                    // Verification blocks are small; source reconstruction still
+                    // batches up to 64 pages, stopping before reusable clean blocks.
+                    let mut read_end = first + count;
+                    while read_end < task.pages.end_exclusive && read_end - first < 64 {
+                        let next_end = (read_end + CHUNK_PAGES).min(task.pages.end_exclusive);
+                        if self.previous.as_ref().is_some_and(|old| {
+                            next_end - 1 <= old.logical_page_count
+                                && !source.dirty(read_end, next_end)
+                        }) {
+                            break;
+                        }
+                        read_end = next_end;
+                    }
+                    let bytes = source.read_pages(plan, first, read_end - first)?;
+                    if bytes.len() != (read_end - first) as usize * PAGE_BYTES {
+                        return Err("compactor PageSource returned a short input batch".into());
+                    }
+                    input = Some((first, bytes));
+                }
+                let (start, bytes) = input.as_ref().unwrap();
+                let offset = (first - start) as usize * PAGE_BYTES;
+                let bytes = &bytes[offset..offset + count as usize * PAGE_BYTES];
                 if bytes.len() != count as usize * PAGE_BYTES {
                     return Err("compactor PageSource returned a short chunk".into());
                 }
-                pending.push((first, count, bundle.len() as u64, digest(&bytes)));
-                bundle.extend_from_slice(&bytes);
+                pending.push((first, count, bundle.len() as u64, digest(bytes)));
+                bundle.extend_from_slice(bytes);
             }
             first += count;
         }

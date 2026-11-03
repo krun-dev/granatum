@@ -2,7 +2,7 @@
 
 本轮目标：在同一台机器、同一份 SQLite amalgamation、相同 SQL/参数和数据分布下，对比 Granatum 与本地 SQLite。MinIO 只用于验证测试工具，不作为真实 OSS 的性能结果。
 
-最新结果见[顺序文件存储复测](2026-11-03-file-storage-performance.md)。历史结果：[首轮 TOS 内网性能报告](2026-11-03-tos-performance.md)、[编解码优化复测及写放大诊断](2026-11-03-tos-codec-rerun.md)、[本地 WAL 编解码简化](2026-11-03-codec-review.md)。
+最新结果见[读链路优化复测](2026-11-03-read-path-performance.md)。历史结果：[顺序文件存储复测](2026-11-03-file-storage-performance.md)、[首轮 TOS 内网性能报告](2026-11-03-tos-performance.md)、[编解码优化复测及写放大诊断](2026-11-03-tos-codec-rerun.md)、[本地 WAL 编解码简化](2026-11-03-codec-review.md)。
 
 ## 当前测试目标：火山北京 TOS，限内网
 
@@ -45,7 +45,7 @@ TOS 已实测支持所需条件写，本轮继续使用现有 RecoveryRoot CAS �
 
 ## 数据与次数
 
-先用约 1 MiB 数据校验整条流程；正式使用约 64 MiB、256 MiB 两档，均超过配置缓存。SQLite pager 使用约 2 MiB，两端一致；Granatum 本地页缓存另设 4 MiB；另有 Segment 索引缓存最多 8 MiB、Page Base 索引缓存最多 8 MiB、8 个最多 1 MiB 的 Base chunk 缓存。缓存预算并不相等，需披露内存峰值和命中率。
+先用约 1 MiB 数据校验整条流程；正式使用约 64 MiB、256 MiB 两档，均超过配置缓存。SQLite pager 使用约 2 MiB，两端一致；Granatum 本地页缓存另设 4 MiB；另有 Segment 索引缓存最多 8 MiB、Page Base 索引缓存最多 8 MiB、最多 128 个 64 KiB 的 Base chunk 缓存（总计最多 8 MiB）。缓存预算并不相等，需披露内存峰值和命中率。
 
 常规计划为每档固定 SQL trace、3 次独立重复。首组 64 MiB 发现明显退化后，用户选择先交付 64/256 MiB 各一轮的报告；本轮不报告重复间波动，也不据此推导 SLA。各组样本数仍为：热读每次 10,000 次，冷读每次 500 次，batch=1/10 各 1,000 笔事务，batch=100 为 100 笔事务（10,000 行更新）；大批事务的冒烟耗时较高，先限制该组样本量，后续性能修复后再做重复验证。该组 p99 样本有限，不作为 SLA。多次重复时先报告各次结果，再给中位数及范围；保留原始样本。失败/超时单列，不计成成功请求。
 

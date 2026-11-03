@@ -1,6 +1,7 @@
 #![allow(clippy::result_large_err)]
 use crate::keeper::files::{FileRef, LocalStore};
 mod commands;
+mod page_index;
 mod recovery;
 mod requests;
 use crate::model::request::{ReceiptState, RequestReceipt, RequestToken};
@@ -741,6 +742,7 @@ pub struct PersistentStateMachine {
     state: Arc<RwLock<PersistentState>>,
     current_snapshot: Arc<RwLock<Option<StoredSnapshot>>>,
     snapshot_index: Arc<AtomicU64>,
+    page_indexes: Arc<Mutex<page_index::PageIndexes>>,
     gc: Arc<GcController>,
     node_id: NodeId,
 }
@@ -831,6 +833,7 @@ impl Clone for PersistentStateMachine {
             state: self.state.clone(),
             current_snapshot: self.current_snapshot.clone(),
             snapshot_index: self.snapshot_index.clone(),
+            page_indexes: self.page_indexes.clone(),
             gc: self.gc.clone(),
             node_id: self.node_id,
         }

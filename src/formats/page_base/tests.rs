@@ -105,6 +105,25 @@ fn canonical_bases_reuse_clean_chunks_and_reject_broken_coverage() {
         reader.chunk(&base, 2).unwrap().bundle,
         reader.chunk(&next, 2).unwrap().bundle
     );
+    let batch = BaseReader::new(store.clone());
+    batch
+        .prefetch(&base, &(1..=64).collect::<Vec<_>>())
+        .unwrap();
+    assert_eq!(
+        batch.stats().0,
+        2,
+        "one index and one sequential 1 MiB data range"
+    );
+    for page in 1..=256 {
+        assert_eq!(batch.read_page(&base, page).unwrap().len(), PAGE_BYTES);
+    }
+    assert_eq!(batch.stats().0, 2, "all prefetched pages should be cached");
+    let random = BaseReader::new(store.clone());
+    random.read_page(&next, 400).unwrap();
+    assert!(
+        random.stats().1 < 128 * 1024,
+        "random reads must not fetch a 1 MiB chunk"
+    );
     let cold = BaseReader::new(store);
     assert_eq!(cold.read_page(&next, 2).unwrap(), vec![99; PAGE_BYTES]);
     assert_eq!(
@@ -116,6 +135,6 @@ fn canonical_bases_reuse_clean_chunks_and_reject_broken_coverage() {
     broken.indexes[0].pages.first = 2;
     assert!(BaseManifest::decode(&broken.encode().unwrap()).is_err());
     let mut bytes = bytes;
-    bytes[11] = 2;
+    bytes[11] = 1;
     assert!(BaseManifest::decode(&bytes).is_err());
 }

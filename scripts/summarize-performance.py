@@ -63,6 +63,10 @@ def main():
         record["base_requests_per_query"] = record["base_range_requests"] / count if count else None
         record["page_cache_hits"] = delta(item, "vfs", "page_cache_hits") if count else None
         record["page_cache_misses"] = delta(item, "vfs", "page_cache_misses") if count else None
+        for field in ("calls", "connects", "reused"):
+            record["rpc_" + field] = delta(item, "rpc", field) if count else None
+        for field in ("close_ms", "open_ms", "archive_work_ms", "gc_wait_ms", "reopens"):
+            record["connection_" + field] = delta(item, "connection_maintenance", field) if count else None
         for field in ("commit_lsn", "archived_lsn", "base_lsn"):
             record[field] = item.get("measured_before", {}).get("region", {}).get(field)
         archiver_before = item.get("measured_before", {}).get("archiver", {})

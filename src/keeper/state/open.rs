@@ -237,6 +237,7 @@ impl PersistentStateMachine {
             state: Arc::new(RwLock::new(state)),
             current_snapshot: Arc::new(RwLock::new(snapshot)),
             snapshot_index: Arc::new(AtomicU64::new(0)),
+            page_indexes: Arc::default(),
             gc: Arc::new(GcController::new()),
             node_id,
         };

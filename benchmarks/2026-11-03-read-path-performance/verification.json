@@ -1,0 +1,44 @@
+{
+  "unit": {
+    "passed": 166,
+    "failed": 0,
+    "ignored": 7,
+    "all_features": true,
+    "duration_seconds": 99.11
+  },
+  "clippy": "all-targets/all-features; -D warnings; passed",
+  "fmt": "passed",
+  "module_boundaries": {
+    "status": "passed",
+    "production_modules": 70
+  },
+  "minio": {
+    "status": "passed",
+    "region_s3_roundtrip_tests": 5,
+    "journal_crash_boundaries": 6,
+    "compaction_crash_boundaries": 4,
+    "recovery_root_boundaries": 5,
+    "first_root_permanent_loss": "passed",
+    "request_and_file_apply_crash_boundaries": 4,
+    "build": "final"
+  },
+  "local_integration": "passed",
+  "empty_base_and_disposable_failpoints": "passed: 3 + 2 boundaries",
+  "chaos": {
+    "status": "passed",
+    "seed": "0x5a172026",
+    "batches": 30,
+    "rows": 137,
+    "blobs": 70
+  },
+  "sqltest": {
+    "total": 2051,
+    "passed": 2030,
+    "failed": 0,
+    "skipped": 21,
+    "errors": 0,
+    "duration_ms": 1102643
+  },
+  "sqltest_files": 74,
+  "sqltest_attach_exclusions": 12
+}
