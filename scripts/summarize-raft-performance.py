@@ -60,7 +60,7 @@ def main():
         rows.append(item)
     args.output.mkdir(parents=True,exist_ok=True)
     with (args.output/'per-repeat.csv').open('w',newline='') as f:
-        writer=csv.DictWriter(f,fieldnames=list(rows[0]));writer.writeheader();writer.writerows(rows)
+        writer=csv.DictWriter(f,fieldnames=list(rows[0]),lineterminator='\n');writer.writeheader();writer.writerows(rows)
     grouped={}
     for row in rows:
         grouped.setdefault((row['rows'],row['stage'],row['topology']),[]).append(row)
