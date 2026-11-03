@@ -10,6 +10,47 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_PATH: AtomicU64 = AtomicU64::new(1);
 
+#[cfg(feature = "benchmarks")]
+#[test]
+fn benchmark_diagnostics_roundtrip_json_through_the_binary_transport() {
+    let root = test_root();
+    let host = KeeperHost::start(
+        &root,
+        "benchmark-wire".into(),
+        identity(),
+        KeeperInitialization::New,
+    )
+    .unwrap();
+    for operation in ["stats", "journal"] {
+        let response = RpcClient::default()
+            .call(
+                host.endpoint(),
+                RpcRequest::RaftAdmin {
+                    cluster_id: "benchmark-wire".into(),
+                    group: RaftGroup::Region {
+                        region_id: 41,
+                        incarnation: 1,
+                    },
+                    action: RaftAdminAction::Benchmark {
+                        operation: operation.into(),
+                    },
+                },
+            )
+            .unwrap();
+        let RpcResponse::RaftStatus(status) = response else {
+            panic!("unexpected response")
+        };
+        let value: serde_json::Value = serde_json::from_str(&status.benchmark.unwrap()).unwrap();
+        assert!(value.is_object());
+        if operation == "stats" {
+            assert_eq!(value["node_id"], 1);
+            assert!(value["timing"].is_object());
+        }
+    }
+    drop(host);
+    fs::remove_dir_all(root).unwrap();
+}
+
 fn test_root() -> std::path::PathBuf {
     let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
     std::env::temp_dir().join(format!(

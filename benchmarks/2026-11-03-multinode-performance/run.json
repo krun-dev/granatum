@@ -1,0 +1,29 @@
+{
+  "run_id": "run-20261103T112154Z-191f33c216a349b3bc4ce5c843e334ea",
+  "endpoint": "https://tos-s3-cn-beijing.ivolces.com",
+  "bucket": "example-benchmark-bucket",
+  "s3_root": "dev/sqlite/perf/run-20261103T112154Z-191f33c216a349b3bc4ce5c843e334ea",
+  "rows": [
+    65536,
+    262144
+  ],
+  "repeats": 3,
+  "status": "complete",
+  "smoke": false,
+  "topologies": [
+    "native",
+    "one",
+    "three"
+  ],
+  "http_layer": false,
+  "same_host": true,
+  "independent_keeper_processes": true,
+  "sqlite_pager_kib": 2000,
+  "granatum_page_cache_bytes": 4194304,
+  "synchronous": "FULL",
+  "os_page_cache": "not flushed",
+  "profile": true,
+  "native_persistent_connection": true,
+  "clock_ticks_per_second": 100,
+  "finished_utc": "2026-11-03T12:00:31.300960+00:00"
+}

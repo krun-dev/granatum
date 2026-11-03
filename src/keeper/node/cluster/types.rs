@@ -11,11 +11,24 @@ pub enum RaftGroup {
 pub enum RaftAdminAction {
     Status,
     ReadStatus,
-    RegisterRegion { identity: WalIdentityV1 },
-    AddLearner { node_id: NodeId, endpoint: String },
-    ChangeMembership { voters: BTreeSet<NodeId> },
+    RegisterRegion {
+        identity: WalIdentityV1,
+    },
+    AddLearner {
+        node_id: NodeId,
+        endpoint: String,
+    },
+    ChangeMembership {
+        voters: BTreeSet<NodeId>,
+    },
     Snapshot,
-    RemoveLearner { node_id: NodeId },
+    RemoveLearner {
+        node_id: NodeId,
+    },
+    #[cfg(feature = "benchmarks")]
+    Benchmark {
+        operation: String,
+    },
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RaftGroupStatus {
@@ -31,6 +44,8 @@ pub struct RaftGroupStatus {
     pub applied_index: Option<u64>,
     pub snapshot_index: Option<u64>,
     pub purged_index: Option<u64>,
+    #[cfg(feature = "benchmarks")]
+    pub benchmark: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

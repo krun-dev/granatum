@@ -1,0 +1,19 @@
+{
+  "visible_blkio_limits_by_ancestor": [
+    {
+      "blkio.throttle.read_bps_device": "",
+      "blkio.throttle.write_bps_device": "",
+      "blkio.throttle.read_iops_device": "",
+      "blkio.throttle.write_iops_device": ""
+    },
+    {
+      "blkio.throttle.read_bps_device": "",
+      "blkio.throttle.write_bps_device": "",
+      "blkio.throttle.read_iops_device": "",
+      "blkio.throttle.write_iops_device": ""
+    }
+  ],
+  "/sys/block/vda/queue/rotational": "1",
+  "/sys/block/vda/queue/scheduler": "[none] mq-deadline",
+  "/sys/block/vda/queue/logical_block_size": "512"
+}

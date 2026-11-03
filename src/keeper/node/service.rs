@@ -469,6 +469,15 @@ impl RegionService {
 
 impl RpcHandler for KeeperService {
     fn handle(&self, request: RpcRequest) -> Result<RpcResponse, RpcError> {
+        #[cfg(feature = "benchmarks")]
+        if let RpcRequest::RaftAdmin {
+            cluster_id,
+            group,
+            action: RaftAdminAction::Benchmark { operation },
+        } = &request
+        {
+            return self.benchmark_operation(cluster_id, *group, operation);
+        }
         let (identity, page_nos, base_lsn, at_lsn, single) = match request {
             RpcRequest::ReadPage {
                 identity,

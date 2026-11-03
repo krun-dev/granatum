@@ -2,7 +2,7 @@
 
 本轮目标：在同一台机器、同一份 SQLite amalgamation、相同 SQL/参数和数据分布下，对比 Granatum 与本地 SQLite。MinIO 只用于验证测试工具，不作为真实 OSS 的性能结果。
 
-最新结果见[完整性能与正确性验证：两档各三轮](2026-11-03-full-performance-validation.md)。历史结果：[compaction 物理窗口与后台预取复测](2026-11-03-compaction-prefetch-performance.md)、[归档与 compaction 优化复测](2026-11-03-archive-compaction-performance.md)、[读链路优化复测](2026-11-03-read-path-performance.md)、[顺序文件存储复测](2026-11-03-file-storage-performance.md)、[首轮 TOS 内网性能报告](2026-11-03-tos-performance.md)、[编解码优化复测及写放大诊断](2026-11-03-tos-codec-rerun.md)、[本地 WAL 编解码简化](2026-11-03-codec-review.md)。
+最新结果见[单节点与三节点同机对照](2026-11-03-multinode-performance.md)。历史结果：[完整性能与正确性验证：两档各三轮](2026-11-03-full-performance-validation.md)、[compaction 物理窗口与后台预取复测](2026-11-03-compaction-prefetch-performance.md)、[归档与 compaction 优化复测](2026-11-03-archive-compaction-performance.md)、[读链路优化复测](2026-11-03-read-path-performance.md)、[顺序文件存储复测](2026-11-03-file-storage-performance.md)、[首轮 TOS 内网性能报告](2026-11-03-tos-performance.md)、[编解码优化复测及写放大诊断](2026-11-03-tos-codec-rerun.md)、[本地 WAL 编解码简化](2026-11-03-codec-review.md)。
 
 ## 当前测试目标：火山北京 TOS，限内网
 
@@ -41,7 +41,7 @@ TOS 已实测支持所需条件写，本轮继续使用现有 RecoveryRoot CAS �
 - 数据使用固定种子，主键均匀随机/热点分布分别生成；payload 使用不可压缩的确定性字节。加载后校验全库行数及 n 列聚合值；每次点查校验 payload 长度和前 8 字节，每次范围查询校验长度和；写入阶段核对所有会被更新的前 1,024 行的累计 n 值。此轮未计算全库 payload 摘要。
 - 使用常驻进程与连接测稳态延迟；初始化、连接打开、重启恢复独立计时。禁止把每次启动 CLI 的耗时混入普通查询延迟。
 - 不声称已经清空操作系统 page cache。本地 SQLite 的“pager 冷”与 Granatum 的“需要 OSS 读取”分开命名和报告。
-- Granatum 当前执行一个 voter 的 Raft；不能把结果当成多节点多数派部署性能。HTTP 尚未接通，本轮测 SQLite/VFS 路径，不计尚未接通的 HTTP 层；请求幂等 API 留待后续专项测试。
+- 旧报告使用进程内单 voter；最新报告分别运行独立的单 Keeper、三个 Keeper 进程，均通过 TCP 访问。三个副本共用同机磁盘，不代表跨机独立磁盘的部署。HTTP 尚未接通，本轮测 SQLite/VFS 路径，不计尚未接通的 HTTP 层；请求幂等 API 留待后续专项测试。
 
 ## 数据与次数
 
@@ -117,3 +117,24 @@ python3 scripts/summarize-performance.py /YOUR_RUN_DIRECTORY \
 ```
 
 `per-repeat.csv` 保留各次分位数，`summary.json` 给出各次指标的中位数、最小值和最大值；各次 p99 的中位数不是所有请求合并后的 p99。运行结束后，可用 `scripts/cleanup-performance.py /YOUR_RUN_DIRECTORY/run.json` 清理本次对象（依赖 boto3）。清理只接受本轮固定 bucket/内网端点下、已结束的 UUID 运行前缀，列举并删除该前缀的对象版本，再验证为空；它不是数据库热路径的一部分。
+
+## 单节点与三节点对照
+
+```sh
+cargo build --locked --release --features benchmarks
+python3 scripts/run-raft-performance.py \
+  --binary target/release/granatum --workdir /YOUR_TEST_DISK/granatum-raft-perf \
+  --bucket YOUR_BENCHMARK_BUCKET --rows 65536 262144 --repeats 3 --profile
+python3 scripts/summarize-raft-performance.py /YOUR_RUN_DIRECTORY \
+  --output benchmarks/results/raft-summary
+python3 scripts/plot-raft-performance.py benchmarks/results/raft-summary/summary.json \
+  --output benchmarks/results/raft-summary
+```
+
+新编排器把 native SQLite、独立单 Keeper、独立三 Keeper 三组串行运行，每轮轮换先后顺序。Compute 与 Keeper 均为独立进程、使用同一份二进制。每个 Segment/Base 冷阶段同时重启 Compute 和 Keeper，以清空进程内页面与索引缓存；不清空 OS cache。后台归档开关通过重启 Keeper 应用，显式排空与重启耗时另列。
+
+本地 SQLite 基线启用 `BENCH_NATIVE_PERSISTENT=true`，在每个阶段内复用连接；Granatum 保留产品需要的 WAL 会话轮转。旧编排器为两组都强制每 100 条加载/10 笔写入重开连接，这会让 native 反复重建 WAL 索引。新旧报告的加载与总耗时不能直接比较；旧工具默认行为保持可复现。
+
+新增诊断仅在 `benchmarks` feature 下编译：通过实际 TCP 协议读取节点 CPU、内核 I/O 记账、归档、页面读取和持久化计时。正常构建不提供此诊断操作。开启该 feature 的全部节点和客户端必须使用同一二进制；独立的 wire version 防止误混用。采样覆盖所有 Keeper，汇总时按三种拓扑分别分组。CPU 与写入计数覆盖计时窗口中的循环维护；`/proc` 写入字节不是物理设备写放大或云账单。
+
+`--profile` 在正式计时之外追加单行写入采样。`perf` 原始 DWARF 栈数据可能含进程内存，只保留在私有测试目录，不提交仓库；公开结果只含审查过的符号统计。正式查询延迟、QPS 不包含这组采样。

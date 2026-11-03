@@ -26,7 +26,9 @@ pub const DEFAULT_REGION_FETCH_BYTES: u32 = MAX_REGION_FETCH_BYTES;
 // transfer plus durable Raft/redb apply; a five-second control-plane timeout
 // incorrectly made valid large commits look indeterminate on ordinary disks.
 pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
-const RPC_PROTOCOL_VERSION: u16 = 15;
+// Benchmark diagnostics add an optional status payload; all benchmark peers use
+// the same binary and a separate wire version. The production protocol stays 15.
+const RPC_PROTOCOL_VERSION: u16 = if cfg!(feature = "benchmarks") { 16 } else { 15 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RpcRequest {
@@ -124,6 +126,14 @@ pub enum RpcRequest {
 
 impl RpcRequest {
     fn may_have_mutated_remote_state(&self) -> bool {
+        #[cfg(feature = "benchmarks")]
+        if let Self::RaftAdmin {
+            action: crate::keeper::node::RaftAdminAction::Benchmark { operation },
+            ..
+        } = self
+        {
+            return !matches!(operation.as_str(), "stats" | "journal");
+        }
         matches!(
             self,
             Self::CompleteRequest { .. }

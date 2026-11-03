@@ -1,7 +1,9 @@
 //! Opt-in performance runner. Both backends use the same linked SQLite and SQL trace.
+mod remote;
 use super::manager::{ManagedDatabase, RuntimeLease, RuntimeManager, RuntimeManagerConfig};
 use crate::model::protocol::WalIdentityV1;
 use crate::sqlite::ffi;
+use remote::RemoteControl;
 use serde_json::{json, Value};
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::fs;
@@ -112,6 +114,7 @@ struct Maintenance {
 }
 struct Session {
     maintenance: Maintenance,
+    remote: Option<RemoteControl>,
     connection: Option<Connection>,
     lease: Option<RuntimeLease>,
     manager: Option<RuntimeManager>,
@@ -123,6 +126,7 @@ impl Session {
         if backend == "native" {
             return Ok(Self {
                 maintenance: Maintenance::default(),
+                remote: None,
                 connection: Some(Connection::Native(Native::open(
                     &root.join("native.sqlite"),
                 )?)),
@@ -156,12 +160,22 @@ impl Session {
         } else {
             Duration::ZERO
         };
-        let manager =
-            RuntimeManager::open(root, config, identity.clone()).map_err(|e| e.to_string())?;
+        let remote = RemoteControl::from_env()?;
+        let manager = match &remote {
+            Some(remote) => RuntimeManager::open_remote(
+                root,
+                config,
+                identity.clone(),
+                remote.endpoints.clone(),
+            ),
+            None => RuntimeManager::open(root, config, identity.clone()),
+        }
+        .map_err(|e| e.to_string())?;
         let lease = manager.acquire(identity).map_err(|e| e.to_string())?;
         let connection = lease.open_database()?;
         Ok(Self {
             maintenance: Maintenance::default(),
+            remote,
             connection: Some(Connection::Granatum(connection)),
             lease: Some(lease),
             manager: Some(manager),
@@ -177,6 +191,14 @@ impl Session {
         self.maintenance.close_ms += started.elapsed().as_secs_f64() * 1000.0;
     }
     fn reopen(&mut self) -> Result<(), String> {
+        // Native SQLite does not require connection churn for Granatum's WAL
+        // session rotation. New topology comparisons opt into a persistent baseline.
+        if self.lease.is_none()
+            && self.connection.is_some()
+            && std::env::var("BENCH_NATIVE_PERSISTENT").as_deref() == Ok("true")
+        {
+            return Ok(());
+        }
         self.close();
         let started = Instant::now();
         self.connection = Some(match &self.lease {
@@ -192,20 +214,19 @@ impl Session {
         let started = Instant::now();
         let mut batches = 0;
         if let Some(manager) = &self.manager {
-            while manager.archive_journal(1)?.is_some() {
-                batches += 1;
+            if let Some(remote) = &self.remote {
+                batches = remote.op("archive")?["batches"]
+                    .as_u64()
+                    .ok_or("missing archive batch count")?;
+            } else {
+                while manager.archive_journal(1)?.is_some() {
+                    batches += 1;
+                }
             }
             self.maintenance.archive_work_ms += started.elapsed().as_secs_f64() * 1000.0;
             let wait_started = Instant::now();
             let deadline = Instant::now() + Duration::from_secs(30);
-            while self
-                .lease
-                .as_ref()
-                .unwrap()
-                .runtime()
-                .journal_local_bytes()?
-                != 0
-            {
+            while self.journal_local_bytes()? != 0 {
                 if Instant::now() >= deadline {
                     return Err("local journal pruning timed out".into());
                 }
@@ -215,7 +236,50 @@ impl Session {
         }
         Ok(json!({"batches":batches,"wall_ms":started.elapsed().as_secs_f64()*1000.0}))
     }
-    fn stats(&self) -> Value {
+    fn journal(&self) -> Result<crate::formats::journal::JournalState, String> {
+        if let Some(remote) = &self.remote {
+            return serde_json::from_value(remote.op("journal")?).map_err(|e| e.to_string());
+        }
+        self.lease
+            .as_ref()
+            .ok_or("native has no journal")?
+            .runtime()
+            .journal_state()
+    }
+    fn journal_local_bytes(&self) -> Result<u64, String> {
+        if let Some(remote) = &self.remote {
+            let nodes = remote.nodes()?;
+            return nodes
+                .iter()
+                .find(|n| n["leader"] == n["node_id"])
+                .and_then(|n| n["journal_local_bytes"].as_u64())
+                .ok_or("missing leader local journal bytes".into());
+        }
+        self.lease
+            .as_ref()
+            .ok_or("native has no journal")?
+            .runtime()
+            .journal_local_bytes()
+    }
+    fn stats(&self) -> Result<Value, String> {
+        let mut stats = self.local_stats();
+        stats["process_usage"] = crate::support::timing::process_usage();
+        if let Some(remote) = &self.remote {
+            let nodes = remote.nodes()?;
+            for node in &nodes {
+                remote::add(&mut stats["s3_http"], &node["s3_http"]);
+                remote::add(&mut stats["archive_reads"], &node["archive_reads"]);
+                if node["leader"] == node["node_id"] {
+                    for key in ["journal", "journal_local_bytes", "archiver"] {
+                        stats[key] = node[key].clone();
+                    }
+                }
+            }
+            stats["keeper_nodes"] = json!(nodes);
+        }
+        Ok(stats)
+    }
+    fn local_stats(&self) -> Value {
         match &self.lease {
             Some(lease) => {
                 let runtime = lease.runtime();
@@ -262,11 +326,12 @@ fn payload(id: usize) -> Vec<u8> {
         .flat_map(|_| next(&mut state).to_le_bytes())
         .collect()
 }
-fn emit(mut output: Value, session: &Session, backend: &str, action: &str) {
+fn emit(mut output: Value, session: &Session, backend: &str, action: &str) -> Result<(), String> {
     output["backend"] = json!(backend);
     output["action"] = json!(action);
-    output["after"] = session.stats();
+    output["after"] = session.stats()?;
     println!("{output}");
+    Ok(())
 }
 fn latency(samples: &[f64], wall: Duration) -> Value {
     let mut ordered = samples.to_vec();
@@ -318,7 +383,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     let started = Instant::now();
     let mut session = Session::open(backend, root)?;
     let startup_ms = started.elapsed().as_secs_f64() * 1000.0;
-    let before = session.stats();
+    let before = session.stats()?;
     if action == "init" {
         if session
             .db()
@@ -347,14 +412,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             }
             if backend == "granatum"
                 && first + 99 < rows
-                && session
-                    .lease
-                    .as_ref()
-                    .unwrap()
-                    .runtime()
-                    .journal_state()?
-                    .unarchived_bytes
-                    >= 32 * 1024 * 1024
+                && session.journal()?.unarchived_bytes >= 32 * 1024 * 1024
             {
                 maintenance += session.archive()?["wall_ms"].as_f64().unwrap();
                 session.reopen()?;
@@ -372,7 +430,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             &session,
             backend,
             action,
-        );
+        )?;
         return Ok(());
     }
     if action == "archive" {
@@ -386,17 +444,20 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             &session,
             backend,
             action,
-        );
+        )?;
         return Ok(());
     }
     if action == "compact" {
         session.connection.take();
         let compact = Instant::now();
         let result = match &session.manager {
-            Some(manager) => {
-                serde_json::to_value(manager.compact(session.lease.as_ref().unwrap().identity())?)
-                    .map_err(|e| e.to_string())?
-            }
+            Some(manager) => match &session.remote {
+                Some(remote) => remote.op("compact")?,
+                None => serde_json::to_value(
+                    manager.compact(session.lease.as_ref().unwrap().identity())?,
+                )
+                .map_err(|e| e.to_string())?,
+            },
             None => Value::Null,
         };
         emit(
@@ -404,7 +465,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             &session,
             backend,
             action,
-        );
+        )?;
         return Ok(());
     }
     let preparation = Instant::now();
@@ -423,7 +484,12 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
                 .query(&format!("SELECT length(payload) FROM kv WHERE id={id}"))?;
         }
     }
-    let measured_before = session.stats();
+    let measured_before = session.stats()?;
+    let delay = number("BENCH_START_DELAY_MS", 0)?;
+    if delay > 30_000 {
+        return Err("benchmark start delay exceeds 30 seconds".into());
+    }
+    std::thread::sleep(Duration::from_millis(delay as u64));
     let mut rng = 0xf637_1aab_6c92_041d;
     let mut durations = Vec::with_capacity(samples);
     let mut read_durations = Vec::new();
@@ -487,16 +553,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         if is_write && index % 10 == 0 {
             let pause = Instant::now();
             session.reopen()?;
-            if backend == "granatum"
-                && session
-                    .lease
-                    .as_ref()
-                    .unwrap()
-                    .runtime()
-                    .journal_state()?
-                    .unarchived_bytes
-                    >= 32 * 1024 * 1024
-            {
+            if backend == "granatum" && session.journal()?.unarchived_bytes >= 32 * 1024 * 1024 {
                 session.archive()?;
                 session.reopen()?;
             }
@@ -504,7 +561,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         }
     }
     let wall = wall.elapsed();
-    let measured_after = session.stats();
+    let measured_after = session.stats()?;
     // RuntimeManager owns a strict root; benchmark bookkeeping is its sibling.
     let state_path = root.with_extension("benchmark-increments.json");
     let previous = if state_path.exists() {
@@ -541,6 +598,6 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         &session,
         backend,
         action,
-    );
+    )?;
     Ok(())
 }

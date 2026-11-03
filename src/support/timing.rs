@@ -123,3 +123,27 @@ pub fn snapshot() -> std::collections::BTreeMap<&'static str, Sample> {
         })
         .collect()
 }
+
+/// Process-wide Linux CPU ticks and kernel I/O counters, outside timed SQL loops.
+#[cfg(feature = "benchmarks")]
+pub fn process_usage() -> serde_json::Value {
+    let io = std::fs::read_to_string("/proc/self/io")
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .filter_map(|(key, value)| {
+            value
+                .trim()
+                .parse::<u64>()
+                .ok()
+                .map(|v| (key.to_owned(), v))
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
+    let fields = stat
+        .rsplit_once(')')
+        .map(|(_, tail)| tail.split_whitespace().collect::<Vec<_>>())
+        .unwrap_or_default();
+    let ticks = |index: usize| fields.get(index).and_then(|s| s.parse::<u64>().ok());
+    serde_json::json!({"cpu_user_ticks":ticks(11),"cpu_system_ticks":ticks(12),"io":io})
+}

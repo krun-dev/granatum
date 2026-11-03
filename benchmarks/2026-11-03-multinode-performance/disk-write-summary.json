@@ -1,0 +1,113 @@
+{
+  "scope": "Host vda diskstats sampled every second; observation started during the latter part of the run; active action identified at interval end; includes all device IO, not only benchmark processes. Do not treat as exact stage timings or physical cloud disk specifications.",
+  "groups": [
+    {
+      "case": "262144-0-native",
+      "samples": 2,
+      "duration_seconds": 2.0178712494671345,
+      "medians": {
+        "device_busy_fraction": 0.7636796295731239,
+        "write_mib_per_second": 31.3527200237836,
+        "write_iops": 2370.8122052054396,
+        "weighted_queue": 0.012389593477132196,
+        "average_write_ms": 0.30363117338003504
+      }
+    },
+    {
+      "case": "262144-0-one",
+      "samples": 35,
+      "duration_seconds": 35.31054745614529,
+      "medians": {
+        "device_busy_fraction": 0.9408912719927188,
+        "write_mib_per_second": 17.974376726462015,
+        "write_iops": 2578.093495485497,
+        "weighted_queue": 2.149923439401882,
+        "average_write_ms": 1.2927111453914384
+      }
+    },
+    {
+      "case": "262144-0-three",
+      "samples": 89,
+      "duration_seconds": 89.78739859163761,
+      "medians": {
+        "device_busy_fraction": 0.9774571334756217,
+        "write_mib_per_second": 17.390302593267513,
+        "write_iops": 2731.5712513662615,
+        "weighted_queue": 7.55282183904992,
+        "average_write_ms": 3.2221010541621227
+      }
+    },
+    {
+      "case": "262144-1-native",
+      "samples": 3,
+      "duration_seconds": 3.026706736534834,
+      "medians": {
+        "device_busy_fraction": 0.8830998009886956,
+        "write_mib_per_second": 43.222705256724346,
+        "write_iops": 1801.018494779895,
+        "weighted_queue": 0.016850249192562866,
+        "average_write_ms": 0.2947635135135135
+      }
+    },
+    {
+      "case": "262144-1-one",
+      "samples": 34,
+      "duration_seconds": 34.29874002560973,
+      "medians": {
+        "device_busy_fraction": 0.9410178270291919,
+        "write_mib_per_second": 18.104993566719042,
+        "write_iops": 2574.3942280142337,
+        "weighted_queue": 2.097718521474678,
+        "average_write_ms": 1.2496596205801147
+      }
+    },
+    {
+      "case": "262144-1-three",
+      "samples": 88,
+      "duration_seconds": 88.7873262539506,
+      "medians": {
+        "device_busy_fraction": 0.9803969290242478,
+        "write_mib_per_second": 17.584116873414665,
+        "write_iops": 2731.831070710732,
+        "weighted_queue": 7.717667993550301,
+        "average_write_ms": 3.3074019499655964
+      }
+    },
+    {
+      "case": "262144-2-native",
+      "samples": 3,
+      "duration_seconds": 3.027359828352928,
+      "medians": {
+        "device_busy_fraction": 0.8631480685278645,
+        "write_mib_per_second": 40.15038285183612,
+        "write_iops": 2047.5853332501974,
+        "weighted_queue": 0.034688038075390566,
+        "average_write_ms": 0.3346116970278044
+      }
+    },
+    {
+      "case": "262144-2-one",
+      "samples": 34,
+      "duration_seconds": 34.30199687927961,
+      "medians": {
+        "device_busy_fraction": 0.9381291084533929,
+        "write_mib_per_second": 18.179878123184814,
+        "write_iops": 2573.7076434349083,
+        "weighted_queue": 2.1236846539240446,
+        "average_write_ms": 1.25626204238921
+      }
+    },
+    {
+      "case": "262144-2-three",
+      "samples": 89,
+      "duration_seconds": 89.79493588209152,
+      "medians": {
+        "device_busy_fraction": 0.9767565576220779,
+        "write_mib_per_second": 17.332458813257865,
+        "write_iops": 2733.1370715213507,
+        "weighted_queue": 7.64972776399258,
+        "average_write_ms": 3.292240754169688
+      }
+    }
+  ]
+}

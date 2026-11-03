@@ -1,0 +1,32 @@
+{
+  "one": {
+    "event": "cpu-clock:u",
+    "frequency_hz": 199,
+    "call_graph": "dwarf",
+    "samples": 122,
+    "lost_samples": 0,
+    "leaf_symbol_percent_rounded": {
+      "allocation/memory (excluding above)": 25.42,
+      "SHA-256": 22.96,
+      "other": 21.32,
+      "redb": 18.04,
+      "serialization/deserialization": 12.3
+    },
+    "note": "Separate profile-only 1000-transaction stage; user CPU samples exclude blocking wait; low sample counts. Categories use symbol substrings in the listed precedence, not an exact module cost accounting."
+  },
+  "three": {
+    "event": "cpu-clock:u",
+    "frequency_hz": 199,
+    "call_graph": "dwarf",
+    "samples": 324,
+    "lost_samples": 0,
+    "leaf_symbol_percent_rounded": {
+      "SHA-256": 24.08,
+      "redb": 22.94,
+      "other": 22.01,
+      "allocation/memory (excluding above)": 20.46,
+      "serialization/deserialization": 10.84
+    },
+    "note": "Separate profile-only 1000-transaction stage; user CPU samples exclude blocking wait; low sample counts. Categories use symbol substrings in the listed precedence, not an exact module cost accounting."
+  }
+}

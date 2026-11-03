@@ -1,4 +1,6 @@
 mod archive;
+#[cfg(feature = "benchmarks")]
+mod benchmark;
 mod cluster;
 mod compaction;
 mod config;
