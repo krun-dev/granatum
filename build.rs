@@ -2,6 +2,7 @@ use std::env;
 use std::path::PathBuf;
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=SQLITE_DIR");
     let sqlite_dir = env::var_os("SQLITE_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("vendor/sqlite"));

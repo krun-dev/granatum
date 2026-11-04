@@ -1,3 +1,0 @@
-/bin/sh: warning: setlocale: LC_ALL: cannot change locale (C.UTF-8)
-[ perf record: Woken up 3 times to write data ]
-[ perf record: Captured and wrote 1.140 MB /benchmark/formal/run-20261104T044959Z-301c8740ec7c492f94fbd4aadab94a0a/one-65536-0-profile_write_batch_1.perf.data (95 samples) ]

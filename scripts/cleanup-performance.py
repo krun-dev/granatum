@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Delete only objects inside UUID run prefixes recorded by run-performance.py."""
+"""Delete only TOS objects inside UUID run prefixes recorded in run.json."""
 import argparse
 import getpass
 import json

@@ -38,7 +38,7 @@ def main():
     env=dict(os.environ,S3_ROOT=meta['s3_root'],CLUSTER_ID=run_id,TENANT_ID='benchmark',DB_ID='kv',TIMELINE_ID='main',STORAGE_SHARD_ID='1',SHARD_INCARNATION='1',PLACEMENT_EPOCH='1',GRANATUM_ARCHIVE_INTERVAL_MS='0',GRANATUM_COMPACTION_INTERVAL_MS='0')
     env.pop('GRANATUM_UNSAFE_LOCAL_NO_S3',None)
     scripts=Path(__file__).resolve().parents[1]/'scripts'
-    base=module(scripts/'run-raft-performance.py','raft_benchmark_nodes')
+    base=module(scripts/'keeper-test-cluster.py','raft_benchmark_nodes')
     remote=module(scripts/'performance-remote-cluster.py','raft_remote_nodes')
     cls=remote.remote_nodes_type(base.Nodes);cls.hosts=a.hosts;cls.keeper_port=a.keeper_port;cls.ssh_user='root'
     binary=str(a.binary.resolve());nodes=None;sequence=0

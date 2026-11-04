@@ -47,7 +47,7 @@ Keeper 使用全内存状态机：redb 的 `InMemoryBackend` 保存多表事务�
 
 OpenRaft 快照在状态读锁内捕获 redb MVCC 读取事务和状态副本，然后释放锁，在阻塞任务中编码并写文件。读取事务 pin 住旧内存 payload，允许新的 apply 同时提交。快照包含完整的剩余 WAL/Journal 内容和元数据，不只保存内存引用。发布顺序为 staging 写入、文件同步、原子 rename、父目录同步；完成后才能向 Raft 返回快照并允许其 purge。快照内存像不长期常驻，需要传输时再读取文件。新本地格式直接拒绝旧磁盘 KV；流式快照构建和分批安装仍属于后续工作。
 
-内存成本按 Region 统计，包含 metadata image、live payload、页位置缓存以及快照/恢复临时空间；500 个库的实测方法和结果见[内存状态机报告](../benchmarks/2026-11-04-memory-state-machine.md)。128 MiB Journal admission 只约束未归档积压，不是进程 RSS 上限；当前 WAL 会话、内部 receipt 窗口和完整历史目录也会占内存。
+内存成本按 Region 统计，包含 metadata image、live payload、页位置缓存以及快照/恢复临时空间。128 MiB Journal admission 只约束未归档积压，不是进程 RSS 上限；当前 WAL 会话、内部 receipt 窗口和完整历史目录也会占内存。
 
 内存内容清理复用 Region 后台 GC worker：先事务删除索引引用，再按 Journal/WAL/projection 引用集合删除无引用 payload，每批最多 1,024 个。任一共享切片仍存活时保留其底层内容。读取事务及尚未发布的写入持有 payload pin，防止旧视图或待发布引用被误清理；只保留归档目录的 cursor 不持有 payload pin。完整快照文件已自包含，不依赖 arena 引用；Raft 日志的磁盘回收由其独立 purge/rewrite 完成。
 
