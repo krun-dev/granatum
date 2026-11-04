@@ -131,8 +131,19 @@ pub(super) fn start_archiver(
                     Ok(state) if !state.checkpoint_used => state,
                     _ => continue,
                 };
+                // Finish bounded recovery work even if no new transaction
+                // advances the checkpoint's time threshold. try_lock avoids
+                // blocking scheduling behind an explicit recovery checkpoint.
+                let idle_catchup = state.unarchived_bytes == 0
+                    && state.archive_revision > 0
+                    && region.recovery_cache.try_lock().is_ok_and(|cache| {
+                        cache.as_ref().is_none_or(|projection| {
+                            projection.cursor.revision < state.archive_revision
+                        })
+                    });
                 if state.unarchived_bytes == 0
                     && state.pending.is_none()
+                    && !idle_catchup
                     && !handle.block_on(
                         region
                             .region_state
@@ -146,6 +157,7 @@ pub(super) fn start_archiver(
                 let entry = pending.entry(region.region_id).or_insert((now, now, 0));
                 if now < entry.1
                     || (state.pending.is_none()
+                        && !idle_catchup
                         && state.unarchived_bytes < config.target_bytes
                         && now.duration_since(entry.0) < config.interval)
                 {

@@ -1,0 +1,14 @@
+[
+  {
+    "prefix": "dev/sqlite/perf/run-20261104T093749Z-136598a95b3b4472abdc68d99e4d23aa/",
+    "deleted_versions": 19,
+    "deleted_version_bytes": 74443993,
+    "verified_empty": true
+  },
+  {
+    "prefix": "dev/sqlite/perf/run-20261104T093801Z-d70a693c495d413e85deb21ef04f2cde/",
+    "deleted_versions": 28,
+    "deleted_version_bytes": 450524104,
+    "verified_empty": true
+  }
+]

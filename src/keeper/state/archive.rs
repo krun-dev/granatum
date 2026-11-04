@@ -1,6 +1,12 @@
 //! Region journal batching and archive decisions.
 use super::*;
 impl PersistentStateMachine {
+    #[cfg(test)]
+    pub(crate) async fn set_journal_backlog_for_test(&self, bytes: u64) {
+        let mut state = self.state.write().await;
+        let GroupState::Region(region) = &mut state.group else { panic!("not a Region") };
+        region.journal.unarchived_bytes = bytes;
+    }
     pub async fn journal_state(&self) -> Result<JournalState, String> {
         let state = self.state.read().await;
         match &state.group {

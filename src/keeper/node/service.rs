@@ -1,6 +1,7 @@
 //! RPC routing, linearizable reads and Region command dispatch.
 use super::*;
 use crate::keeper::client::CommitStatus;
+use crate::model::protocol::WalTxnRecordV1;
 impl KeeperService {
     pub(super) fn region(&self, region_id: u64) -> Result<Arc<RegionService>, RpcError> {
         self.regions
@@ -101,21 +102,121 @@ impl RegionService {
         &self,
         request: RaftAppRequest,
     ) -> Result<RaftAppResponse, RpcError> {
-        let bytes = encode_request(&request).map_err(RpcError::Protocol)?;
-        let _timing = crate::support::timing::Timer::start(crate::support::timing::Phase::RaftWait);
-        let response = tokio::time::timeout(
+        self.write_region_until(
+            request,
+            tokio::time::Instant::now() + self.journal_maintenance.admission_wait,
+        )
+        .await
+    }
+
+    pub(super) async fn write_region_until(
+        &self,
+        request: RaftAppRequest,
+        deadline: tokio::time::Instant,
+    ) -> Result<RaftAppResponse, RpcError> {
+        // A conservative envelope allowance avoids proposing a large WAL only
+        // to reject it at apply. The replicated exact-byte check remains final.
+        let mut required = match &request {
+            RaftAppRequest::Commit { request } => request.command.len() as u64 + 1024,
+            _ => 0,
+        };
+        loop {
+            if required > 0 {
+                let mut waiting = None;
+                let mut checked_status = false;
+                loop {
+                    let journal = self
+                        .region_state
+                        .journal_state()
+                        .await
+                        .map_err(RpcError::Protocol)?;
+                    let limit = crate::formats::journal::MAX_UNARCHIVED_JOURNAL_BYTES;
+                    if journal.checkpoint_used
+                        || journal.unarchived_bytes.saturating_add(required) <= limit
+                    {
+                        break;
+                    }
+                    waiting.get_or_insert_with(|| {
+                        crate::support::timing::Timer::start(
+                            crate::support::timing::Phase::AdmissionWait,
+                        )
+                    });
+                    // Never make a follower wait on local capacity, nor hold an
+                    // apply/log/archive lock while the archiver releases capacity.
+                    let metrics = self.region_raft.metrics().borrow().clone();
+                    if metrics.current_leader != Some(self.node_id) {
+                        return Err(RpcError::NotLeader {
+                            leader_hint: metrics.current_leader,
+                            term: metrics.current_term,
+                        });
+                    }
+                    // Status validation reads the WAL payload. Do it on entry and
+                    // before timeout, not on every capacity poll.
+                    if !checked_status || tokio::time::Instant::now() >= deadline {
+                        self.linearizable_region().await?;
+                        if let RaftAppRequest::Commit { request } = &request {
+                            let identity = WalTxnRecordV1::encoded_identity(&request.command)
+                                .map_err(RpcError::Protocol)?;
+                            let term = self.region_raft.metrics().borrow().current_term;
+                            match self.region_state.commit_status(request, &identity, term).await? {
+                        CommitStatus::Committed(mut receipt) => {
+                            receipt.leader_id = self.node_id;
+                            receipt.term = term.max(1);
+                            return Ok(RaftAppResponse::Commit(Ok(receipt)));
+                        }
+                        CommitStatus::Expired { .. } | CommitStatus::Unknown => return Err(RpcError::OutcomeUnknown(
+                            "cannot establish original commit outcome during archive admission".into())),
+                        CommitStatus::Absent { .. } => {}
+                    }
+                        }
+                        checked_status = true;
+                    }
+                    if tokio::time::Instant::now() >= deadline {
+                        return Err(RpcError::ArchiveBackpressure {
+                            unarchived_bytes: journal.unarchived_bytes,
+                            attempted_bytes: required,
+                            limit_bytes: limit,
+                        });
+                    }
+                    tokio::time::sleep_until(
+                        (tokio::time::Instant::now() + self.journal_maintenance.admission_poll)
+                            .min(deadline),
+                    )
+                    .await;
+                }
+            }
+            let bytes = encode_request(&request).map_err(RpcError::Protocol)?;
+            let timing =
+                crate::support::timing::Timer::start(crate::support::timing::Phase::RaftWait);
+            let response = tokio::time::timeout(
             crate::keeper::rpc::DEFAULT_RPC_TIMEOUT,
             self.region_raft.client_write(bytes),
         ).await.map_err(|_| RpcError::OutcomeUnknown(
             "Region quorum write deadline exceeded; resolve the original request before retrying".into()
         ))?.map_err(map_write_error)?;
-        self.client_writes.fetch_add(1, Ordering::Relaxed);
-        let mut result = decode_response(&response.data).map_err(RpcError::Protocol)?;
-        if let RaftAppResponse::Commit(Ok(receipt)) = &mut result {
-            receipt.leader_id = self.node_id;
-            receipt.term = self.region_raft.metrics().borrow().current_term.max(1);
+            self.client_writes.fetch_add(1, Ordering::Relaxed);
+            let mut result = decode_response(&response.data).map_err(RpcError::Protocol)?;
+            drop(timing);
+            if let Some((pending, attempted, limit)) = result.archive_backpressure() {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(RpcError::ArchiveBackpressure {
+                        unarchived_bytes: pending,
+                        attempted_bytes: attempted,
+                        limit_bytes: limit,
+                    });
+                }
+                // Concurrent proposals can consume capacity after our precheck.
+                // Only this typed, atomically rejected outcome is safe to retry;
+                // keep the original command bytes, LSN and request identity.
+                required = attempted;
+                continue;
+            }
+            if let RaftAppResponse::Commit(Ok(receipt)) = &mut result {
+                receipt.leader_id = self.node_id;
+                receipt.term = self.region_raft.metrics().borrow().current_term.max(1);
+            }
+            return Ok(result);
         }
-        Ok(result)
     }
 
     pub(super) async fn dispatch(&self, request: RpcRequest) -> Result<RpcResponse, RpcError> {
@@ -179,6 +280,9 @@ impl RegionService {
                 "metadata request routed to a Region".into(),
             )),
             RpcRequest::AppendCommit { identity, request } => {
+                let validation_timer = crate::support::timing::Timer::start(
+                    crate::support::timing::Phase::KeeperValidate,
+                );
                 self.check_region(request.region_id)?;
                 let record = request.decode_command().map_err(RpcError::Protocol)?;
                 if record.identity != identity {
@@ -194,6 +298,7 @@ impl RegionService {
                     }
                 }
                 drop(record);
+                drop(validation_timer);
                 match self
                     .write_region(RaftAppRequest::Commit { request })
                     .await?

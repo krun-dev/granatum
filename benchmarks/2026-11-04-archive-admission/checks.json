@@ -1,0 +1,16 @@
+{
+  "full_tests": {
+    "passed": 204,
+    "failed": 0,
+    "ignored": 8
+  },
+  "clippy": "passed",
+  "rpc_production_version": 17,
+  "rpc_benchmark_version": 18,
+  "admission_wait_ms": 20000,
+  "admission_poll_ms": 25,
+  "recovery_catchup_batches": 2,
+  "original_failure_reproduction": "passed; 10000 transactions; actual capacity wait observed",
+  "normal_repeats": 3,
+  "sqlite_reused": true
+}

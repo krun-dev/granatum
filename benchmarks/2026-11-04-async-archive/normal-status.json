@@ -1,0 +1,16 @@
+[
+  {
+    "phase": "normal-64",
+    "status": "complete",
+    "started_utc": "2026-11-04T09:05:49.710182+00:00",
+    "returncode": 0,
+    "finished_utc": "2026-11-04T09:07:20.486115+00:00"
+  },
+  {
+    "phase": "normal-256",
+    "status": "complete",
+    "started_utc": "2026-11-04T09:07:20.486477+00:00",
+    "returncode": 0,
+    "finished_utc": "2026-11-04T09:10:14.965802+00:00"
+  }
+]

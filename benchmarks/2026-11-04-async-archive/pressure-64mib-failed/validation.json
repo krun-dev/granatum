@@ -1,0 +1,7 @@
+{
+  "status": "failed",
+  "completed_stages": 10,
+  "completed_timed_operations": 12620,
+  "completed_stages_sql_validations": true,
+  "no_foreground_manual_archive": true
+}

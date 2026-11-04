@@ -101,7 +101,11 @@ fn append_journal_event(
     let bytes = event.encode().map_err(RpcError::Protocol)?;
     let unarchived_bytes = region.journal.unarchived_bytes.checked_add(bytes.len() as u64)
         .filter(|bytes| *bytes <= journal::MAX_UNARCHIVED_JOURNAL_BYTES)
-        .ok_or_else(|| RpcError::Rejected("unarchived Region journal backlog limit reached; archive confirmation is required before accepting more writes".into()))?;
+        .ok_or(RpcError::ArchiveBackpressure {
+            unarchived_bytes: region.journal.unarchived_bytes,
+            attempted_bytes: bytes.len() as u64,
+            limit_bytes: journal::MAX_UNARCHIVED_JOURNAL_BYTES,
+        })?;
     region.journal.unarchived_bytes = unarchived_bytes;
     region.journal.region_seq = seq;
     region.journal.committed_at_micros = committed_at_micros;

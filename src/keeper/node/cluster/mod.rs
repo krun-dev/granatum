@@ -51,6 +51,7 @@ impl ClusterRuntime {
         seed: &WalIdentityV1,
         meta: PersistentStateMachine,
     ) -> Result<Arc<RegionService>, String> {
+        let journal_maintenance = config::JournalMaintenanceConfig::from_env()?;
         let (_, path) = prepare_keeper_paths(&self.root, seed.storage_shard_id)?;
         let exists = inspect_keeper_store_file(&path, "Region store")?;
         {
@@ -94,6 +95,7 @@ impl ClusterRuntime {
         }
         Ok(Arc::new(RegionService {
             node_id: self.config.node_id,
+            journal_maintenance,
             ready: AtomicBool::new(false),
             archive_lock: Mutex::new(()),
             recovery_cache: Mutex::new(None),

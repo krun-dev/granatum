@@ -200,11 +200,19 @@ Rust 调用通过 `RuntimeManagerConfig.archive` 配置 interval/target_bytes，
 
 当前普通 SQL 页缓存未命中已接入 `ReadPages`：每个固定 MAIN 视图独立判断连续访问，首次或随机跳转只读一个页面，连续未命中时窗口由 16 页增至最多 64 页，并限制在 Compute 页缓存容量的四分之一内；预取页面按同一固定版本写入缓存，不改变读事务 LSN。Region 本地尾部使用可丢弃的位置缓存（每 Region 最多 8 MiB、4,096 条记录），首次解析 WAL 后缓存页号、文件偏移及 truncate 大小，后续仅范围读取命中的页；它仍会遍历候选记录的元数据，不是完整的跨记录页版本索引。
 
-RPC v14 使用阻塞监听和显式关闭唤醒，移除 5 ms accept 轮询；一条 TCP 连接可顺序处理多个请求。客户端共享最多 32 条空闲连接，15 秒过期；服务端最多保留 128 条活动连接，关闭时中断空闲 socket 并 join worker。只读请求遇到失效复用连接可重新连接重试一次；写请求不做透明重试，仍按 OutcomeUnknown 和请求回执协议处理。该传输适用于远端 Keeper，不依赖进程内调用。
+RPC 传输使用阻塞监听和显式关闭唤醒，移除 5 ms accept 轮询；一条 TCP 连接可顺序处理多个请求。客户端共享最多 32 条空闲连接，15 秒过期；服务端最多保留 128 条活动连接，关闭时中断空闲 socket 并 join worker。只读请求遇到失效复用连接可重新连接重试一次；写请求不做透明重试，仍按 OutcomeUnknown 和请求回执协议处理。该传输适用于远端 Keeper，不依赖进程内调用。
 
 归档元信息读取不再为获取 identity/LSN 复制并验证整份 WAL；事件读取边界仍完整验证 WAL frame。Segment 构建同一轮解析同时生成事件摘要、stream 水位及页索引，发送端复用构建产物，不再完整解码自己刚生成的 Segment；已有对象读取、Raft DecideArchive 和恢复仍各自校验。Raft apply 复用同一份 Segment layout 验证摘要并安装 extent，不增加持久格式或兼容分支。
 
 仅在 `benchmarks` feature 下启用 RPC、Raft 排队/追加、元数据提交、payload sync、归档构建/上传/Decide/Confirm、compaction Source/上传和 S3 Range 的累计计时、次数与字节计数。计时包括嵌套与并行跨度，不能相加当成互斥墙钟分解；普通构建没有时钟采集或原子计数开销。
+
+归档积压的准入控制现在位于 Keeper 提交入口。普通 WAL 提交先检查 128 MiB 未归档预算；不足时保留原始事务字节、LSN 和 request ID，异步等待后台归档确认释放容量，不持有 Raft apply、归档或状态写锁，也不触发前台归档。并发请求可能在检查后消耗容量，因此状态机仍执行精确字节预算检查；只有明确的 `ArchiveBackpressure` 原子拒绝结果才允许重试同一个 Raft 命令，不能对 OutcomeUnknown 或其他错误透明重试。已经提交的重复请求即使遇到满积压也返回原回执。若此前提交结果未知，后续准入超时不能被解释成此前事务已失败。
+
+等待有界：`GRANATUM_ARCHIVE_ADMISSION_WAIT_MS` 默认 20000，范围 1–25000；`GRANATUM_ARCHIVE_ADMISSION_POLL_MS` 默认 25，范围 1–1000 且不超过等待期限。超时明确失败，不无限排队、不扩大 128 MiB 硬上限。服务端等待发生在提交确认之前，尚未获确认的客户端不能把事务当作成功。新增结构化错误使用 RPC 生产版本 17 / benchmark 版本 18，旧版本在协议入口拒绝，不混用。
+
+重启后的恢复投影按归档 Segment 分批追赶，`GRANATUM_RECOVERY_CATCHUP_BATCHES` 默认每轮 2 批，范围 1–16；保留已追赶的内存状态，归档线程在批次之间继续释放积压容量。空闲时后台也会继续追赶，不依赖新事务推进 60 秒的恢复根发布阈值。未到达确认归档切点的投影不会发布为 RecoveryRoot。显式 `recovery_checkpoint` 仍追到完整切点才返回；没有把 SQLite checkpoint 引入提交路径。
+
+benchmark 新增 `compute_prepare`、`keeper_validate`、`apply_command`、`admission_wait`、`recovery_load`、`recovery_replay`、`recovery_publish` 计时，用于区分每事务 WAL 处理、准入等待和恢复工作；它们仍是嵌套累计时间，不能直接相加。
 
 ### 3.7 Page Base 与本机 compaction 的当前能力
 

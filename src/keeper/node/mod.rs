@@ -86,6 +86,7 @@ impl fmt::Debug for KeeperService {
 
 struct RegionService {
     node_id: NodeId,
+    journal_maintenance: config::JournalMaintenanceConfig,
     ready: AtomicBool,
     archive_lock: Mutex<()>,
     recovery_cache: Mutex<Option<crate::formats::recovery::RecoveryState>>,
@@ -846,6 +847,7 @@ async fn open_region(
     )>,
     meta_state: PersistentStateMachine,
 ) -> Result<Arc<RegionService>, String> {
+    let journal_maintenance = config::JournalMaintenanceConfig::from_env()?;
     let (_, path) = prepare_keeper_paths(node.root, seed.storage_shard_id)?;
     let exists = inspect_keeper_store_file(&path, "Region Raft store")?;
     if require_existing && !exists {
@@ -885,6 +887,7 @@ async fn open_region(
     .await?;
     Ok(Arc::new(RegionService {
         node_id: NODE_ID,
+        journal_maintenance,
         ready: AtomicBool::new(false),
         archive_lock: Mutex::new(()),
         recovery_cache: Mutex::new(None),

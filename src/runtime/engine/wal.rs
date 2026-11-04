@@ -78,6 +78,7 @@ impl Runtime {
         db_pages: u32,
         payload: &[u8],
     ) -> Result<(), AppendRecordError> {
+        let prepare_timer = crate::support::timing::Timer::start(crate::support::timing::Phase::ComputePrepare);
         if payload.len() as u64 > self.max_compute_wal_bytes {
             return Err(AppendRecordError::Fatal(format!(
                 "WAL payload exceeds GRANATUM_MAX_COMPUTE_WAL_BYTES ({})",
@@ -160,6 +161,7 @@ impl Runtime {
             encoded,
         )?;
         drop(state);
+        drop(prepare_timer);
         let receipt = self
             .keeper
             .append_commit(&request)

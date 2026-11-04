@@ -594,6 +594,23 @@ fn follower_absence_is_rejected_without_retrying_append() {
 }
 
 #[test]
+fn admission_timeout_cannot_turn_an_unknown_commit_into_a_definite_rejection() {
+    let transport = Arc::new(TestTransport::default());
+    transport.push_map("seed-a:7000", Ok(cluster_map(1, 1, 1)));
+    let request = request(1);
+    transport.push_append("keeper-a:7000", Err(RpcError::OutcomeUnknown("response lost".into())));
+    transport.push_status("keeper-a:7000", Ok(CommitStatus::Absent { leader_id: 1, term: 4 }));
+    transport.push_append("keeper-a:7000", Err(RpcError::ArchiveBackpressure {
+        unarchived_bytes: 128 * 1024 * 1024,
+        attempted_bytes: 4096,
+        limit_bytes: 128 * 1024 * 1024,
+    }));
+    let client = KeeperClient::new(config(), transport.clone()).unwrap();
+    assert_eq!(client.append_commit(&request), Err(ClientError::CommitOutcomeUnknown));
+    assert!(transport.requests().iter().all(|(_, observed)| observed == &request));
+}
+
+#[test]
 fn server_stale_database_placement_does_not_refresh_the_region_route() {
     let transport = Arc::new(TestTransport::default());
     transport.push_map("seed-a:7000", Ok(cluster_map(1, 1, 1)));

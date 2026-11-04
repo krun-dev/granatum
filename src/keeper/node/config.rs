@@ -1,5 +1,47 @@
 //! Background maintenance settings and status values.
 use std::time::Duration;
+
+/// Admission waits retain the original RPC and transaction identity. Keep the
+/// deadline below the transport deadline, so stalled storage fails explicitly.
+#[derive(Debug, Clone)]
+pub(super) struct JournalMaintenanceConfig {
+    pub admission_wait: Duration,
+    pub admission_poll: Duration,
+    pub recovery_catchup_batches: usize,
+}
+impl Default for JournalMaintenanceConfig {
+    fn default() -> Self {
+        Self {
+            admission_wait: Duration::from_secs(20),
+            admission_poll: Duration::from_millis(25),
+            recovery_catchup_batches: 2,
+        }
+    }
+}
+impl JournalMaintenanceConfig {
+    pub fn from_env() -> Result<Self, String> {
+        let parse = |name: &str, default| match std::env::var(name) {
+            Ok(value) => value.parse::<u64>().map_err(|_| format!("invalid {name}")),
+            Err(std::env::VarError::NotPresent) => Ok(default),
+            Err(_) => Err(format!("invalid {name}")),
+        };
+        let wait = parse("GRANATUM_ARCHIVE_ADMISSION_WAIT_MS", 20_000)?;
+        let poll = parse("GRANATUM_ARCHIVE_ADMISSION_POLL_MS", 25)?;
+        let batches = parse("GRANATUM_RECOVERY_CATCHUP_BATCHES", 2)?;
+        if !(1..=25_000).contains(&wait)
+            || !(1..=1000).contains(&poll)
+            || poll > wait
+            || !(1..=16).contains(&batches)
+        {
+            return Err("invalid journal admission wait/poll or recovery catchup budget".into());
+        }
+        Ok(Self {
+            admission_wait: Duration::from_millis(wait),
+            admission_poll: Duration::from_millis(poll),
+            recovery_catchup_batches: batches as usize,
+        })
+    }
+}
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct ArchiveStatus {
     pub enabled: bool,

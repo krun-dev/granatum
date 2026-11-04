@@ -170,7 +170,11 @@ impl Session {
         )? as u64;
         config.wal_idle_rotation_ms = number("GRANATUM_WAL_IDLE_ROTATION_MS", 1000)? as u64;
         config.archive.compaction_interval = Duration::ZERO;
-        config.archive.interval = if std::env::var("BENCH_BACKGROUND").as_deref() == Ok("true") {
+        config.archive.target_bytes = number(
+            "GRANATUM_ARCHIVE_TARGET_BYTES",
+            crate::formats::journal::TARGET_SEGMENT_BYTES,
+        )? as u64;
+        config.archive.interval = if std::env::var("BENCH_BACKGROUND").as_deref() != Ok("false") {
             Duration::from_millis(number("BENCH_ARCHIVE_INTERVAL_MS", 10_000)? as u64)
         } else {
             Duration::ZERO
@@ -265,16 +269,6 @@ impl Session {
             self.maintenance.gc_wait_ms += wait_started.elapsed().as_secs_f64() * 1000.0;
         }
         Ok(json!({"batches":batches,"wall_ms":started.elapsed().as_secs_f64()*1000.0}))
-    }
-    fn journal(&self) -> Result<crate::formats::journal::JournalState, String> {
-        if let Some(remote) = &self.remote {
-            return serde_json::from_value(remote.op("journal")?).map_err(|e| e.to_string());
-        }
-        self.lease
-            .as_ref()
-            .ok_or("native has no journal")?
-            .runtime()
-            .journal_state()
     }
     fn journal_local_bytes(&self) -> Result<u64, String> {
         if let Some(remote) = &self.remote {
@@ -425,7 +419,6 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         }
         session.db().exec("CREATE TABLE kv(id INTEGER PRIMARY KEY,n INTEGER NOT NULL,payload BLOB NOT NULL); CREATE INDEX kv_n ON kv(n)")?;
         let loading = Instant::now();
-        let mut maintenance = 0.0;
         for first in (1..=rows).step_by(100) {
             let mut sql = "BEGIN IMMEDIATE; INSERT INTO kv VALUES ".to_string();
             for id in first..=(first + 99).min(rows) {
@@ -440,13 +433,6 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             if first % 10_000 == 1 {
                 eprintln!("benchmark load: {}/{} rows", (first + 99).min(rows), rows);
             }
-            if backend == "granatum"
-                && first + 99 < rows
-                && session.journal()?.unarchived_bytes >= 32 * 1024 * 1024
-            {
-                maintenance += session.archive()?["wall_ms"].as_f64().unwrap();
-                session.reopen()?;
-            }
         }
         let check = session.db().query("SELECT count(*)||':'||sum(n) FROM kv")?;
         if check.as_deref() != Some(&format!("{rows}:{}", rows as u64 * (rows as u64 + 1) / 2)) {
@@ -454,7 +440,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         }
         emit(
             json!({"rows":rows,"payload_bytes":rows*1024,"startup_ms":startup_ms,
-            "load_wall_seconds":loading.elapsed().as_secs_f64(),"manual_archive_ms":maintenance,"before":before,
+            "load_wall_seconds":loading.elapsed().as_secs_f64(),"manual_archive_ms":0.0,"before":before,
             "validation":check,"sqlite_sourceid":session.db().query("SELECT sqlite_source_id()")?,
             "pager_cache_size":session.db().query("PRAGMA cache_size")?}),
             &session,
@@ -524,7 +510,6 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     let mut durations = Vec::with_capacity(samples);
     let mut read_durations = Vec::new();
     let mut write_durations = Vec::new();
-    let mut maintenance = 0.0;
     let mut expected_updates = 0u64;
     let wall = Instant::now();
     for index in 0..samples {
@@ -581,14 +566,6 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         } else {
             read_durations.push(elapsed);
         }
-        if is_write && index % 10 == 0 {
-            let pause = Instant::now();
-            if backend == "granatum" && session.journal()?.unarchived_bytes >= 32 * 1024 * 1024 {
-                session.archive()?;
-                session.reopen()?;
-            }
-            maintenance += pause.elapsed().as_secs_f64() * 1000.0;
-        }
     }
     let wall = wall.elapsed();
     let measured_after = session.stats()?;
@@ -624,7 +601,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         json!({"rows":rows,"batch":batch,"write_pct":write_pct,"startup_ms":startup_ms,"before":before,
         "measured_before":measured_before,"measured_after":measured_after,
         "latency":latency(&durations,wall),"read_samples_ms":read_durations,"write_samples_ms":write_durations,
-        "maintenance_ms":maintenance,"preparation_ms":preparation_ms,"validation":validation,"expected_updates":expected_updates}),
+        "maintenance_ms":0.0,"preparation_ms":preparation_ms,"validation":validation,"expected_updates":expected_updates}),
         &session,
         backend,
         action,

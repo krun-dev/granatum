@@ -1,0 +1,3 @@
+/bin/sh: warning: setlocale: LC_ALL: cannot change locale (C.UTF-8)
+granatum: durable WAL append failed for frames 16049..=16083: Keeper rejected commit: unarchived Region journal backlog limit reached; archive confirmation is required before accepting more writes
+granatum: execute SQL: rc=10: disk I/O error

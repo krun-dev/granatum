@@ -1,4 +1,5 @@
 use super::*;
+mod admission;
 mod multi;
 use crate::keeper::client::{AppendCommitRequest, CommitStatus, KeeperTransport};
 use crate::keeper::rpc::{InitializeBaseParams, RpcClient, TcpKeeperTransport};

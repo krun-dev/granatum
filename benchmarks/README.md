@@ -2,7 +2,9 @@
 
 默认对照为同一台机器上的 **3 个独立 Keeper 进程 + 1 个 Compute 进程**，对比 **1 个原生 SQLite 进程**。两边使用同一个 release 二进制内链接的 SQLite，以相同 SQL 和数据串行运行；每轮交替先后顺序。SQL 入口是进程内 C API，Keeper 走回环 TCP。这里没有 HTTP 服务，也不代表三台独立机器的可用性或跨机网络性能。通过 `--topologies one` 可只跑单 Keeper；`--native-baseline` 可导入旧 SQLite 样本，不重测 SQLite。
 
-本次按大小轮转的单 Keeper 测量见 [2026-11-04 WAL 维护对照](2026-11-04-wal-maintenance/README.md)，SQLite 复用历史数据。
+最新修复和细分计时见 [2026-11-04 归档背压与有界恢复追赶](2026-11-04-archive-admission/README.md)：原先失败的重启后 10,000 笔百行事务现已通过。
+
+正常后台归档下的单 Keeper 测量见 [2026-11-04 异步归档对照](2026-11-04-async-archive/README.md)，SQLite 复用历史数据。此前 [WAL 维护对照](2026-11-04-wal-maintenance/README.md) 保留了 32 MiB 人工同步归档，不能作为正常异步写入的吞吐结论。
 
 ## 一键复测
 
@@ -66,11 +68,11 @@ CREATE INDEX kv_n ON kv(n);
 | SQLite 配置 | 4 KiB 页、WAL、FULL、约 2,000 KiB pager、关闭 mmap | 相同 SQLite 页和 pager 配置、WAL/FULL 提交回调 |
 | 提交持久化 | 本地 WAL 同步落盘；禁用自动及连接关闭 checkpoint | Compute WAL 不做本地 fsync；等待 Keeper Raft 多数派持久化及 apply |
 | 额外缓存 | OS page cache | Compute 页缓存 4 MiB；Segment 索引、Base 索引、Base chunk、节点共享 Segment 物理缓存各至多 8 MiB；compaction 临时窗口 32 MiB；总预算不与 SQLite 相等 |
-| 后台维护 | 写后显式 checkpoint(TRUNCATE) | 关闭周期归档/compaction，阶段间显式归档与合并 |
+| 后台维护 | 写后显式 checkpoint(TRUNCATE) | 后台归档默认 64 MiB / 10 秒；周期 compaction 关闭，冷读准备阶段显式归档与合并 |
 | 连接 | 阶段内保持一个连接，阶段间新进程 | 阶段间新 Compute；写入前按已提交 WAL 大小检查维护，默认 64 MiB 强制阈值、128 MiB 容量 |
 | 存储 | 本机文件系统 | 三个 Keeper 共用本机文件系统；对象存储按运行配置 |
 
-加载阶段每 100 行提交，但不固定重连；未归档积压达到约 32 MiB 时主动归档，加载时间独立记录。写循环每 10 次检查归档积压，仅确实需要同步归档时关闭并重开连接；WAL 轮转按大小单独触发。这是包含维护压力的最小对照，不能将全部吞吐差异解释为 Raft 开销。没有多客户端并发。
+加载阶段每 100 行提交，加载与写循环都不主动同步归档、不按事务次数重连；WAL 轮转按大小单独触发。Keeper 后台按正常阈值归档，测试不提前清空积压，也不自动重试积压上限错误。未归档积压硬上限仍为 128 MiB；Keeper 在容量不足时等待后台释放容量，默认最多 20 秒，超时才失败。测试不额外等待归档。加载时间独立记录，没有多客户端并发。此前 32 MiB 人工同步归档模式的历史结果不能视为后台归档下的正常写入吞吐。
 
 | 顺序 | 场景 | 默认每轮样本 | 测量方法 |
 | --- | --- | ---: | --- |
@@ -93,7 +95,7 @@ CREATE INDEX kv_n ON kv(n);
 - `summary.csv` / `summary.md`：按后端和场景汇总各轮 p50/p99/QPS 的中位数；CSV 另有各轮最小/最大值，不混池各轮样本。
 - `native-*` / `three-*`：测试数据、节点配置及阶段日志。正常退出后节点已停止；保留本地数据便于检查。
 
-SQL 延迟计 SQL 调用及请求开始前必须完成的 WAL 维护；QPS/TPS 按整个循环墙钟时间计算，包含 SQL 构造、逐条校验和循环内重连/同步归档，不包含启动、预热和阶段间 compaction。不能用 `1/p50` 推导吞吐。加载核对全库行数与 n 总和，读操作逐条核对 payload 长度/前缀或范围长度和，写后核对全部热点行累计 n；没有全库 BLOB 哈希或断电故障注入。
+SQL 延迟计 SQL 调用及请求开始前必须完成的 WAL 维护；QPS/TPS 按整个循环墙钟时间计算，包含 SQL 构造、逐条校验和 WAL 轮转，不包含启动、预热和阶段间归档/compaction。后台工作与请求的资源竞争自然反映在结果里，但不等待后台全部完成才结束计时。不能用 `1/p50` 推导吞吐。加载核对全库行数与 n 总和，读操作逐条核对 payload 长度/前缀或范围长度和，写后核对全部热点行累计 n；没有全库 BLOB 哈希或断电故障注入。
 
 旧轮次、Neon/PostgreSQL、改造前后对照已从本目录移除，避免把不同源码、缓存与时间批次的数据混在一起。默认脚本现场生成两组结果；显式传入 `--native-baseline` 时只复用指定文件中的已验证 SQLite 样本，记录原始样本和 SHA-256，不能把历史样本称为同时复测。
 
@@ -108,7 +110,9 @@ SQL 延迟计 SQL 调用及请求开始前必须完成的 WAL 维护；QPS/TPS �
 
 生产 Runtime 对应 `GRANATUM_WAL_IDLE_ROTATION_BYTES`、`GRANATUM_WAL_IDLE_ROTATION_MS`、`GRANATUM_WAL_SESSION_ROTATION_BYTES`、`GRANATUM_MAX_COMPUTE_WAL_BYTES`；嵌入式 Manager 使用配置字段设置。空闲维护由连接所有者调用 `RuntimeLease::maintain_wal`，当前无 HTTP 调度器，不创建每库定时线程。连续写压测没有空闲期，只走强制阈值。64 MiB 不是事务截断点；当前事务可以使 WAL 越过阈值，下一笔写入前才维护。另有 64 MiB 单命令协议限制及独立会话容量限制。
 
-`--rotation-stress` 额外执行 1,000 笔每笔 100 行更新，观察多次轮转，单列结果，不与旧的 100 样本阶段混合。`connection_maintenance` 中记录主动轮转次数、总耗时及最大耗时；归档触发的重连另计。
+`--rotation-stress` 额外执行每笔 100 行更新，默认 1,000 笔，可用 `--stress-samples 10000` 延长。该阶段在冷读后重新开启后台归档，单列结果，不与普通 100 样本阶段混合。`connection_maintenance` 记录主动轮转次数、总耗时及最大耗时。加载和写入时，独立采样线程每 2 秒读取一次 Keeper 积压及归档状态，记录于 `backlog_samples` 和各阶段 `.backlog.json`；采样不触发归档。短测 TPS 必须结合积压趋势判断，不能直接当作长期可持续吞吐。
+
+`--archive-interval-ms`（默认 10000）和 `--archive-target-mib`（默认 64）配置后台归档。冷读准备阶段的显式归档/compaction 与写入计时分离；冷读阶段暂时关闭后台维护以保持来源断言。`manual_archive_ms` / `maintenance_ms` 保留为兼容字段，正常写循环为 0；WAL 维护耗时仍计入 SQL 延迟。
 
 ## 历史 macOS 示例（2026-11-04，旧维护策略）
 

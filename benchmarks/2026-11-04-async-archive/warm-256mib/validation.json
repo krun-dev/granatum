@@ -1,0 +1,7 @@
+{
+  "status": "complete",
+  "sql_validation": true,
+  "transactions": 10000,
+  "manual_archive_ms": 0,
+  "keeper_restarted": false
+}

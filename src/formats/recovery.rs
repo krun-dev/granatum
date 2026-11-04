@@ -242,6 +242,7 @@ impl RecoveryState {
         commit: &ArchiveCommit,
         events: &[Vec<u8>],
     ) -> Result<(), String> {
+        let _timing = crate::support::timing::Timer::start(crate::support::timing::Phase::RecoveryReplay);
         self.check_next(commit)?;
         // Derive the directory from exactly the same event prefix as heads/receipts.
         let extents = journal::segment_extents(commit, events)?;

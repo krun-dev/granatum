@@ -51,7 +51,23 @@ pub(super) fn update_recovery_root(
             state.apply_archive(commit, events)?;
         }
     }
-    remote::advance_to(store, &mut state, Some(journal.archive_revision))?;
+    remote::advance_to_bounded(
+        store,
+        &mut state,
+        Some(journal.archive_revision),
+        if force {
+            usize::MAX
+        } else {
+            region.journal_maintenance.recovery_catchup_batches
+        },
+    )?;
+    if state.cursor.revision < journal.archive_revision {
+        // Do not make the next archive wait for the entire historical replay.
+        // Keep bounded progress, release the archive lock, and finish on later
+        // turns. A partially caught-up projection is never published.
+        *cache = Some(state);
+        return Ok(previous);
+    }
     if state.cursor.seq != journal.archived_seq
         || state.cursor.commit_digest != journal.archive_commit_digest
     {

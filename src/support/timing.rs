@@ -20,9 +20,16 @@ pub enum Phase {
     RangeRead,
     ObjectGet,
     ObjectPut,
+    AdmissionWait,
+    ComputePrepare,
+    KeeperValidate,
+    ApplyCommand,
+    RecoveryLoad,
+    RecoveryReplay,
+    RecoveryPublish,
 }
 #[cfg(feature = "benchmarks")]
-const PHASES: [&str; 18] = [
+const PHASES: [&str; 25] = [
     "rpc",
     "raft_wait",
     "raft_append",
@@ -41,6 +48,13 @@ const PHASES: [&str; 18] = [
     "range_read",
     "object_get",
     "object_put",
+    "admission_wait",
+    "compute_prepare",
+    "keeper_validate",
+    "apply_command",
+    "recovery_load",
+    "recovery_replay",
+    "recovery_publish",
 ];
 #[cfg(feature = "benchmarks")]
 struct Counter {
@@ -49,13 +63,13 @@ struct Counter {
     bytes: std::sync::atomic::AtomicU64,
 }
 #[cfg(feature = "benchmarks")]
-static COUNTERS: [Counter; 18] = [const {
+static COUNTERS: [Counter; 25] = [const {
     Counter {
         calls: std::sync::atomic::AtomicU64::new(0),
         ns: std::sync::atomic::AtomicU64::new(0),
         bytes: std::sync::atomic::AtomicU64::new(0),
     }
-}; 18];
+}; 25];
 pub struct Timer {
     #[cfg(feature = "benchmarks")]
     phase: Phase,

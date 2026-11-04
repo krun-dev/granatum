@@ -27,8 +27,9 @@ pub const DEFAULT_REGION_FETCH_BYTES: u32 = MAX_REGION_FETCH_BYTES;
 // incorrectly made valid large commits look indeterminate on ordinary disks.
 pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 // Benchmark diagnostics add an optional status payload; all benchmark peers use
-// the same binary and a separate wire version. The production protocol stays 15.
-const RPC_PROTOCOL_VERSION: u16 = if cfg!(feature = "benchmarks") { 16 } else { 15 };
+// the same binary and a separate wire version. Archive admission adds a typed
+// backpressure response; reject old peers before they can misdecode it.
+const RPC_PROTOCOL_VERSION: u16 = if cfg!(feature = "benchmarks") { 18 } else { 17 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RpcRequest {

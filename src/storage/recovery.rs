@@ -41,6 +41,7 @@ pub fn current_root(
     Ok(Some(root))
 }
 pub fn checkpoint(store: &dyn ObjectStore, root: &RecoveryRoot) -> Result<RecoveryState, String> {
+    let _timing = crate::support::timing::Timer::start(crate::support::timing::Phase::RecoveryLoad);
     let state = RecoveryState::decode(&read_reference(store, &root.checkpoint, MAX_CHECKPOINT)?)?;
     if state.namespace != root.namespace || state.cursor != root.cursor {
         return Err("checkpoint and RecoveryRoot cuts disagree".into());
@@ -51,6 +52,8 @@ pub fn write_checkpoint(
     store: &dyn ObjectStore,
     state: &RecoveryState,
 ) -> Result<ObjectRef, String> {
+    let _timing =
+        crate::support::timing::Timer::start(crate::support::timing::Phase::RecoveryPublish);
     let bytes = state.encode()?;
     let reference = checkpoint_reference(state, &bytes)?;
     store.put_immutable(&reference.key, &bytes)?;
@@ -61,6 +64,8 @@ pub fn publish_root(
     root: &RecoveryRoot,
     expected: Option<&RecoveryRoot>,
 ) -> Result<(), String> {
+    let _timing =
+        crate::support::timing::Timer::start(crate::support::timing::Phase::RecoveryPublish);
     let bytes = root.encode()?;
     let reference = root.reference()?;
     store.put_immutable(&reference.key, &bytes)?;
@@ -83,6 +88,7 @@ fn read_next(
     store: &dyn ObjectStore,
     state: &RecoveryState,
 ) -> Result<Option<ArchivedBatch>, String> {
+    let _timing = crate::support::timing::Timer::start(crate::support::timing::Phase::RecoveryLoad);
     let key = state.namespace.commit_key(
         state
             .cursor
@@ -104,10 +110,22 @@ pub fn advance_to(
     state: &mut RecoveryState,
     revision: Option<u64>,
 ) -> Result<(), String> {
+    advance_to_bounded(store, state, revision, usize::MAX).map(|_| ())
+}
+
+/// Advance at most this many archived segments. The caller retains the state
+/// between turns; the target cut must be reached before publishing a new root.
+pub fn advance_to_bounded(
+    store: &dyn ObjectStore,
+    state: &mut RecoveryState,
+    revision: Option<u64>,
+    max_batches: usize,
+) -> Result<usize, String> {
     if revision.is_some_and(|r| r < state.cursor.revision) {
         return Err("recovery cursor is ahead of confirmed archive".into());
     }
-    while revision.is_none_or(|r| state.cursor.revision < r) {
+    let mut batches = 0;
+    while batches < max_batches && revision.is_none_or(|r| state.cursor.revision < r) {
         let Some((commit, events)) = read_next(store, state)? else {
             if revision.is_some() {
                 return Err("confirmed archive revision is missing".into());
@@ -115,8 +133,9 @@ pub fn advance_to(
             break;
         };
         state.apply_archive(&commit, &events)?;
+        batches += 1;
     }
-    Ok(())
+    Ok(batches)
 }
 pub fn retention_secs_from_env() -> Result<u64, String> {
     let seconds = match std::env::var("GRANATUM_PITR_RETENTION_SECS") {

@@ -27,7 +27,7 @@ class Nodes:
         for guard in guards:
             guard.close()
         try:
-            self.start(False)
+            self.start(self.env.get('BENCH_BACKGROUND') == 'true')
         except BaseException:
             self.close()
             raise
@@ -44,7 +44,7 @@ class Nodes:
 
     def start(self, background):
         self.background = background
-        env = dict(self.env, GRANATUM_ARCHIVE_INTERVAL_MS='1000' if background else '0',
+        env = dict(self.env, GRANATUM_ARCHIVE_INTERVAL_MS=self.env.get('BENCH_ARCHIVE_INTERVAL_MS', '1000') if background else '0',
                    GRANATUM_COMPACTION_INTERVAL_MS='0')
         for i in range(self.count):
             log = (self.root / 'node-{}-{}.log'.format(i+1, len(self.logs))).open('w')

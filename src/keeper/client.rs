@@ -319,6 +319,14 @@ pub enum RpcError {
     RequestConflict,
     Rejected(String),
     Protocol(String),
+    /// Definitively not admitted. The Keeper waits for background archiving
+    /// before returning this error; unlike OutcomeUnknown, no retry is required
+    /// to determine whether this attempt committed.
+    ArchiveBackpressure {
+        unarchived_bytes: u64,
+        attempted_bytes: u64,
+        limit_bytes: u64,
+    },
 }
 
 impl fmt::Display for RpcError {
@@ -344,6 +352,10 @@ impl fmt::Display for RpcError {
             Self::RequestConflict => formatter.write_str("commit request id was reused"),
             Self::Rejected(message) => write!(formatter, "Keeper rejected commit: {message}"),
             Self::Protocol(message) => write!(formatter, "Keeper protocol error: {message}"),
+            Self::ArchiveBackpressure { unarchived_bytes, attempted_bytes, limit_bytes } => write!(
+                formatter,
+                "Keeper archive admission deadline exceeded: {unarchived_bytes} pending + {attempted_bytes} requested exceeds {limit_bytes} bytes"
+            ),
         }
     }
 }
@@ -610,6 +622,7 @@ impl KeeperClient {
                         ))
                     }
                     Err(RpcError::Rejected(message)) => return Err(ClientError::Rejected(message)),
+                    Err(error @ RpcError::ArchiveBackpressure { .. }) => return Err(ClientError::Rejected(error.to_string())),
                     Err(RpcError::Protocol(message)) => return Err(ClientError::Protocol(message)),
                 }
             }
@@ -706,6 +719,10 @@ impl KeeperClient {
                             Err(RpcError::Rejected(message)) => {
                                 return Err(ClientError::Rejected(message))
                             }
+                            Err(RpcError::ArchiveBackpressure { .. }) => {
+                                // A later admission timeout does not resolve an earlier uncertain attempt.
+                                return Err(ClientError::CommitOutcomeUnknown);
+                            }
                             Err(RpcError::Protocol(message)) => {
                                 return Err(ClientError::Protocol(message))
                             }
@@ -756,6 +773,10 @@ impl KeeperClient {
                             }
                             Err(RpcError::Rejected(message)) => {
                                 return Err(ClientError::Rejected(message))
+                            }
+                            Err(RpcError::ArchiveBackpressure { .. }) => {
+                                // A later admission timeout does not resolve an earlier uncertain attempt.
+                                return Err(ClientError::CommitOutcomeUnknown);
                             }
                             Err(RpcError::Protocol(message)) => {
                                 return Err(ClientError::Protocol(message))

@@ -413,6 +413,7 @@ impl PersistentStateMachine {
         log_id: LogId<NodeId>,
         changes: &mut StateChanges,
     ) -> ApplyResult<CommitReceipt> {
+        let _timing = crate::support::timing::Timer::start(crate::support::timing::Phase::ApplyCommand);
         let record = request.decode_command().map_err(RpcError::Protocol)?;
         let stream = Self::validate_region_identity(region, &record.identity)?;
         let mut head = self.current_head_for_apply(changes, &stream, log_id)?;

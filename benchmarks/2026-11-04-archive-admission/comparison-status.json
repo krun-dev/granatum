@@ -1,0 +1,23 @@
+[
+  {
+    "phase": "smoke",
+    "status": "complete",
+    "started_utc": "2026-11-04T09:42:39.004422+00:00",
+    "returncode": 0,
+    "finished_utc": "2026-11-04T09:42:50.234731+00:00"
+  },
+  {
+    "phase": "regression-64",
+    "status": "complete",
+    "started_utc": "2026-11-04T09:42:50.235123+00:00",
+    "returncode": 0,
+    "finished_utc": "2026-11-04T09:44:45.283772+00:00"
+  },
+  {
+    "phase": "comparison-256",
+    "status": "complete",
+    "started_utc": "2026-11-04T09:44:45.284160+00:00",
+    "returncode": 0,
+    "finished_utc": "2026-11-04T09:47:35.937910+00:00"
+  }
+]

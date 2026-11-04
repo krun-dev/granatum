@@ -93,6 +93,34 @@ pub enum RaftAppResponse {
     Base(Result<[u8; 32], RpcError>),
 }
 
+impl RaftAppResponse {
+    pub(crate) fn archive_backpressure(&self) -> Option<(u64, u64, u64)> {
+        let error = match self {
+            Self::RecoveryRoot(Err(e))
+            | Self::ClientRequest(Err(e))
+            | Self::Compaction(Err(e))
+            | Self::ArchiveDecision(Err(e))
+            | Self::ArchiveConfirmed(Err(e))
+            | Self::MetaRevision(Err(e))
+            | Self::Commit(Err(e))
+            | Self::GenerationFrozen(Err(e))
+            | Self::WalSessionRotated(Err(e))
+            | Self::Decision(Err(e))
+            | Self::Published(Err(e))
+            | Self::Base(Err(e)) => e,
+            _ => return None,
+        };
+        match error {
+            RpcError::ArchiveBackpressure {
+                unarchived_bytes,
+                attempted_bytes,
+                limit_bytes,
+            } => Some((*unarchived_bytes, *attempted_bytes, *limit_bytes)),
+            _ => None,
+        }
+    }
+}
+
 pub fn encode_request(request: &RaftAppRequest) -> Result<Vec<u8>, String> {
     bincode::serialize(request).map_err(|error| format!("encode Raft application request: {error}"))
 }
