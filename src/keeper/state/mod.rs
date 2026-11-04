@@ -99,7 +99,42 @@ fn append_journal_event(
         payload,
     };
     let bytes = event.encode().map_err(RpcError::Protocol)?;
-    let unarchived_bytes = region.journal.unarchived_bytes.checked_add(bytes.len() as u64)
+    append_journal_bytes(region, changes, seq, committed_at_micros, bytes)
+}
+
+fn append_journal_commit(
+    region: &mut RegionState,
+    changes: &mut StateChanges,
+    wal: &crate::model::protocol::ValidatedWalTxn<'_>,
+) -> Result<(), RpcError> {
+    if region.journal.checkpoint_used {
+        return Ok(());
+    }
+    let seq = region
+        .journal
+        .region_seq
+        .checked_add(1)
+        .ok_or_else(|| RpcError::Rejected("Region journal sequence overflow".into()))?;
+    let time = wal
+        .record()
+        .commit_timestamp_micros
+        .max(region.journal.committed_at_micros);
+    let bytes = RegionEvent::encode_validated_wal(seq, region.journal.event_digest, time, wal)
+        .map_err(RpcError::Protocol)?;
+    append_journal_bytes(region, changes, seq, time, bytes)
+}
+
+fn append_journal_bytes(
+    region: &mut RegionState,
+    changes: &mut StateChanges,
+    seq: u64,
+    committed_at_micros: i64,
+    bytes: Vec<u8>,
+) -> Result<(), RpcError> {
+    let unarchived_bytes = region
+        .journal
+        .unarchived_bytes
+        .checked_add(bytes.len() as u64)
         .filter(|bytes| *bytes <= journal::MAX_UNARCHIVED_JOURNAL_BYTES)
         .ok_or(RpcError::ArchiveBackpressure {
             unarchived_bytes: region.journal.unarchived_bytes,

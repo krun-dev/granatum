@@ -78,7 +78,8 @@ impl Runtime {
         db_pages: u32,
         payload: &[u8],
     ) -> Result<(), AppendRecordError> {
-        let prepare_timer = crate::support::timing::Timer::start(crate::support::timing::Phase::ComputePrepare);
+        let prepare_timer =
+            crate::support::timing::Timer::start(crate::support::timing::Phase::ComputePrepare);
         if payload.len() as u64 > self.max_compute_wal_bytes {
             return Err(AppendRecordError::Fatal(format!(
                 "WAL payload exceeds GRANATUM_MAX_COMPUTE_WAL_BYTES ({})",
@@ -136,7 +137,7 @@ impl Runtime {
             .map(|(_, token)| token.clone());
         record.assign_request_identity()?;
         let request_id = record.request_id;
-        let encoded = RaftCommandV1::CommitWal(Box::new(record.clone())).encode()?;
+        let encoded = record.encode()?;
         let attempted_bytes = u64::try_from(encoded.len())
             .map_err(|_| AppendRecordError::from("encoded WAL command size overflow"))?;
         let next_generation_bytes = state

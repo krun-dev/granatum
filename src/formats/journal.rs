@@ -115,6 +115,28 @@ impl RegionEvent {
         r.finish()?;
         Ok(Some(end - size..end))
     }
+    pub(crate) fn encode_validated_wal(
+        region_seq: u64,
+        previous_digest: [u8; 32],
+        committed_at_micros: i64,
+        wal: &crate::model::protocol::ValidatedWalTxn<'_>,
+    ) -> Result<Vec<u8>, String> {
+        if region_seq == 0 {
+            return Err("journal event sequence must be positive".into());
+        }
+        let mut w = Writer::versioned(b"GREVENT1", VERSION);
+        w.0.reserve(56 + wal.encoded().len());
+        w.u64(region_seq);
+        w.raw(&previous_digest);
+        w.u64(committed_at_micros as u64);
+        w.u32(2);
+        w.blob(wal.encoded())?;
+        if w.0.len() > MAX_SEGMENT_BYTES {
+            return Err("journal event exceeds segment limit".into());
+        }
+        Ok(w.0)
+    }
+
     pub fn encode(&self) -> Result<Vec<u8>, String> {
         if self.region_seq == 0 {
             return Err("journal event sequence must be positive".into());

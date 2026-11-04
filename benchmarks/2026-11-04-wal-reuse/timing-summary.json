@@ -1,0 +1,625 @@
+{
+  "before": {
+    "1": {
+      "rounds": [
+        {
+          "count": 1000,
+          "max_ms": 282.579375,
+          "p50_ms": 1.2998079999999999,
+          "p95_ms": 2.7209920000000003,
+          "p99_ms": 9.801311,
+          "wall_ops_per_second": 483.5501338659465,
+          "wall_seconds": 2.068037893,
+          "timing_ms_per_tx": {
+            "compute_prepare": 0.038798145,
+            "keeper_validate": 0.01845844999999997,
+            "apply_command": 0.09641362500000014,
+            "payload_sync": 1.2303532920000002,
+            "rpc": 1.9633336689999998,
+            "raft_wait": 1.672868242999999,
+            "raft_append": 1.1301184620000004,
+            "apply": 0.13865862599999992,
+            "admission_wait": 0.0,
+            "range_read": 0.30480489799999944,
+            "wal_rotation": 0.0
+          }
+        },
+        {
+          "count": 1000,
+          "max_ms": 161.095065,
+          "p50_ms": 1.263331,
+          "p95_ms": 1.681265,
+          "p99_ms": 4.432363,
+          "wall_ops_per_second": 607.5626685171892,
+          "wall_seconds": 1.645920745,
+          "timing_ms_per_tx": {
+            "compute_prepare": 0.038363782,
+            "keeper_validate": 0.017911056999999914,
+            "apply_command": 0.09194630899999993,
+            "payload_sync": 0.8559366580000005,
+            "rpc": 1.5467045209999999,
+            "raft_wait": 1.2009883229999996,
+            "raft_append": 0.8892540180000006,
+            "apply": 0.12949915599999998,
+            "admission_wait": 0.0,
+            "range_read": 0.3405732319999997,
+            "wal_rotation": 0.0
+          }
+        },
+        {
+          "count": 1000,
+          "max_ms": 83.435627,
+          "p50_ms": 1.258461,
+          "p95_ms": 1.624295,
+          "p99_ms": 6.052257,
+          "wall_ops_per_second": 617.8141991879068,
+          "wall_seconds": 1.61860961,
+          "timing_ms_per_tx": {
+            "compute_prepare": 0.038021389,
+            "keeper_validate": 0.01771713999999997,
+            "apply_command": 0.09373832200000015,
+            "payload_sync": 0.8908068869999998,
+            "rpc": 1.52109897,
+            "raft_wait": 1.2411067329999987,
+            "raft_append": 0.9253197329999994,
+            "apply": 0.12832856300000003,
+            "admission_wait": 0.0,
+            "range_read": 0.27990686800000003,
+            "wal_rotation": 0.0
+          }
+        }
+      ],
+      "median": {
+        "wall_ops_per_second": 607.5626685171892,
+        "p50_ms": 1.263331,
+        "p99_ms": 6.052257,
+        "wall_seconds": 1.645920745
+      },
+      "timing_ms_per_tx": {
+        "compute_prepare": 0.038363782,
+        "keeper_validate": 0.017911056999999914,
+        "apply_command": 0.09373832200000015,
+        "payload_sync": 0.8908068869999998,
+        "rpc": 1.5467045209999999,
+        "raft_wait": 1.2411067329999987,
+        "raft_append": 0.9253197329999994,
+        "apply": 0.12949915599999998,
+        "admission_wait": 0.0,
+        "range_read": 0.30480489799999944,
+        "wal_rotation": 0.0
+      }
+    },
+    "10": {
+      "rounds": [
+        {
+          "count": 1000,
+          "max_ms": 50.095769,
+          "p50_ms": 1.737144,
+          "p95_ms": 2.22894,
+          "p99_ms": 3.119764,
+          "wall_ops_per_second": 514.719438738312,
+          "wall_seconds": 1.942805973,
+          "timing_ms_per_tx": {
+            "compute_prepare": 0.089112065,
+            "keeper_validate": 0.03894633399999998,
+            "apply_command": 0.1923892719999999,
+            "payload_sync": 0.9933072810000003,
+            "rpc": 1.719784572,
+            "raft_wait": 1.5659269640000002,
+            "raft_append": 1.0632633740000001,
+            "apply": 0.14860187300000008,
+            "admission_wait": 0.0,
+            "range_read": 0.0,
+            "wal_rotation": 0.0
+          }
+        },
+        {
+          "count": 1000,
+          "max_ms": 44.475078,
+          "p50_ms": 1.7283680000000001,
+          "p95_ms": 2.6337460000000004,
+          "p99_ms": 5.387964,
+          "wall_ops_per_second": 499.901538892998,
+          "wall_seconds": 2.000393922,
+          "timing_ms_per_tx": {
+            "compute_prepare": 0.089237465,
+            "keeper_validate": 0.039781326000000033,
+            "apply_command": 0.19661083199999985,
+            "payload_sync": 1.038014851,
+            "rpc": 1.775341764,
+            "raft_wait": 1.6153341090000013,
+            "raft_append": 1.1078296829999998,
+            "apply": 0.15135704099999997,
+            "admission_wait": 0.0,
+            "range_read": 0.0,
+            "wal_rotation": 0.0
+          }
+        },
+        {
+          "count": 1000,
+          "max_ms": 48.106358,
+          "p50_ms": 1.733907,
+          "p95_ms": 2.16669,
+          "p99_ms": 3.448172,
+          "wall_ops_per_second": 514.6236177999573,
+          "wall_seconds": 1.943167716,
+          "timing_ms_per_tx": {
+            "compute_prepare": 0.089382371,
+            "keeper_validate": 0.03955553100000009,
+            "apply_command": 0.19778915499999994,
+            "payload_sync": 0.9902484420000001,
+            "rpc": 1.7199381660000002,
+            "raft_wait": 1.5639404589999994,
+            "raft_append": 1.060850706,
+            "apply": 0.144433312,
+            "admission_wait": 0.0,
+            "range_read": 0.0,
+            "wal_rotation": 0.0
+          }
+        }
+      ],
+      "median": {
+        "wall_ops_per_second": 514.6236177999573,
+        "p50_ms": 1.733907,
+        "p99_ms": 3.448172,
+        "wall_seconds": 1.943167716
+      },
+      "timing_ms_per_tx": {
+        "compute_prepare": 0.089237465,
+        "keeper_validate": 0.03955553100000009,
+        "apply_command": 0.19661083199999985,
+        "payload_sync": 0.9933072810000003,
+        "rpc": 1.7199381660000002,
+        "raft_wait": 1.5659269640000002,
+        "raft_append": 1.0632633740000001,
+        "apply": 0.14860187300000008,
+        "admission_wait": 0.0,
+        "range_read": 0.0,
+        "wal_rotation": 0.0
+      }
+    },
+    "100": {
+      "rounds": [
+        {
+          "count": 100,
+          "max_ms": 135.356534,
+          "p50_ms": 5.65779,
+          "p95_ms": 7.311039,
+          "p99_ms": 10.370709,
+          "wall_ops_per_second": 138.78193524122642,
+          "wall_seconds": 0.720554875,
+          "timing_ms_per_tx": {
+            "compute_prepare": 0.59772019,
+            "keeper_validate": 0.24700071000000093,
+            "apply_command": 1.1533717100000012,
+            "payload_sync": 1.3348319999999967,
+            "rpc": 5.60286026,
+            "raft_wait": 3.585116659999985,
+            "raft_append": 1.6992336999999953,
+            "apply": 0.2690853900000002,
+            "admission_wait": 0.0,
+            "range_read": 0.4622740900000008,
+            "wal_rotation": 0.82809597
+          }
+        },
+        {
+          "count": 100,
+          "max_ms": 125.34150299999999,
+          "p50_ms": 5.7405420000000005,
+          "p95_ms": 8.858125999999999,
+          "p99_ms": 10.249683000000001,
+          "wall_ops_per_second": 136.07074026050475,
+          "wall_seconds": 0.734911854,
+          "timing_ms_per_tx": {
+            "compute_prepare": 0.60553851,
+            "keeper_validate": 0.24825170999999954,
+            "apply_command": 1.1599967700000025,
+            "payload_sync": 1.5223326899999938,
+            "rpc": 5.715922430000001,
+            "raft_wait": 3.7821577999999865,
+            "raft_append": 1.8872364099999959,
+            "apply": 0.2726646400000004,
+            "admission_wait": 0.0,
+            "range_read": 0.31229847000000516,
+            "wal_rotation": 0.8112303299999999
+          }
+        },
+        {
+          "count": 100,
+          "max_ms": 134.867889,
+          "p50_ms": 5.681513,
+          "p95_ms": 6.722136,
+          "p99_ms": 7.213473,
+          "wall_ops_per_second": 141.40770119321925,
+          "wall_seconds": 0.707175063,
+          "timing_ms_per_tx": {
+            "compute_prepare": 0.600008,
+            "keeper_validate": 0.2507325199999991,
+            "apply_command": 1.149377730000001,
+            "payload_sync": 1.1958391400000072,
+            "rpc": 5.47420161,
+            "raft_wait": 3.43791752000001,
+            "raft_append": 1.5560677099999976,
+            "apply": 0.2721272899999997,
+            "admission_wait": 0.0,
+            "range_read": 0.4568844799999988,
+            "wal_rotation": 0.87571862
+          }
+        }
+      ],
+      "median": {
+        "wall_ops_per_second": 138.78193524122642,
+        "p50_ms": 5.681513,
+        "p99_ms": 10.249683000000001,
+        "wall_seconds": 0.720554875
+      },
+      "timing_ms_per_tx": {
+        "compute_prepare": 0.600008,
+        "keeper_validate": 0.24825170999999954,
+        "apply_command": 1.1533717100000012,
+        "payload_sync": 1.3348319999999967,
+        "rpc": 5.60286026,
+        "raft_wait": 3.585116659999985,
+        "raft_append": 1.6992336999999953,
+        "apply": 0.2721272899999997,
+        "admission_wait": 0.0,
+        "range_read": 0.4568844799999988,
+        "wal_rotation": 0.82809597
+      }
+    },
+    "stress": {
+      "count": 10000,
+      "max_ms": 1800.8060779999998,
+      "p50_ms": 5.853551,
+      "p95_ms": 7.0938609999999995,
+      "p99_ms": 29.278669,
+      "wall_ops_per_second": 126.95979665213694,
+      "wall_seconds": 78.765091499,
+      "timing_ms_per_tx": {
+        "compute_prepare": 0.6898591609,
+        "keeper_validate": 0.24933728249999998,
+        "apply_command": 1.1745368081999998,
+        "payload_sync": 1.610517215,
+        "rpc": 6.2376476536,
+        "raft_wait": 5.0706159692,
+        "raft_append": 1.9726882918,
+        "apply": 0.2763086485,
+        "admission_wait": 0.1794867193,
+        "range_read": 0.3003770017,
+        "wal_rotation": 0.3003235057
+      },
+      "maintenance": {
+        "archive_work_ms": 0.0,
+        "close_ms": 0.0,
+        "gc_wait_ms": 0.0,
+        "open_ms": 0.0,
+        "reopens": 0,
+        "wal_rotation_max_ms": 285.318776,
+        "wal_rotation_ms": 3003.235057,
+        "wal_rotations": 21
+      },
+      "archiver": {
+        "attempts": 23,
+        "completed_batches": 22,
+        "enabled": true,
+        "failures": 0,
+        "last_error": null
+      },
+      "max_sampled_backlog": 134149062
+    }
+  },
+  "after": {
+    "1": {
+      "rounds": [
+        {
+          "count": 1000,
+          "max_ms": 83.340095,
+          "p50_ms": 1.270355,
+          "p95_ms": 2.386416,
+          "p99_ms": 8.753624,
+          "wall_ops_per_second": 571.1693855320398,
+          "wall_seconds": 1.7507941169999999,
+          "timing_ms_per_tx": {
+            "compute_prepare": 0.031030953,
+            "keeper_validate": 0.017134023999999953,
+            "apply_command": 0.04639008999999987,
+            "payload_sync": 1.0272011280000002,
+            "rpc": 1.655928895,
+            "raft_wait": 1.3496681040000003,
+            "raft_append": 1.0641801839999998,
+            "apply": 0.140264714,
+            "admission_wait": 0.0,
+            "range_read": 0.38557456,
+            "wal_rotation": 0.0
+          }
+        },
+        {
+          "count": 1000,
+          "max_ms": 70.027143,
+          "p50_ms": 1.2288810000000001,
+          "p95_ms": 1.526178,
+          "p99_ms": 8.870964,
+          "wall_ops_per_second": 643.9843884943909,
+          "wall_seconds": 1.552832674,
+          "timing_ms_per_tx": {
+            "compute_prepare": 0.030756524,
+            "keeper_validate": 0.016927201000000083,
+            "apply_command": 0.044092452000000094,
+            "payload_sync": 0.8926165289999999,
+            "rpc": 1.4604465500000001,
+            "raft_wait": 1.1971730880000013,
+            "raft_append": 0.9277508829999997,
+            "apply": 0.12984360800000003,
+            "admission_wait": 0.0,
+            "range_read": 0.31124515800000063,
+            "wal_rotation": 0.0
+          }
+        },
+        {
+          "count": 1000,
+          "max_ms": 47.258873,
+          "p50_ms": 1.225049,
+          "p95_ms": 1.742096,
+          "p99_ms": 6.529223,
+          "wall_ops_per_second": 634.6881472418821,
+          "wall_seconds": 1.575576926,
+          "timing_ms_per_tx": {
+            "compute_prepare": 0.030737639,
+            "keeper_validate": 0.01686027200000001,
+            "apply_command": 0.04436182600000006,
+            "payload_sync": 0.9097461409999996,
+            "rpc": 1.4820590009999999,
+            "raft_wait": 1.219064749000001,
+            "raft_append": 0.9443597390000005,
+            "apply": 0.13369350299999996,
+            "admission_wait": 0.0,
+            "range_read": 0.3074597509999994,
+            "wal_rotation": 0.0
+          }
+        }
+      ],
+      "median": {
+        "wall_ops_per_second": 634.6881472418821,
+        "p50_ms": 1.2288810000000001,
+        "p99_ms": 8.753624,
+        "wall_seconds": 1.575576926
+      },
+      "timing_ms_per_tx": {
+        "compute_prepare": 0.030756524,
+        "keeper_validate": 0.016927201000000083,
+        "apply_command": 0.04436182600000006,
+        "payload_sync": 0.9097461409999996,
+        "rpc": 1.4820590009999999,
+        "raft_wait": 1.219064749000001,
+        "raft_append": 0.9443597390000005,
+        "apply": 0.13369350299999996,
+        "admission_wait": 0.0,
+        "range_read": 0.31124515800000063,
+        "wal_rotation": 0.0
+      }
+    },
+    "10": {
+      "rounds": [
+        {
+          "count": 1000,
+          "max_ms": 56.207285000000006,
+          "p50_ms": 1.628773,
+          "p95_ms": 2.1298179999999998,
+          "p99_ms": 3.447163,
+          "wall_ops_per_second": 530.3050167774136,
+          "wall_seconds": 1.885707222,
+          "timing_ms_per_tx": {
+            "compute_prepare": 0.071247026,
+            "keeper_validate": 0.036730278,
+            "apply_command": 0.07868094700000006,
+            "payload_sync": 1.0570332769999995,
+            "rpc": 1.68261855,
+            "raft_wait": 1.526127638,
+            "raft_append": 1.128574998,
+            "apply": 0.154544123,
+            "admission_wait": 0.0,
+            "range_read": 0.0,
+            "wal_rotation": 0.0
+          }
+        },
+        {
+          "count": 1000,
+          "max_ms": 52.662447,
+          "p50_ms": 1.6167200000000002,
+          "p95_ms": 2.081992,
+          "p99_ms": 3.274929,
+          "wall_ops_per_second": 540.8143533859994,
+          "wall_seconds": 1.84906335,
+          "timing_ms_per_tx": {
+            "compute_prepare": 0.071231189,
+            "keeper_validate": 0.037627389,
+            "apply_command": 0.08283327299999996,
+            "payload_sync": 1.0135182630000008,
+            "rpc": 1.643765778,
+            "raft_wait": 1.4859457829999991,
+            "raft_append": 1.0850456480000004,
+            "apply": 0.15221324100000003,
+            "admission_wait": 0.0,
+            "range_read": 0.0,
+            "wal_rotation": 0.0
+          }
+        },
+        {
+          "count": 1000,
+          "max_ms": 58.37386600000001,
+          "p50_ms": 1.577239,
+          "p95_ms": 1.91936,
+          "p99_ms": 2.883229,
+          "wall_ops_per_second": 557.7450500592524,
+          "wall_seconds": 1.7929338860000001,
+          "timing_ms_per_tx": {
+            "compute_prepare": 0.07077499899999999,
+            "keeper_validate": 0.03628758599999992,
+            "apply_command": 0.07965515099999994,
+            "payload_sync": 0.9728763660000004,
+            "rpc": 1.591132527,
+            "raft_wait": 1.4375228580000003,
+            "raft_append": 1.043298726,
+            "apply": 0.14576327800000002,
+            "admission_wait": 0.0,
+            "range_read": 0.0,
+            "wal_rotation": 0.0
+          }
+        }
+      ],
+      "median": {
+        "wall_ops_per_second": 540.8143533859994,
+        "p50_ms": 1.6167200000000002,
+        "p99_ms": 3.274929,
+        "wall_seconds": 1.84906335
+      },
+      "timing_ms_per_tx": {
+        "compute_prepare": 0.071231189,
+        "keeper_validate": 0.036730278,
+        "apply_command": 0.07965515099999994,
+        "payload_sync": 1.0135182630000008,
+        "rpc": 1.643765778,
+        "raft_wait": 1.4859457829999991,
+        "raft_append": 1.0850456480000004,
+        "apply": 0.15221324100000003,
+        "admission_wait": 0.0,
+        "range_read": 0.0,
+        "wal_rotation": 0.0
+      }
+    },
+    "100": {
+      "rounds": [
+        {
+          "count": 100,
+          "max_ms": 133.80682099999999,
+          "p50_ms": 4.807092,
+          "p95_ms": 5.981622,
+          "p99_ms": 6.323334,
+          "wall_ops_per_second": 161.6519492023557,
+          "wall_seconds": 0.618613017,
+          "timing_ms_per_tx": {
+            "compute_prepare": 0.47441357000000006,
+            "keeper_validate": 0.23597203000000036,
+            "apply_command": 0.38730733999999983,
+            "payload_sync": 1.214616190000006,
+            "rpc": 4.70634834,
+            "raft_wait": 2.710322530000012,
+            "raft_append": 1.5826277300000038,
+            "apply": 0.2728512899999987,
+            "admission_wait": 0.0,
+            "range_read": 0.4382131000000027,
+            "wal_rotation": 0.87662929
+          }
+        },
+        {
+          "count": 100,
+          "max_ms": 129.855368,
+          "p50_ms": 4.831729,
+          "p95_ms": 5.8153179999999995,
+          "p99_ms": 6.124814,
+          "wall_ops_per_second": 162.885465460993,
+          "wall_seconds": 0.613928319,
+          "timing_ms_per_tx": {
+            "compute_prepare": 0.47610439,
+            "keeper_validate": 0.2364855399999999,
+            "apply_command": 0.3901748099999986,
+            "payload_sync": 1.1936828699999933,
+            "rpc": 4.65135131,
+            "raft_wait": 2.6926333700000034,
+            "raft_append": 1.5661808500000007,
+            "apply": 0.27816711000000055,
+            "admission_wait": 0.0,
+            "range_read": 0.4163958399999956,
+            "wal_rotation": 0.8908001299999999
+          }
+        },
+        {
+          "count": 100,
+          "max_ms": 128.11319400000002,
+          "p50_ms": 4.66269,
+          "p95_ms": 5.7358340000000005,
+          "p99_ms": 6.208703000000001,
+          "wall_ops_per_second": 166.60579224229716,
+          "wall_seconds": 0.600219228,
+          "timing_ms_per_tx": {
+            "compute_prepare": 0.4756917,
+            "keeper_validate": 0.23425177000000075,
+            "apply_command": 0.3816994399999999,
+            "payload_sync": 1.1182541500000025,
+            "rpc": 4.53906609,
+            "raft_wait": 2.6006788499999858,
+            "raft_append": 1.5029814699999953,
+            "apply": 0.2653841199999988,
+            "admission_wait": 0.0,
+            "range_read": 0.37932907000000343,
+            "wal_rotation": 0.8482028699999999
+          }
+        }
+      ],
+      "median": {
+        "wall_ops_per_second": 162.885465460993,
+        "p50_ms": 4.807092,
+        "p99_ms": 6.208703000000001,
+        "wall_seconds": 0.613928319
+      },
+      "timing_ms_per_tx": {
+        "compute_prepare": 0.4756917,
+        "keeper_validate": 0.23597203000000036,
+        "apply_command": 0.38730733999999983,
+        "payload_sync": 1.1936828699999933,
+        "rpc": 4.65135131,
+        "raft_wait": 2.6926333700000034,
+        "raft_append": 1.5661808500000007,
+        "apply": 0.2728512899999987,
+        "admission_wait": 0.0,
+        "range_read": 0.4163958399999956,
+        "wal_rotation": 0.87662929
+      }
+    },
+    "stress": {
+      "count": 10000,
+      "max_ms": 1991.029514,
+      "p50_ms": 4.923801,
+      "p95_ms": 6.2145220000000005,
+      "p99_ms": 29.671571,
+      "wall_ops_per_second": 138.2190530711299,
+      "wall_seconds": 72.348925693,
+      "timing_ms_per_tx": {
+        "compute_prepare": 0.4924920819,
+        "keeper_validate": 0.2390165067,
+        "apply_command": 0.3927332569,
+        "payload_sync": 1.837389902,
+        "rpc": 5.747073309,
+        "raft_wait": 4.6917223664,
+        "raft_append": 2.2084561585999998,
+        "apply": 0.2804407296,
+        "admission_wait": 0.252149659,
+        "range_read": 0.2633382768,
+        "wal_rotation": 0.31860431829999997
+      },
+      "maintenance": {
+        "archive_work_ms": 0.0,
+        "close_ms": 0.0,
+        "gc_wait_ms": 0.0,
+        "open_ms": 0.0,
+        "reopens": 0,
+        "wal_rotation_max_ms": 356.60882399999997,
+        "wal_rotation_ms": 3186.0431829999998,
+        "wal_rotations": 21
+      },
+      "archiver": {
+        "attempts": 23,
+        "completed_batches": 22,
+        "enabled": true,
+        "failures": 0,
+        "last_error": null
+      },
+      "max_sampled_backlog": 134149062
+    }
+  },
+  "sqlite": {
+    "1": 1210.1645418129713,
+    "10": 718.4428060247689,
+    "100": 694.7920141495227
+  }
+}

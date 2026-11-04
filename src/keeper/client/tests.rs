@@ -1,3 +1,4 @@
+use crate::model::protocol::RaftCommandV1;
 use super::*;
 use std::collections::VecDeque;
 

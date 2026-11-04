@@ -187,6 +187,38 @@ pub struct WalTxnRecordV1 {
     pub client_request: Option<crate::model::request::RequestToken>,
 }
 
+/// Immutable proof tying a fully checked record to its exact wire bytes.
+/// Constructed independently at each trust boundary; never serialized.
+pub(crate) struct ValidatedWalTxn<'a> {
+    record: Box<WalTxnRecordV1>,
+    encoded: &'a [u8],
+    digest: [u8; 32],
+}
+
+impl<'a> ValidatedWalTxn<'a> {
+    pub(crate) fn decode(encoded: &'a [u8], expected_digest: [u8; 32]) -> Result<Self, String> {
+        let digest: [u8; 32] = Sha256::digest(encoded).into();
+        if digest != expected_digest {
+            return Err("commit command digest mismatch".into());
+        }
+        let record = Box::new(WalTxnRecordV1::decode(encoded)?);
+        Ok(Self {
+            record,
+            encoded,
+            digest,
+        })
+    }
+    pub(crate) fn record(&self) -> &WalTxnRecordV1 {
+        &self.record
+    }
+    pub(crate) fn encoded(&self) -> &[u8] {
+        self.encoded
+    }
+    pub(crate) fn into_record(self) -> Box<WalTxnRecordV1> {
+        self.record
+    }
+}
+
 impl WalTxnRecordV1 {
     #[allow(clippy::too_many_arguments)]
     pub fn from_capture(
@@ -432,15 +464,17 @@ impl WalTxnRecordV1 {
     }
 
     fn content_digest(&self) -> Result<[u8; 32], String> {
-        // Routing placement and wall-clock observation may change while the
-        // same logical WAL commit is retried. They must not change its
-        // idempotency digest. Build canonical bytes directly: cloning the WAL
-        // and calling encode() revalidates every frame a second time.
-        let body = self.encoded_body(true)?;
-        let header = envelope_header(WAL_RECORD_MAGIC, &body)?;
+        // Hash the canonical layout directly, without a transaction-sized buffer.
+        let prefix = self.encoded_prefix(true)?;
+        let body_len = self.encoded_body_len(prefix.len())?;
         let mut hasher = Sha256::new();
-        hasher.update(header);
-        hasher.update(&body);
+        hasher.update(envelope_header_for_len(WAL_RECORD_MAGIC, body_len)?);
+        hasher.update(&prefix);
+        for frame in &self.frames {
+            hasher.update(frame.frame_no.to_le_bytes());
+            hasher.update(frame.frame_header);
+            hasher.update(&frame.page_bytes);
+        }
         Ok(hasher.finalize().into())
     }
 
@@ -510,33 +544,26 @@ impl WalTxnRecordV1 {
 
     pub fn encode(&self) -> Result<Vec<u8>, String> {
         self.validate()?;
-        encode_envelope(WAL_RECORD_MAGIC, &self.encoded_body(false)?)
+        let prefix = self.encoded_prefix(false)?;
+        let body_len = self.encoded_body_len(prefix.len())?;
+        let header = envelope_header_for_len(WAL_RECORD_MAGIC, body_len)?;
+        let mut bytes = Vec::with_capacity(ENVELOPE_SIZE + body_len);
+        bytes.extend_from_slice(&header);
+        bytes.extend_from_slice(&prefix);
+        for frame in &self.frames {
+            put_u32(&mut bytes, frame.frame_no);
+            bytes.extend_from_slice(&frame.frame_header);
+            bytes.extend_from_slice(&frame.page_bytes);
+        }
+        Ok(bytes)
     }
 
-    /// Shared byte layout for persistence and canonical request identity.
-    /// Callers perform semantic validation; this only builds bounded bytes.
-    fn encoded_body(&self, canonical: bool) -> Result<Vec<u8>, String> {
-        let mut body = self.encoded_prefix(canonical)?;
-        let frame_bytes = self
-            .frames
-            .len()
-            .checked_mul(4 + WAL_FRAME_HEADER_SIZE + self.page_size as usize)
-            .ok_or("persistent record length overflow")?;
-        let total = body
-            .len()
-            .checked_add(frame_bytes)
-            .and_then(|n| n.checked_add(ENVELOPE_SIZE))
-            .ok_or("persistent record length overflow")?;
-        if total > MAX_RECORD_BYTES {
-            return Err("persistent record exceeds maximum size".into());
-        }
-        body.reserve(frame_bytes);
-        for frame in &self.frames {
-            put_u32(&mut body, frame.frame_no);
-            body.extend_from_slice(&frame.frame_header);
-            body.extend_from_slice(&frame.page_bytes);
-        }
-        Ok(body)
+    fn encoded_body_len(&self, prefix_len: usize) -> Result<usize, String> {
+        self.frames.iter().try_fold(prefix_len, |len, frame| {
+            len.checked_add(4 + WAL_FRAME_HEADER_SIZE)
+                .and_then(|n| n.checked_add(frame.page_bytes.len()))
+                .ok_or_else(|| "persistent record length overflow".into())
+        })
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
@@ -736,12 +763,11 @@ impl ShardStateV1 {
         }
     }
 
-    pub(crate) fn apply_encoded_commit(
+    pub(crate) fn apply_validated_commit(
         &mut self,
-        record: &WalTxnRecordV1,
-        command_bytes: usize,
+        wal: &ValidatedWalTxn<'_>,
     ) -> Result<(), String> {
-        self.commit_wal(record, command_bytes)
+        self.commit_wal_validated(wal.record(), wal.encoded.len(), wal.digest)
     }
 
     pub fn freeze_generation(
@@ -896,6 +922,15 @@ impl ShardStateV1 {
 
     fn commit_wal(&mut self, record: &WalTxnRecordV1, command_bytes: usize) -> Result<(), String> {
         record.validate()?;
+        self.commit_wal_validated(record, command_bytes, record.digest()?)
+    }
+
+    fn commit_wal_validated(
+        &mut self,
+        record: &WalTxnRecordV1,
+        command_bytes: usize,
+        digest: [u8; 32],
+    ) -> Result<(), String> {
         let next_generation_bytes = self
             .generation_command_bytes
             .checked_add(command_bytes as u64)
@@ -952,7 +987,6 @@ impl ShardStateV1 {
                 record.page_size, self.page_size
             ));
         }
-        let digest = record.digest()?;
         self.commit_lsn = record.commit_lsn;
         self.commit_digest = digest;
         self.wal_session_command_bytes = next_session_bytes;
@@ -1147,8 +1181,12 @@ pub fn command_framed_len(header: &[u8]) -> Result<usize, String> {
 }
 
 fn envelope_header(magic: [u8; 8], body: &[u8]) -> Result<[u8; ENVELOPE_SIZE], String> {
+    envelope_header_for_len(magic, body.len())
+}
+
+fn envelope_header_for_len(magic: [u8; 8], body_len: usize) -> Result<[u8; ENVELOPE_SIZE], String> {
     let total = ENVELOPE_SIZE
-        .checked_add(body.len())
+        .checked_add(body_len)
         .ok_or_else(|| "persistent record length overflow".to_string())?;
     if total > MAX_RECORD_BYTES {
         return Err("persistent record exceeds maximum size".to_string());

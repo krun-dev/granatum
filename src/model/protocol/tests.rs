@@ -423,3 +423,58 @@ fn persistent_head_codec_preserves_wal_session_page_geometry() {
     let encoded = state.encode_snapshot().unwrap();
     assert_eq!(ShardStateV1::decode_snapshot(&encoded).unwrap(), state);
 }
+
+#[test]
+fn validated_wal_reuses_exact_wire_bytes_and_rejects_corruption() {
+    use crate::formats::journal::{EventPayload, RegionEvent};
+    for pages in [1, 16] {
+        for with_client in [false, true] {
+            let mut record = page_batch_record(identity(), pages);
+            if with_client {
+                record.client_request = Some(crate::model::request::RequestToken {
+                    id: [1; 16],
+                    digest: [2; 32],
+                });
+            }
+            record.assign_request_identity().unwrap();
+            // Reference the previous encoder's body-then-envelope layout.
+            let mut body = record.encoded_prefix(false).unwrap();
+            for frame in &record.frames {
+                put_u32(&mut body, frame.frame_no);
+                body.extend_from_slice(&frame.frame_header);
+                body.extend_from_slice(&frame.page_bytes);
+            }
+            let bytes = record.encode().unwrap();
+            assert_eq!(bytes, encode_envelope(WAL_RECORD_MAGIC, &body).unwrap());
+            let digest = Sha256::digest(&bytes).into();
+            let checked = ValidatedWalTxn::decode(&bytes, digest).unwrap();
+            assert_eq!(checked.record(), &record);
+            assert_eq!(checked.encoded().as_ptr(), bytes.as_ptr());
+            let event = RegionEvent {
+                region_seq: 7,
+                previous_digest: [3; 32],
+                committed_at_micros: 123,
+                payload: EventPayload::CommitWal {
+                    command: bytes.clone(),
+                },
+            };
+            assert_eq!(
+                event.encode().unwrap(),
+                RegionEvent::encode_validated_wal(7, [3; 32], 123, &checked).unwrap()
+            );
+            let mut old = ShardStateV1::new(record.identity.clone()).unwrap();
+            old.initialize_base([9; 32], record.page_size, 1).unwrap();
+            let mut fast = old.clone();
+            old.apply(&RaftCommandV1::CommitWal(Box::new(record.clone())))
+                .unwrap();
+            fast.apply_validated_commit(&checked).unwrap();
+            assert_eq!(old, fast);
+            assert!(ValidatedWalTxn::decode(&bytes, [0; 32]).is_err());
+            let mut corrupt = bytes.clone();
+            *corrupt.last_mut().unwrap() ^= 1;
+            assert!(ValidatedWalTxn::decode(&corrupt, digest).is_err());
+            // Matching outer digest must not bypass the SQLite checksum checks.
+            assert!(ValidatedWalTxn::decode(&corrupt, Sha256::digest(&corrupt).into()).is_err());
+        }
+    }
+}

@@ -2,7 +2,9 @@
 
 默认对照为同一台机器上的 **3 个独立 Keeper 进程 + 1 个 Compute 进程**，对比 **1 个原生 SQLite 进程**。两边使用同一个 release 二进制内链接的 SQLite，以相同 SQL 和数据串行运行；每轮交替先后顺序。SQL 入口是进程内 C API，Keeper 走回环 TCP。这里没有 HTTP 服务，也不代表三台独立机器的可用性或跨机网络性能。通过 `--topologies one` 可只跑单 Keeper；`--native-baseline` 可导入旧 SQLite 样本，不重测 SQLite。
 
-最新修复和细分计时见 [2026-11-04 归档背压与有界恢复追赶](2026-11-04-archive-admission/README.md)：原先失败的重启后 10,000 笔百行事务现已通过。
+最新提交路径优化与单 Keeper 对照见 [2026-11-04 WAL 编码与验证复用](2026-11-04-wal-reuse/README.md)，SQLite 继续使用历史样本。
+
+归档修复和细分计时见 [2026-11-04 归档背压与有界恢复追赶](2026-11-04-archive-admission/README.md)：原先失败的重启后 10,000 笔百行事务现已通过。
 
 正常后台归档下的单 Keeper 测量见 [2026-11-04 异步归档对照](2026-11-04-async-archive/README.md)，SQLite 复用历史数据。此前 [WAL 维护对照](2026-11-04-wal-maintenance/README.md) 保留了 32 MiB 人工同步归档，不能作为正常异步写入的吞吐结论。
 

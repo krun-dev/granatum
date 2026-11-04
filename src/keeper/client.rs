@@ -1,4 +1,4 @@
-use crate::model::protocol::{RaftCommandV1, WalTxnRecordV1};
+use crate::model::protocol::{ValidatedWalTxn, WalTxnRecordV1};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -204,11 +204,11 @@ impl AppendCommitRequest {
             command_digest,
             command,
         };
-        request.validate()?;
+        request.validate_metadata()?;
         Ok(request)
     }
 
-    pub fn validate(&self) -> Result<(), String> {
+    fn validate_metadata(&self) -> Result<(), String> {
         if self.region_id == 0 || self.placement_epoch == 0 || self.writer_epoch == 0 {
             return Err("commit routing and writer epochs must be positive".to_string());
         }
@@ -221,9 +221,15 @@ impl AppendCommitRequest {
         {
             return Err("commit request identity must be non-zero".to_string());
         }
-        if self.command.is_empty()
-            || Sha256::digest(&self.command[..]).as_slice() != self.command_digest
-        {
+        if self.command.is_empty() {
+            return Err("commit command is empty".into());
+        }
+        Ok(())
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        self.validate_metadata()?;
+        if Sha256::digest(&self.command[..]).as_slice() != self.command_digest {
             return Err("commit command digest mismatch".to_string());
         }
         Ok(())
@@ -231,9 +237,13 @@ impl AppendCommitRequest {
 
     /// Validate the transport envelope and return the decoded WAL for reuse.
     pub(crate) fn decode_command(&self) -> Result<Box<WalTxnRecordV1>, String> {
-        self.validate()?;
-        let command = RaftCommandV1::decode(&self.command)?;
-        let RaftCommandV1::CommitWal(record) = command;
+        self.validated_command().map(ValidatedWalTxn::into_record)
+    }
+
+    pub(crate) fn validated_command(&self) -> Result<ValidatedWalTxn<'_>, String> {
+        self.validate_metadata()?;
+        let validated = ValidatedWalTxn::decode(&self.command, self.command_digest)?;
+        let record = validated.record();
         if record.identity.storage_shard_id != self.region_id
             || record.identity.placement_epoch != self.placement_epoch
             || record.writer_epoch != self.writer_epoch
@@ -244,7 +254,7 @@ impl AppendCommitRequest {
         {
             return Err("AppendCommit envelope disagrees with CommitWal".to_string());
         }
-        Ok(record)
+        Ok(validated)
     }
 }
 
@@ -622,7 +632,9 @@ impl KeeperClient {
                         ))
                     }
                     Err(RpcError::Rejected(message)) => return Err(ClientError::Rejected(message)),
-                    Err(error @ RpcError::ArchiveBackpressure { .. }) => return Err(ClientError::Rejected(error.to_string())),
+                    Err(error @ RpcError::ArchiveBackpressure { .. }) => {
+                        return Err(ClientError::Rejected(error.to_string()))
+                    }
                     Err(RpcError::Protocol(message)) => return Err(ClientError::Protocol(message)),
                 }
             }

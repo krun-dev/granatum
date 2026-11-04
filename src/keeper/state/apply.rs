@@ -413,8 +413,10 @@ impl PersistentStateMachine {
         log_id: LogId<NodeId>,
         changes: &mut StateChanges,
     ) -> ApplyResult<CommitReceipt> {
-        let _timing = crate::support::timing::Timer::start(crate::support::timing::Phase::ApplyCommand);
-        let record = request.decode_command().map_err(RpcError::Protocol)?;
+        let _timing =
+            crate::support::timing::Timer::start(crate::support::timing::Phase::ApplyCommand);
+        let validated = request.validated_command().map_err(RpcError::Protocol)?;
+        let record = validated.record();
         let stream = Self::validate_region_identity(region, &record.identity)?;
         let mut head = self.current_head_for_apply(changes, &stream, log_id)?;
         validate_stream_placement(&head, &record.identity)?;
@@ -466,7 +468,7 @@ impl PersistentStateMachine {
             )
             .map_err(RpcError::Rejected)?;
         }
-        head.apply_encoded_commit(&record, request.command.len())
+        head.apply_validated_commit(&validated)
             .map_err(RpcError::Rejected)?;
         let receipt = CommitReceipt {
             region_id: request.region_id,
@@ -481,13 +483,7 @@ impl PersistentStateMachine {
             None => self.load_receipt_floor_for_apply(&stream, log_id)?,
         };
         let new_floor = request.commit_lsn.saturating_sub(RECEIPT_RETENTION_LSNS);
-        append_journal_event(
-            region,
-            changes,
-            EventPayload::CommitWal {
-                command: record.encode().map_err(RpcError::Protocol)?,
-            },
-        )?;
+        append_journal_commit(region, changes, &validated)?;
         if let Some(token) = &record.client_request {
             let receipt = crate::model::request::receipt_for(
                 &record.identity,
