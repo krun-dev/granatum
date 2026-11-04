@@ -199,8 +199,8 @@ done
 export S3_ROOT="$suite_prefix/raft-chain"
 export DB_ID=raft-s3-chain
 "$bin" run "$chain_root" "$tests/compat.sql" >"$chain_run_output"
-test -s "$chain_root/keeper/meta/raft.redb"
-test -s "$chain_root/keeper/regions/1/raft.redb"
+test -s "$chain_root/keeper/meta/state.checkpoint"
+test -s "$chain_root/keeper/regions/1/state.checkpoint"
 test ! -e "$chain_root/page-server/main.db"
 
 python3 - "$chain_run_output" <<'PY'

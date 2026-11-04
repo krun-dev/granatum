@@ -437,12 +437,14 @@ impl RegionService {
                 self.check_region(identity.storage_shard_id)?;
                 let region = self.region_raft.metrics().borrow().clone();
                 let meta_applied = self.meta_state.last_applied_index().await;
-                let mut log = self.region_log.clone();
-                let committed = log
-                    .read_committed()
+                let committed = self
+                    .region_raft
+                    .with_raft_state(|state| state.committed)
                     .await
                     .map_err(|error| RpcError::Unavailable(format!("read Raft commit: {error}")))?;
                 let storage = self.region_state.storage_stats(&identity).await?;
+                let (metadata_image_bytes, payload_memory_bytes, page_index_bytes) =
+                    self.region_state.memory_usage();
                 Ok(RpcResponse::Metrics(KeeperMetrics {
                     identity,
                     node_id: self.node_id,
@@ -456,6 +458,9 @@ impl RegionService {
                     rpc_requests: self.rpc_requests.load(Ordering::Relaxed),
                     fetch_rpc_requests: self.fetch_rpc_requests.load(Ordering::Relaxed),
                     page_read_requests: self.page_read_requests.load(Ordering::Relaxed),
+                    metadata_image_bytes,
+                    payload_memory_bytes,
+                    page_index_bytes,
                     compacted_lsn: storage.compacted_lsn,
                     retained_records: storage.retained_records,
                     retained_bytes: storage.retained_bytes,

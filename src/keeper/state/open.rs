@@ -19,123 +19,40 @@ impl PersistentStateMachine {
         initial_group: Option<GroupState>,
         recovered: Option<&crate::formats::recovery::RecoveryState>,
     ) -> Result<Self, String> {
-        let existing_tables = {
-            let transaction = database
-                .begin_read()
-                .map_err(|error| format!("begin Raft schema inspection: {error}"))?;
-            let tables = transaction
-                .list_tables()
-                .map_err(|error| format!("list Raft state tables: {error}"))?
-                .map(|table| table.name().to_string())
-                .collect::<std::collections::BTreeSet<_>>();
-            tables
-        };
-        let required = [
-            "raft_state_machine_v14",
-            "region_journal_v14",
-            "archive_extents_v14",
-            "page_bases_v14",
-            "compaction_plans_v14",
-            "client_receipts_v14",
-            "region_records_v14",
-            "region_receipts_v14",
-            "region_request_index_v14",
-            "db_heads_v14",
-            "db_catalog_v14",
-            "db_receipt_floor_v14",
-            "db_record_gc_v14",
-            "db_receipt_gc_v14",
-        ];
-        let is_state_family = |name: &str| {
-            name.starts_with("client_receipts_")
-                || name.starts_with("page_bases_")
-                || name.starts_with("compaction_plans_")
-                || name.starts_with("archive_extents_")
-                || name.starts_with("region_journal_")
-                || name.starts_with("raft_state_machine_")
-                || name.starts_with("region_records_")
-                || name.starts_with("region_receipts_")
-                || name.starts_with("region_request_index_")
-                || name.starts_with("db_heads_")
-                || name.starts_with("db_catalog_")
-                || name.starts_with("db_receipt_floor_")
-                || name.starts_with("db_record_gc_")
-                || name.starts_with("db_receipt_gc_")
-        };
-        let incompatible = existing_tables
-            .iter()
-            .filter(|name| is_state_family(name) && !required.contains(&name.as_str()))
-            .cloned()
-            .collect::<Vec<_>>();
-        if !incompatible.is_empty() {
-            return Err(format!(
-                "incompatible pre-release Raft state tables coexist with v14; clear the store: {}",
-                incompatible.join(", ")
-            ));
-        }
-        let has_current_state = existing_tables.contains(required[0]);
-        if has_current_state {
-            let missing = required
-                .iter()
-                .filter(|name| !existing_tables.contains(**name))
-                .copied()
-                .collect::<Vec<_>>();
-            if !missing.is_empty() {
-                return Err(format!(
-                    "incompatible or corrupt Raft state schema; missing tables: {}",
-                    missing.join(", ")
-                ));
-            }
-        } else {
-            if initial_group.is_none() {
-                return Err("required Raft state machine is missing".to_string());
-            }
-        }
-        let mut transaction = database
-            .begin_write()
-            .map_err(|error| format!("begin Raft state initialization: {error}"))?;
-        transaction
-            .set_durability(Durability::Immediate)
-            .map_err(|error| format!("set Raft state durability: {error}"))?;
-        transaction
-            .open_table(CLIENT_RECEIPT_TABLE)
-            .map_err(|e| e.to_string())?;
-        let (mut state, snapshot) = {
-            let table = transaction
-                .open_table(STATE_TABLE)
-                .map_err(|error| format!("open Raft state table: {error}"))?;
-            let encoded_state = table
-                .get(STATE_KEY)
-                .map_err(|error| format!("read Raft state: {error}"))?
-                .map(|value| value.value().to_vec());
-            let state = match (encoded_state, initial_group) {
-                (Some(_), Some(_)) => {
-                    return Err("Raft state machine is already initialized".to_string());
-                }
-                (Some(value), None) => decode_persistent_state(&value)?,
-                (None, Some(group)) => PersistentState {
+        // The KV and payload arena always start empty. The checkpoint is the
+        // only durable state-machine image; Raft replays its committed suffix.
+        let stored = database.read_checkpoint()?;
+        let (mut state, snapshot, restored) = match (stored, initial_group) {
+            (Some(_), Some(_)) => return Err("Raft state machine is already initialized".into()),
+            (None, None) => return Err("required Raft state checkpoint is missing".into()),
+            (None, Some(group)) => (
+                PersistentState {
                     magic: PERSISTENT_STATE_MAGIC,
                     format_version: STATE_MACHINE_SNAPSHOT_VERSION,
                     last_applied_log: None,
                     last_membership: StoredMembership::default(),
                     group,
                 },
-                (None, None) => {
-                    return Err("required Raft state machine is missing".to_string());
+                None,
+                None,
+            ),
+            (Some(bytes), None) => {
+                let snapshot: StoredSnapshot = bincode::deserialize(&bytes)
+                    .map_err(|e| format!("decode state checkpoint: {e}"))?;
+                let payload = decode_snapshot_payload(&snapshot.data)?;
+                validate_stored_snapshot_against_state(&snapshot, &payload.state)?;
+                if snapshot.meta.last_log_id != payload.state.last_applied_log
+                    || snapshot.meta.last_membership != payload.state.last_membership
+                {
+                    return Err("checkpoint metadata differs from the recovered state".into());
                 }
-            };
-            let snapshot: Option<StoredSnapshot> = table
-                .get(SNAPSHOT_KEY)
-                .map_err(|error| format!("read Raft snapshot: {error}"))?
-                .map(|value| {
-                    let bytes = database.files.read(value.value())?;
-                    ensure_snapshot_budget(bytes.len())?;
-                    bincode::deserialize(&bytes)
-                        .map_err(|error| format!("decode Raft snapshot: {error}"))
-                })
-                .transpose()?;
-            (state, snapshot)
+                (payload.state.clone(), Some(snapshot), Some(payload))
+            }
         };
+        let transaction = database.begin_write().map_err(|e| e.to_string())?;
+        transaction
+            .open_table(CLIENT_RECEIPT_TABLE)
+            .map_err(|e| e.to_string())?;
         let (initial_heads, initial_catalogs) = match &mut state.group {
             GroupState::Region(region) => (
                 std::mem::take(&mut region.streams),
@@ -211,19 +128,9 @@ impl PersistentStateMachine {
             let mut table = transaction
                 .open_table(STATE_TABLE)
                 .map_err(|error| format!("open Raft state table: {error}"))?;
-            if has_current_state {
-                if table
-                    .get(JOURNAL_LOCAL_BYTES_KEY)
-                    .map_err(|e| e.to_string())?
-                    .is_none()
-                {
-                    return Err("required journal local accounting is missing".into());
-                }
-            } else {
-                table
-                    .insert(JOURNAL_LOCAL_BYTES_KEY, 0u64.to_be_bytes().as_slice())
-                    .map_err(|e| e.to_string())?;
-            }
+            table
+                .insert(JOURNAL_LOCAL_BYTES_KEY, 0u64.to_be_bytes().as_slice())
+                .map_err(|e| e.to_string())?;
             table
                 .insert(STATE_KEY, encoded.as_slice())
                 .map_err(|error| format!("write initialized Raft state: {error}"))?;
@@ -232,15 +139,41 @@ impl PersistentStateMachine {
             .commit()
             .map_err(|error| format!("commit Raft state initialization: {error}"))?;
         let validation_state = state.clone();
-        let machine = Self {
+        let mut machine = Self {
             database,
             state: Arc::new(RwLock::new(state)),
-            current_snapshot: Arc::new(RwLock::new(snapshot)),
+            current_snapshot: Arc::new(RwLock::new(snapshot.as_ref().map(|s| s.meta.clone()))),
             snapshot_index: Arc::new(AtomicU64::new(0)),
             page_indexes: Arc::default(),
             gc: Arc::new(GcController::new()),
             node_id,
         };
+        if let (Some(payload), Some(stored)) = (&restored, &snapshot) {
+            machine
+                .database
+                .note_checkpoint(stored.meta.last_log_id.map(|id| id.index));
+            machine
+                .install_snapshot_payload(payload, stored)
+                .map_err(|e| e.to_string())?;
+        } else {
+            // Publish a complete bootstrap baseline before Raft can accept any
+            // entries. This also covers S3 recovery imports with no Raft prefix.
+            let tx = machine.database.begin_read().map_err(|e| e.to_string())?;
+            let payload = machine
+                .snapshot_payload(&validation_state, &tx)
+                .map_err(|e| e.to_string())?;
+            let meta = SnapshotMeta {
+                last_log_id: validation_state.last_applied_log,
+                last_membership: validation_state.last_membership.clone(),
+                snapshot_id: "bootstrap".into(),
+            };
+            let data = encode_snapshot_data(&meta, &payload)?;
+            let stored = StoredSnapshot { meta, data };
+            machine
+                .persist_snapshot(&stored)
+                .map_err(|e| e.to_string())?;
+            machine.current_snapshot = Arc::new(RwLock::new(Some(stored.meta)));
+        }
         machine.database.register_gc(&machine.gc);
         machine.validate_opened_state(&validation_state)?;
         let has_pending_gc = Self::journal_gc_pending_on(&machine.database)

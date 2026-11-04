@@ -61,6 +61,15 @@ impl crate::storage::reader::ExtentCursor for ArchiveExtentCursor {
 }
 
 impl PersistentStateMachine {
+    pub fn memory_usage(&self) -> (u64, u64, u64) {
+        let (metadata, payload) = self.database.memory_bytes();
+        let pages = self
+            .page_indexes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .memory_bytes();
+        (metadata, payload as u64, pages as u64)
+    }
     pub async fn region_view(&self, identity: &WalIdentityV1) -> Result<RegionView, RpcError> {
         let state = self.state.read().await;
         let GroupState::Region(region) = &state.group else {

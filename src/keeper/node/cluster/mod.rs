@@ -105,6 +105,7 @@ impl ClusterRuntime {
             region_raft: raft,
             meta_state: meta,
             region_state: state,
+            #[cfg(test)]
             region_log: log,
             client_writes: AtomicU64::new(0),
             rpc_requests: AtomicU64::new(0),

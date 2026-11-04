@@ -224,6 +224,10 @@ pub struct KeeperMetrics {
     pub rpc_requests: u64,
     pub fetch_rpc_requests: u64,
     pub page_read_requests: u64,
+    /// Region-wide component sizes, not total allocations or per-database RSS.
+    pub metadata_image_bytes: u64,
+    pub payload_memory_bytes: u64,
+    pub page_index_bytes: u64,
     pub compacted_lsn: u64,
     pub retained_records: u64,
     pub retained_bytes: u64,

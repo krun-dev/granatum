@@ -600,9 +600,9 @@ impl Runtime {
             }
             (connection, BaseImage::Empty)
         } else {
-            let meta_raft_path = root.join("keeper/meta/raft.redb");
+            let meta_raft_path = root.join("keeper/meta/state.checkpoint");
             let region_raft_path = root.join(format!(
-                "keeper/regions/{}/raft.redb",
+                "keeper/regions/{}/state.checkpoint",
                 identity.storage_shard_id
             ));
             let meta_raft_exists = meta_raft_path.exists();

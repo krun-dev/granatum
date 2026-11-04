@@ -1,23 +1,20 @@
 use super::*;
-use redb::Durability;
 use std::sync::atomic::AtomicU64;
-
+const INDEX: TableDefinition<u64, &[u8]> = TableDefinition::new("file_store_test_index");
 static NEXT: AtomicU64 = AtomicU64::new(0);
-const INDEX: TableDefinition<u64, &[u8]> = TableDefinition::new("raft_log_v2");
-
-struct Root(PathBuf);
+struct Root(std::path::PathBuf);
 impl Root {
     fn new() -> Self {
         let path = std::env::temp_dir().join(format!(
-            "granatum-files-{}-{}",
+            "granatum-memory-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir(&path).unwrap();
         Self(path)
     }
-    fn db(&self) -> PathBuf {
-        self.0.join("metadata.redb")
+    fn db(&self) -> std::path::PathBuf {
+        self.0.join("state.checkpoint")
     }
 }
 impl Drop for Root {
@@ -25,14 +22,10 @@ impl Drop for Root {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-
-fn put(store: &LocalStore, key: u64, value: &[u8], separate: bool) -> [u8; 32] {
+fn put(store: &LocalStore, key: u64, bytes: &[u8]) -> [u8; 48] {
     let _pin = store.files.pin();
-    let mut tx = store.begin_write().unwrap();
-    tx.set_durability(Durability::Immediate).unwrap();
-    let mut batch = store.files.batch();
-    let reference = batch.append(value, separate).unwrap();
-    batch.sync().unwrap();
+    let reference = store.files.batch().append(bytes).unwrap();
+    let tx = store.begin_write().unwrap();
     tx.open_table(INDEX)
         .unwrap()
         .insert(key, reference.as_slice())
@@ -40,187 +33,157 @@ fn put(store: &LocalStore, key: u64, value: &[u8], separate: bool) -> [u8; 32] {
     tx.commit().unwrap();
     reference
 }
-
 #[test]
-fn synced_references_reopen_and_unpublished_torn_files_are_reclaimed() {
+fn metadata_and_payloads_are_volatile_and_do_not_write_the_checkpoint() {
     let root = Root::new();
-    let reference;
-    let orphan;
-    {
-        let store = LocalStore::open(root.db()).unwrap();
-        reference = put(&store, 1, b"committed WAL", false);
-        let mut batch = store.files.batch();
-        orphan = FileRef::decode(&batch.append(b"not published", true).unwrap()).unwrap();
-        // Simulate a process dying during the next unreferenced write.
-        std::fs::write(store.files.path(orphan.id), b"partial").unwrap();
-    }
     let store = LocalStore::open(root.db()).unwrap();
-    assert_eq!(store.files.read(&reference).unwrap(), b"committed WAL");
-    assert!(!store.gc_files().unwrap());
-    assert!(!store.files.path(orphan.id).exists());
-    let next = put(&store, 2, b"new WAL", false);
-    assert_eq!(store.files.read(&next).unwrap(), b"new WAL");
-    assert_eq!(store.files.read(&reference).unwrap(), b"committed WAL");
+    let baseline = std::fs::read(root.db()).unwrap();
+    put(&store, 1, &vec![3; 1024 * 1024]);
+    assert_eq!(std::fs::read(root.db()).unwrap(), baseline);
+    assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 1);
+    assert_eq!(store.memory_bytes().1, 1024 * 1024);
+    drop(store);
+    let reopened = LocalStore::open(root.db()).unwrap();
+    assert_eq!(reopened.memory_bytes().1, 0);
+    assert!(reopened.read_checkpoint().unwrap().is_none());
 }
-
 #[test]
-fn old_read_transaction_pins_file_until_its_view_is_released() {
+fn mvcc_reader_pins_payload_until_its_view_is_released() {
     let root = Root::new();
     let store = LocalStore::open(root.db()).unwrap();
-    let reference = put(&store, 1, b"old snapshot", true);
+    let reference = put(&store, 1, b"old snapshot");
     let reader = store.begin_read().unwrap();
-    let old = reader
-        .open_table(INDEX)
-        .unwrap()
-        .get(1)
-        .unwrap()
-        .unwrap()
-        .value()
-        .to_vec();
-    let mut tx = store.begin_write().unwrap();
-    tx.set_durability(Durability::Immediate).unwrap();
+    let tx = store.begin_write().unwrap();
     tx.open_table(INDEX).unwrap().remove(1).unwrap();
     tx.commit().unwrap();
     store.files.request_gc();
     assert!(store.gc_files().unwrap());
-    assert_eq!(store.files.read(&old).unwrap(), b"old snapshot");
+    assert_eq!(store.files.read(&reference).unwrap(), b"old snapshot");
     drop(reader);
     assert!(!store.gc_files().unwrap());
     assert!(store.files.read(&reference).is_err());
 }
-
 #[test]
-fn large_snapshot_does_not_expand_hot_metadata_pages() {
+fn shared_slices_are_bounded_and_pin_their_original_payload() {
     let root = Root::new();
     let store = LocalStore::open(root.db()).unwrap();
-    let snapshot = vec![0x79; 24 * 1024 * 1024];
-    let reference = put(&store, 1, &snapshot, true);
-    const HOT: TableDefinition<&str, &[u8]> = TableDefinition::new("hot-state");
-    for value in 0..100u64 {
-        let tx = store.begin_write().unwrap();
-        {
-            let mut table = tx.open_table(HOT).unwrap();
-            table.insert("snapshot", reference.as_slice()).unwrap();
-            table
-                .insert("journal_local_bytes", value.to_be_bytes().as_slice())
-                .unwrap();
-        }
-        tx.commit().unwrap();
-    }
-    assert!(std::fs::metadata(root.db()).unwrap().len() < 8 * 1024 * 1024);
-    assert_eq!(store.files.read(&reference).unwrap(), snapshot);
-}
-
-#[test]
-fn referenced_torn_payload_and_wrong_frame_boundary_are_rejected() {
-    let root = Root::new();
-    let store = LocalStore::open(root.db()).unwrap();
-    let encoded = put(&store, 1, b"durable", true);
-    let mut reference = FileRef::decode(&encoded).unwrap();
-    reference.offset += 1;
-    assert!(store.files.read(&reference.encode()).is_err());
-    let file = OpenOptions::new()
-        .write(true)
-        .open(store.files.path(FileRef::decode(&encoded).unwrap().id))
-        .unwrap();
-    file.set_len(18).unwrap();
-    assert!(store.files.read(&encoded).is_err());
-}
-
-#[test]
-fn missing_payload_directory_is_not_silently_recreated() {
-    let root = Root::new();
+    let reference = put(&store, 1, b"header:command:tail");
+    let slice = FileRef::decode(&reference).unwrap().slice(7, 7).unwrap();
+    assert_eq!(store.files.read(&slice).unwrap(), b"command");
+    assert!(store.files.read_range(&slice, 6, 2).is_err());
+    assert!(store.files.read_range(&slice, u64::MAX, 1).is_err());
+    let tx = store.begin_write().unwrap();
     {
-        let store = LocalStore::open(root.db()).unwrap();
-        put(&store, 1, b"durable", true);
+        let mut table = tx.open_table(INDEX).unwrap();
+        table.remove(1).unwrap();
+        table.insert(2, slice.as_slice()).unwrap();
     }
-    std::fs::remove_dir_all(root.db().with_extension("files")).unwrap();
-    assert!(LocalStore::open(root.db()).is_err());
-    assert!(!root.db().with_extension("files").exists());
+    tx.commit().unwrap();
+    store.files.request_gc();
+    store.gc_files().unwrap();
+    assert_eq!(store.files.read(&slice).unwrap(), b"command");
 }
-
 #[test]
-fn frame_range_reads_are_bounded_by_the_original_published_record() {
-    let root = Root::new();
-    let store = LocalStore::open(root.db()).unwrap();
-    let first = put(&store, 1, b"abcdef", false);
-    put(&store, 2, b"another record", false);
-    assert_eq!(store.files.read_range(&first, 2, 3).unwrap(), b"cde");
-    assert!(store.files.read_range(&first, 5, 2).is_err());
-    assert!(store.files.read_range(&first, u64::MAX, 1).is_err());
-}
-
-#[test]
-fn pending_file_publication_is_pinned_until_metadata_commit() {
+fn pending_publication_and_gc_requests_during_scan_are_not_lost() {
     let root = Root::new();
     let store = LocalStore::open(root.db()).unwrap();
     let pin = store.files.pin();
-    let reference = {
-        let mut batch = store.files.batch();
-        let value = batch.append(b"awaiting reference commit", true).unwrap();
-        batch.sync().unwrap();
-        value
-    };
+    let reference = store.files.batch().append(b"pending").unwrap();
+    store.files.request_gc();
     assert!(store.gc_files().unwrap());
-    let mut tx = store.begin_write().unwrap();
-    tx.set_durability(Durability::Immediate).unwrap();
+    let tx = store.begin_write().unwrap();
     tx.open_table(INDEX)
         .unwrap()
         .insert(1, reference.as_slice())
         .unwrap();
     tx.commit().unwrap();
     drop(pin);
-    assert!(!store.gc_files().unwrap());
-    assert_eq!(
-        store.files.read(&reference).unwrap(),
-        b"awaiting reference commit"
-    );
-}
-
-#[test]
-fn old_metadata_only_format_is_rejected_without_creating_payload_files() {
-    let root = Root::new();
-    {
-        let db = Database::create(root.db()).unwrap();
-        let tx = db.begin_write().unwrap();
-        tx.open_table(TableDefinition::<u64, &[u8]>::new("raft_log_v1"))
-            .unwrap();
-        tx.commit().unwrap();
-    }
-    assert!(LocalStore::open(root.db()).is_err());
-    assert!(!root.db().with_extension("files").exists());
-}
-
-#[test]
-fn interrupted_empty_bootstrap_is_restartable() {
-    let root = Root::new();
-    let directory = root.db().with_extension("files");
-    std::fs::create_dir(&directory).unwrap();
-    std::fs::write(directory.join("FORMAT"), &FORMAT[..5]).unwrap();
-    let store = LocalStore::open(root.db()).unwrap();
-    let reference = put(&store, 1, b"first durable record", false);
-    assert_eq!(
-        store.files.read(&reference).unwrap(),
-        b"first durable record"
-    );
-}
-
-#[test]
-fn concurrent_reference_retirement_is_not_lost_when_file_gc_finishes() {
-    let root = Root::new();
-    let store = LocalStore::open(root.db()).unwrap();
-    let retained = put(&store, 1, b"keep", true);
-    let retired = put(&store, 2, b"retire while GC holds its old view", true);
     assert!(store
-        .gc_files_with_hook(|| {
-            let mut tx = store.begin_write().unwrap();
-            tx.set_durability(Durability::Immediate).unwrap();
-            tx.open_table(INDEX).unwrap().remove(2).unwrap();
-            tx.commit().unwrap();
-            store.files.request_gc();
-        })
+        .gc_files_with_hook(|| store.files.request_gc())
         .unwrap());
     assert!(!store.gc_files().unwrap());
-    assert!(store.files.read(&retired).is_err());
-    assert_eq!(store.files.read(&retained).unwrap(), b"keep");
+    assert_eq!(store.files.read(&reference).unwrap(), b"pending");
+}
+#[test]
+fn checkpoint_publication_is_monotonic_and_staging_is_not_authoritative() {
+    let root = Root::new();
+    let store = LocalStore::open(root.db()).unwrap();
+    assert!(store.publish_checkpoint(Some(10), b"snapshot ten").unwrap());
+    assert!(!store.publish_checkpoint(Some(9), b"stale").unwrap());
+    std::fs::write(root.db().with_extension("checkpoint-next"), b"partial").unwrap();
+    drop(store);
+    let reopened = LocalStore::open(root.db()).unwrap();
+    assert_eq!(
+        reopened.read_checkpoint().unwrap().unwrap(),
+        b"snapshot ten"
+    );
+    reopened.note_checkpoint(Some(10));
+    assert!(!reopened
+        .publish_checkpoint(Some(8), b"old installed snapshot")
+        .unwrap());
+}
+#[cfg(unix)]
+#[test]
+fn checkpoint_rejects_symlinks_and_old_formats() {
+    let root = Root::new();
+    let target = root.0.join("target");
+    std::fs::write(&target, b"sentinel").unwrap();
+    std::os::unix::fs::symlink(&target, root.db()).unwrap();
+    assert!(LocalStore::open(root.db()).is_err());
+    std::fs::remove_file(root.db()).unwrap();
+    std::fs::write(root.db(), b"legacy disk KV").unwrap();
+    assert!(LocalStore::open(root.db()).is_err());
+    assert_eq!(std::fs::read(target).unwrap(), b"sentinel");
+}
+
+#[cfg(feature = "test-failpoints")]
+#[test]
+fn checkpoint_crash_child() {
+    let Ok(path) = std::env::var("GRANATUM_CHECKPOINT_CRASH_PATH") else {
+        return;
+    };
+    let store = LocalStore::open(path).unwrap();
+    store
+        .publish_checkpoint(Some(20), &vec![0x42; 1024 * 1024])
+        .unwrap();
+    panic!("crash point not reached");
+}
+#[cfg(feature = "test-failpoints")]
+#[test]
+fn crashes_publish_either_the_previous_or_the_complete_new_snapshot() {
+    for point in [
+        "snapshot-before-sync",
+        "snapshot-before-publish",
+        "snapshot-after-publish",
+    ] {
+        let root = Root::new();
+        let store = LocalStore::open(root.db()).unwrap();
+        store
+            .publish_checkpoint(Some(10), b"previous snapshot")
+            .unwrap();
+        drop(store);
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "keeper::files::tests::checkpoint_crash_child",
+                "--nocapture",
+            ])
+            .env("GRANATUM_CHECKPOINT_CRASH_PATH", root.db())
+            .env("GRANATUM_FAILPOINT", point)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(crate::support::failpoint::EXIT_CODE),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let store = LocalStore::open(root.db()).unwrap();
+        let recovered = store.read_checkpoint().unwrap().unwrap();
+        if point == "snapshot-after-publish" {
+            assert_eq!(recovered, vec![0x42; 1024 * 1024]);
+        } else {
+            assert_eq!(recovered, b"previous snapshot");
+        }
+    }
 }

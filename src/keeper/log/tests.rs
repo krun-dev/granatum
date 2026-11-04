@@ -47,8 +47,8 @@ fn raft_store_rejects_file_and_parent_symlinks() {
         NEXT_PATH.fetch_add(1, Ordering::Relaxed)
     ));
     symlink(&parent_target, &parent_link).unwrap();
-    assert!(FileLogStore::open(parent_link.join("raft.redb")).is_err());
-    assert!(!parent_target.join("raft.redb").exists());
+    assert!(FileLogStore::open(parent_link.join("state.checkpoint")).is_err());
+    assert!(!parent_target.join("state.checkpoint").exists());
 
     std::fs::remove_file(file_link).unwrap();
     std::fs::remove_file(target).unwrap();
@@ -78,7 +78,7 @@ fn vote_is_durable_across_reopen() {
 }
 
 #[test]
-fn logs_committed_truncate_and_purge_are_durable() {
+fn logs_truncate_and_purge_are_durable_without_a_separate_commit_marker() {
     let path = test_path("logs");
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -97,10 +97,7 @@ fn logs_committed_truncate_and_purge_are_durable() {
     }
     {
         let mut reopened = FileLogStore::open(&path).unwrap();
-        assert_eq!(
-            runtime.block_on(reopened.read_committed()).unwrap(),
-            Some(log_id(2))
-        );
+        assert_eq!(runtime.block_on(reopened.read_committed()).unwrap(), None);
         assert_eq!(
             runtime.block_on(reopened.try_get_log_entries(0..)).unwrap(),
             vec![entry(1), entry(2)]
@@ -123,4 +120,32 @@ fn logs_committed_truncate_and_purge_are_durable() {
     }
 
     let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn openraft_storage_contract_suite() {
+    use crate::keeper::state::{GroupState, PersistentStateMachine};
+    struct Guard(std::path::PathBuf);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    struct Builder;
+    impl
+        openraft::testing::StoreBuilder<RaftTypeConfig, FileLogStore, PersistentStateMachine, Guard>
+        for Builder
+    {
+        async fn build(
+            &self,
+        ) -> Result<(Guard, FileLogStore, PersistentStateMachine), StorageError<NodeId>> {
+            let root = test_path("contract-suite");
+            std::fs::create_dir(&root).unwrap();
+            let store = FileLogStore::open(root.join("state.redb")).unwrap();
+            let state =
+                PersistentStateMachine::create(store.database(), 1, GroupState::meta()).unwrap();
+            Ok((Guard(root), store, state))
+        }
+    }
+    openraft::testing::Suite::<RaftTypeConfig,FileLogStore,PersistentStateMachine,Builder,Guard>::test_all(Builder).unwrap();
 }

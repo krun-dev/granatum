@@ -1,0 +1,324 @@
+/bin/sh: warning: setlocale: LC_ALL: cannot change locale (C.UTF-8)
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 95  of event 'cpu-clock:u'
+# Event count (approx.): 477386875
+#
+# Overhead      Pid:Command          Command          Symbol                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   IPC   [IPC Coverage]
+# ........  .......................  ...............  .......................................................................................................................................................................................................................................................................................................................................................................................................................................................................................  ....................
+#
+     6.32%  2204954:granatum-raft    granatum-raft    [.] _RNvNtNtCs711l6NPZhJL_4sha26sha2563x8613digest_blocks                                                                                                                                                                                                                                                                                                                                                                                                                                -      -
+            |
+            ---_RNvNtNtCs711l6NPZhJL_4sha26sha2563x8613digest_blocks
+
+     6.32%  2204986:ld-linux-x86-64  ld-linux-x86-64  [.] _RNvNtNtCs711l6NPZhJL_4sha26sha2563x8613digest_blocks                                                                                                                                                                                                                                                                                                                                                                                                                                -      -
+            |
+            ---_RNvNtNtCs711l6NPZhJL_4sha26sha2563x8613digest_blocks
+
+     5.26%  2204945:granatum-raft    granatum-raft    [.] _RNvNtNtCs711l6NPZhJL_4sha26sha2563x8613digest_blocks                                                                                                                                                                                                                                                                                                                                                                                                                                -      -
+            |
+            ---_RNvNtNtCs711l6NPZhJL_4sha26sha2563x8613digest_blocks
+
+     4.21%  2204950:granatum-raft    granatum-raft    [.] _RNvNtNtCs711l6NPZhJL_4sha26sha2563x8613digest_blocks                                                                                                                                                                                                                                                                                                                                                                                                                                -      -
+            |
+            ---_RNvNtNtCs711l6NPZhJL_4sha26sha2563x8613digest_blocks
+
+     4.21%  2204950:granatum-raft    granatum-raft    [.] malloc                                                                                                                                                                                                                                                                                                                                                                                                                                                                               -      -
+            |
+            ---malloc
+               |
+               |--1.05%--_RINvMsa_NtCs3BTM885nGDo_9hashbrown3rawNtB6_13RawTableInner22fallible_with_capacityNtNtCsgFX3jaOk65H_5alloc5alloc6GlobalECsyF5ezNzWi3_4redb
+               |
+               |--1.05%--_RNvMsi_NtNtNtCsgFX3jaOk65H_5alloc11collections5btree3mapINtB5_8BTreeMapyINtNtBb_3vec3VechEE6insertCslXfAjPaXz7x_8granatum
+               |
+               |--1.05%--_RNvMNtNtNtCslXfAjPaXz7x_8granatum6keeper3log7durableNtB2_10DurableLog11write_frame
+               |
+                --1.05%--_RINvNvXs0_NtNtNtCsgFX3jaOk65H_5alloc11collections5btree3mapINtB8_8BTreeMappppENtNtCskADBYZwJmSU_4core5clone5Clone5clone13clone_subtreeyNtNtCs2FTH548AoKY_8openraft4node9BasicNodeNtNtBe_5alloc6GlobalECslXfAjPaXz7x_8granatum
+
+     2.11%  2204945:granatum-raft    granatum-raft    [.] _RNvNtNtCslXfAjPaXz7x_8granatum5model8protocol19wal_checksum_update                                                                                                                                                                                                                                                                                                                                                                                                                  -      -
+            |
+            ---_RNvNtNtCslXfAjPaXz7x_8granatum5model8protocol19wal_checksum_update
+
+     2.11%  2204951:granatum-raft    granatum-raft    [.] _RINvXsh_NtNtCs3Lw128F2Rdy_10serde_core2de5implsINtNtCsgFX3jaOk65H_5alloc3vec3VechENtB8_11Deserialize11deserializeQINtNtCs7rlj5nMtwuS_7bincode2de12DeserializerNtNtB1R_4read11SliceReaderINtNtB1T_6config14WithOtherLimitINtB2Z_17WithOtherTrailingINtB2Z_20WithOtherIntEncodingNtB2Z_14DefaultOptionsNtNtB2Z_3int14FixintEncodingENtNtB2Z_8trailing13AllowTrailingENtNtB2Z_5limit8InfiniteEEECslXfAjPaXz7x_8granatum                                                                -      -
+            |
+            ---_RINvXsh_NtNtCs3Lw128F2Rdy_10serde_core2de5implsINtNtCsgFX3jaOk65H_5alloc3vec3VechENtB8_11Deserialize11deserializeQINtNtCs7rlj5nMtwuS_7bincode2de12DeserializerNtNtB1R_4read11SliceReaderINtNtB1T_6config14WithOtherLimitINtB2Z_17WithOtherTrailingINtB2Z_20WithOtherIntEncodingNtB2Z_14DefaultOptionsNtNtB2Z_3int14FixintEncodingENtNtB2Z_8trailing13AllowTrailingENtNtB2Z_5limit8InfiniteEEECslXfAjPaXz7x_8granatum
+
+     2.11%  2204951:granatum-raft    granatum-raft    [.] _RNvNtNtCs711l6NPZhJL_4sha26sha2563x8613digest_blocks                                                                                                                                                                                                                                                                                                                                                                                                                                -      -
+            |
+            ---_RNvNtNtCs711l6NPZhJL_4sha26sha2563x8613digest_blocks
+
+     2.11%  2204954:granatum-raft    granatum-raft    [.] _RINvXs7_NtCs7rlj5nMtwuS_7bincode3serINtB6_8CompoundQINtNtCsgFX3jaOk65H_5alloc3vec3VechEINtNtB8_6config20WithOtherIntEncodingNtB1q_14DefaultOptionsNtNtB1q_3int14FixintEncodingEENtNtCs3Lw128F2Rdy_10serde_core3ser15SerializeStruct15serialize_fieldIBP_TBO_BO_EEECslXfAjPaXz7x_8granatum                                                                                                                                                                                           -      -
+            |
+            ---_RINvXs7_NtCs7rlj5nMtwuS_7bincode3serINtB6_8CompoundQINtNtCsgFX3jaOk65H_5alloc3vec3VechEINtNtB8_6config20WithOtherIntEncodingNtB1q_14DefaultOptionsNtNtB1q_3int14FixintEncodingEENtNtCs3Lw128F2Rdy_10serde_core3ser15SerializeStruct15serialize_fieldIBP_TBO_BO_EEECslXfAjPaXz7x_8granatum
+
+     2.11%  2204954:granatum-raft    granatum-raft    [.] _RNvMNtNtNtCslXfAjPaXz7x_8granatum6keeper5state9snapshotsNtB4_22PersistentStateMachine16persist_snapshot                                                                                                                                                                                                                                                                                                                                                                             -      -
+            |
+            ---_RNvMNtNtNtCslXfAjPaXz7x_8granatum6keeper5state9snapshotsNtB4_22PersistentStateMachine16persist_snapshot
+
+     2.11%  2204954:granatum-raft    granatum-raft    [.] _RNvNtNtCslXfAjPaXz7x_8granatum5model8protocol19wal_checksum_update                                                                                                                                                                                                                                                                                                                                                                                                                  -      -
+            |
+            ---_RNvNtNtCslXfAjPaXz7x_8granatum5model8protocol19wal_checksum_update
+
+     2.11%  2204989:granatum-keeper  granatum-keeper  [.] _RNvNtNtCs711l6NPZhJL_4sha26sha2563x8613digest_blocks                                                                                                                                                                                                                                                                                                                                                                                                                                -      -
+            |
+            ---_RNvNtNtCs711l6NPZhJL_4sha26sha2563x8613digest_blocks
+
+     1.05%  2204945:granatum-raft    granatum-raft    [.] _RINvNtCs7rlj5nMtwuS_7bincode8internal9serializeNtNtNtCslXfAjPaXz7x_8granatum6keeper5state15PersistentStateINtNtB4_6config17WithOtherTrailingINtB1J_20WithOtherIntEncodingNtB1J_14DefaultOptionsNtNtB1J_3int14FixintEncodingENtNtB1J_8trailing13AllowTrailingEEBP_                                                                                                                                                                                                                   -      -
+            |
+            ---_RINvNtCs7rlj5nMtwuS_7bincode8internal9serializeNtNtNtCslXfAjPaXz7x_8granatum6keeper5state15PersistentStateINtNtB4_6config17WithOtherTrailingINtB1J_20WithOtherIntEncodingNtB1J_14DefaultOptionsNtNtB1J_3int14FixintEncodingENtNtB1J_8trailing13AllowTrailingEEBP_
+
+     1.05%  2204945:granatum-raft    granatum-raft    [.] _RINvNtCshEC5HDVk0pr_10serde_json3ser18format_escaped_strQINtNtCsgFX3jaOk65H_5alloc3vec3VechENtB2_16CompactFormatterECslXfAjPaXz7x_8granatum                                                                                                                                                                                                                                                                                                                                         -      -
+            |
+            ---_RINvNtCshEC5HDVk0pr_10serde_json3ser18format_escaped_strQINtNtCsgFX3jaOk65H_5alloc3vec3VechENtB2_16CompactFormatterECslXfAjPaXz7x_8granatum
+
+     1.05%  2204945:granatum-raft    granatum-raft    [.] _RNCNvMNtNtNtCs2FTH548AoKY_8openraft4core2sm6workerINtB4_6WorkerNtNtNtCslXfAjPaXz7x_8granatum6keeper3log14RaftTypeConfigNtNtB13_5state22PersistentStateMachineE8do_spawn0B15_                                                                                                                                                                                                                                                                                                        -      -
+            |
+            ---_RNCNvMNtNtNtCs2FTH548AoKY_8openraft4core2sm6workerINtB4_6WorkerNtNtNtCslXfAjPaXz7x_8granatum6keeper3log14RaftTypeConfigNtNtB13_5state22PersistentStateMachineE8do_spawn0B15_
+
+     1.05%  2204945:granatum-raft    granatum-raft    [.] _RNvMNtNtNtCslXfAjPaXz7x_8granatum6keeper3log7durableNtB2_10DurableLog11write_frame                                                                                                                                                                                                                                                                                                                                                                                                  -      -
+            |
+            ---_RNvMNtNtNtCslXfAjPaXz7x_8granatum6keeper3log7durableNtB2_10DurableLog11write_frame
+
+     1.05%  2204945:granatum-raft    granatum-raft    [.] cfree                                                                                                                                                                                                                                                                                                                                                                                                                                                                                -      -
+            |
+            ---cfree
+               _RINvNtCskADBYZwJmSU_4core3ptr9drop_glueNtNtNtCslXfAjPaXz7x_8granatum5model8protocol11StreamKeyV1EBH_
+
+     1.05%  2204945:granatum-raft    granatum-raft    [.] 0x00000000000812ac                                                                                                                                                                                                                                                                                                                                                                                                                                                                   -      -
+            |
+            ---0x7f441af022ac
+               _RNvMs_NtNtCslXfAjPaXz7x_8granatum7formats7journalNtB4_11RegionEvent6encode
+
+     1.05%  2204945:granatum-raft    granatum-raft    [.] 0x000000000008136e                                                                                                                                                                                                                                                                                                                                                                                                                                                                   -      -
+            |
+            ---0x7f441af0236e
+               _RINvMs3_NtCsyF5ezNzWi3_4redb19transaction_trackerNtB6_18TransactionTracker38mark_non_durable_freed_pages_processedINtNtCsgFX3jaOk65H_5alloc3vec3VecNtB6_13TransactionIdEEB8_
+
+     1.05%  2204945:granatum-raft    granatum-raft    [.] 0x0000000000083d98                                                                                                                                                                                                                                                                                                                                                                                                                                                                   -      -
+            |
+            ---0x7f441af04d98
+               realloc
+               _RNvMs5_NtCsgFX3jaOk65H_5alloc7raw_vecNtB5_11RawVecInner11finish_growCslXfAjPaXz7x_8granatum
+
+     1.05%  2204945:granatum-raft    granatum-raft    [.] 0x0000000000158530                                                                                                                                                                                                                                                                                                                                                                                                                                                                   -      -
+            |
+            ---0x7f441afd9530
+               _RNvXsg_NtCsyF5ezNzWi3_4redb5typesReNtB5_3Key7compare
+
+     1.05%  2204945:granatum-raft    granatum-raft    [.] 0x000000000015c4af                                                                                                                                                                                                                                                                                                                                                                                                                                                                   -      -
+            |
+            ---0x7f441afdd4af
+               _RNvMs_NtNtCslXfAjPaXz7x_8granatum6keeper3logNtB4_12FileLogStore18append_transaction
+
+     1.05%  2204950:granatum-raft    granatum-raft    [.] _RINvMs2_NtCsyF5ezNzWi3_4redb5tableINtB6_5TableRShyE6insertBI_yECslXfAjPaXz7x_8granatum                                                                                                                                                                                                                                                                                                                                                                                              -      -
+            |
+            ---_RINvMs2_NtCsyF5ezNzWi3_4redb5tableINtB6_5TableRShyE6insertBI_yECslXfAjPaXz7x_8granatum
+
+     1.05%  2204950:granatum-raft    granatum-raft    [.] _RINvNtCskADBYZwJmSU_4core3ptr9drop_glueINtNtNtCsyF5ezNzWi3_4redb10tree_store10btree_base11AccessGuardNtNtBG_15table_tree_base23InternalTableDefinitionEEBI_                                                                                                                                                                                                                                                                                                                         -      -
+            |
+            ---_RINvNtCskADBYZwJmSU_4core3ptr9drop_glueINtNtNtCsyF5ezNzWi3_4redb10tree_store10btree_base11AccessGuardNtNtBG_15table_tree_base23InternalTableDefinitionEEBI_
+
+     1.05%  2204950:granatum-raft    granatum-raft    [.] _RINvXs8_NtCs3BTM885nGDo_9hashbrown3setINtB6_7HashSetNtNtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store4base10PageNumberINtNtCskADBYZwJmSU_4core4hash18BuildHasherDefaultNtNtNtBS_9fast_hash4hash12FastHasher64EEINtNtNtNtB1Y_4iter6traits7collect6ExtendBO_E6extendINtNtNtNtCs8ZKwes1zzDd_3std11collections4hash3set7HashSetBO_B1T_EEBW_                                                                                                                                            -      -
+            |
+            ---_RINvXs8_NtCs3BTM885nGDo_9hashbrown3setINtB6_7HashSetNtNtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store4base10PageNumberINtNtCskADBYZwJmSU_4core4hash18BuildHasherDefaultNtNtNtBS_9fast_hash4hash12FastHasher64EEINtNtNtNtB1Y_4iter6traits7collect6ExtendBO_E6extendINtNtNtNtCs8ZKwes1zzDd_3std11collections4hash3set7HashSetBO_B1T_EEBW_
+
+     1.05%  2204950:granatum-raft    granatum-raft    [.] _RINvXsh_NtNtCs3Lw128F2Rdy_10serde_core2de5implsINtNtCsgFX3jaOk65H_5alloc3vec3VechENtB8_11Deserialize11deserializeQINtNtCs7rlj5nMtwuS_7bincode2de12DeserializerNtNtB1R_4read11SliceReaderINtNtB1T_6config14WithOtherLimitINtB2Z_17WithOtherTrailingINtB2Z_20WithOtherIntEncodingNtB2Z_14DefaultOptionsNtNtB2Z_3int14FixintEncodingENtNtB2Z_8trailing13AllowTrailingENtNtB2Z_5limit8InfiniteEEECslXfAjPaXz7x_8granatum                                                                -      -
+            |
+            ---_RINvXsh_NtNtCs3Lw128F2Rdy_10serde_core2de5implsINtNtCsgFX3jaOk65H_5alloc3vec3VechENtB8_11Deserialize11deserializeQINtNtCs7rlj5nMtwuS_7bincode2de12DeserializerNtNtB1R_4read11SliceReaderINtNtB1T_6config14WithOtherLimitINtB2Z_17WithOtherTrailingINtB2Z_20WithOtherIntEncodingNtB2Z_14DefaultOptionsNtNtB2Z_3int14FixintEncodingENtNtB2Z_8trailing13AllowTrailingENtNtB2Z_5limit8InfiniteEEECslXfAjPaXz7x_8granatum
+
+     1.05%  2204950:granatum-raft    granatum-raft    [.] _RNvMNtNtNtCs2FTH548AoKY_8openraft6engine7handler19replication_handlerINtB2_18ReplicationHandlerNtNtNtCslXfAjPaXz7x_8granatum6keeper3log14RaftTypeConfigE15update_matchingB1B_                                                                                                                                                                                                                                                                                                       -      -
+            |
+            ---_RNvMNtNtNtCs2FTH548AoKY_8openraft6engine7handler19replication_handlerINtB2_18ReplicationHandlerNtNtNtCslXfAjPaXz7x_8granatum6keeper3log14RaftTypeConfigE15update_matchingB1B_
+
+     1.05%  2204950:granatum-raft    granatum-raft    [.] _RNvMNtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store6bitmapNtB2_11BtreeBitmap16find_first_unset                                                                                                                                                                                                                                                                                                                                                                                     -      -
+            |
+            ---_RNvMNtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store6bitmapNtB2_11BtreeBitmap16find_first_unset
+
+     1.05%  2204950:granatum-raft    granatum-raft    [.] _RNvMs5_NtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store11cached_fileNtB5_15PagedCachedFile5write.llvm.16515291375440409932                                                                                                                                                                                                                                                                                                                                                          -      -
+            |
+            ---_RNvMs5_NtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store11cached_fileNtB5_15PagedCachedFile5write.llvm.16515291375440409932
+
+     1.05%  2204950:granatum-raft    granatum-raft    [.] _RNvMsb_NtNtCsyF5ezNzWi3_4redb10tree_store10btree_baseNtB5_11LeafBuilder5build                                                                                                                                                                                                                                                                                                                                                                                                       -      -
+            |
+            ---_RNvMsb_NtNtCsyF5ezNzWi3_4redb10tree_store10btree_baseNtB5_11LeafBuilder5build
+
+     1.05%  2204950:granatum-raft    granatum-raft    [.] _RNvNtNtCs8ZKwes1zzDd_3std6thread9spawnhook15run_spawn_hooks                                                                                                                                                                                                                                                                                                                                                                                                                         -      -
+            |
+            ---_RNvNtNtCs8ZKwes1zzDd_3std6thread9spawnhook15run_spawn_hooks
+
+     1.05%  2204950:granatum-raft    granatum-raft    [.] _RNvNtNtCskADBYZwJmSU_4core3str8converts9from_utf8                                                                                                                                                                                                                                                                                                                                                                                                                                   -      -
+            |
+            ---_RNvNtNtCskADBYZwJmSU_4core3str8converts9from_utf8
+
+     1.05%  2204950:granatum-raft    granatum-raft    [.] _RNvNtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store4xxh318hash128_large_avx2                                                                                                                                                                                                                                                                                                                                                                                                        -      -
+            |
+            ---_RNvNtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store4xxh318hash128_large_avx2
+
+     1.05%  2204950:granatum-raft    granatum-raft    [.] syscall                                                                                                                                                                                                                                                                                                                                                                                                                                                                              -      -
+            |
+            ---syscall
+               _RNvMs_NtNtNtNtCslug8RYRfjhh_5tokio7runtime9scheduler12multi_thread6workerNtB4_7Context13park_internal
+
+     1.05%  2204950:granatum-raft    granatum-raft    [.] 0x0000000000081580                                                                                                                                                                                                                                                                                                                                                                                                                                                                   -      -
+            |
+            ---0x7f441af02580
+               _RNvMNtNtNtCslXfAjPaXz7x_8granatum6keeper3log7durableNtB2_10DurableLog6append
+
+     1.05%  2204950:granatum-raft    granatum-raft    [.] 0x0000000000082aed                                                                                                                                                                                                                                                                                                                                                                                                                                                                   -      -
+            |
+            ---0x7f441af03aed
+               0x7f441af04ea4
+               realloc
+               _RNvMs5_NtCsgFX3jaOk65H_5alloc7raw_vecNtB5_11RawVecInner11finish_growCslXfAjPaXz7x_8granatum
+
+     1.05%  2204950:granatum-raft    granatum-raft    [.] 0x000000000015c554                                                                                                                                                                                                                                                                                                                                                                                                                                                                   -      -
+            |
+            ---0x7f441afdd554
+               _RNvMs7_NtNtCsyF5ezNzWi3_4redb10tree_store12btree_cursorINtB5_8RangeMutNtNtB9_12transactions27TransactionIdWithPaginationNtB18_8PageListE6settleB9_
+
+     1.05%  2204950:granatum-raft    granatum-raft    [.] 0x000000000015c6da                                                                                                                                                                                                                                                                                                                                                                                                                                                                   -      -
+            |
+            ---0x7f441afdd6da
+               _RNvMs1_NtNtCslXfAjPaXz7x_8granatum5model8protocolNtB5_14WalTxnRecordV16decode
+
+     1.05%  2204951:granatum-raft    granatum-raft    [.] _RINvNtCs7rlj5nMtwuS_7bincode8internal9serializeNtNtNtCslXfAjPaXz7x_8granatum5model8protocol12ShardStateV1INtNtB4_6config17WithOtherTrailingINtB1I_20WithOtherIntEncodingNtB1I_14DefaultOptionsNtNtB1I_3int14FixintEncodingENtNtB1I_8trailing13AllowTrailingEEBP_                                                                                                                                                                                                                    -      -
+            |
+            ---_RINvNtCs7rlj5nMtwuS_7bincode8internal9serializeNtNtNtCslXfAjPaXz7x_8granatum5model8protocol12ShardStateV1INtNtB4_6config17WithOtherTrailingINtB1I_20WithOtherIntEncodingNtB1I_14DefaultOptionsNtNtB1I_3int14FixintEncodingENtNtB1I_8trailing13AllowTrailingEEBP_
+
+     1.05%  2204951:granatum-raft    granatum-raft    [.] _RNCINvXs0_NtNtCslXfAjPaXz7x_8granatum6keeper3logNtB8_12FileLogStoreINtNtCs2FTH548AoKY_8openraft7storage13RaftLogReaderNtB8_14RaftTypeConfigE19try_get_log_entriesINtNtNtCskADBYZwJmSU_4core3ops5range5RangeyEE0Bc_                                                                                                                                                                                                                                                                  -      -
+            |
+            ---_RNCINvXs0_NtNtCslXfAjPaXz7x_8granatum6keeper3logNtB8_12FileLogStoreINtNtCs2FTH548AoKY_8openraft7storage13RaftLogReaderNtB8_14RaftTypeConfigE19try_get_log_entriesINtNtNtCskADBYZwJmSU_4core3ops5range5RangeyEE0Bc_
+
+     1.05%  2204951:granatum-raft    granatum-raft    [.] _RNvMs4_NtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store12page_managerNtB5_19TransactionalMemory8get_page.llvm.16515291375440409932                                                                                                                                                                                                                                                                                                                                                  -      -
+            |
+            ---_RNvMs4_NtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store12page_managerNtB5_19TransactionalMemory8get_page.llvm.16515291375440409932
+
+     1.05%  2204951:granatum-raft    granatum-raft    [.] 0x000000000008129e                                                                                                                                                                                                                                                                                                                                                                                                                                                                   -      -
+            |
+            ---0x7f441af0229e
+               _RNvMsb_NtNtCsyF5ezNzWi3_4redb10tree_store10btree_baseNtB5_11LeafBuilder5build
+
+     1.05%  2204951:granatum-raft    granatum-raft    [.] 0x0000000000083294                                                                                                                                                                                                                                                                                                                                                                                                                                                                   -      -
+            |
+            ---0x7f441af04294
+               0x7f441af04ea4
+               realloc
+               _RNvMs5_NtCsgFX3jaOk65H_5alloc7raw_vecNtB5_11RawVecInner11finish_growCslXfAjPaXz7x_8granatum
+
+     1.05%  2204951:granatum-raft    granatum-raft    [.] 0x000000000015855d                                                                                                                                                                                                                                                                                                                                                                                                                                                                   -      -
+            |
+            ---0x7f441afd955d
+               _RNvMNtNtCslXfAjPaXz7x_8granatum6keeper5stateNtB2_20CheckpointDecisionV122validate_catalog_bytes
+
+     1.05%  2204954:granatum-raft    granatum-raft    [.] _RNvNtNtNtCslXfAjPaXz7x_8granatum6keeper5state6schema17stream_record_key                                                                                                                                                                                                                                                                                                                                                                                                             -      -
+            |
+            ---_RNvNtNtNtCslXfAjPaXz7x_8granatum6keeper5state6schema17stream_record_key
+
+     1.05%  2204986:ld-linux-x86-64  ld-linux-x86-64  [.] _RINvMs5_NtNtCslXfAjPaXz7x_8granatum5model8protocolNtB6_6Cursor5arrayKj20_EBa_                                                                                                                                                                                                                                                                                                                                                                                                       -      -
+            |
+            ---_RINvMs5_NtNtCslXfAjPaXz7x_8granatum5model8protocolNtB6_6Cursor5arrayKj20_EBa_
+
+     1.05%  2204986:ld-linux-x86-64  ld-linux-x86-64  [.] _RINvNtCskADBYZwJmSU_4core3ptr9drop_glueNtNtNtCslXfAjPaXz7x_8granatum5model8protocol14WalTxnRecordV1EBH_                                                                                                                                                                                                                                                                                                                                                                             -      -
+            |
+            ---_RINvNtCskADBYZwJmSU_4core3ptr9drop_glueNtNtNtCslXfAjPaXz7x_8granatum5model8protocol14WalTxnRecordV1EBH_
+
+     1.05%  2204986:ld-linux-x86-64  ld-linux-x86-64  [.] _RINvXs3_NtCs3Lw128F2Rdy_10serde_core2deINtNtCskADBYZwJmSU_4core6marker11PhantomDataINtNtCsgFX3jaOk65H_5alloc3vec3VechEENtB6_15DeserializeSeed11deserializeQINtNtCs7rlj5nMtwuS_7bincode2de12DeserializerNtNtB2w_4read11SliceReaderINtNtB2y_6config14WithOtherLimitINtB3E_17WithOtherTrailingIB3C_INtB3E_20WithOtherIntEncodingNtB3E_14DefaultOptionsNtNtB3E_3int14FixintEncodingENtNtB3E_5limit7BoundedENtNtB3E_8trailing14RejectTrailingENtB5W_8InfiniteEEECslXfAjPaXz7x_8granatum  -      -
+            |
+            ---_RINvXs3_NtCs3Lw128F2Rdy_10serde_core2deINtNtCskADBYZwJmSU_4core6marker11PhantomDataINtNtCsgFX3jaOk65H_5alloc3vec3VechEENtB6_15DeserializeSeed11deserializeQINtNtCs7rlj5nMtwuS_7bincode2de12DeserializerNtNtB2w_4read11SliceReaderINtNtB2y_6config14WithOtherLimitINtB3E_17WithOtherTrailingIB3C_INtB3E_20WithOtherIntEncodingNtB3E_14DefaultOptionsNtNtB3E_3int14FixintEncodingENtNtB3E_5limit7BoundedENtNtB3E_8trailing14RejectTrailingENtB5W_8InfiniteEEECslXfAjPaXz7x_8granatum
+
+     1.05%  2204986:ld-linux-x86-64  ld-linux-x86-64  [.] _RINvXs8_NtCs7rlj5nMtwuS_7bincode3serINtB6_8CompoundQINtNtCsgFX3jaOk65H_5alloc3vec3VechEINtNtB8_6config14WithOtherLimitIB1o_INtB1q_20WithOtherIntEncodingNtB1q_14DefaultOptionsNtNtB1q_3int14FixintEncodingENtNtB1q_5limit7BoundedENtB3h_8InfiniteEENtNtCs3Lw128F2Rdy_10serde_core3ser22SerializeStructVariant15serialize_fieldNtNtNtCslXfAjPaXz7x_8granatum6keeper6client19AppendCommitRequestEB5c_                                                                                 -      -
+            |
+            ---_RINvXs8_NtCs7rlj5nMtwuS_7bincode3serINtB6_8CompoundQINtNtCsgFX3jaOk65H_5alloc3vec3VechEINtNtB8_6config14WithOtherLimitIB1o_INtB1q_20WithOtherIntEncodingNtB1q_14DefaultOptionsNtNtB1q_3int14FixintEncodingENtNtB1q_5limit7BoundedENtB3h_8InfiniteEENtNtCs3Lw128F2Rdy_10serde_core3ser22SerializeStructVariant15serialize_fieldNtNtNtCslXfAjPaXz7x_8granatum6keeper6client19AppendCommitRequestEB5c_
+
+     1.05%  2204986:ld-linux-x86-64  ld-linux-x86-64  [.] _RINvYINtNvXs1_NtCs7rlj5nMtwuS_7bincode2deQINtBc_12DeserializerppENtNtCs3Lw128F2Rdy_10serde_core2de12Deserializer17deserialize_tuple6AccessNtNtBc_4read11SliceReaderINtNtBe_6config14WithOtherLimitINtB2E_17WithOtherTrailingIB2C_INtB2E_20WithOtherIntEncodingNtB2E_14DefaultOptionsNtNtB2E_3int14FixintEncodingENtNtB2E_5limit7BoundedENtNtB2E_8trailing14RejectTrailingENtB4V_8InfiniteEENtB13_9SeqAccess12next_elementhECslXfAjPaXz7x_8granatum                                  -      -
+            |
+            ---_RINvYINtNvXs1_NtCs7rlj5nMtwuS_7bincode2deQINtBc_12DeserializerppENtNtCs3Lw128F2Rdy_10serde_core2de12Deserializer17deserialize_tuple6AccessNtNtBc_4read11SliceReaderINtNtBe_6config14WithOtherLimitINtB2E_17WithOtherTrailingIB2C_INtB2E_20WithOtherIntEncodingNtB2E_14DefaultOptionsNtNtB2E_3int14FixintEncodingENtNtB2E_5limit7BoundedENtNtB2E_8trailing14RejectTrailingENtB4V_8InfiniteEENtB13_9SeqAccess12next_elementhECslXfAjPaXz7x_8granatum
+
+     1.05%  2204986:ld-linux-x86-64  ld-linux-x86-64  [.] _RNvXsu_NtNtCslXfAjPaXz7x_8granatum5model8protocolNtB5_14WalTxnRecordV1NtNtCskADBYZwJmSU_4core5clone5Clone5clone                                                                                                                                                                                                                                                                                                                                                                     -      -
+            |
+            ---_RNvXsu_NtNtCslXfAjPaXz7x_8granatum5model8protocolNtB5_14WalTxnRecordV1NtNtCskADBYZwJmSU_4core5clone5Clone5clone
+
+     1.05%  2204986:ld-linux-x86-64  ld-linux-x86-64  [.] cfree                                                                                                                                                                                                                                                                                                                                                                                                                                                                                -      -
+            |
+            ---cfree
+               _RNvMsz_NtNtNtCsgFX3jaOk65H_5alloc11collections5btree3mapINtB5_8IntoIterNtNtBb_6string6StringNtNtCshEC5HDVk0pr_10serde_json5value5ValueE10dying_nextCslXfAjPaXz7x_8granatum
+
+     1.05%  2204986:ld-linux-x86-64  ld-linux-x86-64  [.] malloc                                                                                                                                                                                                                                                                                                                                                                                                                                                                               -      -
+            |
+            ---malloc
+               _RNvMNtNtNtCslXfAjPaXz7x_8granatum7runtime6engine3walNtB4_7Runtime13append_record
+
+     1.05%  2204986:ld-linux-x86-64  ld-linux-x86-64  [.] sqlite3RunParser                                                                                                                                                                                                                                                                                                                                                                                                                                                                     -      -
+            |
+            ---sqlite3RunParser
+
+     1.05%  2204986:ld-linux-x86-64  ld-linux-x86-64  [.] sqlite3Update.constprop.956                                                                                                                                                                                                                                                                                                                                                                                                                                                          -      -
+            |
+            ---sqlite3Update.constprop.956
+
+     1.05%  2204986:ld-linux-x86-64  ld-linux-x86-64  [.] sqlite3VdbeDelete                                                                                                                                                                                                                                                                                                                                                                                                                                                                    -      -
+            |
+            ---sqlite3VdbeDelete
+
+     1.05%  2204986:ld-linux-x86-64  ld-linux-x86-64  [.] sqlite3_str_vappendf                                                                                                                                                                                                                                                                                                                                                                                                                                                                 -      -
+            |
+            ---sqlite3_str_vappendf
+
+     1.05%  2204986:ld-linux-x86-64  ld-linux-x86-64  [.] walChecksumBytes                                                                                                                                                                                                                                                                                                                                                                                                                                                                     -      -
+            |
+            ---walChecksumBytes
+
+     1.05%  2204986:ld-linux-x86-64  ld-linux-x86-64  [.] 0x0000000000082de2                                                                                                                                                                                                                                                                                                                                                                                                                                                                   -      -
+            |
+            ---0x7f4507ee3de2
+               __libc_calloc
+               _RINvXs1_NtNtCsgFX3jaOk65H_5alloc3vec14spec_from_elemhNtB6_12SpecFromElem9from_elemNtNtBa_5alloc6GlobalECslXfAjPaXz7x_8granatum
+
+     1.05%  2204986:ld-linux-x86-64  ld-linux-x86-64  [.] 0x0000000000083e36                                                                                                                                                                                                                                                                                                                                                                                                                                                                   -      -
+            |
+            ---0x7f4507ee4e36
+               realloc
+               _RNvMs5_NtCsgFX3jaOk65H_5alloc7raw_vecNtB5_11RawVecInner11finish_growCslXfAjPaXz7x_8granatum
+
+     1.05%  2204986:ld-linux-x86-64  ld-linux-x86-64  [.] 0x000000000015c460                                                                                                                                                                                                                                                                                                                                                                                                                                                                   -      -
+            |
+            ---0x7f4507fbd460
+               strAccumFinishRealloc
+
+     1.05%  2204989:granatum-keeper  granatum-keeper  [.] _RINvNtNtCslXfAjPaXz7x_8granatum6keeper3rpc6encodeNtB2_16ResponseEnvelopeEB6_                                                                                                                                                                                                                                                                                                                                                                                                        -      -
+            |
+            ---_RINvNtNtCslXfAjPaXz7x_8granatum6keeper3rpc6encodeNtB2_16ResponseEnvelopeEB6_
+
+     1.05%  2204989:granatum-keeper  granatum-keeper  [.] _RINvXs3_NtCs3Lw128F2Rdy_10serde_core2deINtNtCskADBYZwJmSU_4core6marker11PhantomDataINtNtCsgFX3jaOk65H_5alloc3vec3VechEENtB6_15DeserializeSeed11deserializeQINtNtCs7rlj5nMtwuS_7bincode2de12DeserializerNtNtB2w_4read11SliceReaderINtNtB2y_6config14WithOtherLimitINtB3E_17WithOtherTrailingIB3C_INtB3E_20WithOtherIntEncodingNtB3E_14DefaultOptionsNtNtB3E_3int14FixintEncodingENtNtB3E_5limit7BoundedENtNtB3E_8trailing14RejectTrailingENtB5W_8InfiniteEEECslXfAjPaXz7x_8granatum  -      -
+            |
+            ---_RINvXs3_NtCs3Lw128F2Rdy_10serde_core2deINtNtCskADBYZwJmSU_4core6marker11PhantomDataINtNtCsgFX3jaOk65H_5alloc3vec3VechEENtB6_15DeserializeSeed11deserializeQINtNtCs7rlj5nMtwuS_7bincode2de12DeserializerNtNtB2w_4read11SliceReaderINtNtB2y_6config14WithOtherLimitINtB3E_17WithOtherTrailingIB3C_INtB3E_20WithOtherIntEncodingNtB3E_14DefaultOptionsNtNtB3E_3int14FixintEncodingENtNtB3E_5limit7BoundedENtNtB3E_8trailing14RejectTrailingENtB5W_8InfiniteEEECslXfAjPaXz7x_8granatum
+
+     1.05%  2204989:granatum-keeper  granatum-keeper  [.] _RNvMNtNtCslXfAjPaXz7x_8granatum7storage11base_readerNtB2_10BaseReader5chunk                                                                                                                                                                                                                                                                                                                                                                                                         -      -
+            |
+            ---_RNvMNtNtCslXfAjPaXz7x_8granatum7storage11base_readerNtB2_10BaseReader5chunk
+
+     1.05%  2204989:granatum-keeper  granatum-keeper  [.] _RNvMs0_NtNtNtCslXfAjPaXz7x_8granatum6keeper5state10page_indexNtB7_22PersistentStateMachine12record_index                                                                                                                                                                                                                                                                                                                                                                            -      -
+            |
+            ---_RNvMs0_NtNtNtCslXfAjPaXz7x_8granatum6keeper5state10page_indexNtB7_22PersistentStateMachine12record_index
+
+     1.05%  2204989:granatum-keeper  granatum-keeper  [.] _RNvMs_NtNtCslug8RYRfjhh_5tokio7runtime4timeNtNtB4_6handle6Handle10reregister                                                                                                                                                                                                                                                                                                                                                                                                        -      -
+            |
+            ---_RNvMs_NtNtCslug8RYRfjhh_5tokio7runtime4timeNtNtB4_6handle6Handle10reregister
+
+     1.05%  2204989:granatum-keeper  granatum-keeper  [.] _RNvMs_NtNtCsyF5ezNzWi3_4redb10tree_store18btree_cursor_rangeINtB4_16BtreeCursorRangeRShB1k_E15next_from_innerCslXfAjPaXz7x_8granatum                                                                                                                                                                                                                                                                                                                                                -      -
+            |
+            ---_RNvMs_NtNtCsyF5ezNzWi3_4redb10tree_store18btree_cursor_rangeINtB4_16BtreeCursorRangeRShB1k_E15next_from_innerCslXfAjPaXz7x_8granatum
+
+     1.05%  2204989:granatum-keeper  granatum-keeper  [.] 0x000000000015c4af                                                                                                                                                                                                                                                                                                                                                                                                                                                                   -      -
+            |
+            ---0x7f441afdd4af
+               _RNvMs1_NtNtCslXfAjPaXz7x_8granatum6keeper5filesNtB5_9FileStore10read_range
+
+
+
+#
+# (Cannot load tips.txt file, please install perf!)
+#

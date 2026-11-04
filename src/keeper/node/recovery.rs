@@ -11,6 +11,9 @@ pub(super) fn update_recovery_root(
     force: bool,
     batch: Option<(&crate::formats::journal::ArchiveCommit, &[Vec<u8>])>,
 ) -> Result<Option<RecoveryRoot>, String> {
+    handle
+        .block_on(region.linearizable_region())
+        .map_err(|e| e.to_string())?;
     let mut publication = handle.block_on(region.region_state.recovery_publication())?;
     if let Some(bytes) = publication.pending.clone() {
         let root = RecoveryRoot::decode(&bytes)?;

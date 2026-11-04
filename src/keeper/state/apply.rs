@@ -29,11 +29,21 @@ impl PersistentStateMachine {
                 }
             }
         }
+        let mut journal_commands = BTreeMap::new();
         {
             let mut journal = w!(transaction.open_table(JOURNAL_TABLE));
             for (seq, event) in &changes.events {
                 let key = seq.to_be_bytes();
-                let reference = w!(files.append(event, false));
+                let reference = w!(files.append(event));
+                if let Some(range) = w!(RegionEvent::encoded_wal_range(event)) {
+                    let command = &event[range.clone()];
+                    let identity = w!(WalTxnRecordV1::encoded_identity(command));
+                    let lsn = w!(WalTxnRecordV1::encoded_position(command)).0;
+                    let record_key = w!(stream_record_key(&StreamKeyV1::from(&identity), lsn));
+                    let shared = w!(w!(FileRef::decode(&reference))
+                        .slice(range.start as u64, range.len() as u64));
+                    journal_commands.insert(record_key, (shared, command));
+                }
                 w!(journal.insert(key.as_slice(), reference.as_slice()));
             }
         }
@@ -108,7 +118,19 @@ impl PersistentStateMachine {
                     ));
                 }
                 let key = w!(stream_record_key(stream, effect.receipt.commit_lsn));
-                let reference = w!(files.append(&effect.command, false));
+                let reference = match journal_commands.get(&key) {
+                    Some((reference, command)) if *command == effect.command.as_slice() => {
+                        *reference
+                    }
+                    Some(_) => {
+                        return Err(storage_error(
+                            subject.clone(),
+                            ErrorVerb::Write,
+                            "journal and Region command disagree",
+                        ))
+                    }
+                    None => w!(files.append(&effect.command)),
+                };
                 w!(records.insert(key.as_slice(), reference.as_slice()));
             }
         }
@@ -198,15 +220,14 @@ impl PersistentStateMachine {
             }
             if let Some(projection) = &changes.archive_projection {
                 let bytes = w!(bincode::serialize(projection));
-                let reference = w!(files.append(&bytes, true));
+                let reference = w!(files.append(&bytes));
                 w!(table.insert(ARCHIVE_PROJECTION_KEY, reference.as_slice()));
             }
             w!(table.insert(STATE_KEY, state_bytes.as_slice()));
         }
-        w!(files.sync());
         drop(files);
         if !changes.commits.is_empty() {
-            crate::support::failpoint::crash("files-after-wal-payload-sync");
+            crate::support::failpoint::crash("state-before-commit");
         }
         {
             let _metadata =
@@ -214,44 +235,10 @@ impl PersistentStateMachine {
             w!(transaction.commit());
         }
         if !changes.commits.is_empty() {
-            crate::support::failpoint::crash("files-after-wal-reference-commit");
+            crate::support::failpoint::crash("state-after-commit");
         }
-        crate::support::failpoint::crash("files-after-reference-commit");
+        crate::support::failpoint::crash("state-after-apply");
         Ok(())
-    }
-
-    pub(super) fn write_value(
-        &self,
-        key: &str,
-        bytes: &[u8],
-        subject: ErrorSubject<NodeId>,
-    ) -> Result<(), StorageError<NodeId>> {
-        let _pin = self.database.files.pin();
-        let mut transaction = self
-            .database
-            .begin_write()
-            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
-        transaction
-            .set_durability(Durability::Immediate)
-            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
-        {
-            let mut files = self.database.files.batch();
-            let reference = files
-                .append(bytes, true)
-                .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
-            files
-                .sync()
-                .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
-            let mut table = transaction
-                .open_table(STATE_TABLE)
-                .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
-            table
-                .insert(key, reference.as_slice())
-                .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
-        }
-        transaction
-            .commit()
-            .map_err(|error| storage_error(subject, ErrorVerb::Write, error))
     }
 
     pub(super) fn load_head_for_apply(

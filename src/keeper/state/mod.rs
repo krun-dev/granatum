@@ -740,7 +740,7 @@ pub struct RegionStorageStats {
 pub struct PersistentStateMachine {
     database: Arc<LocalStore>,
     state: Arc<RwLock<PersistentState>>,
-    current_snapshot: Arc<RwLock<Option<StoredSnapshot>>>,
+    current_snapshot: Arc<RwLock<Option<SnapshotMeta<NodeId, BasicNode>>>>,
     snapshot_index: Arc<AtomicU64>,
     page_indexes: Arc<Mutex<page_index::PageIndexes>>,
     gc: Arc<GcController>,
@@ -766,10 +766,11 @@ pub(crate) fn retained_file_ids(
         }
     }
     let table = tx.open_table(STATE_TABLE).map_err(|e| e.to_string())?;
-    for key in [SNAPSHOT_KEY, ARCHIVE_PROJECTION_KEY] {
-        if let Some(value) = table.get(key).map_err(|e| e.to_string())? {
-            ids.insert(FileRef::decode(value.value())?.id);
-        }
+    if let Some(value) = table
+        .get(ARCHIVE_PROJECTION_KEY)
+        .map_err(|e| e.to_string())?
+    {
+        ids.insert(FileRef::decode(value.value())?.id);
     }
     Ok(ids)
 }

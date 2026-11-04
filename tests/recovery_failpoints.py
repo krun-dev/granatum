@@ -62,7 +62,7 @@ with tempfile.TemporaryDirectory(prefix='granatum-recovery-crashes-', dir='/priv
     target_env = dict(env, CLUSTER_ID='recovered')
     run(['restore-region', case / 'destination', 'source'], target_env)
     assert json.loads(run(['sql-request', case / 'destination', path], target_env))['replayed']
-    for point in ['request-after-commit', 'request-after-receipt', 'files-after-wal-payload-sync', 'files-after-wal-reference-commit']:
+    for point in ['request-after-commit', 'request-after-receipt', 'state-before-commit', 'state-after-commit']:
         case = directory / point
         case.mkdir()
         source = case / 'source'

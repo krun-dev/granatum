@@ -22,13 +22,18 @@ impl RecordIndex {
 }
 #[derive(Debug, Default)]
 pub(super) struct PageIndexes {
-    entries: HashMap<[u8; 32], (Arc<RecordIndex>, u64)>,
+    entries: HashMap<[u8; 48], (Arc<RecordIndex>, u64)>,
     used: usize,
     clock: u64,
 }
+impl PageIndexes {
+    pub(super) fn memory_bytes(&self) -> usize {
+        self.used
+    }
+}
 impl PersistentStateMachine {
     pub(super) fn record_index(&self, reference: &[u8]) -> Result<Arc<RecordIndex>, RpcError> {
-        let key: [u8; 32] = reference
+        let key: [u8; 48] = reference
             .try_into()
             .map_err(|_| RpcError::Protocol("invalid file reference".into()))?;
         {

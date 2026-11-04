@@ -3,6 +3,12 @@ use super::*;
 impl KeeperService {
     pub(super) async fn reconcile_cluster(&self) -> Result<(), String> {
         let cluster = self.cluster.as_ref().ok_or("not a distributed node")?;
+        if self.meta_raft.metrics().borrow().current_leader == Some(self.node_id) {
+            self.meta_raft
+                .ensure_linearizable()
+                .await
+                .map_err(|e| e.to_string())?;
+        }
         let registered = self.meta_state.registered_regions().await?;
         for seed in registered.values() {
             let _management = cluster.management.lock().await;

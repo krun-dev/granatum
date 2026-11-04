@@ -1,73 +1,98 @@
-//! Sequential payload files with transactional redb references.
-//!
-//! File bytes and directory entries reach disk before a reference is committed.
-//! Unreferenced bytes are harmless after a crash. Read transactions pin files
-//! until their old redb view is released, so reclamation cannot race readers.
-use crate::support::path_safety::reject_symlink_components;
-use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition, TableHandle};
-use std::collections::VecDeque;
-use std::fs::{File, OpenOptions};
-use std::io::Write;
+//! Volatile transactional metadata and an in-memory payload arena.
+//! Raft owns durability. Only complete recovery snapshots are written to disk.
+//! Read transactions pin payloads until their MVCC view has been released.
+use redb::{Database, ReadableDatabase, StorageBackend};
+#[cfg(test)]
+use redb::{ReadableTable, TableDefinition, TableHandle};
+use std::collections::BTreeMap;
 use std::ops::Deref;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+mod checkpoint;
 
-const REF_MAGIC: &[u8; 8] = b"GRREF001";
-const DATA_MAGIC: &[u8; 8] = b"GRDATA01";
-const FORMAT: &[u8] = b"granatum-local-files-v1\n";
-const SEGMENT_BYTES: u64 = 16 * 1024 * 1024;
+const REF_MAGIC: &[u8; 8] = b"GRMEM001";
 const MAX_BLOB_BYTES: u64 = 512 * 1024 * 1024;
 const OBJECT_BIT: u64 = 1 << 63;
-
+const METADATA_CACHE_BYTES: usize = 4 * 1024 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FileRef {
     pub id: u64,
     offset: u64,
     pub length: u64,
+    record_length: u64,
+    slice_offset: u64,
 }
 impl FileRef {
-    fn encode(self) -> [u8; 32] {
-        let mut bytes = [0; 32];
+    fn encode(self) -> [u8; 48] {
+        let mut bytes = [0; 48];
         bytes[..8].copy_from_slice(REF_MAGIC);
-        bytes[8..16].copy_from_slice(&self.id.to_le_bytes());
-        bytes[16..24].copy_from_slice(&self.offset.to_le_bytes());
-        bytes[24..32].copy_from_slice(&self.length.to_le_bytes());
+        for (chunk, value) in bytes[8..].as_chunks_mut::<8>().0.iter_mut().zip([
+            self.id,
+            self.offset,
+            self.record_length,
+            self.slice_offset,
+            self.length,
+        ]) {
+            chunk.copy_from_slice(&value.to_le_bytes());
+        }
         bytes
     }
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        if bytes.len() != 32 || &bytes[..8] != REF_MAGIC {
+        if bytes.len() != 48 || &bytes[..8] != REF_MAGIC {
             return Err("invalid local file reference; old payload formats are unsupported".into());
         }
+        let n = |offset: usize| u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap());
         let value = Self {
-            id: u64::from_le_bytes(bytes[8..16].try_into().unwrap()),
-            offset: u64::from_le_bytes(bytes[16..24].try_into().unwrap()),
-            length: u64::from_le_bytes(bytes[24..32].try_into().unwrap()),
+            id: n(8),
+            offset: n(16),
+            record_length: n(24),
+            slice_offset: n(32),
+            length: n(40),
         };
-        if value.id & !OBJECT_BIT == 0 || value.offset < 16 || value.length > MAX_BLOB_BYTES {
+        if value.id & !OBJECT_BIT == 0
+            || value.offset < 16
+            || value.record_length > MAX_BLOB_BYTES
+            || value
+                .slice_offset
+                .checked_add(value.length)
+                .is_none_or(|end| end > value.record_length)
+        {
             return Err("local file reference is out of bounds".into());
         }
         value
             .offset
-            .checked_add(value.length)
+            .checked_add(value.record_length)
             .ok_or("local file reference overflow")?;
         Ok(value)
     }
+    pub fn slice(self, offset: u64, length: u64) -> Result<[u8; 48], String> {
+        if offset
+            .checked_add(length)
+            .is_none_or(|end| end > self.length)
+        {
+            return Err("local payload slice is out of bounds".into());
+        }
+        Ok(Self {
+            slice_offset: self.slice_offset + offset,
+            length,
+            ..self
+        }
+        .encode())
+    }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Writer {
     next_id: u64,
-    active: Option<(u64, File, u64)>,
+    blobs: BTreeMap<u64, Vec<u8>>,
 }
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct FileStore {
-    directory: PathBuf,
     writer: Mutex<Writer>,
     gc_gate: Mutex<()>,
     pins: AtomicUsize,
     dirty: AtomicBool,
-    readers: Mutex<VecDeque<(u64, Arc<File>)>>,
 }
 #[derive(Debug)]
 pub(crate) struct FilePin(Arc<FileStore>);
@@ -76,202 +101,33 @@ impl Drop for FilePin {
         self.0.pins.fetch_sub(1, Ordering::Release);
     }
 }
-
 pub(crate) struct FileBatch<'a> {
-    store: &'a FileStore,
     writer: MutexGuard<'a, Writer>,
 }
 impl FileBatch<'_> {
-    pub fn append(&mut self, bytes: &[u8], separate: bool) -> Result<[u8; 32], String> {
+    pub fn append(&mut self, bytes: &[u8]) -> Result<[u8; 48], String> {
         if bytes.len() as u64 > MAX_BLOB_BYTES {
-            return Err("local payload exceeds size limit".into());
+            return Err("payload exceeds size limit".into());
         }
-        let length = bytes.len() as u64 + 16;
-        if separate {
-            let id = self.allocate_id()? | OBJECT_BIT;
-            let mut file = self.create_file(id)?;
-            Self::write_record(&mut file, bytes)?;
-            file.sync_all()
-                .map_err(|e| format!("sync local object: {e}"))?;
-            self.store.sync_directory()?;
-            return Ok(FileRef {
-                id,
-                offset: 16,
-                length: bytes.len() as u64,
-            }
-            .encode());
-        }
-        if self
+        let id = self
             .writer
-            .active
-            .as_ref()
-            .is_some_and(|(_, _, size)| *size > 0 && size.saturating_add(length) > SEGMENT_BYTES)
-        {
-            self.sync()?;
-            self.writer.active = None;
-        }
-        if self.writer.active.is_none() {
-            let id = self.allocate_id()?;
-            let file = self.create_file(id)?;
-            self.store.sync_directory()?;
-            self.writer.active = Some((id, file, 0));
-        }
-        let (id, file, size) = self.writer.active.as_mut().unwrap();
-        let offset = *size + 16;
-        if let Err(error) = Self::write_record(file, bytes) {
-            // Never append through an uncertain partial write in this process.
-            self.writer.active = None;
-            return Err(error);
-        }
-        *size += length;
+            .next_id
+            .checked_add(1)
+            .filter(|id| *id < OBJECT_BIT)
+            .ok_or("payload sequence exhausted")?;
+        self.writer.next_id = id;
+        self.writer.blobs.insert(id, bytes.to_vec());
         Ok(FileRef {
-            id: *id,
-            offset,
+            id,
+            offset: 16,
             length: bytes.len() as u64,
+            record_length: bytes.len() as u64,
+            slice_offset: 0,
         }
         .encode())
     }
-    fn allocate_id(&mut self) -> Result<u64, String> {
-        let id = self.writer.next_id;
-        if id >= OBJECT_BIT {
-            return Err("local file sequence exhausted".into());
-        }
-        self.writer.next_id += 1;
-        Ok(id)
-    }
-    fn create_file(&self, id: u64) -> Result<File, String> {
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(self.store.path(id))
-            .map_err(|e| format!("create local payload file: {e}"))
-    }
-    fn write_record(file: &mut File, bytes: &[u8]) -> Result<(), String> {
-        file.write_all(DATA_MAGIC)
-            .and_then(|_| file.write_all(&(bytes.len() as u64).to_le_bytes()))
-            .and_then(|_| file.write_all(bytes))
-            .map_err(|e| format!("append local payload: {e}"))
-    }
-    pub fn sync(&self) -> Result<(), String> {
-        let _timing =
-            crate::support::timing::Timer::start(crate::support::timing::Phase::PayloadSync);
-        if let Some((_, file, _)) = &self.writer.active {
-            file.sync_all()
-                .map_err(|e| format!("sync local segment: {e}"))?;
-        }
-        crate::support::failpoint::crash("files-after-payload-sync");
-        Ok(())
-    }
 }
-
 impl FileStore {
-    fn open(directory: PathBuf, metadata_exists: bool) -> Result<Self, String> {
-        reject_symlink_components(&directory, "local payload directory", true)?;
-        if !directory.exists() {
-            if metadata_exists {
-                return Err(
-                    "local payload directory is missing; old stores are unsupported".into(),
-                );
-            }
-            std::fs::create_dir(&directory).map_err(|e| e.to_string())?;
-        }
-        if !metadata_exists {
-            // Resume an interrupted empty bootstrap, but never manufacture
-            // metadata for a directory that already contains payload files.
-            for entry in std::fs::read_dir(&directory).map_err(|e| e.to_string())? {
-                let entry = entry.map_err(|e| e.to_string())?;
-                if entry.file_name() != "FORMAT"
-                    || !entry.file_type().map_err(|e| e.to_string())?.is_file()
-                {
-                    return Err("local payload files exist without their metadata database".into());
-                }
-            }
-            reject_symlink_components(&directory.join("FORMAT"), "local payload format", true)?;
-            let mut file = OpenOptions::new()
-                .create(true)
-                .truncate(true)
-                .write(true)
-                .open(directory.join("FORMAT"))
-                .map_err(|e| e.to_string())?;
-            file.write_all(FORMAT)
-                .and_then(|_| file.sync_all())
-                .map_err(|e| e.to_string())?;
-            File::open(&directory)
-                .and_then(|f| f.sync_all())
-                .map_err(|e| e.to_string())?;
-            if let Some(parent) = directory.parent() {
-                File::open(parent)
-                    .and_then(|f| f.sync_all())
-                    .map_err(|e| e.to_string())?;
-            }
-        }
-        reject_symlink_components(&directory.join("FORMAT"), "local payload format", false)?;
-        if std::fs::read(directory.join("FORMAT")).map_err(|e| e.to_string())? != FORMAT {
-            return Err("unsupported local payload file format".into());
-        }
-        let mut next_id = 1;
-        for entry in std::fs::read_dir(&directory).map_err(|e| e.to_string())? {
-            let entry = entry.map_err(|e| e.to_string())?;
-            if entry.file_type().map_err(|e| e.to_string())?.is_symlink() {
-                return Err("symlink in local payload directory".into());
-            }
-            if entry.file_name() == "FORMAT" {
-                continue;
-            }
-            let id = Self::parse_name(&entry.file_name().to_string_lossy())?;
-            if !entry.file_type().map_err(|e| e.to_string())?.is_file() {
-                return Err("unexpected local payload directory entry".into());
-            }
-            next_id = next_id.max(
-                (id & !OBJECT_BIT)
-                    .checked_add(1)
-                    .ok_or("local file id overflow")?,
-            );
-        }
-        Ok(Self {
-            directory,
-            writer: Mutex::new(Writer {
-                next_id,
-                active: None,
-            }),
-            gc_gate: Mutex::new(()),
-            pins: AtomicUsize::new(0),
-            dirty: AtomicBool::new(true),
-            readers: Mutex::new(VecDeque::new()),
-        })
-    }
-    fn path(&self, id: u64) -> PathBuf {
-        let prefix = if id & OBJECT_BIT == 0 {
-            "segment"
-        } else {
-            "object"
-        };
-        self.directory
-            .join(format!("{prefix}-{:016x}.dat", id & !OBJECT_BIT))
-    }
-    fn parse_name(name: &str) -> Result<u64, String> {
-        let (rest, bit) = if let Some(s) = name.strip_prefix("segment-") {
-            (s, 0)
-        } else if let Some(s) = name.strip_prefix("object-") {
-            (s, OBJECT_BIT)
-        } else {
-            return Err("unexpected local payload file".into());
-        };
-        let digits = rest
-            .strip_suffix(".dat")
-            .filter(|s| s.len() == 16)
-            .ok_or("invalid local payload filename")?;
-        let id = u64::from_str_radix(digits, 16).map_err(|e| e.to_string())?;
-        if id == 0 || id >= OBJECT_BIT {
-            return Err("invalid local payload file id".into());
-        }
-        Ok(id | bit)
-    }
-    fn sync_directory(&self) -> Result<(), String> {
-        File::open(&self.directory)
-            .and_then(|f| f.sync_all())
-            .map_err(|e| e.to_string())
-    }
     pub fn pin(self: &Arc<Self>) -> FilePin {
         let _gate = self.gc_gate.lock().unwrap_or_else(|e| e.into_inner());
         self.pins.fetch_add(1, Ordering::Acquire);
@@ -279,7 +135,6 @@ impl FileStore {
     }
     pub fn batch(&self) -> FileBatch<'_> {
         FileBatch {
-            store: self,
             writer: self.writer.lock().unwrap_or_else(|e| e.into_inner()),
         }
     }
@@ -293,45 +148,23 @@ impl FileStore {
         length: usize,
     ) -> Result<Vec<u8>, String> {
         let reference = FileRef::decode(encoded)?;
-        if offset
-            .checked_add(length as u64)
-            .is_none_or(|end| end > reference.length)
+        if reference.offset != 16
+            || offset
+                .checked_add(length as u64)
+                .is_none_or(|end| end > reference.length)
         {
-            return Err("local payload range is out of bounds".into());
+            return Err("payload range is out of bounds".into());
         }
-        let file = {
-            let mut cache = self.readers.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(i) = cache.iter().position(|(id, _)| *id == reference.id) {
-                let entry = cache.remove(i).unwrap();
-                let file = entry.1.clone();
-                cache.push_back(entry);
-                file
-            } else {
-                let path = self.path(reference.id);
-                reject_symlink_components(&path, "local payload file", false)?;
-                let file = Arc::new(
-                    File::open(path).map_err(|e| format!("open referenced payload: {e}"))?,
-                );
-                while cache.len() >= 32 {
-                    cache.pop_front();
-                }
-                cache.push_back((reference.id, file.clone()));
-                file
-            }
-        };
-        if reference.offset + reference.length > file.metadata().map_err(|e| e.to_string())?.len() {
-            return Err("referenced local payload is truncated".into());
+        let writer = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        let bytes = writer
+            .blobs
+            .get(&reference.id)
+            .ok_or("payload no longer retained")?;
+        if bytes.len() as u64 != reference.record_length {
+            return Err("payload length mismatch".into());
         }
-        let mut header = [0; 16];
-        read_at(&file, &mut header, reference.offset - 16).map_err(|e| e.to_string())?;
-        if &header[..8] != DATA_MAGIC
-            || u64::from_le_bytes(header[8..].try_into().unwrap()) != reference.length
-        {
-            return Err("local payload framing disagrees with reference".into());
-        }
-        let mut bytes = vec![0; length];
-        read_at(&file, &mut bytes, reference.offset + offset).map_err(|e| e.to_string())?;
-        Ok(bytes)
+        let start = (reference.slice_offset + offset) as usize;
+        Ok(bytes[start..start + length].to_vec())
     }
     pub fn dirty_for_gc(&self) -> bool {
         self.dirty.load(Ordering::Acquire)
@@ -339,11 +172,41 @@ impl FileStore {
     pub fn request_gc(&self) {
         self.dirty.store(true, Ordering::Release);
     }
+    pub(crate) fn memory_bytes(&self) -> usize {
+        self.writer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .blobs
+            .values()
+            .map(Vec::capacity)
+            .sum()
+    }
 }
 
+#[derive(Debug, Clone)]
+struct MemoryBackend(Arc<redb::backends::InMemoryBackend>);
+impl StorageBackend for MemoryBackend {
+    fn len(&self) -> std::io::Result<u64> {
+        self.0.len()
+    }
+    fn read(&self, offset: u64, out: &mut [u8]) -> std::io::Result<()> {
+        self.0.read(offset, out)
+    }
+    fn write(&self, offset: u64, data: &[u8]) -> std::io::Result<()> {
+        self.0.write(offset, data)
+    }
+    fn set_len(&self, len: u64) -> std::io::Result<()> {
+        self.0.set_len(len)
+    }
+    fn sync_data(&self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 #[derive(Debug)]
 pub struct LocalStore {
     metadata: Database,
+    memory: MemoryBackend,
+    checkpoint: checkpoint::Checkpoint,
     pub(crate) files: Arc<FileStore>,
     gc: Mutex<std::sync::Weak<crate::keeper::state::GcController>>,
 }
@@ -364,23 +227,51 @@ impl Deref for FileReadTransaction {
     }
 }
 impl FileReadTransaction {
-    // Archive directory cursors only retain small metadata, never file refs.
     pub fn into_metadata(self) -> redb::ReadTransaction {
         self.transaction
     }
 }
 impl LocalStore {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, String> {
-        let path = path.as_ref();
-        reject_symlink_components(path, "local metadata database", true)?;
-        let exists = path.exists();
-        let files = FileStore::open(path.with_extension("files"), exists)?;
-        let metadata = Database::create(path).map_err(|e| e.to_string())?;
+        let checkpoint = checkpoint::Checkpoint::open(path.as_ref())?;
+        let memory = MemoryBackend(Arc::new(redb::backends::InMemoryBackend::new()));
+        let metadata = Database::builder()
+            .set_cache_size(METADATA_CACHE_BYTES)
+            .create_with_backend(memory.clone())
+            .map_err(|e| e.to_string())?;
         Ok(Self {
             metadata,
-            files: Arc::new(files),
+            memory,
+            checkpoint,
+            files: Arc::default(),
             gc: Mutex::new(std::sync::Weak::new()),
         })
+    }
+    pub(crate) fn note_checkpoint(&self, index: Option<u64>) {
+        self.checkpoint.note(index);
+    }
+    pub(crate) fn read_checkpoint(&self) -> Result<Option<Vec<u8>>, String> {
+        self.checkpoint.read()
+    }
+    pub(crate) fn publish_checkpoint_value(
+        &self,
+        index: Option<u64>,
+        value: &impl serde::Serialize,
+    ) -> Result<bool, String> {
+        self.checkpoint.publish_value(index, value)
+    }
+    #[cfg(test)]
+    pub(crate) fn publish_checkpoint(
+        &self,
+        index: Option<u64>,
+        bytes: &[u8],
+    ) -> Result<bool, String> {
+        self.checkpoint.publish(index, bytes)
+    }
+    /// Backend image plus live payload capacities; excludes redb cache, BTree
+    /// allocations, state structs, Raft, and snapshot construction buffers.
+    pub fn memory_bytes(&self) -> (u64, usize) {
+        (self.memory.len().unwrap_or(0), self.files.memory_bytes())
     }
     pub(crate) fn register_gc(&self, controller: &Arc<crate::keeper::state::GcController>) {
         *self.gc.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(controller);
@@ -401,7 +292,6 @@ impl LocalStore {
             _pin: pin,
         })
     }
-    /// Returns true while a pin or another deletion batch still needs a retry.
     pub(crate) fn gc_files(&self) -> Result<bool, String> {
         self.gc_files_with_hook(|| {})
     }
@@ -413,84 +303,45 @@ impl LocalStore {
         if self.files.pins.load(Ordering::Acquire) != 0 {
             return Ok(true);
         }
-        // Consume only requests that preceded this scan. A concurrent purge
-        // may retire another reference while this read snapshot is alive.
         self.files.dirty.store(false, Ordering::Release);
         let tx = self.metadata.begin_read().map_err(|e| e.to_string())?;
+        #[allow(unused_mut)]
         let mut live = crate::keeper::state::retained_file_ids(&tx)?;
-        let table: TableDefinition<u64, &[u8]> = TableDefinition::new("raft_log_v2");
-        if tx
-            .list_tables()
-            .map_err(|e| e.to_string())?
-            .any(|t| t.name() == "raft_log_v2")
+        #[cfg(test)]
         {
-            let table = tx.open_table(table).map_err(|e| e.to_string())?;
-            for row in table.iter().map_err(|e| e.to_string())? {
-                let (_, bytes) = row.map_err(|e| e.to_string())?;
-                live.insert(FileRef::decode(bytes.value())?.id);
+            let table: TableDefinition<u64, &[u8]> = TableDefinition::new("file_store_test_index");
+            if tx
+                .list_tables()
+                .map_err(|e| e.to_string())?
+                .any(|t| t.name() == table.name())
+            {
+                for row in tx
+                    .open_table(table)
+                    .map_err(|e| e.to_string())?
+                    .iter()
+                    .map_err(|e| e.to_string())?
+                {
+                    let (_, bytes) = row.map_err(|e| e.to_string())?;
+                    live.insert(FileRef::decode(bytes.value())?.id);
+                }
             }
-        }
-        if let Some((id, _, _)) = &self
-            .files
-            .writer
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .active
-        {
-            live.insert(*id);
         }
         after_scan();
-        let mut deleted = 0;
-        let mut more = false;
-        for entry in std::fs::read_dir(&self.files.directory).map_err(|e| e.to_string())? {
-            let entry = entry.map_err(|e| e.to_string())?;
-            if entry.file_name() == "FORMAT" {
-                continue;
-            }
-            let id = FileStore::parse_name(&entry.file_name().to_string_lossy())?;
-            if !live.contains(&id) {
-                if deleted >= 4 {
-                    more = true;
-                    break;
-                }
-                self.files
-                    .readers
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .retain(|(cached, _)| *cached != id);
-                std::fs::remove_file(entry.path()).map_err(|e| e.to_string())?;
-                deleted += 1;
-            }
-        }
-        if deleted > 0 {
-            self.files.sync_directory()?;
+        let mut writer = self.files.writer.lock().unwrap_or_else(|e| e.into_inner());
+        let retired: Vec<_> = writer
+            .blobs
+            .keys()
+            .filter(|id| !live.contains(id))
+            .take(1025)
+            .copied()
+            .collect();
+        let more = retired.len() > 1024;
+        for id in retired.into_iter().take(1024) {
+            writer.blobs.remove(&id);
         }
         self.files.dirty.fetch_or(more, Ordering::AcqRel);
         Ok(self.files.dirty.load(Ordering::Acquire))
     }
 }
-
-#[cfg(unix)]
-fn read_at(file: &File, bytes: &mut [u8], offset: u64) -> std::io::Result<()> {
-    use std::os::unix::fs::FileExt;
-    file.read_exact_at(bytes, offset)
-}
-#[cfg(windows)]
-fn read_at(file: &File, mut bytes: &mut [u8], mut offset: u64) -> std::io::Result<()> {
-    use std::os::windows::fs::FileExt;
-    while !bytes.is_empty() {
-        match file.seek_read(bytes, offset) {
-            Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
-            Ok(n) => {
-                offset += n as u64;
-                bytes = &mut bytes[n..];
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests;

@@ -55,18 +55,19 @@ pub(super) fn encode_snapshot_data(
         .checked_add(payload_len)
         .ok_or_else(|| "Raft snapshot size overflow".to_string())?;
     ensure_snapshot_budget(total_len)?;
-    let payload_bytes = bincode::serialize(payload)
-        .map_err(|error| format!("encode Raft snapshot payload: {error}"))?;
-    if payload_bytes.len() != payload_len {
-        return Err("Raft snapshot measured size changed during serialization".to_string());
-    }
     let mut bytes = Vec::with_capacity(total_len);
     bytes.extend_from_slice(&SNAPSHOT_DATA_MAGIC);
     bytes.extend_from_slice(&STATE_MACHINE_SNAPSHOT_VERSION.to_be_bytes());
     bytes.extend_from_slice(&(payload_len as u64).to_be_bytes());
     bytes.extend_from_slice(&snapshot_meta_digest(meta)?);
-    bytes.extend_from_slice(&Sha256::digest(&payload_bytes));
-    bytes.extend_from_slice(&payload_bytes);
+    bytes.extend_from_slice(&[0; 32]);
+    bincode::serialize_into(&mut bytes, payload)
+        .map_err(|e| format!("encode Raft snapshot payload: {e}"))?;
+    if bytes.len() != total_len {
+        return Err("Raft snapshot measured size changed during serialization".into());
+    }
+    let digest = Sha256::digest(&bytes[SNAPSHOT_DATA_HEADER_BYTES..]);
+    bytes[52..84].copy_from_slice(&digest);
     Ok(bytes)
 }
 
@@ -575,7 +576,7 @@ impl PersistentStateMachine {
     pub(super) fn persist_snapshot(
         &self,
         snapshot: &StoredSnapshot,
-    ) -> Result<(), StorageError<NodeId>> {
+    ) -> Result<bool, StorageError<NodeId>> {
         let subject = ErrorSubject::Snapshot(Some(snapshot.meta.signature()));
         validate_snapshot_data_for_meta(&snapshot.data, &snapshot.meta)
             .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
@@ -585,30 +586,15 @@ impl PersistentStateMachine {
             .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
         ensure_snapshot_budget(measured)
             .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
-        let bytes = bincode::serialize(snapshot).map_err(|error| {
-            storage_error(
-                ErrorSubject::Snapshot(Some(snapshot.meta.signature())),
-                ErrorVerb::Write,
-                error,
-            )
-        })?;
-        ensure_snapshot_budget(bytes.len()).map_err(|error| {
-            storage_error(
-                ErrorSubject::Snapshot(Some(snapshot.meta.signature())),
-                ErrorVerb::Write,
-                error,
-            )
-        })?;
-        self.write_value(
-            SNAPSHOT_KEY,
-            &bytes,
-            ErrorSubject::Snapshot(Some(snapshot.meta.signature())),
-        )
+        self.database
+            .publish_checkpoint_value(snapshot.meta.last_log_id.map(|id| id.index), snapshot)
+            .map_err(|e| storage_error(subject, ErrorVerb::Write, e))
     }
 
     pub(super) fn snapshot_payload(
         &self,
         state: &PersistentState,
+        transaction: &crate::keeper::files::FileReadTransaction,
     ) -> Result<StateMachineSnapshot, StorageError<NodeId>> {
         let subject = ErrorSubject::StateMachine;
         macro_rules! r {
@@ -617,7 +603,6 @@ impl PersistentStateMachine {
                     .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?
             };
         }
-        let transaction = r!(self.database.begin_read());
         macro_rules! bytes_rows {
             ($definition:expr) => {{
                 let table = r!(transaction.open_table($definition));
@@ -808,18 +793,11 @@ impl PersistentStateMachine {
             };
         }
         let state_bytes = w!(bincode::serialize(&payload.state));
-        let snapshot_size = w!(bincode::serialized_size(stored));
-        let snapshot_size = usize::try_from(snapshot_size)
-            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
-        ensure_snapshot_budget(snapshot_size)
-            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
-        let snapshot_bytes = w!(bincode::serialize(stored));
-        ensure_snapshot_budget(snapshot_bytes.len())
-            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
         let _pin = self.database.files.pin();
         let mut transaction = w!(self.database.begin_write());
         w!(transaction.set_durability(Durability::Immediate));
         let mut files = self.database.files.batch();
+        let mut journal_commands = BTreeMap::<Vec<u8>, ([u8; 48], &[u8])>::new();
         macro_rules! replace_bytes {
             ($definition:expr, $rows:expr) => {{
                 let keys = {
@@ -841,7 +819,32 @@ impl PersistentStateMachine {
                     let bytes = if $definition.name() == JOURNAL_TABLE.name()
                         || $definition.name() == REGION_RECORD_TABLE.name()
                     {
-                        reference = w!(files.append(value, false));
+                        reference = if $definition.name() == REGION_RECORD_TABLE.name() {
+                            match journal_commands.get(key) {
+                                Some((shared, command)) if *command == value.as_slice() => *shared,
+                                Some(_) => {
+                                    return Err(storage_error(
+                                        subject.clone(),
+                                        ErrorVerb::Write,
+                                        "snapshot journal and record disagree",
+                                    ))
+                                }
+                                None => w!(files.append(value)),
+                            }
+                        } else {
+                            let reference = w!(files.append(value));
+                            if let Some(range) = w!(RegionEvent::encoded_wal_range(value)) {
+                                let command = &value[range.clone()];
+                                let identity = w!(WalTxnRecordV1::encoded_identity(command));
+                                let lsn = w!(WalTxnRecordV1::encoded_position(command)).0;
+                                let record_key =
+                                    w!(stream_record_key(&StreamKeyV1::from(&identity), lsn));
+                                let shared = w!(w!(FileRef::decode(&reference))
+                                    .slice(range.start as u64, range.len() as u64));
+                                journal_commands.insert(record_key, (shared, command));
+                            }
+                            reference
+                        };
                         reference.as_slice()
                     } else {
                         value.as_slice()
@@ -926,8 +929,6 @@ impl PersistentStateMachine {
         {
             let mut table = w!(transaction.open_table(STATE_TABLE));
             w!(table.insert(STATE_KEY, state_bytes.as_slice()));
-            let reference = w!(files.append(&snapshot_bytes, true));
-            w!(table.insert(SNAPSHOT_KEY, reference.as_slice()));
             w!(table.remove(JOURNAL_GC_KEY));
             let local_bytes = payload.journal.iter().try_fold(0u64, |total, (_, bytes)| {
                 total.checked_add(bytes.len() as u64).ok_or_else(|| {
@@ -945,11 +946,10 @@ impl PersistentStateMachine {
             w!(table.remove(ARCHIVE_PROJECTION_KEY));
             if let Some(projection) = &payload.archive_projection {
                 let bytes = w!(bincode::serialize(projection));
-                let reference = w!(files.append(&bytes, true));
+                let reference = w!(files.append(&bytes));
                 w!(table.insert(ARCHIVE_PROJECTION_KEY, reference.as_slice()));
             }
         }
-        w!(files.sync());
         drop(files);
         w!(transaction.commit());
         self.database.request_file_gc();
@@ -958,29 +958,49 @@ impl PersistentStateMachine {
 }
 impl RaftSnapshotBuilder<RaftTypeConfig> for PersistentStateMachine {
     async fn build_snapshot(&mut self) -> Result<Snapshot<RaftTypeConfig>, StorageError<NodeId>> {
+        // Hold the application lock only while capturing the matching state and
+        // redb MVCC view. That view pins its memory payloads while apply continues.
         let state_guard = self.state.read().await;
-        let payload = self.snapshot_payload(&state_guard)?;
-        let state = payload.state.clone();
-        let index = self.snapshot_index.fetch_add(1, Ordering::Relaxed) + 1;
-        let snapshot_id = match state.last_applied_log {
-            Some(log_id) => format!("{}-{}-{index}", log_id.leader_id, log_id.index),
-            None => format!("--{index}"),
-        };
-        let meta = SnapshotMeta {
-            last_log_id: state.last_applied_log,
-            last_membership: state.last_membership,
-            snapshot_id,
-        };
-        let data = encode_snapshot_data(&meta, &payload)
-            .map_err(|error| storage_error(ErrorSubject::StateMachine, ErrorVerb::Read, error))?;
+        let state = state_guard.clone();
+        let transaction = self
+            .database
+            .begin_read()
+            .map_err(|e| storage_error(ErrorSubject::StateMachine, ErrorVerb::Read, e))?;
         drop(state_guard);
-        let stored = StoredSnapshot {
-            meta: meta.clone(),
-            data: data.clone(),
-        };
-        self.persist_snapshot(&stored)?;
+        let index = self.snapshot_index.fetch_add(1, Ordering::Relaxed) + 1;
+        let this = self.clone();
+        let (meta, data) = tokio::task::spawn_blocking(move || {
+            let payload = this.snapshot_payload(&state, &transaction)?;
+            drop(transaction);
+            let snapshot_id = match state.last_applied_log {
+                Some(log_id) => format!("{}-{}-{index}", log_id.leader_id, log_id.index),
+                None => format!("--{index}"),
+            };
+            let meta = SnapshotMeta {
+                last_log_id: state.last_applied_log,
+                last_membership: state.last_membership,
+                snapshot_id,
+            };
+            let data = encode_snapshot_data(&meta, &payload)
+                .map_err(|e| storage_error(ErrorSubject::StateMachine, ErrorVerb::Read, e))?;
+            drop(payload);
+            let stored = StoredSnapshot {
+                meta: meta.clone(),
+                data,
+            };
+            this.persist_snapshot(&stored)?;
+            Ok::<_, StorageError<NodeId>>((meta, stored.data))
+        })
+        .await
+        .map_err(|e| storage_error(ErrorSubject::StateMachine, ErrorVerb::Read, e))??;
         self.database.request_file_gc();
-        *self.current_snapshot.write().await = Some(stored);
+        let mut latest = self.current_snapshot.write().await;
+        if latest
+            .as_ref()
+            .is_none_or(|old| old.last_log_id <= meta.last_log_id)
+        {
+            *latest = Some(meta.clone());
+        }
         Ok(Snapshot {
             meta,
             snapshot: Box::new(Cursor::new(data)),
@@ -1005,10 +1025,14 @@ impl RaftStateMachine<RaftTypeConfig> for PersistentStateMachine {
         I::IntoIter: openraft::OptionalSend,
     {
         let mut current = self.state.write().await;
-        let mut state = current.clone();
-        let mut changes = StateChanges::default();
         let mut responses = Vec::new();
         for entry in entries {
+            // Each Raft entry is an atomic application transaction. Later
+            // entries must observe all earlier table updates during replay.
+            // Memory commits need no fsync, so there is no durability cost to
+            // keeping the same order regardless of Raft's delivery batching.
+            let mut state = current.clone();
+            let mut changes = StateChanges::default();
             state.last_applied_log = Some(entry.log_id);
             let response = match entry.payload {
                 EntryPayload::Blank => RaftAppResponse::Empty,
@@ -1028,17 +1052,17 @@ impl RaftStateMachine<RaftTypeConfig> for PersistentStateMachine {
             responses.push(encode_response(&response).map_err(|error| {
                 storage_error(ErrorSubject::Apply(entry.log_id), ErrorVerb::Write, error)
             })?);
-        }
-        let gc_needed = changes.gc_journal_through.is_some()
-            || !changes.gc_records_through.is_empty()
-            || !changes.gc_receipts_through.is_empty();
-        self.persist_state_and_changes(&state, &changes)?;
-        *current = state;
-        if changes.gc_journal_through.is_some() {
-            crate::support::failpoint::crash("journal-confirm-before-local-prune");
-        }
-        if gc_needed {
-            self.schedule_gc();
+            let gc_needed = changes.gc_journal_through.is_some()
+                || !changes.gc_records_through.is_empty()
+                || !changes.gc_receipts_through.is_empty();
+            self.persist_state_and_changes(&state, &changes)?;
+            *current = state;
+            if changes.gc_journal_through.is_some() {
+                crate::support::failpoint::crash("journal-confirm-before-local-prune");
+            }
+            if gc_needed {
+                self.schedule_gc();
+            }
         }
         Ok(responses)
     }
@@ -1059,7 +1083,7 @@ impl RaftStateMachine<RaftTypeConfig> for PersistentStateMachine {
         snapshot: Box<Cursor<Vec<u8>>>,
     ) -> Result<(), StorageError<NodeId>> {
         // Block all Region reads before touching redb and keep the guard until
-        // both persistent tables and in-memory metadata name the same snapshot.
+        // both memory tables and application metadata name the same snapshot.
         let mut current = self.state.write().await;
         let subject = ErrorSubject::Snapshot(Some(meta.signature()));
         let data = (*snapshot).into_inner();
@@ -1080,23 +1104,50 @@ impl RaftStateMachine<RaftTypeConfig> for PersistentStateMachine {
             meta: meta.clone(),
             data,
         };
+        // Publish the self-contained image before acknowledging installation.
+        if !self.persist_snapshot(&stored)? {
+            return Err(storage_error(
+                subject,
+                ErrorVerb::Write,
+                "snapshot is older than the published recovery checkpoint",
+            ));
+        }
         self.install_snapshot_payload(&payload, &stored)?;
         *current = payload.state;
-        *self.current_snapshot.write().await = Some(stored);
+        let mut latest = self.current_snapshot.write().await;
+        if latest
+            .as_ref()
+            .is_none_or(|old| old.last_log_id <= stored.meta.last_log_id)
+        {
+            *latest = Some(stored.meta);
+        }
         Ok(())
     }
 
     async fn get_current_snapshot(
         &mut self,
     ) -> Result<Option<Snapshot<RaftTypeConfig>>, StorageError<NodeId>> {
-        Ok(self
-            .current_snapshot
-            .read()
-            .await
-            .as_ref()
-            .map(|snapshot| Snapshot {
-                meta: snapshot.meta.clone(),
-                snapshot: Box::new(Cursor::new(snapshot.data.clone())),
+        let database = self.database.clone();
+        tokio::task::spawn_blocking(move || {
+            let bytes = database
+                .read_checkpoint()
+                .map_err(|e| storage_error(ErrorSubject::StateMachine, ErrorVerb::Read, e))?;
+            let Some(bytes) = bytes else { return Ok(None) };
+            let stored: StoredSnapshot = bincode::deserialize(&bytes)
+                .map_err(|e| storage_error(ErrorSubject::StateMachine, ErrorVerb::Read, e))?;
+            validate_snapshot_data_for_meta(&stored.data, &stored.meta)
+                .map_err(|e| storage_error(ErrorSubject::StateMachine, ErrorVerb::Read, e))?;
+            // The bootstrap image is local recovery state, not a Raft snapshot
+            // until an actual entry has been applied.
+            if stored.meta.last_log_id.is_none() {
+                return Ok(None);
+            }
+            Ok(Some(Snapshot {
+                meta: stored.meta,
+                snapshot: Box::new(Cursor::new(stored.data)),
             }))
+        })
+        .await
+        .map_err(|e| storage_error(ErrorSubject::StateMachine, ErrorVerb::Read, e))?
     }
 }

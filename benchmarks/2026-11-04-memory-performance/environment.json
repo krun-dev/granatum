@@ -1,0 +1,10 @@
+{
+  "cpu_model": "Intel(R) Xeon(R) Platinum 8457C",
+  "logical_cpus": 64,
+  "memory_kib": 519642652,
+  "filesystem": "Filesystem     Type 1K-blocks     Used Available Use% Mounted on\n/dev/vda2      ext4 102830724 32878804  65670776  34% /\n",
+  "kernel": "5.10.135-6.ve1.x86_64",
+  "python": "3.6.8 (default, Jun 20 2023, 11:53:23) \n[GCC 4.8.5 20150623 (Red Hat 4.8.5-44)]",
+  "shared_host": true,
+  "started_utc": "2026-11-04T04:49:38.411769+00:00"
+}

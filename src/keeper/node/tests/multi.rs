@@ -744,7 +744,7 @@ fn configured_node_identity_and_rpc_group_boundaries_are_enforced() {
         KeeperInitialization::Existing
     )
     .is_err());
-    fs::remove_file(root.join("node-1/keeper/regions/41/raft.redb")).unwrap();
+    fs::remove_file(root.join("node-1/keeper/regions/41/state.checkpoint")).unwrap();
     assert!(KeeperHost::start_node(
         &root.join("node-1"),
         "multi-test".into(),

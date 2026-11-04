@@ -5,7 +5,6 @@ pub enum Phase {
     Rpc,
     RaftWait,
     RaftAppend,
-    RaftMetadata,
     Apply,
     ApplyMetadata,
     PayloadSync,
@@ -23,11 +22,10 @@ pub enum Phase {
     ObjectPut,
 }
 #[cfg(feature = "benchmarks")]
-const PHASES: [&str; 19] = [
+const PHASES: [&str; 18] = [
     "rpc",
     "raft_wait",
     "raft_append",
-    "raft_metadata",
     "apply",
     "apply_metadata",
     "payload_sync",
@@ -51,13 +49,13 @@ struct Counter {
     bytes: std::sync::atomic::AtomicU64,
 }
 #[cfg(feature = "benchmarks")]
-static COUNTERS: [Counter; 19] = [const {
+static COUNTERS: [Counter; 18] = [const {
     Counter {
         calls: std::sync::atomic::AtomicU64::new(0),
         ns: std::sync::atomic::AtomicU64::new(0),
         bytes: std::sync::atomic::AtomicU64::new(0),
     }
-}; 19];
+}; 18];
 pub struct Timer {
     #[cfg(feature = "benchmarks")]
     phase: Phase,

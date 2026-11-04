@@ -383,6 +383,7 @@ fn records_are_paged_persisted_and_compacted_after_frozen_checkpoint() {
             PageLookup::Found { ref page, source_lsn: 2 }
                 if page == &vec![2; 512]
         ));
+        runtime.block_on(state.build_snapshot()).unwrap();
     }
 
     {
@@ -453,6 +454,7 @@ fn records_are_paged_persisted_and_compacted_after_frozen_checkpoint() {
                 .unwrap(),
             CommitStatus::Committed(_)
         ));
+        runtime.block_on(state.build_snapshot()).unwrap();
     }
 
     {
@@ -653,7 +655,7 @@ fn snapshot_round_trip_preserves_retained_tail_and_idempotency() {
             .block_on(reopened.region_view(&identity))
             .unwrap()
             .commit_lsn,
-        2
+        1 // only the checkpoint is recovered without a Raft quorum/replay
     );
     assert_eq!(
         runtime
@@ -855,6 +857,7 @@ fn receipt_window_expires_independently_from_wal_payload() {
             5
         );
         runtime.block_on(wait_for_gc(&state));
+        runtime.block_on(state.build_snapshot()).unwrap();
     }
     {
         let state =
@@ -959,6 +962,7 @@ fn one_region_isolates_two_streams_across_restart_and_gc() {
                 .commit_lsn,
             1
         );
+        runtime.block_on(state.build_snapshot()).unwrap();
     }
 
     {
@@ -1047,6 +1051,7 @@ fn one_region_isolates_two_streams_across_restart_and_gc() {
                 .unwrap(),
             CommitStatus::Committed(_)
         ));
+        runtime.block_on(state.build_snapshot()).unwrap();
     }
 
     {
@@ -1337,6 +1342,7 @@ fn frozen_checkpoint_allows_active_commits_and_confirms_without_moving_head() {
         .block_on(state.records_page(&identity, 1, 10, 1024 * 1024))
         .unwrap();
     assert_eq!(tail.commands, vec![second.command, third.command]);
+    runtime.block_on(state.build_snapshot()).unwrap();
     drop(state);
     let reopened =
         PersistentStateMachine::open_existing(Arc::new(LocalStore::open(&path).unwrap()), 1)
@@ -1613,7 +1619,7 @@ fn snapshot_and_restart_preserve_independent_pending_and_sealed_catalogs() {
 }
 
 #[test]
-fn corrupt_head_receipt_or_catalog_stops_apply_without_advancing_or_partial_writes() {
+fn corrupt_state_stops_the_failing_entry_without_undoing_prior_entries() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -1701,18 +1707,21 @@ fn corrupt_head_receipt_or_catalog_stops_apply_without_advancing_or_partial_writ
             entry(before + 2, failing_request),
         ]));
         assert!(result.is_err(), "{corruption} corruption must stop apply");
-        assert_eq!(runtime.block_on(state.last_applied_index()), before);
-        assert!(matches!(
-            runtime.block_on(state.region_view(&identity_b)),
-            Err(RpcError::StreamNotFound)
-        ));
+        assert_eq!(runtime.block_on(state.last_applied_index()), before + 1);
+        assert_eq!(
+            runtime
+                .block_on(state.region_view(&identity_b))
+                .unwrap()
+                .commit_lsn,
+            0
+        );
         drop(state);
         let _ = std::fs::remove_file(path);
     }
 }
 
 #[test]
-fn reopen_resumes_durable_gc_markers_without_building_a_full_snapshot() {
+fn reopen_discards_uncheckpointed_gc_edits() {
     let path = test_path("gc-restart-resume");
     let identity = record(0, 1, 1).identity;
     let stream_key = encode_stream_key(&StreamKeyV1::from(&identity)).unwrap();
@@ -1752,7 +1761,7 @@ fn reopen_resumes_durable_gc_markers_without_building_a_full_snapshot() {
         PersistentStateMachine::open_existing(Arc::new(LocalStore::open(&path).unwrap()), 1)
             .unwrap();
     assert_eq!(state.snapshot_index.load(Ordering::Relaxed), 0);
-    assert!(runtime.block_on(state.current_snapshot.read()).is_none());
+    assert!(runtime.block_on(state.current_snapshot.read()).is_some());
     runtime.block_on(wait_for_gc(&state));
     assert!(state.next_gc_marker(DB_RECORD_GC_TABLE).unwrap().is_none());
     drop(state);
@@ -1777,8 +1786,7 @@ fn dropping_last_state_machine_joins_gc_before_immediate_reopen() {
         {
             let _pin = state.database.files.pin();
             let mut files = state.database.files.batch();
-            let reference = files.append(&[0x5a; 64], false).unwrap();
-            files.sync().unwrap();
+            let reference = files.append(&[0x5a; 64]).unwrap();
             let mut records = transaction.open_table(REGION_RECORD_TABLE).unwrap();
             for lsn in 1..=4096_u64 {
                 let key = stream_record_key(&stream, lsn).unwrap();
@@ -1816,35 +1824,29 @@ fn dropping_last_state_machine_joins_gc_before_immediate_reopen() {
 }
 
 #[test]
-fn old_state_tables_are_rejected_even_when_v14_tables_exist() {
-    const LEGACY_STATE: TableDefinition<&str, &[u8]> =
-        TableDefinition::new("raft_state_machine_v5");
-    let path = test_path("mixed-schema-rejected");
+fn checkpoint_metadata_mismatch_is_rejected_on_restart() {
+    let path = test_path("checkpoint-mismatch");
     let identity = record(0, 1, 1).identity;
-    {
-        let state = PersistentStateMachine::create(
-            Arc::new(LocalStore::open(&path).unwrap()),
-            1,
-            GroupState::region(identity, &[]).unwrap(),
-        )
+    let database = Arc::new(LocalStore::open(&path).unwrap());
+    let state = PersistentStateMachine::create(
+        database.clone(),
+        1,
+        GroupState::region(identity, &[]).unwrap(),
+    )
+    .unwrap();
+    let bytes = database.read_checkpoint().unwrap().unwrap();
+    let mut stored: StoredSnapshot = bincode::deserialize(&bytes).unwrap();
+    stored.meta.snapshot_id = "incorrect metadata".into();
+    database
+        .publish_checkpoint(None, &bincode::serialize(&stored).unwrap())
         .unwrap();
-        drop(state);
-    }
-    {
-        let database = LocalStore::open(&path).unwrap();
-        let transaction = database.begin_write().unwrap();
-        transaction
-            .open_table(LEGACY_STATE)
-            .unwrap()
-            .insert("state", [1].as_slice())
-            .unwrap();
-        transaction.commit().unwrap();
-    }
+    drop(state);
+    drop(database);
     let error =
         PersistentStateMachine::open_existing(Arc::new(LocalStore::open(&path).unwrap()), 1)
             .unwrap_err();
-    assert!(error.contains("incompatible pre-release"));
-    let _ = std::fs::remove_file(path);
+    assert!(error.contains("meta digest mismatch"), "{error}");
+    std::fs::remove_file(path).unwrap();
 }
 
 #[test]
@@ -2052,6 +2054,7 @@ fn archive_pending_survives_raft_snapshot_and_confirm_keeps_base_behind_head() {
         decode_response(&response[0]).unwrap(),
         RaftAppResponse::GenerationFrozen(Err(_))
     ));
+    runtime.block_on(target.build_snapshot()).unwrap();
     drop(target);
     drop(state);
     let target =
@@ -2707,3 +2710,96 @@ fn client_receipt_snapshot_expiry_and_wal_atomicity() {
 fn fs_remove_test(path: &std::path::Path) {
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn snapshot_mvcc_view_stays_consistent_while_new_commits_are_applied() {
+    let path = test_path("snapshot-mvcc");
+    let first = request(record(0, 1, 1));
+    let second = request(record(1, 1, 2));
+    let RaftCommandV1::CommitWal(first_record) = RaftCommandV1::decode(&first.command).unwrap();
+    let identity = first_record.identity;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let database = Arc::new(LocalStore::open(&path).unwrap());
+    let mut machine = PersistentStateMachine::create(
+        database,
+        1,
+        GroupState::region(identity.clone(), &[]).unwrap(),
+    )
+    .unwrap();
+    runtime
+        .block_on(machine.apply(vec![
+            entry(
+                1,
+                initialize_base_request(identity.clone(), [8; 32], 512, 1),
+            ),
+            entry(
+                2,
+                RaftAppRequest::Commit {
+                    request: first.clone(),
+                },
+            ),
+        ]))
+        .unwrap();
+    let guard = runtime.block_on(machine.state.read());
+    let state = guard.clone();
+    let transaction = machine.database.begin_read().unwrap();
+    drop(guard);
+    runtime
+        .block_on(machine.apply(vec![entry(3, RaftAppRequest::Commit { request: second })]))
+        .unwrap();
+    let old = machine.snapshot_payload(&state, &transaction).unwrap();
+    validate_snapshot_payload(&old).unwrap();
+    assert_eq!(old.state.last_applied_log.unwrap().index, 2);
+    assert_eq!(old.records.len(), 1);
+    assert_eq!(old.journal.len(), 2);
+    drop(transaction);
+    let current = runtime.block_on(machine.build_snapshot()).unwrap();
+    let current = decode_snapshot_payload(current.snapshot.get_ref()).unwrap();
+    assert_eq!(current.state.last_applied_log.unwrap().index, 3);
+    assert_eq!(current.records.len(), 2);
+    assert_eq!(current.journal.len(), 3);
+    // The journal and live record point into the same framed immutable payload.
+    let tx = machine.database.begin_read().unwrap();
+    let records = tx.open_table(REGION_RECORD_TABLE).unwrap();
+    let key = stream_record_key(&StreamKeyV1::from(&identity), 1).unwrap();
+    let record_bytes = records
+        .get(key.as_slice())
+        .unwrap()
+        .unwrap()
+        .value()
+        .to_vec();
+    let record = FileRef::decode(&record_bytes).unwrap();
+    let journals = tx.open_table(JOURNAL_TABLE).unwrap();
+    let event = FileRef::decode(
+        journals
+            .get(2u64.to_be_bytes().as_slice())
+            .unwrap()
+            .unwrap()
+            .value(),
+    )
+    .unwrap();
+    assert_eq!(record.id, event.id);
+    let event_bytes = journals
+        .get(2u64.to_be_bytes().as_slice())
+        .unwrap()
+        .unwrap()
+        .value()
+        .to_vec();
+    let encoded_event = machine.database.files.read(&event_bytes).unwrap();
+    let range = RegionEvent::encoded_wal_range(&encoded_event)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        record_bytes,
+        event.slice(range.start as u64, range.len() as u64).unwrap()
+    );
+    assert_eq!(
+        machine.database.files.read(&record_bytes).unwrap(),
+        first.command
+    );
+}
+
+mod memory;

@@ -33,7 +33,6 @@ use openraft::raft::{
     AppendEntriesRequest, AppendEntriesResponse, InstallSnapshotRequest, InstallSnapshotResponse,
     VoteRequest, VoteResponse,
 };
-use openraft::storage::RaftLogStorage;
 use openraft::{BasicNode, Config, Raft, SnapshotPolicy};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -98,6 +97,7 @@ struct RegionService {
     region_raft: AppRaft,
     meta_state: PersistentStateMachine,
     region_state: PersistentStateMachine,
+    #[cfg(test)]
     region_log: FileLogStore,
     client_writes: AtomicU64,
     rpc_requests: AtomicU64,
@@ -169,7 +169,10 @@ fn prepare_keeper_paths(root: &Path, region_id: u64) -> Result<(PathBuf, PathBuf
     ensure_keeper_directory(&regions, "Keeper Regions")?;
     let region = regions.join(region_id.to_string());
     ensure_keeper_directory(&region, "Keeper Region")?;
-    Ok((meta.join("raft.redb"), region.join("raft.redb")))
+    Ok((
+        meta.join("state.checkpoint"),
+        region.join("state.checkpoint"),
+    ))
 }
 
 impl KeeperHost {
@@ -810,6 +813,9 @@ async fn start_group(
             .map_err(|error| format!("initialize {cluster_name} Raft: {error}"))?;
     }
     wait_for_leader(&raft, cluster_name).await?;
+    raft.ensure_linearizable()
+        .await
+        .map_err(|e| format!("recover {cluster_name} committed state: {e}"))?;
     Ok(raft)
 }
 
@@ -890,6 +896,7 @@ async fn open_region(
         region_raft: raft,
         meta_state,
         region_state: state,
+        #[cfg(test)]
         region_log: log,
         client_writes: AtomicU64::new(0),
         rpc_requests: AtomicU64::new(0),

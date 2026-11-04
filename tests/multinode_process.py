@@ -15,6 +15,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--s3", action="store_true", help="use the configured test S3 namespace")
+    parser.add_argument("--snapshot-logs", type=int, default=16)
     args = parser.parse_args()
     binary = str(args.binary.resolve())
     env = os.environ.copy()
@@ -23,7 +24,7 @@ def main():
                     storage_shard_id=41, shard_incarnation=1, placement_epoch=1)
     env.update(CLUSTER_ID=cluster, TENANT_ID=identity["tenant_id"], DB_ID=identity["db_id"],
                TIMELINE_ID="main", STORAGE_SHARD_ID="41", SHARD_INCARNATION="1",
-               PLACEMENT_EPOCH="1", GRANATUM_RAFT_SNAPSHOT_LOGS="16")
+               PLACEMENT_EPOCH="1", GRANATUM_RAFT_SNAPSHOT_LOGS=str(args.snapshot_logs))
     if args.s3:
         env.pop("GRANATUM_UNSAFE_LOCAL_NO_S3", None)
         env.update(GRANATUM_ARCHIVE_INTERVAL_MS="50", GRANATUM_COMPACTION_INTERVAL_MS="0")
@@ -131,7 +132,33 @@ def main():
                 time.sleep(0.5)
             assert "verified|201|20301" in sql("SELECT 'verified|'||count(*)||'|'||sum(id) FROM items;")
             assert "integrity|ok" in sql("SELECT 'integrity|'||integrity_check FROM pragma_integrity_check;")
-            print(f"granatum: three-process Raft SQL, SIGKILL failover and restart passed ({'S3' if args.s3 else 'local'})")
+            # No process retains memory. A lone restarted replica must not
+            # expose snapshot-only state before quorum confirmation/replay.
+            for child in children.values():
+                child.kill()
+                child.wait(timeout=5)
+            start(elected)
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                try:
+                    status(elected)
+                    break
+                except (AssertionError, subprocess.TimeoutExpired, ValueError):
+                    time.sleep(0.05)
+            try:
+                status(elected, linearizable=True)
+            except (AssertionError, subprocess.TimeoutExpired):
+                pass
+            else:
+                raise AssertionError("restarted minority served a linearizable read")
+            for i in members:
+                if i != elected:
+                    start(i)
+            wait_leader("meta")
+            wait_leader()
+            assert "verified|201|20301" in sql("SELECT 'verified|'||count(*)||'|'||sum(id) FROM items;")
+            assert "integrity|ok" in sql("SELECT 'integrity|'||integrity_check FROM pragma_integrity_check;")
+            print(f"granatum: three-process Raft SQL, SIGKILL failover, whole-cluster restart and minority read gate passed ({'S3' if args.s3 else 'local'})")
         except BaseException:
             for log in logs:
                 log.flush()

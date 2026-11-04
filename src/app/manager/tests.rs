@@ -115,7 +115,7 @@ fn multiple_regions_register_concurrently_run_sql_and_reopen_together() {
     for region in [71, 72] {
         assert!(root
             .0
-            .join(format!("keeper/regions/{region}/raft.redb"))
+            .join(format!("keeper/regions/{region}/state.checkpoint"))
             .is_file());
     }
     drop(manager);
@@ -217,7 +217,7 @@ fn missing_registered_region_store_is_not_recreated_on_restart() {
         .exec("CREATE TABLE saved(value); INSERT INTO saved VALUES(9)")
         .unwrap();
     drop(manager);
-    let path = root.0.join("keeper/regions/72/raft.redb");
+    let path = root.0.join("keeper/regions/72/state.checkpoint");
     let parked = path.with_extension("parked");
     fs::rename(&path, &parked).unwrap();
     let error = RuntimeManager::open(&root.0, config(2), first.clone()).unwrap_err();

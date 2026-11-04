@@ -1,8 +1,12 @@
 # 真实对象存储性能对照方案
 
+最新实现与容量测量：[全内存状态机与 500 库内存占用](2026-11-04-memory-state-machine.md)。该报告衡量 Keeper 状态机，不是一次新的完整 S3 性能矩阵。
+
 本轮目标：在同一台机器、同一份 SQLite amalgamation、相同 SQL/参数和数据分布下，对比 Granatum 与本地 SQLite。MinIO 只用于验证测试工具，不作为真实 OSS 的性能结果。
 
-最新结果见[单节点与三节点同机对照](2026-11-03-multinode-performance.md)。历史结果：[完整性能与正确性验证：两档各三轮](2026-11-03-full-performance-validation.md)、[compaction 物理窗口与后台预取复测](2026-11-03-compaction-prefetch-performance.md)、[归档与 compaction 优化复测](2026-11-03-archive-compaction-performance.md)、[读链路优化复测](2026-11-03-read-path-performance.md)、[顺序文件存储复测](2026-11-03-file-storage-performance.md)、[首轮 TOS 内网性能报告](2026-11-03-tos-performance.md)、[编解码优化复测及写放大诊断](2026-11-03-tos-codec-rerun.md)、[本地 WAL 编解码简化](2026-11-03-codec-review.md)。
+后续写入路径改造方向见[Keeper 文件存储复核](2026-11-04-write-path-review.md)。该轮对照已按用户要求中止，不作为新的完整性能报告。
+
+最新结果见[内存状态机：本地、单节点与三节点同机对照](2026-11-04-memory-performance.md)。历史结果：[磁盘状态机的单节点与三节点对照](2026-11-03-multinode-performance.md)、[完整性能与正确性验证：两档各三轮](2026-11-03-full-performance-validation.md)、[compaction 物理窗口与后台预取复测](2026-11-03-compaction-prefetch-performance.md)、[归档与 compaction 优化复测](2026-11-03-archive-compaction-performance.md)、[读链路优化复测](2026-11-03-read-path-performance.md)、[顺序文件存储复测](2026-11-03-file-storage-performance.md)、[首轮 TOS 内网性能报告](2026-11-03-tos-performance.md)、[编解码优化复测及写放大诊断](2026-11-03-tos-codec-rerun.md)、[本地 WAL 编解码简化](2026-11-03-codec-review.md)。
 
 ## 当前测试目标：火山北京 TOS，限内网
 
@@ -92,6 +96,27 @@ python3 scripts/perf-s3-preflight.py \
 脚本会创建随机子目录，并且只清理本次已知对象/版本，不使用 LIST。若 PUT 响应丢失，无法确认版本的键会列入 `unresolved_put_keys`，报告清理未完成，不盲目删除其他版本。条件语义不满足时退出码为 2，完整应用压测应停止；请求或清理异常为 1。`--microbench` 的普通 PUT/GET/Range 耗时仅表示当前网络下的 OSS API 服务微基准，不是 Granatum 的 SQL 性能；12 个样本也不足以作为正式 p99/SLA 结论。
 
 ## 执行 SQL 对照
+
+跨机 Raft 对照沿用同一个 SQL 负载，Compute 在编排机、三个 Keeper 分别启动在指定机器上。三台机器须预先部署同一绝对路径的二进制及 `scripts/performance-remote-node.py`，开放私网 Keeper 端口，并允许编排机使用 SSH 管理测试进程。SQL 和 Raft 直接走 TCP；SSH 仅用于启动和停止。
+
+```sh
+python3 scripts/run-raft-performance.py \
+  --binary /YOUR_DEPLOYMENT/granatum --workdir /YOUR_TEST_DISK/raft-perf \
+  --bucket YOUR_BENCHMARK_BUCKET --topologies three \
+  --remote-keepers NODE_1 NODE_2 NODE_3 --repeats 3
+```
+
+`--topologies native one three` 选择同机对照，默认即这三种；`--start-repeat` 用于跨多次调用交替版本顺序。跨机总 RSS 尚未同步采样，结果为空，不填零。`--profile` 仅支持同机，且采样阶段与正式计时分开。
+
+只验证单行提交路径时可使用较短的专项负载：每轮加载 64 MiB、热读 10,000 次、单行写 1,000 笔。它不包含混合负载、冷读或 compaction，不能作为完整矩阵的替代结果。
+
+```sh
+python3 scripts/run-keeper-write-performance.py \
+  --binary /YOUR_DEPLOYMENT/granatum --workdir /YOUR_TEST_DISK/write-perf \
+  --bucket YOUR_BENCHMARK_BUCKET --hosts NODE_1 NODE_2 NODE_3 --repeats 3
+```
+
+第一个节点负责初始引导，但 Raft 仍可切换 Leader；分析时以原始样本中的实际 Leader 为准。
 
 ```sh
 cargo build --release --features benchmarks

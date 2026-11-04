@@ -1,0 +1,238 @@
+{
+  "platform": "macOS arm64 Apple M3 Pro 18 GiB",
+  "scope": "one state machine; no Raft network, Compute, or S3",
+  "cases": [
+    {
+      "writes_per_database": 0,
+      "databases": 500,
+      "page_bytes": 4096,
+      "exit": 0,
+      "stages": [
+        {
+          "rss_kib": 3104,
+          "stage": "process",
+          "writes_per_db": 0
+        },
+        {
+          "heap_live_bytes": 1166302,
+          "heap_peak_bytes": 1175906,
+          "metadata_image_bytes": 1056768,
+          "page_index_bytes": 0,
+          "payload_bytes": 0,
+          "rss_kib": 5488,
+          "stage": "bootstrap_region"
+        },
+        {
+          "heap_live_bytes": 3074086,
+          "heap_peak_bytes": 3142739,
+          "metadata_image_bytes": 860160,
+          "page_index_bytes": 0,
+          "payload_bytes": 82500,
+          "rss_kib": 7408,
+          "stage": "500_initialized"
+        },
+        {
+          "heap_live_bytes": 3074083,
+          "heap_peak_bytes": 3142739,
+          "metadata_image_bytes": 860160,
+          "page_index_bytes": 0,
+          "payload_bytes": 82500,
+          "rss_kib": 7408,
+          "stage": "after_writes"
+        },
+        {
+          "heap_live_bytes": 3735306,
+          "heap_peak_bytes": 4960430,
+          "rss_kib": 9936,
+          "snapshot_bytes": 660447,
+          "stage": "snapshot_returned"
+        },
+        {
+          "heap_live_bytes": 2018964,
+          "heap_peak_bytes": 4960430,
+          "metadata_image_bytes": 1056768,
+          "page_index_bytes": 0,
+          "payload_bytes": 82500,
+          "rss_kib": 13200,
+          "stage": "restored"
+        }
+      ],
+      "peak_rss_bytes": 13533184,
+      "peak_footprint_bytes": 9045248
+    },
+    {
+      "writes_per_database": 1,
+      "databases": 500,
+      "page_bytes": 4096,
+      "exit": 0,
+      "stages": [
+        {
+          "rss_kib": 3024,
+          "stage": "process",
+          "writes_per_db": 1
+        },
+        {
+          "heap_live_bytes": 1166302,
+          "heap_peak_bytes": 1175906,
+          "metadata_image_bytes": 1056768,
+          "page_index_bytes": 0,
+          "payload_bytes": 0,
+          "rss_kib": 5440,
+          "stage": "bootstrap_region"
+        },
+        {
+          "heap_live_bytes": 3074086,
+          "heap_peak_bytes": 3142739,
+          "metadata_image_bytes": 860160,
+          "page_index_bytes": 0,
+          "payload_bytes": 82500,
+          "rss_kib": 7840,
+          "stage": "500_initialized"
+        },
+        {
+          "heap_live_bytes": 5689523,
+          "heap_peak_bytes": 5785959,
+          "metadata_image_bytes": 1716224,
+          "page_index_bytes": 0,
+          "payload_bytes": 2340000,
+          "rss_kib": 11664,
+          "stage": "after_writes"
+        },
+        {
+          "heap_live_bytes": 11060247,
+          "heap_peak_bytes": 16546220,
+          "rss_kib": 25904,
+          "snapshot_bytes": 5369947,
+          "stage": "snapshot_returned"
+        },
+        {
+          "heap_live_bytes": 4635017,
+          "heap_peak_bytes": 24685467,
+          "metadata_image_bytes": 1056768,
+          "page_index_bytes": 0,
+          "payload_bytes": 2340000,
+          "rss_kib": 38032,
+          "stage": "restored"
+        }
+      ],
+      "peak_rss_bytes": 38961152,
+      "peak_footprint_bytes": 28411328
+    },
+    {
+      "writes_per_database": 10,
+      "databases": 500,
+      "page_bytes": 4096,
+      "exit": 0,
+      "stages": [
+        {
+          "rss_kib": 3136,
+          "stage": "process",
+          "writes_per_db": 10
+        },
+        {
+          "heap_live_bytes": 1166302,
+          "heap_peak_bytes": 1175906,
+          "metadata_image_bytes": 1056768,
+          "page_index_bytes": 0,
+          "payload_bytes": 0,
+          "rss_kib": 5568,
+          "stage": "bootstrap_region"
+        },
+        {
+          "heap_live_bytes": 3074086,
+          "heap_peak_bytes": 3142739,
+          "metadata_image_bytes": 860160,
+          "page_index_bytes": 0,
+          "payload_bytes": 82500,
+          "rss_kib": 7888,
+          "stage": "500_initialized"
+        },
+        {
+          "heap_live_bytes": 36198995,
+          "heap_peak_bytes": 36318934,
+          "metadata_image_bytes": 6852608,
+          "page_index_bytes": 0,
+          "payload_bytes": 22657500,
+          "rss_kib": 46624,
+          "stage": "after_writes"
+        },
+        {
+          "heap_live_bytes": 84035395,
+          "heap_peak_bytes": 133068852,
+          "rss_kib": 162960,
+          "snapshot_bytes": 47755447,
+          "stage": "snapshot_returned"
+        },
+        {
+          "heap_live_bytes": 30231541,
+          "heap_peak_bytes": 191208815,
+          "metadata_image_bytes": 4214784,
+          "page_index_bytes": 0,
+          "payload_bytes": 22657500,
+          "rss_kib": 176416,
+          "stage": "restored"
+        }
+      ],
+      "peak_rss_bytes": 206077952,
+      "peak_footprint_bytes": 161122048
+    },
+    {
+      "writes_per_database": 50,
+      "databases": 500,
+      "page_bytes": 4096,
+      "exit": 0,
+      "stages": [
+        {
+          "rss_kib": 3072,
+          "stage": "process",
+          "writes_per_db": 50
+        },
+        {
+          "heap_live_bytes": 1166302,
+          "heap_peak_bytes": 1175906,
+          "metadata_image_bytes": 1056768,
+          "page_index_bytes": 0,
+          "payload_bytes": 0,
+          "rss_kib": 5472,
+          "stage": "bootstrap_region"
+        },
+        {
+          "heap_live_bytes": 3074086,
+          "heap_peak_bytes": 3142739,
+          "metadata_image_bytes": 860160,
+          "page_index_bytes": 0,
+          "payload_bytes": 82500,
+          "rss_kib": 8832,
+          "stage": "500_initialized"
+        },
+        {
+          "heap_live_bytes": 153269011,
+          "heap_peak_bytes": 153398423,
+          "metadata_image_bytes": 27398144,
+          "page_index_bytes": 0,
+          "payload_bytes": 112957500,
+          "rss_kib": 139760,
+          "stage": "after_writes"
+        },
+        {
+          "heap_live_bytes": 390001854,
+          "heap_peak_bytes": 630353749,
+          "rss_kib": 523664,
+          "snapshot_bytes": 236135447,
+          "stage": "snapshot_returned"
+        },
+        {
+          "heap_live_bytes": 152881378,
+          "heap_peak_bytes": 874137553,
+          "metadata_image_bytes": 33689600,
+          "page_index_bytes": 0,
+          "payload_bytes": 112957500,
+          "rss_kib": 410672,
+          "stage": "restored"
+        }
+      ],
+      "peak_rss_bytes": 864731136,
+      "peak_footprint_bytes": 982355072
+    }
+  ]
+}

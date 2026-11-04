@@ -564,10 +564,10 @@ fn keeper_initialization(
     root: &Path,
     identity: &WalIdentityV1,
 ) -> Result<KeeperInitialization, RuntimeManagerError> {
-    let meta = root.join("keeper/meta/raft.redb").exists();
+    let meta = root.join("keeper/meta/state.checkpoint").exists();
     let region = root
         .join(format!(
-            "keeper/regions/{}/raft.redb",
+            "keeper/regions/{}/state.checkpoint",
             identity.storage_shard_id
         ))
         .exists();

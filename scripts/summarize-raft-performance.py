@@ -47,7 +47,7 @@ def main():
                   compute_cpu_seconds=compute['cpu_seconds'],keeper_cpu_seconds=sum(n['cpu_seconds'] for n in node_usage),
                   aggregate_write_mib=(compute['write_bytes']+sum(n['write_bytes'] for n in node_usage))/(1024*1024),
                   aggregate_read_mib=(compute['read_bytes']+sum(n['read_bytes'] for n in node_usage))/(1024*1024),
-                  group_peak_rss_mib=sample.get('sampled_group_peak_rss_kib',0)/1024,
+                  group_peak_rss_mib=sample['sampled_group_peak_rss_kib']/1024 if sample.get('sampled_group_peak_rss_kib') is not None else None,
                   maintenance_seconds=sample.get('maintenance_ms',0)/1000,
                   total_cpu_ms_per_operation=(compute['cpu_seconds']+sum(n['cpu_seconds'] for n in node_usage))*1000/count,
                   write_kib_per_operation=(compute['write_bytes']+sum(n['write_bytes'] for n in node_usage))/1024/count,
@@ -69,8 +69,8 @@ def main():
         item=dict(rows=size,stage=stage,topology=topology,repeats=len(group))
         for key in rows[0]:
             if key in ('rows','repeat','topology','stage'):continue
-            values=[r[key] for r in group]
-            item[key]=dict(median=statistics.median(values),minimum=min(values),maximum=max(values))
+            values=[r[key] for r in group if r[key] is not None]
+            item[key]=dict(median=statistics.median(values),minimum=min(values),maximum=max(values)) if values else None
         result.append(item)
     (args.output/'summary.json').write_text(json.dumps(dict(status=meta['status'],
         measured_operations=sum(s.get('latency',{}).get('count',0) for s in samples if not s.get('profiled')),

@@ -8,6 +8,15 @@ Granatum 致力于让应用通过 HTTP 使用独立的 SQLite 数据库，面向
 
 项目按阶段实现：当前已接通存储、归档、页面合并、请求幂等、S3-only 恢复、时间点恢复，以及多节点 Raft 通信、成员变更和故障切换。HTTP 服务层、自动放置和 writer lease/在线迁移仍待实现。单节点与多节点共用同一套协议、状态机和对象格式；多节点部署及验证方法见[多节点 Keeper](docs/multi-node-raft.md)。
 
+## 当前存储路径
+
+- WAL 提交先经 Region/Raft 确认；后台把多库事件聚合为 Region 级 Journal Segment，并通过 `DecideArchive/ConfirmArchiveCommit` 发布。归档只推进 `archived_lsn`，本机 compaction 通过 `InstallBase` 单独推进 `base_lsn`。
+- MAIN 固定视图按 Page Base、S3 archived Journal 和 Region live tail 三层解析；compaction 把最多 16 页的 chunk 聚合到目标约 64 MiB 的 Bundle，复用未修改 chunk，不物化完整本地数据库。
+- 本地 WAL 在空闲连接边界轮转，有效目标为 `min(配置目标, Compute WAL 配额 / 2)`。配置目标默认 64 MiB，默认 32 MiB WAL 配额对应 16 MiB；轮转不要求前台 checkpoint、S3 归档或 compaction。
+- Journal v4、Page Base v2 和恢复对象使用显式版本化二进制编码。新集群 S3-only/PITR 恢复已接通；archive generation 切换、远程 GC 和原地在线灾备切换仍待实现。
+
+当前能力、旧工具边界和剩余工作统一维护在[生产设计文档第 3 节](docs/sqlite-remote-storage-production-design.md#3-当前实现与目标边界)。
+
 ## 代码结构
 
 `src/lib.rs` 是核心库入口，`src/main.rs` 负责启动命令行。生产代码按以下方向依赖：
@@ -26,13 +35,15 @@ app → sqlite → runtime → keeper → storage → formats → model
 | `src/runtime/engine/` | 单库的本地 WAL、MAIN 视图、资源配置、Keeper 连接和重启恢复 |
 | `src/keeper/node/` | Region 生命周期、RPC 服务、归档发布、compaction 编排和后台调度 |
 | `src/keeper/state/` | Raft 命令应用、元数据、归档与合并决策、固定视图读取、本地 GC 和 Raft 快照 |
-| `src/keeper/{client,rpc,log,files}.rs` | 路由与客户端协议、TCP 通信协议、顺序日志文件和 redb 元数据索引 |
+| `src/keeper/{client,rpc,log,files}.rs`、`src/keeper/log/` | 路由、TCP 通信、独立 Raft 顺序日志、内存状态机及原子恢复快照 |
 | `src/storage/` | 对象存储接口与 S3 实现、页面和索引缓存、归档与基线读取、compaction 执行和日志重放 |
 | `src/formats/` | Journal、Segment、Page Base、Index、Bundle 的规范编码，不执行存储 I/O |
 | `src/model/` | WAL、身份与状态类型、对象引用、二进制编解码及 compaction 接口约定 |
 | `src/support/` | 文件路径检查和进程崩溃故障注入 |
 
-旧的 frozen-generation checkpoint 工具位于 `storage/checkpoint.rs`、`runtime/engine/checkpoint.rs` 和 `app/restore.rs`，与日常 Journal/Page Base 路径分开维护。
+旧的 `checkpoint/archive/restore/set-current` 命令仍使用 frozen-generation、page pack 和 JSON catalog，代码位于 `src/storage/checkpoint.rs`、`src/runtime/engine/checkpoint.rs` 和 `src/app/restore.rs`，不再扩展为日常存储协议。规范 EmptyBase 初始化和旧基线回退仍使用 page-pack/JSON；已使用旧 frozen checkpoint 的 Region 与新 Journal 归档互斥，不提供两套协议间的迁移。
+
+Keeper 提交只等待多数派 Raft 日志持久化和内存 apply；redb 使用内存 backend，WAL/Journal 共享内存内容。后台完整快照持久化后才允许回收相应 Raft 日志，重启通过快照、日志和一致性读取屏障恢复。内存开销见[500 库测量](benchmarks/2026-11-04-memory-state-machine.md)。
 
 两个关键职责边界：
 

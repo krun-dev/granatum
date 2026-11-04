@@ -34,6 +34,7 @@ def process_stats(pid):
 
 
 class Nodes:
+    remote=False
     def __init__(self, binary, root, count, cluster, env):
         self.binary, self.root, self.count, self.cluster = binary, root, count, cluster
         self.env, self.children, self.logs = dict(env), [], []
@@ -125,12 +126,19 @@ def main():
     p.add_argument('--rows', nargs='+', type=int, default=[65536, 262144])
     p.add_argument('--repeats', type=int, default=3)
     p.add_argument('--smoke', action='store_true')
+    p.add_argument('--remote-keepers',nargs=3,help='private host addresses for three independent Keeper machines; root SSH on port 22')
+    p.add_argument('--keeper-port',type=int,default=31080)
+    p.add_argument('--ssh-user',default='root')
+    p.add_argument('--topologies',nargs='+',choices=['native','one','three'],default=['native','one','three'])
+    p.add_argument('--start-repeat',type=int,default=0)
     p.add_argument('--profile', action='store_true', help='collect separate perf samples after measured scenarios')
     a = p.parse_args()
     endpoint=urlsplit(a.endpoint)
     local=a.allow_local_test_endpoint and endpoint.hostname in ('127.0.0.1','localhost') and endpoint.scheme=='http'
     if not local and a.endpoint!='https://tos-s3-cn-beijing.ivolces.com':
         p.error('use the selected private TOS endpoint or explicitly enable a loopback test endpoint')
+    if a.start_repeat<0 or not 1<=a.keeper_port<=65535:p.error('invalid repeat offset or Keeper port')
+    if a.remote_keepers and a.profile:p.error('perf attachment is only supported for same-host runs')
     if min(a.rows + [a.repeats]) < 1:
         p.error('positive sizes/repeats required')
     if a.smoke:
@@ -155,7 +163,8 @@ def main():
                GRANATUM_ARCHIVE_INTERVAL_MS='0', GRANATUM_COMPACTION_INTERVAL_MS='0')
     meta = dict(run_id=run_id, endpoint=env['S3_ENDPOINT'], bucket=a.bucket, s3_root=prefix,
                 rows=a.rows, repeats=a.repeats, status='running', smoke=a.smoke,
-                topologies=['native','one','three'], http_layer=False, same_host=True,
+                topologies=a.topologies, http_layer=False, same_host=not bool(a.remote_keepers),
+                keeper_hosts=a.remote_keepers,repeat_start=a.start_repeat,
                 independent_keeper_processes=True, sqlite_pager_kib=2000,
                 granatum_page_cache_bytes=4*1024*1024, synchronous='FULL',
                 os_page_cache='not flushed', profile=a.profile)
@@ -181,14 +190,21 @@ def main():
         if mode != 'native':
             background = run_env['BENCH_BACKGROUND'] == 'true'
             if nodes is None:
-                nodes = Nodes(binary, case.parent / 'keepers', 1 if mode == 'one' else 3,
+                node_type=Nodes
+                if mode=='three' and a.remote_keepers:
+                    import importlib.util
+                    spec=importlib.util.spec_from_file_location('performance_remote_cluster',Path(__file__).with_name('performance-remote-cluster.py'))
+                    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+                    node_type=module.remote_nodes_type(Nodes)
+                    node_type.hosts=a.remote_keepers;node_type.keeper_port=a.keeper_port;node_type.ssh_user=a.ssh_user
+                nodes = node_type(binary, case.parent / 'keepers', 1 if mode == 'one' else 3,
                               run_env['BENCH_CLUSTER_ID'], run_env)
             if background != nodes.background or stage.startswith(('segment_', 'base_')):
                 restart_seconds = nodes.restart(background)
             run_env['BENCH_KEEPER_SEEDS'] = json.dumps(nodes.endpoints)
         print(json.dumps(dict(starting=stage, topology=mode, rows=rows, repeat=repeat)), flush=True)
         before = resource.getrusage(resource.RUSAGE_CHILDREN)
-        node_before = [process_stats(c.pid) for c in nodes.children] if nodes else []
+        node_before = [process_stats(c.pid) for c in nodes.children] if nodes and not nodes.remote else []
         started = time.monotonic()
         process = subprocess.Popen([binary, 'benchmark', 'native' if mode == 'native' else 'granatum', action, str(case)],
             env=run_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
@@ -221,7 +237,7 @@ def main():
                 perf.send_signal(2)
                 _, perf_error=perf.communicate(timeout=20)
                 (perf_path.with_suffix('.log')).write_text(redact(perf_error.decode(errors='replace')))
-        node_after = [process_stats(c.pid) for c in nodes.children] if nodes else []
+        node_after = [process_stats(c.pid) for c in nodes.children] if nodes and not nodes.remote else []
         after = resource.getrusage(resource.RUSAGE_CHILDREN)
         with (root / 'commands.log').open('a') as log:
             log.write(json.dumps(dict(stage=stage, topology=mode, rows=rows, repeat=repeat,
@@ -233,7 +249,8 @@ def main():
             process_wall_seconds=time.monotonic()-started, keeper_restart_seconds=restart_seconds,
             cpu_user_seconds=after.ru_utime-before.ru_utime, cpu_system_seconds=after.ru_stime-before.ru_stime,
             sampled_peak_rss_kib=high_water[0], settings=settings,
-            sampled_group_peak_rss_kib=group_high_water[0],
+            sampled_group_peak_rss_kib=None if nodes and nodes.remote else group_high_water[0],
+            group_rss_scope='unavailable across hosts' if nodes and nodes.remote else 'compute and all Keepers',
             keeper_process_before=node_before,keeper_process_after=node_after)
         if mode != 'native' and stage.startswith(('segment_','base_')):
             region=result['measured_before']['region']
@@ -258,9 +275,9 @@ def main():
     try:
         execute('native','preflight',root/'probe','protocol_preflight',1,0)
         for rows in a.rows:
-            for repeat in range(a.repeats):
-                order=['native','one','three']
-                order=order[repeat%3:]+order[:repeat%3]
+            for repeat in range(a.start_repeat,a.start_repeat+a.repeats):
+                order=list(a.topologies)
+                order=order[repeat%len(order):]+order[:repeat%len(order)]
                 for mode in order:
                     case=root/'{}-{}-{}'.format(rows,repeat,mode)/'compute'
                     execute(mode,'init',case,'load',rows,repeat)

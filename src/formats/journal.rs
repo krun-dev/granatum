@@ -98,6 +98,23 @@ pub struct RegionEvent {
 }
 
 impl RegionEvent {
+    /// The command is a byte range of the immutable event, so local indexes
+    /// can share one durable payload instead of copying its WAL again.
+    pub(crate) fn encoded_wal_range(
+        bytes: &[u8],
+    ) -> Result<Option<std::ops::Range<usize>>, String> {
+        let mut r = Reader::versioned(bytes, b"GREVENT1", MAX_SEGMENT_BYTES, VERSION)?;
+        r.u64()?;
+        r.array::<32>()?;
+        r.u64()?;
+        if r.u32()? != 2 {
+            return Ok(None);
+        }
+        let size = r.blob(crate::model::protocol::MAX_RECORD_BYTES)?.len();
+        let end = r.position();
+        r.finish()?;
+        Ok(Some(end - size..end))
+    }
     pub fn encode(&self) -> Result<Vec<u8>, String> {
         if self.region_seq == 0 {
             return Err("journal event sequence must be positive".into());
