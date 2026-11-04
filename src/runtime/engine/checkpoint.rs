@@ -125,7 +125,7 @@ impl Runtime {
         {
             return Err("frozen generation does not continue the installed S3 base".to_string());
         }
-        self.page_cache.clear()?;
+        // PageKey includes the immutable LSN; transitions retain bounded old views.
         *self
             .base
             .write()
@@ -315,7 +315,7 @@ impl Runtime {
                     // Confirm definitely did not take effect. Put the old S3
                     // base and immutable frozen overlay back before allowing
                     // this Runtime to serve or retry the publication.
-                    self.page_cache.clear()?;
+                    // PageKey includes the immutable LSN; transitions retain bounded old views.
                     *self
                         .base
                         .write()

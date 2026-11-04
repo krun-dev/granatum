@@ -65,6 +65,7 @@ pub struct ArchiveReader {
     pub(crate) bases: Arc<crate::storage::base_reader::BaseReader>,
     cache: Arc<Mutex<Cache>>,
     ranges: Arc<crate::storage::prefetch::RangeStats>,
+    foreground: Arc<crate::storage::range_cache::RangeCache>,
     prefetch: Option<crate::storage::prefetch::RangePrefetch>,
     hits: Arc<AtomicU64>,
     skips: Arc<AtomicU64>,
@@ -72,20 +73,26 @@ pub struct ArchiveReader {
 
 impl ArchiveReader {
     pub fn new(store: Arc<dyn ObjectStore>) -> Self {
+        let ranges = Arc::new(crate::storage::prefetch::RangeStats::default());
         Self {
+            foreground: Arc::new(crate::storage::range_cache::RangeCache::new(
+                store.clone(),
+                ranges.clone(),
+            )),
             bases: Arc::new(crate::storage::base_reader::BaseReader::new(store.clone())),
             store,
             cache: Arc::new(Mutex::new(Cache::default())),
-            ranges: Arc::new(crate::storage::prefetch::RangeStats::default()),
+            ranges,
             prefetch: None,
             hits: Arc::new(AtomicU64::new(0)),
             skips: Arc::new(AtomicU64::new(0)),
         }
     }
     /// Task-scoped physical windows, with shared metadata and physical I/O metrics.
-    /// Foreground reads keep their original narrow ranges.
+    /// Foreground physical ranges remain shared across connections and sessions.
     pub(crate) fn for_compaction(&self) -> Self {
         Self {
+            foreground: self.foreground.clone(),
             store: self.store.clone(),
             bases: self.bases.clone(),
             cache: self.cache.clone(),
@@ -116,14 +123,22 @@ impl ArchiveReader {
         if let Some(prefetch) = &self.prefetch {
             return prefetch.read(&extent.segment.key, extent.segment.size, offset, length);
         }
-        self.ranges.read(
-            self.store.as_ref(),
-            &extent.segment.key,
-            extent.segment.size,
-            offset,
-            length,
-        )
+        self.foreground.read(&extent.segment, offset, length, false)
     }
+    fn page_range(
+        &self,
+        extent: &ArchiveExtent,
+        offset: u64,
+        length: u64,
+        scan: bool,
+    ) -> Result<Vec<u8>, String> {
+        if self.prefetch.is_some() {
+            self.range(extent, offset, length)
+        } else {
+            self.foreground.read(&extent.segment, offset, length, scan)
+        }
+    }
+
     pub(crate) fn index(
         &self,
         extent: &ArchiveExtent,
@@ -187,6 +202,10 @@ impl ArchiveReader {
         mut plan: PageReadPlan,
         cancelled: impl Fn() -> bool,
     ) -> Result<Vec<PageLookup>, String> {
+        let scan = plan.page_nos.windows(16).any(|run| {
+            run.windows(2)
+                .all(|pair| pair[0].checked_add(1) == Some(pair[1]))
+        });
         let mut extents = std::mem::take(&mut plan.extents);
         loop {
             if cancelled() {
@@ -236,6 +255,7 @@ impl ArchiveReader {
                     }
                 }
                 frames.sort_by_key(|(_, frame, _)| frame.offset);
+                let mut groups = Vec::new();
                 let mut first = 0;
                 while first < frames.len() {
                     if cancelled() {
@@ -256,19 +276,58 @@ impl ArchiveReader {
                         end = next + index.page_size as u64;
                         last += 1;
                     }
-                    let bytes = self.range(extent, start, end - start)?;
-                    for (position, frame, source_lsn) in &frames[first..last] {
-                        let offset = (frame.offset - start) as usize;
-                        let page = &bytes[offset..offset + index.page_size as usize];
-                        if crate::model::objects::digest(page) != frame.digest {
-                            return Err("indexed page digest disagrees with range bytes".into());
-                        }
-                        plan.local[*position] = Some(PageLookup::Found {
-                            page: page.to_vec(),
-                            source_lsn: *source_lsn,
-                        });
-                    }
+                    // Logical continuity alone is insufficient: interleaved
+                    // streams or scattered updates must retain narrow reads.
+                    groups.push((first, last, start, end - start, scan && last - first >= 16));
                     first = last;
+                }
+                // Only parallelize ranges whose page versions were already
+                // selected at this plan's fixed cut. Each batch retains at
+                // most four 1 MiB responses; the node cache also caps I/O at 4.
+                for batch in groups.chunks(4) {
+                    if cancelled() {
+                        return Err("page reconstruction cancelled".into());
+                    }
+                    let responses = if batch.len() == 1 || self.prefetch.is_some() {
+                        batch
+                            .iter()
+                            .map(|&(_, _, start, length, scan)| {
+                                self.page_range(extent, start, length, scan)
+                            })
+                            .collect::<Vec<_>>()
+                    } else {
+                        std::thread::scope(|scope| {
+                            let workers = batch
+                                .iter()
+                                .map(|&(_, _, start, length, scan)| {
+                                    scope
+                                        .spawn(move || self.page_range(extent, start, length, scan))
+                                })
+                                .collect::<Vec<_>>();
+                            workers
+                                .into_iter()
+                                .map(|worker| {
+                                    worker.join().unwrap_or_else(|_| {
+                                        Err("foreground range worker panicked".into())
+                                    })
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                    };
+                    for (&(first, last, start, _, _), response) in batch.iter().zip(responses) {
+                        let bytes = response?;
+                        for (position, frame, source_lsn) in &frames[first..last] {
+                            let offset = (frame.offset - start) as usize;
+                            let page = &bytes[offset..offset + index.page_size as usize];
+                            if crate::model::objects::digest(page) != frame.digest {
+                                return Err("indexed page digest disagrees with range bytes".into());
+                            }
+                            plan.local[*position] = Some(PageLookup::Found {
+                                page: page.to_vec(),
+                                source_lsn: *source_lsn,
+                            });
+                        }
+                    }
                 }
             }
             if plan.local.iter().all(Option::is_some) {

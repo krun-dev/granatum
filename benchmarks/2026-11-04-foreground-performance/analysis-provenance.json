@@ -1,0 +1,9 @@
+{
+  "files": {
+    "scripts/summarize-foreground-performance.py": "bfdd1d0cf25d3fa8f0db876ac48b8b689c15ceda8c2ea9a1616f97465279c04e",
+    "scripts/plot-foreground-performance.py": "86590c42cd3864dce7b6827a5cc1ea3071df9d2904e8f356826dcb12a83ff5c3",
+    "scripts/summarize-raft-performance.py": "48cffc2a0dccd9eb43c4a65de3d22b4e0b9032307919906513442695e6b52b3e"
+  },
+  "baseline_artifacts_unchanged": true,
+  "working_source_matches_tested_snapshot": true
+}

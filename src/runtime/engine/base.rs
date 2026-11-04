@@ -349,7 +349,7 @@ impl Runtime {
         {
             return Err("cannot install a snapshot for another stream or page size".to_string());
         }
-        self.page_cache.clear()?;
+        // PageKey includes the immutable LSN; transitions retain bounded old views.
         *self
             .base
             .write()

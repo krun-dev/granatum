@@ -10,9 +10,10 @@ Granatum 致力于让应用通过 HTTP 使用独立的 SQLite 数据库，面向
 
 ## 当前存储路径
 
-- WAL 提交先经 Region/Raft 确认；后台把多库事件聚合为 Region 级 Journal Segment，并通过 `DecideArchive/ConfirmArchiveCommit` 发布。归档只推进 `archived_lsn`，本机 compaction 通过 `InstallBase` 单独推进 `base_lsn`。
+- 保留 SQLite WAL/FULL 与 `xSync` 提交钩子，Compute 本地 WAL 不做同步刷盘；WAL 提交先经 Region/Raft 确认；后台把多库事件聚合为 Region 级 Journal Segment，并通过 `DecideArchive/ConfirmArchiveCommit` 发布。归档只推进 `archived_lsn`，本机 compaction 通过 `InstallBase` 单独推进 `base_lsn`。
 - MAIN 固定视图按 Page Base、S3 archived Journal 和 Region live tail 三层解析；compaction 把最多 16 页的 chunk 聚合到目标约 64 MiB 的 Bundle，复用未修改 chunk，不物化完整本地数据库。
 - 本地 WAL 在空闲连接边界轮转，有效目标为 `min(配置目标, Compute WAL 配额 / 2)`。配置目标默认 64 MiB，默认 32 MiB WAL 配额对应 16 MiB；轮转不要求前台 checkpoint、S3 归档或 compaction。
+- MAIN 页缓存按不可变 LSN 隔离，会话切换保留有界缓存。Keeper 节点共享 8 MiB Segment 物理范围缓存；随机读保持精确 Range，确认连续扫描后按 256 KiB 窗口读取/预取，前台至多 4 个 Range 在途，单次 GET 至多 1 MiB。
 - Journal v4、Page Base v2 和恢复对象使用显式版本化二进制编码。新集群 S3-only/PITR 恢复已接通；archive generation 切换、远程 GC 和原地在线灾备切换仍待实现。
 
 当前能力、旧工具边界和剩余工作统一维护在[生产设计文档第 3 节](docs/sqlite-remote-storage-production-design.md#3-当前实现与目标边界)。

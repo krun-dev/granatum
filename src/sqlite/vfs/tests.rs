@@ -297,3 +297,51 @@ fn capture_accepts_complete_sqlite_full_sync_padding_frames() {
         .unwrap();
     assert_eq!((captured.start_frame, captured.end_frame), (1, 2));
 }
+
+#[test]
+fn wal_sync_captures_without_parent_fsync_and_temp_still_delegates() {
+    use crate::runtime::engine::RuntimeConfig;
+    unsafe extern "C" fn failed_sync(_: *mut ffi::sqlite3_file, _: c_int) -> c_int {
+        ffi::SQLITE_IOERR_FSYNC
+    }
+    unsafe extern "C" fn failed_size(_: *mut ffi::sqlite3_file, _: *mut i64) -> c_int {
+        ffi::SQLITE_IOERR_FSTAT
+    }
+    let root = std::env::temp_dir().join(format!("granatum-sync-callback-{}", std::process::id()));
+    let config = RuntimeConfig::new_unsafe_local(
+        crate::model::protocol::tests::record(0, 1, 1).identity,
+        "sync-callback".into(),
+    )
+    .unwrap();
+    let runtime = Arc::new(Runtime::open(&root, config).unwrap());
+    let vfs = RegisteredVfs::new(runtime.clone()).unwrap();
+    let mut methods: ffi::sqlite3_io_methods = unsafe { std::mem::zeroed() };
+    methods.xSync = Some(failed_sync);
+    methods.xFileSize = Some(failed_size);
+    let mut real = ffi::sqlite3_file { pMethods: &methods };
+    let mut file = RemoteFile {
+        base: ffi::sqlite3_file {
+            pMethods: ptr::null(),
+        },
+        real: &mut real,
+        context: &*vfs.context,
+        flags: ffi::SQLITE_OPEN_WAL,
+        pinned_base: ptr::null_mut(),
+        temp_size: 0,
+    };
+    // FSTAT is emitted by capture_commits. Delegating xSync would return FSYNC
+    // first, and bypassing the commit hook would incorrectly return OK.
+    assert_eq!(
+        unsafe { remote_sync(&mut file.base, 0) },
+        ffi::SQLITE_IOERR_FSTAT
+    );
+    assert_eq!(runtime.lock_state().wal_syncs, 1);
+    file.flags = ffi::SQLITE_OPEN_TEMP_DB;
+    assert_eq!(
+        unsafe { remote_sync(&mut file.base, 0) },
+        ffi::SQLITE_IOERR_FSYNC
+    );
+    drop(vfs);
+    drop(runtime);
+    std::fs::remove_dir_all(root).unwrap();
+}

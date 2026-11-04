@@ -1,0 +1,8 @@
+{
+  "status": "passed",
+  "text_payloads_checked": 22,
+  "supplied_credentials_found": false,
+  "supplied_bucket_name_found": false,
+  "private_host_addresses_found": false,
+  "checked_utc": "2026-11-04T07:00:35.918709+00:00"
+}

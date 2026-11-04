@@ -4,6 +4,7 @@ pub mod compaction;
 pub mod objects;
 pub mod page_cache;
 mod prefetch;
+mod range_cache;
 pub mod reader;
 pub mod recovery;
 pub mod replay;

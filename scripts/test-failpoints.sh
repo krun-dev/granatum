@@ -70,6 +70,22 @@ run_empty_base_case() {
   test ! -e "$root/wal-service/commits.log"
 }
 
+run_compute_commit_case() {
+  point=$1
+  expected=$2
+  disposable=$3
+  root="$base/$point-$disposable"
+  db_id="failpoint-$point-$disposable"
+  DB_ID="$db_id" "$bin" run "$root" "$tests/setup.sql" >/dev/null
+  expect_crash "$point" env DB_ID="$db_id" "$bin" run "$root" "$tests/commit.sql"
+  if [ "$disposable" = drop ]; then
+    drop_disposable_state "$root"
+  fi
+  # With stale local WAL present or all Compute state gone, only Keeper's
+  # committed prefix is authoritative. A pre-submit tail must never leak.
+  DB_ID="$db_id" "$bin" run "$root" "$tests/$expected.sql" >/dev/null
+}
+
 python3 "$root_reset" --project "$project" --default "$project/.failpoint-state" \
   --purpose failpoints "$base"
 
@@ -79,4 +95,9 @@ run_empty_base_case empty-base-after-initialize
 run_state_cache_case state-after-temp-sync
 run_state_cache_case state-after-rename
 
-printf '%s\n' 'granatum: 3 EmptyBase and 2 disposable-state crash-boundary checks passed'
+for disposable in keep drop; do
+  run_compute_commit_case compute-before-keeper-commit verify-base "$disposable"
+  run_compute_commit_case compute-after-keeper-commit verify-commit "$disposable"
+done
+
+printf '%s\n' 'granatum: 3 EmptyBase, 2 disposable-state and 4 Compute commit crash-boundary checks passed'

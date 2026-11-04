@@ -182,6 +182,14 @@ OpenRaft snapshot 只包含 `archived_seq` 之后的 Journal 尾部，并以 `ar
 
 不按历史 Segment 总数、累计 Range 请求数或累计读取字节拒绝合法页面读取。extent 目录使用固定 redb 读快照游标，每批最多取 128 个引用并逆序遍历，找到所需页面立即停止；历史更长时继续取下一批，不一次性物化整个目录。游标不持有 Region 状态锁或写锁，但长读会在结束前保留旧 redb 版本，可能延迟旧内存页面复用。compaction 用于降低延迟和 S3 成本，不作为数据可读性的门槛；原有网络/客户端请求超时仍生效。节点共享的索引 LRU 按解码后的内存计费，预算 8 MiB、最多 128 项；页数据复用现有有界 page cache。精确 Range 通过受长度限制的响应流读取，短读/后端忽略 Range、索引不匹配或页面 digest 不符均失败，不回落到旧页面掩盖缺口。`archive_reads` 状态报告节点 Range 请求、字节和索引 cache 命中。
 
+Compute 保留 `synchronous=FULL` 和 WAL `xSync` 事务捕获边界，但不再调用父 VFS 的 WAL `xSync` 刷本地盘。完整事务仍须经过 Keeper 法定人数 Raft 日志持久化、commit 和 apply 才返回成功；TEMP 的同步回调仍委托父 VFS。重启无条件从 Region 确认前缀重建 WAL，不信任本地尾部；本次只去掉提交热路径的重复刷盘，重建和本地状态文件替换仍保留原有同步操作。`wal_syncs` 统计的是 WAL 提交回调次数，不代表 Compute fsync 次数。崩溃门禁分别覆盖提交 Keeper 前、确认后但返回 SQLite 前，且对保留或删除 Compute 状态两种情况均验证恢复结果。
+
+MAIN 页面缓存的键包含固定 LSN，Runtime 的数据库身份在生命周期内不变。WAL 会话同步、freeze 和基线安装保留旧版本缓存，继续受原有页数/字节配额与 LRU 约束；新的 LSN 不会命中旧页面。相同版本跨连接/会话重用；不同版本共享不可变物理对象的缓存，不直接复用未经验证的逻辑页面。进程重启仍丢弃匿名页面槽位索引。
+
+前台 Segment 读取增加节点共享物理 Range LRU：以完整 `ObjectRef`（key/size/digest）和区间索引，至多 8 MiB、128 项，包含在途预留。随机 miss 保持精确 Range；请求中至少 16 个连续逻辑页、且所选物理合并组至少 16 页时才扩大到至少 256 KiB。邻近 frame 仍以最多 4 KiB 间隙合并，单次 GET 至多 1 MiB、在对象末尾截断。先确定版本和 truncate fence，再按最多 4 个独立 Range 一批并行读取；所有前台 Segment GET 共用节点 4 个在途限额。相同或被覆盖的并发 miss 合并，短响应/下载失败释放预留供后续重试；页/索引校验仍在解析器中执行，错误不降级为旧版本。
+
+扫描接近物理窗口末尾时，惰性创建一个节点级预取线程（不按库创建），最多一个推测请求在途、一个待执行描述符；预算紧张时跳过推测，并保留至少一个需求读取名额。缓存按实际访问淘汰，不为闲库预留物理范围内存；退出关闭队列并 join 线程。8 MiB 是新增 Segment 缓存预算，不包含现有解码索引/Base chunk 缓存、每个读取计划最多 4 MiB 的 Range 响应、并发读者暂持的 Arc 或 SDK 拷贝，不能当作节点总内存上限。`archive_reads.range_requests/range_bytes` 包含实际执行的前台预取 GET；命中不增加 GET 计数。Page Base 继续使用下节已有的 chunk 合并与扫描窗口。
+
 Runtime 重启只重建 `generation_start_lsn` 之后的当前 SQLite WAL 会话，不再下载/回放所有历史 WAL；会话起点的逻辑页数随 Region head 一起复制。有效轮转阈值不超过配置值与 Compute WAL 配额一半中的较小值，在空闲连接边界切换固定 MAIN。未关闭的 SQLite 会话仍由原 WAL/SHM 保持读事务，不能在活跃连接中截断它。
 
 S3Required 节点复用一个可 join 的后台线程，轮询就绪 Region，每轮每 Region 至多发布一个有界批次。默认积压达到 64 MiB 或从发现积压开始等待 10 秒即归档；没有新事件时不生成空 Segment。一次发布追上已观察到的尾部后，为期间新到的数据重置等待计时；对尚未归档完的旧积压继续排空，达到大小阈值时仍立即归档。pending decision 在重启后优先恢复，失败按 Region 退避。手动与后台归档共用每 Region 发布锁和同一协议，SQL ACK 不等待 S3。节点关闭先取消/唤醒并 join 归档线程，再关闭 RPC/Raft；OpenDAL 的操作和流 I/O 超时使网络调用有界。`archive_background` 状态报告启用状态、尝试/成功批次、失败次数和最近错误。
@@ -202,7 +210,7 @@ RPC v14 使用阻塞监听和显式关闭唤醒，移除 5 ms accept 轮询；�
 
 `Runtime::compact()`、`RuntimeManager::compact(identity)` 和 CLI `compact ROOT` 对已经归档的 WAL 前缀做合并；不会为了合并额外等待或强制归档前台事务。没有新归档 WAL 时返回空结果。任务目标固定为创建 plan 时的 archived LSN/digest，输入绑定当前 base CAS 和确切 ArchiveCommit anchor（该 anchor 递归绑定完整不可变归档前缀），不是可变 latest。首版每个 Region 同时执行一个本机任务，完整 plan 在 Raft 中登记；跨库候选按 stream 轮转，失败库不长期饿死后面的库。一个 plan 可有多个不重叠 task；每 task 最多 4,096 个 chunk，即 256 MiB 逻辑页面，依次处理，不物化整个库。
 
-Page Base Manifest/Index/Bundle 使用 v2，不兼容旧 v1 对象。每个 chunk 最多 16 个 4 KiB 页面；PageSource 内部以最多 4 个并行的 64 页固定视图读取组成一个最多 256 页的输入批次；先确定每页在固定 LSN 的最终版本和 truncate fence，再跨事务合并相邻 WAL frame 为至多 1 MiB 的 Range（最多跨过 4 KiB 间隙），逐页验证后拆分，避免每 4 KiB 一个请求；compaction 专用读取器再将 Segment Range 对齐到 2 MiB 物理窗口，以 16 个窗口（32 MiB）LRU 跨逻辑批次复用；相同不可变对象 key/size/offset 的并发 miss 合并为一次 GET，接近窗口末尾时用独立线程预取下一窗口，最多一个预取在途和一个排队描述符。窗口预留包含在预算内，失败/短响应不缓存，EOF 截断；取消或退出会关闭队列并 join 线程。普通查询仍使用原有窄 Range。执行器最多持有两个约 64 MiB Bundle（一个上传、一个构建）和约 1 MiB 输入批次，另有上述 32 MiB 物理缓存；并发消费者暂时持有的已淘汰窗口最多另占约 8 MiB，SDK 自身拷贝和分配器容量不计在该缓冲说明内。未被 WAL 修改、未受 truncate fence 影响且几何一致的旧 chunk 直接复用精确引用。Bundle/Index key 包含唯一 output-id 和内容摘要；Bundle header、Index 内容绑定 tenant/db，基线 Manifest 绑定 timeline、安装 epoch、目标 LSN/digest 和完整有序 Index 图。当前 codec=0，不压缩；冷单页读取最多拉取一个 64 KiB chunk（另计冷索引读取）。Page Base 批量读将所需 chunk 合并为至多 1 MiB 的 Range（可跨过一个已缓存的 64 KiB 块，避免缓存命中把请求打碎），再逐块校验；检测到至少 16 个连续页时，预取其对齐的 1 MiB 窗口供后续批次复用，随机单页只取一个 64 KiB 块；节点共享 BaseReader 的 Index 和 chunk LRU 分别限制为 8 MiB，不能按库无限复制缓存；`archive_reads` 包括基线 Range 请求和 `base_range_requests/base_cache_hits`。
+Page Base Manifest/Index/Bundle 使用 v2，不兼容旧 v1 对象。每个 chunk 最多 16 个 4 KiB 页面；PageSource 内部以最多 4 个并行的 64 页固定视图读取组成一个最多 256 页的输入批次；先确定每页在固定 LSN 的最终版本和 truncate fence，再跨事务合并相邻 WAL frame 为至多 1 MiB 的 Range（最多跨过 4 KiB 间隙），逐页验证后拆分，避免每 4 KiB 一个请求；compaction 专用读取器再将 Segment Range 对齐到 2 MiB 物理窗口，以 16 个窗口（32 MiB）LRU 跨逻辑批次复用；相同不可变对象 key/size/offset 的并发 miss 合并为一次 GET，接近窗口末尾时用独立线程预取下一窗口，最多一个预取在途和一个排队描述符。窗口预留包含在预算内，失败/短响应不缓存，EOF 截断；取消或退出会关闭队列并 join 线程。普通查询采用第 3.6 节的精确随机 Range 与有界扫描缓存。执行器最多持有两个约 64 MiB Bundle（一个上传、一个构建）和约 1 MiB 输入批次，另有上述 32 MiB 物理缓存；并发消费者暂时持有的已淘汰窗口最多另占约 8 MiB，SDK 自身拷贝和分配器容量不计在该缓冲说明内。未被 WAL 修改、未受 truncate fence 影响且几何一致的旧 chunk 直接复用精确引用。Bundle/Index key 包含唯一 output-id 和内容摘要；Bundle header、Index 内容绑定 tenant/db，基线 Manifest 绑定 timeline、安装 epoch、目标 LSN/digest 和完整有序 Index 图。当前 codec=0，不压缩；冷单页读取最多拉取一个 64 KiB chunk（另计冷索引读取）。Page Base 批量读将所需 chunk 合并为至多 1 MiB 的 Range（可跨过一个已缓存的 64 KiB 块，避免缓存命中把请求打碎），再逐块校验；检测到至少 16 个连续页时，预取其对齐的 1 MiB 窗口供后续批次复用，随机单页只取一个 64 KiB 块；节点共享 BaseReader 的 Index 和 chunk LRU 分别限制为 8 MiB，不能按库无限复制缓存；`archive_reads` 包括基线 Range 请求和 `base_range_requests/base_cache_hits`。
 
 worker 上传并复核 Manifest、所有 Page Index 和新 Bundle header；复用 chunk 必须精确来自 pinned 旧 base。安装请求携带有界规范 Manifest bytes 和 task outputs。Raft apply 根据已登记 plan 校验 identity/epoch、三水位、base CAS、目标、任务范围及输出引用，完整安装后追加规范二进制 `BaseInstalled` 事件；不先推进 base 再补对象。上传成功但未安装的输出只是 orphan，不能被普通读路径采用；失败重启复用同一持久 plan/output-id。新基线安装后继续正常归档，只有已归档控制事件才可作为未来 GC 的授权前提。
 
@@ -226,7 +234,7 @@ S3Required 节点默认独立运行一个可取消、可 join 的 compactor 线�
 - 恢复后的 Region 导入全部 head、bases、extents 和 receipts，并启动新 WAL session，可继续写入；新集群与原集群使用不同 Journal/RecoveryRoot 命名空间。跨 Region 通过 `RuntimeManager::open_recovered/register_recovered_region` 导入，Region roster 由调用方提供。原地在线切换、源 writer fencing、自动路由 cutover 不包含在该接口内。
 - 默认接受 30 天内的时间点，测试配置可缩短至 60 秒，并支持注入 `now` 做分钟边界验证；未归档尾部按既定 RPO 丢失。当前保留全部远程历史，PITR 窗口约束恢复请求，物理 30 天淘汰要等待 GC。历史检查点目前沿 root lineage 选择，长窗口的查找开销仍可优化。
 
-后续冷读优化按请求量与延迟分开测量：已有 extent Bloom/range 摘要、8 MiB 索引缓存、Page Base 的 64 KiB 校验块与多页预取、WAL 相邻页面 Range 合并，以及 compaction 物理窗口的并发 miss 合并和预取。普通索引/chunk 的并发 miss 合并、热点预热和更细的请求数/读放大/p95 延迟优化仍可继续评估。保留不受 Segment 总数预算限制的读取语义，避免重新引入“历史太多就拒读”。
+后续冷读优化按请求量与延迟分开测量：已有 extent Bloom/range 摘要、8 MiB 索引缓存、Page Base 的 64 KiB 校验块与多页预取、WAL 相邻页面 Range 合并，以及前台 Segment/compaction 物理窗口的并发 miss 合并和预取。Page Base 索引/chunk 的并发 miss 合并、热点预热和更细的请求数/读放大/p95 延迟优化仍可继续评估。保留不受 Segment 总数预算限制的读取语义，避免重新引入“历史太多就拒读”。
 
 ## 4. 总体架构
 

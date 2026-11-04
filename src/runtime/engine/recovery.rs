@@ -151,7 +151,7 @@ impl Runtime {
             }
         };
 
-        self.page_cache.clear()?;
+        // PageKey includes the immutable LSN; transitions retain bounded old views.
         *self
             .base
             .write()

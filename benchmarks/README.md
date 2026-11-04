@@ -6,7 +6,7 @@
 
 后续写入路径改造方向见[Keeper 文件存储复核](2026-11-04-write-path-review.md)。该轮对照已按用户要求中止，不作为新的完整性能报告。
 
-最新结果见[内存状态机：本地、单节点与三节点同机对照](2026-11-04-memory-performance.md)。历史结果：[磁盘状态机的单节点与三节点对照](2026-11-03-multinode-performance.md)、[完整性能与正确性验证：两档各三轮](2026-11-03-full-performance-validation.md)、[compaction 物理窗口与后台预取复测](2026-11-03-compaction-prefetch-performance.md)、[归档与 compaction 优化复测](2026-11-03-archive-compaction-performance.md)、[读链路优化复测](2026-11-03-read-path-performance.md)、[顺序文件存储复测](2026-11-03-file-storage-performance.md)、[首轮 TOS 内网性能报告](2026-11-03-tos-performance.md)、[编解码优化复测及写放大诊断](2026-11-03-tos-codec-rerun.md)、[本地 WAL 编解码简化](2026-11-03-codec-review.md)。
+最新结果见[Compute 提交与前台读取优化复测](2026-11-04-foreground-performance.md)：仅重跑 Granatum 单节点与三节点，两档各三轮；SQLite、PostgreSQL、Neon 沿用上次数据。上一轮完整对照：[内存状态机：本地、单节点与三节点同机对照](2026-11-04-memory-performance.md)。历史结果：[磁盘状态机的单节点与三节点对照](2026-11-03-multinode-performance.md)、[完整性能与正确性验证：两档各三轮](2026-11-03-full-performance-validation.md)、[compaction 物理窗口与后台预取复测](2026-11-03-compaction-prefetch-performance.md)、[归档与 compaction 优化复测](2026-11-03-archive-compaction-performance.md)、[读链路优化复测](2026-11-03-read-path-performance.md)、[顺序文件存储复测](2026-11-03-file-storage-performance.md)、[首轮 TOS 内网性能报告](2026-11-03-tos-performance.md)、[编解码优化复测及写放大诊断](2026-11-03-tos-codec-rerun.md)、[本地 WAL 编解码简化](2026-11-03-codec-review.md)。
 
 ## 当前测试目标：火山北京 TOS，限内网
 
@@ -49,7 +49,7 @@ TOS 已实测支持所需条件写，本轮继续使用现有 RecoveryRoot CAS �
 
 ## 数据与次数
 
-先用约 1 MiB 数据校验整条流程；正式使用约 64 MiB、256 MiB 两档，均超过配置缓存。SQLite pager 使用约 2 MiB，两端一致；Granatum 本地页缓存另设 4 MiB；另有 Segment 索引缓存最多 8 MiB、Page Base 索引缓存最多 8 MiB、最多 128 个 64 KiB 的 Base chunk 缓存（总计最多 8 MiB）。执行 compaction 时另使用 32 MiB 的物理窗口缓存，执行结束后释放。缓存预算并不相等，需披露内存峰值和命中率。
+先用约 1 MiB 数据校验整条流程；正式使用约 64 MiB、256 MiB 两档，均超过配置缓存。SQLite pager 使用约 2 MiB，两端一致；Granatum 本地页缓存另设 4 MiB；另有 Segment 索引缓存最多 8 MiB、Page Base 索引缓存最多 8 MiB、最多 128 个 64 KiB 的 Base chunk 缓存（总计最多 8 MiB）。当前实现另有节点共享的前台 Segment 物理范围缓存，至多 8 MiB、128 个条目（含在途预留）、4 个 Range 在途；后台预取至多 1 个在途和 1 个排队。执行 compaction 时另使用 32 MiB 的物理窗口缓存，执行结束后释放。缓存预算并不相等，需披露内存峰值和命中率。
 
 正式验证为每档固定 SQL trace、3 次独立重复。早期退化阶段先交付各档一轮的历史报告；最新完整报告已补齐两档各三轮，并展示各轮统计的中位数和最小/最大值。各组样本数仍为：热读每次 10,000 次，冷读每次 500 次，batch=1/10 各 1,000 笔事务，batch=100 为 100 笔事务（10,000 行更新）。该组 p99 样本有限，不作为 SLA。保留每轮结果和原始样本，不将独立重复池化；失败/超时单列，不计成成功请求。
 

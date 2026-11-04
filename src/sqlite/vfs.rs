@@ -334,6 +334,7 @@ unsafe fn capture_commits(file: &mut RemoteFile) -> c_int {
         Ok(None) => return ffi::SQLITE_OK,
         Err(rc) => return rc,
     };
+    crate::support::failpoint::crash("compute-before-keeper-commit");
     match runtime.append_record(
         captured.start_frame,
         captured.end_frame,
@@ -341,7 +342,10 @@ unsafe fn capture_commits(file: &mut RemoteFile) -> c_int {
         captured.db_pages,
         &captured.payload,
     ) {
-        Ok(()) => ffi::SQLITE_OK,
+        Ok(()) => {
+            crate::support::failpoint::crash("compute-after-keeper-commit");
+            ffi::SQLITE_OK
+        }
         Err(error @ AppendRecordError::CheckpointRequired { .. }) => {
             eprintln!(
                 "granatum: durable WAL append needs a management checkpoint for frames {}..={}: {error}",
@@ -620,17 +624,19 @@ unsafe extern "C" fn remote_sync(file: *mut ffi::sqlite3_file, flags: c_int) -> 
         if file.is_main() {
             return ffi::SQLITE_OK;
         }
-        let rc = unsafe {
+        if file.is_wal() {
+            // The local WAL is disposable. Keep FULL synchronous callbacks as
+            // the commit boundary, but acknowledge only after Keeper's durable
+            // commit; startup always rebuilds from that authoritative prefix.
+            unsafe { file.runtime() }.lock_state().wal_syncs += 1;
+            return unsafe { capture_commits(file) };
+        }
+        unsafe {
             file.methods()
                 .xSync
                 .map(|sync| sync(file.real, flags))
                 .unwrap_or(ffi::SQLITE_IOERR_FSYNC)
-        };
-        if rc != ffi::SQLITE_OK || !file.is_wal() {
-            return rc;
         }
-        unsafe { file.runtime() }.lock_state().wal_syncs += 1;
-        unsafe { capture_commits(file) }
     })
 }
 

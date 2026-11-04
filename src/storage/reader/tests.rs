@@ -210,7 +210,7 @@ fn short_index_or_page_ranges_fail_without_falling_back_to_an_older_page() {
         .resolve(plan(identity.clone(), extent.clone(), 1, 2))
         .unwrap();
     store.short.store(true, Ordering::SeqCst);
-    assert!(reader.resolve(plan(identity, extent, 1, 2)).is_err());
+    assert!(reader.resolve(plan(identity, extent, 3, 1)).is_err());
 }
 
 #[test]
@@ -345,4 +345,95 @@ fn selected_pages_across_transactions_share_one_range_and_keep_their_lsn() {
         2,
         "one index and one cross-transaction range"
     );
+}
+
+#[test]
+fn disjoint_foreground_ranges_keep_order_and_reuse_across_read_plans() {
+    let identity = crate::model::protocol::tests::record(0, 1, 1).identity;
+    let (store, extents) = fixture_records(vec![crate::model::protocol::tests::page_batch_record(
+        identity.clone(),
+        128,
+    )]);
+    let extent = extents[&StreamKeyV1::from(&identity)].clone();
+    let reader = ArchiveReader::new(store);
+    let read = || {
+        let mut p = plan(identity.clone(), extent.clone(), 1, 1);
+        p.page_nos = vec![120, 2, 90, 30, 80, 50, 60, 70, 10];
+        p.local = vec![None; p.page_nos.len()];
+        p
+    };
+    for _ in 0..2 {
+        for (page_no, found) in read().page_nos.iter().zip(reader.resolve(read()).unwrap()) {
+            assert!(
+                matches!(found, PageLookup::Found { page, source_lsn: 1 } if page == vec![*page_no as u8;4096])
+            );
+        }
+        assert_eq!(
+            reader.stats().range_requests,
+            10,
+            "one index + nine disjoint pages; repeat must reuse them"
+        );
+    }
+}
+
+#[test]
+fn logical_scan_with_scattered_physical_frames_does_not_widen_every_get() {
+    let identity = crate::model::protocol::tests::record(0, 1, 1).identity;
+    let mut other = identity.clone();
+    other.db_id = "interleaved".into();
+    let mut records = Vec::new();
+    for i in 0..16 {
+        records.push(page_record(
+            identity.clone(),
+            i,
+            i + 1,
+            i as u32 + 1,
+            16,
+            i as u8 + 1,
+        ));
+        records.push(page_record(other.clone(), i, i + 1, 1, 1, 99));
+    }
+    let (store, extents) = fixture_records(records);
+    let extent = extents[&StreamKeyV1::from(&identity)].clone();
+    let index_offset = extent.index.offset;
+    let reader = ArchiveReader::new(store.clone());
+    let mut p = plan(identity, extent, 16, 1);
+    p.page_nos = (1..=16).collect();
+    p.local = vec![None; 16];
+    for (i, found) in reader.resolve(p).unwrap().into_iter().enumerate() {
+        assert!(matches!(found, PageLookup::Found { page, .. } if page == vec![i as u8 + 1;4096]));
+    }
+    let reads = store.reads.lock().unwrap();
+    assert_eq!(reads.len(), 17);
+    assert!(reads
+        .iter()
+        .filter(|(_, offset, _)| *offset != index_offset)
+        .all(|(_, _, length)| *length == 4096));
+}
+
+#[test]
+fn sequential_foreground_batches_reuse_one_physical_scan_window() {
+    let identity = crate::model::protocol::tests::record(0, 1, 1).identity;
+    let (store, extents) = fixture_records(vec![crate::model::protocol::tests::page_batch_record(
+        identity.clone(),
+        128,
+    )]);
+    let extent = extents[&StreamKeyV1::from(&identity)].clone();
+    let reader = ArchiveReader::new(store.clone());
+    for start in [1, 17] {
+        let mut p = plan(identity.clone(), extent.clone(), 1, start);
+        p.page_nos = (start..start + 16).collect();
+        p.local = vec![None; 16];
+        for (i, found) in reader.resolve(p).unwrap().into_iter().enumerate() {
+            assert!(
+                matches!(found, PageLookup::Found { page, source_lsn: 1 } if page == vec![(start as usize + i) as u8;4096])
+            );
+        }
+        assert_eq!(
+            reader.stats().range_requests,
+            2,
+            "one index and one shared scan window"
+        );
+    }
+    assert_eq!(store.reads.lock().unwrap()[1].2, 256 * 1024);
 }
