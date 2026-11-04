@@ -37,12 +37,12 @@ const DEFAULT_PAGE_CACHE_BYTES: u64 = 64 * 1024 * 1024;
 const DEFAULT_PAGE_CACHE_PAGES: usize = 16 * 1024;
 pub(crate) const MAX_PAGE_CACHE_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
 pub(crate) const MAX_PAGE_CACHE_PAGES: usize = 1_048_576;
-const DEFAULT_MAX_COMPUTE_WAL_BYTES: u64 = 32 * 1024 * 1024;
+const DEFAULT_MAX_COMPUTE_WAL_BYTES: u64 = 128 * 1024 * 1024;
 const MIN_COMPUTE_WAL_BYTES: u64 = 64 * 1024;
 pub(crate) const DEFAULT_WAL_SESSION_ROTATION_BYTES: u64 = MAX_CHECKPOINT_GENERATION_BYTES / 2;
-// Leave headroom for the command envelope and Keeper RPC metadata. A single
-// WAL transaction must always fit in one protocol record and one RPC frame.
-const MAX_COMPUTE_WAL_BYTES: u64 = (crate::model::protocol::MAX_RECORD_BYTES - 1024 * 1024) as u64;
+// Session capacity is separate from the 64 MiB single-command protocol limit.
+// A transaction may cross the rotation threshold before committing.
+const MAX_COMPUTE_WAL_BYTES: u64 = 128 * 1024 * 1024;
 const DEFAULT_MAX_TEMP_FILE_BYTES: u64 = 256 * 1024 * 1024;
 const DEFAULT_MAX_TEMP_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_CONFIGURED_TEMP_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
@@ -196,6 +196,8 @@ pub struct Runtime {
     storage_policy: StoragePolicy,
     max_compute_wal_bytes: u64,
     wal_session_rotation_bytes: u64,
+    wal_idle_rotation_bytes: u64,
+    wal_idle_rotation_ms: u64,
     temp_quota: TempQuota,
     page_cache: PageCache,
     base: RwLock<BaseImage>,
@@ -247,6 +249,8 @@ pub struct Status {
     pub page_cache_max_bytes: u64,
     pub max_compute_wal_bytes: u64,
     pub wal_session_rotation_bytes: u64,
+    pub wal_idle_rotation_bytes: u64,
+    pub wal_idle_rotation_ms: u64,
     pub temp_active_bytes: u64,
     pub max_temp_file_bytes: u64,
     pub max_temp_bytes: u64,
@@ -690,6 +694,8 @@ impl Runtime {
             storage_policy,
             max_compute_wal_bytes,
             wal_session_rotation_bytes,
+            wal_idle_rotation_bytes: resource_limits.wal_idle_rotation_bytes,
+            wal_idle_rotation_ms: resource_limits.wal_idle_rotation_ms,
             temp_quota,
             page_cache,
             base: RwLock::new(initial_base),
@@ -883,6 +889,8 @@ impl Runtime {
             page_cache_max_bytes: usage.map(|value| value.max_bytes).unwrap_or(0),
             max_compute_wal_bytes: self.max_compute_wal_bytes,
             wal_session_rotation_bytes: self.wal_session_rotation_bytes,
+            wal_idle_rotation_bytes: self.wal_idle_rotation_bytes,
+            wal_idle_rotation_ms: self.wal_idle_rotation_ms,
             temp_active_bytes: self.temp_quota.active_bytes(),
             max_temp_file_bytes: self.temp_quota.max_file_bytes,
             max_temp_bytes: self.temp_quota.max_bytes,

@@ -19,7 +19,7 @@ const IDENTITY_MARKER_VERSION: u32 = 1;
 const DEFAULT_MAX_ACTIVE_RUNTIMES: usize = 64;
 const DEFAULT_NODE_PAGE_CACHE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const DEFAULT_NODE_PAGE_CACHE_PAGES: usize = 1024 * 1024;
-const DEFAULT_NODE_WAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const DEFAULT_NODE_WAL_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const DEFAULT_NODE_TEMP_FILE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 const DEFAULT_NODE_TEMP_BYTES: u64 = 32 * 1024 * 1024 * 1024;
 const MAX_ACTIVE_RUNTIMES: usize = 4096;
@@ -32,6 +32,8 @@ pub struct RuntimeManagerConfig {
     pub archive: crate::keeper::node::ArchiveConfig,
     pub max_active_runtimes: usize,
     pub wal_session_rotation_bytes: u64,
+    pub wal_idle_rotation_bytes: u64,
+    pub wal_idle_rotation_ms: u64,
     pub node_page_cache_bytes: u64,
     pub node_page_cache_pages: usize,
     pub node_compute_wal_bytes: u64,
@@ -47,6 +49,8 @@ impl RuntimeManagerConfig {
             archive: crate::keeper::node::ArchiveConfig::default(),
             max_active_runtimes: DEFAULT_MAX_ACTIVE_RUNTIMES,
             wal_session_rotation_bytes: DEFAULT_WAL_SESSION_ROTATION_BYTES,
+            wal_idle_rotation_bytes: 16 * 1024 * 1024,
+            wal_idle_rotation_ms: 1000,
             node_page_cache_bytes: DEFAULT_NODE_PAGE_CACHE_BYTES,
             node_page_cache_pages: DEFAULT_NODE_PAGE_CACHE_PAGES,
             node_compute_wal_bytes: DEFAULT_NODE_WAL_BYTES,
@@ -98,6 +102,8 @@ impl RuntimeManagerConfig {
         let limits = RuntimeResourceLimits {
             max_compute_wal_bytes: self.node_compute_wal_bytes / divisor,
             wal_session_rotation_bytes: self.wal_session_rotation_bytes,
+            wal_idle_rotation_bytes: self.wal_idle_rotation_bytes,
+            wal_idle_rotation_ms: self.wal_idle_rotation_ms,
             max_temp_file_bytes: self.node_temp_file_bytes / divisor,
             max_temp_bytes: self.node_temp_bytes / divisor,
             page_cache_bytes: self.node_page_cache_bytes / divisor,
@@ -226,6 +232,48 @@ impl RuntimeLease {
             // closed before the manager may consider this Runtime idle.
             _lease: self.clone(),
         })
+    }
+
+    /// Call between requests, or from the connection owner's idle maintenance
+    /// tick. `idle_for` is time with no requests, not time spent executing SQL.
+    /// Above the forced threshold, Busy is backpressure: do not admit another
+    /// write until other connections have released this WAL session.
+    /// On failure `connection` may be None; callers may retry or close the owner.
+    pub fn maintain_wal(
+        &self,
+        connection: &mut Option<ManagedDatabase>,
+        idle_for: std::time::Duration,
+    ) -> Result<bool, String> {
+        let Some((threshold, forced)) = self.runtime().wal_rotation_due(idle_for) else {
+            return Ok(false);
+        };
+        if let Some(db) = connection.as_ref() {
+            if !self.same_instance(&db._lease) {
+                return Err("WAL maintenance connection belongs to another Runtime".into());
+            }
+            if !db.is_autocommit() {
+                return Ok(false);
+            }
+        }
+        if !self
+            .runtime()
+            .can_release_wal_connection(usize::from(connection.is_some()))
+        {
+            return if forced {
+                Err("WAL maintenance busy: release other database connections before admitting writes".into())
+            } else {
+                Ok(false)
+            };
+        }
+        drop(connection.take());
+        let rotated = self.runtime().rotate_wal_session_at(threshold)?;
+        // A concurrent open may have won the idle transition. Never reset its
+        // handles or manufacture a successful mandatory maintenance result.
+        if !rotated && forced {
+            return Err("WAL maintenance busy: session could not rotate".into());
+        }
+        *connection = Some(self.open_database()?);
+        Ok(rotated)
     }
 }
 

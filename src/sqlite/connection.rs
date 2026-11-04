@@ -680,6 +680,11 @@ impl Database {
         Ok(database)
     }
 
+    /// Maintenance must never discard an explicit transaction.
+    pub fn is_autocommit(&self) -> bool {
+        unsafe { ffi::sqlite3_get_autocommit(self.raw) != 0 }
+    }
+
     pub fn exec(&self, sql: &str) -> Result<(), String> {
         self.exec_with_callback(sql, None)
     }

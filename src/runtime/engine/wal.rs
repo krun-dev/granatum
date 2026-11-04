@@ -7,10 +7,38 @@ impl Runtime {
     /// plus retained Region records. Small WALs remain reusable across
     /// connections, avoiding needless cold remote reads.
     pub(crate) fn prepare_database_session(&self) -> Result<(), String> {
+        self.rotate_wal_session_at(self.wal_session_rotation_bytes)
+            .map(|_| ())
+    }
+
+    /// The threshold is checked only against committed bytes, never in xWrite.
+    pub(crate) fn wal_rotation_due(&self, idle_for: std::time::Duration) -> Option<(u64, bool)> {
+        let state = self.lock_state();
+        let bytes = if state.last_frame == 0 {
+            0
+        } else {
+            32 + u64::from(state.last_frame) * (4096 + 24)
+        };
+        if bytes >= self.wal_session_rotation_bytes {
+            Some((self.wal_session_rotation_bytes, true))
+        } else if bytes >= self.wal_idle_rotation_bytes
+            && idle_for >= std::time::Duration::from_millis(self.wal_idle_rotation_ms)
+        {
+            Some((self.wal_idle_rotation_bytes, false))
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn rotate_wal_session_at(&self, threshold: u64) -> Result<bool, String> {
+        let frames = self.lock_state().last_frame;
+        if frames == 0 || 32 + u64::from(frames) * (4096 + 24) < threshold {
+            return Ok(false);
+        }
         let Some(_main_transition) = self.try_begin_idle_main_transition() else {
             // Concurrent connections share the same local WAL/SHM session.
             // The last one to close makes the next open eligible to rotate.
-            return Ok(());
+            return Ok(false);
         };
         let _commit_guard = self
             .commit_guard
@@ -20,9 +48,8 @@ impl Runtime {
         if view.frozen_generation.is_some()
             || view.commit_lsn == view.generation_start_lsn
             || view.commit_lsn == 0
-            || view.wal_session_command_bytes < self.wal_session_rotation_bytes
         {
-            return Ok(());
+            return Ok(false);
         }
         if let Err(error) = self.keeper_rpc.rotate_wal_session(
             &self.keeper_endpoint,
@@ -39,7 +66,8 @@ impl Runtime {
                 return Err(format!("rotate local WAL session: {error}"));
             }
         }
-        self.synchronize_from_region()
+        self.synchronize_from_region()?;
+        Ok(true)
     }
 
     pub fn append_record(

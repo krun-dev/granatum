@@ -116,6 +116,15 @@ impl BaseImage {
 }
 
 impl Runtime {
+    pub(crate) fn can_release_wal_connection(&self, owned: usize) -> bool {
+        let state = self
+            .main_lifecycle
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        !state.transitioning && state.active == owned
+    }
+
     #[cfg(feature = "benchmarks")]
     pub fn rpc_stats(&self) -> crate::keeper::rpc::RpcStats {
         self.keeper_rpc.stats()

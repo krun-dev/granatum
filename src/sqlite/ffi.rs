@@ -195,6 +195,7 @@ unsafe extern "C" {
         flags: c_int,
         vfs: *const c_char,
     ) -> c_int;
+    pub fn sqlite3_get_autocommit(database: *mut sqlite3) -> c_int;
     pub fn sqlite3_close(database: *mut sqlite3) -> c_int;
     pub fn sqlite3_errmsg(database: *mut sqlite3) -> *const c_char;
     pub fn sqlite3_errstr(code: c_int) -> *const c_char;

@@ -1,6 +1,8 @@
-# 三节点 Granatum 与单机 SQLite
+# Granatum 与单机 SQLite
 
-只维护这一组对照：同一台机器上的 **3 个独立 Keeper 进程 + 1 个 Compute 进程**，对比 **1 个原生 SQLite 进程**。两边使用同一个 release 二进制内链接的 SQLite，以相同 SQL 和数据串行运行；每轮交替先后顺序。SQL 入口是进程内 C API，Keeper 走回环 TCP。这里没有 HTTP 服务，也不代表三台独立机器的可用性或跨机网络性能。
+默认对照为同一台机器上的 **3 个独立 Keeper 进程 + 1 个 Compute 进程**，对比 **1 个原生 SQLite 进程**。两边使用同一个 release 二进制内链接的 SQLite，以相同 SQL 和数据串行运行；每轮交替先后顺序。SQL 入口是进程内 C API，Keeper 走回环 TCP。这里没有 HTTP 服务，也不代表三台独立机器的可用性或跨机网络性能。通过 `--topologies one` 可只跑单 Keeper；`--native-baseline` 可导入旧 SQLite 样本，不重测 SQLite。
+
+本次按大小轮转的单 Keeper 测量见 [2026-11-04 WAL 维护对照](2026-11-04-wal-maintenance/README.md)，SQLite 复用历史数据。
 
 ## 一键复测
 
@@ -65,15 +67,15 @@ CREATE INDEX kv_n ON kv(n);
 | 提交持久化 | 本地 WAL 同步落盘；禁用自动及连接关闭 checkpoint | Compute WAL 不做本地 fsync；等待 Keeper Raft 多数派持久化及 apply |
 | 额外缓存 | OS page cache | Compute 页缓存 4 MiB；Segment 索引、Base 索引、Base chunk、节点共享 Segment 物理缓存各至多 8 MiB；compaction 临时窗口 32 MiB；总预算不与 SQLite 相等 |
 | 后台维护 | 写后显式 checkpoint(TRUNCATE) | 关闭周期归档/compaction，阶段间显式归档与合并 |
-| 连接 | 阶段内保持一个连接，阶段间新进程 | 阶段间新 Compute；写循环在第 1、11、21…笔后重连，1 MiB WAL 轮转目标 |
+| 连接 | 阶段内保持一个连接，阶段间新进程 | 阶段间新 Compute；写入前按已提交 WAL 大小检查维护，默认 64 MiB 强制阈值、128 MiB 容量 |
 | 存储 | 本机文件系统 | 三个 Keeper 共用本机文件系统；对象存储按运行配置 |
 
-加载阶段每 100 行提交后 Granatum 重连，未归档积压达到约 32 MiB 时主动归档；加载时间独立记录。写循环也在重连检查点达到该积压时同步归档。这是包含维护压力的最小对照，不能将全部吞吐差异解释为 Raft 开销。没有多客户端并发。
+加载阶段每 100 行提交，但不固定重连；未归档积压达到约 32 MiB 时主动归档，加载时间独立记录。写循环每 10 次检查归档积压，仅确实需要同步归档时关闭并重开连接；WAL 轮转按大小单独触发。这是包含维护压力的最小对照，不能将全部吞吐差异解释为 Raft 开销。没有多客户端并发。
 
 | 顺序 | 场景 | 默认每轮样本 | 测量方法 |
 | --- | --- | ---: | --- |
 | 1 | 热点点查 | 10,000 | 预热前 128 行，随机查询其中一行的 payload 长度与前 8 字节 |
-| 2 | 单行写入 | 1,000 笔事务 | `BEGIN IMMEDIATE; UPDATE kv SET n=n+1 WHERE id=…; COMMIT;`，循环更新前 1,024 行 |
+| 2 | 1 / 10 / 100 行写入 | 分别 1,000 / 1,000 / 100 笔事务 | `BEGIN IMMEDIATE; UPDATE kv SET n=n+1 WHERE id=…; COMMIT;`，循环更新前 1,024 行 |
 | 3 | checkpoint / archive / compact | 单独计时 | SQLite checkpoint；Granatum 归档、生成 Page Base、再归档 |
 | 4 | 起始冷点查 | 500 | 全表均匀随机主键查询；Granatum 重启三个 Keeper 和 Compute |
 | 5 | 起始冷范围 | 20 | 再重启，随机连续 1,000 行，`SELECT sum(length(payload)) …`，不传回 BLOB |
@@ -91,11 +93,26 @@ CREATE INDEX kv_n ON kv(n);
 - `summary.csv` / `summary.md`：按后端和场景汇总各轮 p50/p99/QPS 的中位数；CSV 另有各轮最小/最大值，不混池各轮样本。
 - `native-*` / `three-*`：测试数据、节点配置及阶段日志。正常退出后节点已停止；保留本地数据便于检查。
 
-SQL 延迟仅计 SQL 调用；QPS/TPS 按整个循环墙钟时间计算，包含 SQL 构造、逐条校验和循环内重连/同步归档，不包含启动、预热和阶段间 compaction。不能用 `1/p50` 推导吞吐。加载核对全库行数与 n 总和，读操作逐条核对 payload 长度/前缀或范围长度和，写后核对全部热点行累计 n；没有全库 BLOB 哈希或断电故障注入。
+SQL 延迟计 SQL 调用及请求开始前必须完成的 WAL 维护；QPS/TPS 按整个循环墙钟时间计算，包含 SQL 构造、逐条校验和循环内重连/同步归档，不包含启动、预热和阶段间 compaction。不能用 `1/p50` 推导吞吐。加载核对全库行数与 n 总和，读操作逐条核对 payload 长度/前缀或范围长度和，写后核对全部热点行累计 n；没有全库 BLOB 哈希或断电故障注入。
 
-旧轮次、Neon/PostgreSQL、改造前后对照已从本目录移除，避免把不同源码、缓存与时间批次的数据混在一起。当前脚本每次现场生成这两组结果，不引用旧跑分。
+旧轮次、Neon/PostgreSQL、改造前后对照已从本目录移除，避免把不同源码、缓存与时间批次的数据混在一起。默认脚本现场生成两组结果；显式传入 `--native-baseline` 时只复用指定文件中的已验证 SQLite 样本，记录原始样本和 SHA-256，不能把历史样本称为同时复测。
 
-## 本次复测结果（2026-11-04）
+## WAL 维护配置与单 Keeper 复测
+
+```sh
+./scripts/compare-sqlite.sh --topologies one --rows 262144 --repeats 3 \
+  --native-baseline /path/to/sqlite-supplement/samples.jsonl.gz \
+  --wal-idle-mib 16 --wal-idle-ms 1000 --wal-rotate-mib 64 \
+  --wal-capacity-mib 128 --rotation-stress
+```
+
+生产 Runtime 对应 `GRANATUM_WAL_IDLE_ROTATION_BYTES`、`GRANATUM_WAL_IDLE_ROTATION_MS`、`GRANATUM_WAL_SESSION_ROTATION_BYTES`、`GRANATUM_MAX_COMPUTE_WAL_BYTES`；嵌入式 Manager 使用配置字段设置。空闲维护由连接所有者调用 `RuntimeLease::maintain_wal`，当前无 HTTP 调度器，不创建每库定时线程。连续写压测没有空闲期，只走强制阈值。64 MiB 不是事务截断点；当前事务可以使 WAL 越过阈值，下一笔写入前才维护。另有 64 MiB 单命令协议限制及独立会话容量限制。
+
+`--rotation-stress` 额外执行 1,000 笔每笔 100 行更新，观察多次轮转，单列结果，不与旧的 100 样本阶段混合。`connection_maintenance` 中记录主动轮转次数、总耗时及最大耗时；归档触发的重连另计。
+
+## 历史 macOS 示例（2026-11-04，旧维护策略）
+
+以下归档数据使用改动前的固定次数重连和 1 MiB 轮转目标；它不是新策略的测量结果。
 
 在 Apple M3 Pro（11 个逻辑 CPU、18 GiB RAM）、macOS 14.4.1 上运行默认命令；Keeper/SQLite 使用本机文件系统，对象存储为 Docker/OrbStack 中的 MinIO。64 MiB payload、两组各 3 轮，共 6 个数据库、43 个阶段、69,120 次计时操作，约 127 秒（不含 Rust 构建）。全部 SQL 校验、冷读来源断言通过，临时 MinIO 已删除。
 

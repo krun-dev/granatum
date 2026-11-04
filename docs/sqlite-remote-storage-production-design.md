@@ -123,7 +123,7 @@ Rust 工程位于[仓库根目录](../)。当前日常存储路径已接通 SQLi
 | --- | --- |
 | frozen checkpoint | `checkpoint ROOT` 仍使用 `FrozenGenerationV1`、`FreezeGeneration` 和页面基线发布。旧 `archive/restore/set-current` 命令操作同一套 catalog；不继续扩展这些格式。 |
 | 本地 WAL 会话 | `generation_start_lsn` 仍是复制 head 中的当前 WAL 会话起点，重启仅重建其后的本地 WAL。轮转独立于 S3 归档和 compaction，在空闲连接边界执行。 |
-| 字节上限 | 轮转配置目标默认 64 MiB，有效值为 `min(配置目标, Compute WAL 配额 / 2)`；默认 32 MiB 配额对应 16 MiB。旧 frozen checkpoint 的累计输入及单个 WAL 会话仍受 128 MiB 校验限制；Journal admission 另按未归档积压计费，默认 128 MiB，确认后释放，不限制累计归档历史。 |
+| 字节上限 | 强制轮转阈值默认 64 MiB、空闲阈值默认 16 MiB、空闲等待默认 1 秒；Compute WAL 容量默认 128 MiB，显式容量至少为强制阈值两倍。阈值按已提交 WAL 计算，当前事务可越过阈值提交。旧 frozen checkpoint 的累计输入及单个 WAL 会话仍受 128 MiB 校验限制；Journal admission 另按未归档积压计费，默认 128 MiB，确认后释放，不限制累计归档历史。 |
 | 水位 | 旧 `install_frozen_checkpoint` 同时推进 `base_lsn/archived_lsn`。新 `ConfirmArchiveCommit` 只推进归档水位；`InstallBase` 单独推进基线。 |
 | 归档链 | 日常 WAL 使用 Region 级 g0 `archive-commits/r….commit` 与 Segment；每 stream 的 `r….json` catalog 仍用于旧工具及规范 EmptyBase 初始化，不承担日常 Journal 归档链。 |
 | 页面对象 | 旧 page pack 仍为 `PACK_PAGES=64`，在 4 KiB 页下最多 256 KiB。新 compaction 把最多 16 页的 chunk 聚合进目标约 64 MiB 的 Bundle，chunk 不各自创建 S3 对象。 |
@@ -333,7 +333,7 @@ FUSE 位于过低层级，难以可靠绑定 SQLite connection、文件角色、
 1. writer Runtime 打开时，从 Region 取得并 pin `{timeline, writer_epoch, head_lsn, head_digest, logical_page_count}`，令本次连接的 `main_view_lsn = head_lsn`；它是运行时读视图，不是新的持久水位。
 2. MAIN `xRead/xFileSize` 始终返回这个 LSN 的页面与逻辑大小，底层通过 Page Reader 的三层解析得到。即使 Region 后续提交或 compaction 完成，也不能改变已打开 MAIN handle 的视图。SQLite 自己在这个视图上叠加本会话 WAL。
 3. 本会话开始时使用空 WAL/SHM。新事务进入 Region 后，逻辑 `commit_lsn` 连续增加；原始 WAL frame number、salt 和 checksum 只在本地会话内连续。新会话不需要重新下载自旧 base 起的全部 WAL。
-4. 在事务边界、剩余 staging 空间不足以容纳下一笔允许的最大事务时，阻止新请求进入，resolve 全部未知提交结果，finalize statement 并关闭本 Runtime 的所有 SQLite handle。`sqlite3_close` 未成功或仍有读事务时不得删除 WAL/SHM。
+4. 轮转按已提交 WAL 大小触发，默认空闲阈值 16 MiB、空闲等待 1 秒、强制阈值 64 MiB。空闲维护提前执行；达到强制阈值则在下一笔写请求前维护。当前事务可以从 50 MiB 写到 100 MiB 并正常提交，不能在阈值处截断或拒绝该事务。维护前 resolve 全部未知提交结果，finalize statement 并关闭本 Runtime 的所有 SQLite handle。`sqlite3_close` 未成功或仍有读事务时不得删除 WAL/SHM。
 5. 确认 Region 已持久接受本会话全部成功提交；取得并 pin 新 head 的远程主文件视图。关闭旧 handle 后丢弃旧 WAL/SHM，再以该固定视图重新打开 SQLite；成功后释放旧 view pin。全程不写 MAIN、不调用 SQLite checkpoint、不要求 S3 归档或 compaction 赶上 head。
 6. 任一步崩溃后以 Region 的线性一致 head 重新打开，不信任 scratch 的重开标记。普通 failover 必须先更新 writer fence；S3 灾难恢复则按第 9.3 节创建新 incarnation。
 
@@ -1283,7 +1283,7 @@ GC 从固定数据库 page root generation 的 retained BaseManifest 遍历 Page
 
 - page size 固定 4096；
 - 单库逻辑大小最多 100 GiB，即最多 26,214,400 页；
-- 单事务 WAL/RPC envelope 硬上限为 64 MiB，实际租户可设置更低上限；Compute staging 必须能容纳已保留尾部、允许的最大事务及 WAL header/FULL-sync padding，开始请求前不足则执行第 5.3 节的重开。当前 32 MiB 默认 staging 不能同时宣称支持 64 MiB 事务，配置校验必须拒绝这种组合；
+- 单事务 WAL/RPC envelope 硬上限为 64 MiB，实际租户可设置更低上限；Compute staging 是独立资源容量，配置时应容纳已保留尾部、允许的最大事务及 WAL header/FULL-sync padding；第 5.3 节的维护按已提交大小触发，不按下一笔事务的未知大小预先截断。默认 128 MiB staging 与默认 64 MiB 强制轮转阈值分开配置，阈值不是单事务上限；
 - WAL/FULL 固定，不能切 rollback journal 或降低同步级别；
 - 不支持 ATTACH/DETACH、VACUUM/VACUUM INTO、`PRAGMA wal_checkpoint`；
 - 不支持 mmap、原始数据库路径、直接复制/替换 DB/WAL/SHM；
@@ -1444,7 +1444,7 @@ Granatum 自行实现 remote VFS、Region 跨库 Segment 和 Page Base 读取/�
 
 每项能力都要交付代码和自动测试，不以新格式类型或文档替代完整链路。现有多节点测试包含换主时 pending archive 接续；单节点是同一实现的一个 voter 配置。
 
-本地 WAL 轮转配置目标默认 64 MiB，但有效阈值不超过 Compute WAL 配额的一半，默认 32 MiB 配额对应 16 MiB；可通过 `GRANATUM_WAL_SESSION_ROTATION_BYTES` 下调。后续优先补容量管理、archive generation 切换、远程 GC、服务接入和在线切换；远程 compaction worker 可后置。旧 frozen-generation checkpoint 不再承担这些能力的扩展。
+本地 WAL 强制轮转阈值默认 64 MiB，Compute WAL 容量默认 128 MiB；显式配置要求容量至少为强制阈值的两倍，不静默修改用户指定值。空闲阈值默认 16 MiB、等待 1 秒。配置项为 `GRANATUM_WAL_SESSION_ROTATION_BYTES`、`GRANATUM_WAL_IDLE_ROTATION_BYTES`、`GRANATUM_WAL_IDLE_ROTATION_MS`、`GRANATUM_MAX_COMPUTE_WAL_BYTES`。Manager 嵌入接口通过同名含义的配置字段和 node WAL 总预算设置。`RuntimeLease::maintain_wal` 由连接所有者在请求边界或空闲调度 tick 调用；`idle_for` 必须是实际无请求时长。显式事务不维护，有其他 handle 时空闲维护跳过、强制维护返回 Busy 供入口背压，不强关其他连接。此仓库尚无常驻 HTTP 请求调度器，因此没有隐式后台计时线程；调用方必须接入此入口。压测的连续写入在每笔事务前调用，维护时间计入 SQL 延迟；独立空闲入口由事务与快照测试验证。后续优先补容量管理、archive generation 切换、远程 GC、服务接入和在线切换；远程 compaction worker 可后置。旧 frozen-generation checkpoint 不再承担这些能力的扩展。
 
 ### 23.2 按能力开放
 

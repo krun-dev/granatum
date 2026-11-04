@@ -87,19 +87,22 @@ impl Native {
 
 enum Connection {
     Native(Native),
-    Granatum(ManagedDatabase),
+    Granatum(Option<ManagedDatabase>),
 }
 impl Connection {
     fn query(&self, sql: &str) -> Result<Option<String>, String> {
         match self {
             Self::Native(db) => db.query(sql),
-            Self::Granatum(db) => db.query_text(sql),
+            Self::Granatum(db) => db
+                .as_ref()
+                .ok_or("closed benchmark connection")?
+                .query_text(sql),
         }
     }
     fn exec(&self, sql: &str) -> Result<(), String> {
         match self {
             Self::Native(db) => db.query(sql).map(|_| ()),
-            Self::Granatum(db) => db.exec(sql),
+            Self::Granatum(db) => db.as_ref().ok_or("closed benchmark connection")?.exec(sql),
         }
     }
 }
@@ -111,6 +114,9 @@ struct Maintenance {
     archive_work_ms: f64,
     gc_wait_ms: f64,
     reopens: u64,
+    wal_rotations: u64,
+    wal_rotation_ms: f64,
+    wal_rotation_max_ms: f64,
 }
 struct Session {
     maintenance: Maintenance,
@@ -152,8 +158,17 @@ impl Session {
         config.max_active_runtimes = 1;
         config.node_page_cache_bytes = 4 * 1024 * 1024;
         config.node_page_cache_pages = 1024;
-        config.node_compute_wal_bytes = 32 * 1024 * 1024;
-        config.wal_session_rotation_bytes = number("BENCH_ROTATE_BYTES", 1024 * 1024)? as u64;
+        config.node_compute_wal_bytes =
+            number("GRANATUM_MAX_COMPUTE_WAL_BYTES", 128 * 1024 * 1024)? as u64;
+        config.wal_session_rotation_bytes = number(
+            "GRANATUM_WAL_SESSION_ROTATION_BYTES",
+            number("BENCH_ROTATE_BYTES", 64 * 1024 * 1024)?,
+        )? as u64;
+        config.wal_idle_rotation_bytes = number(
+            "GRANATUM_WAL_IDLE_ROTATION_BYTES",
+            (16 * 1024 * 1024).min(config.wal_session_rotation_bytes as usize),
+        )? as u64;
+        config.wal_idle_rotation_ms = number("GRANATUM_WAL_IDLE_ROTATION_MS", 1000)? as u64;
         config.archive.compaction_interval = Duration::ZERO;
         config.archive.interval = if std::env::var("BENCH_BACKGROUND").as_deref() == Ok("true") {
             Duration::from_millis(number("BENCH_ARCHIVE_INTERVAL_MS", 10_000)? as u64)
@@ -176,7 +191,7 @@ impl Session {
         Ok(Self {
             maintenance: Maintenance::default(),
             remote,
-            connection: Some(Connection::Granatum(connection)),
+            connection: Some(Connection::Granatum(Some(connection))),
             lease: Some(lease),
             manager: Some(manager),
             root: root.into(),
@@ -202,13 +217,28 @@ impl Session {
         self.close();
         let started = Instant::now();
         self.connection = Some(match &self.lease {
-            Some(lease) => Connection::Granatum(lease.open_database()?),
+            Some(lease) => Connection::Granatum(Some(lease.open_database()?)),
             None => Connection::Native(Native::open(&self.root.join("native.sqlite"))?),
         });
         self.maintenance.open_ms += started.elapsed().as_secs_f64() * 1000.0;
         self.maintenance.reopens += 1;
         Ok(())
     }
+    fn maintain_wal(&mut self) -> Result<(), String> {
+        if let (Some(lease), Some(Connection::Granatum(connection))) =
+            (&self.lease, &mut self.connection)
+        {
+            let started = Instant::now();
+            if lease.maintain_wal(connection, Duration::ZERO)? {
+                let ms = started.elapsed().as_secs_f64() * 1000.0;
+                self.maintenance.wal_rotations += 1;
+                self.maintenance.wal_rotation_ms += ms;
+                self.maintenance.wal_rotation_max_ms = self.maintenance.wal_rotation_max_ms.max(ms);
+            }
+        }
+        Ok(())
+    }
+
     fn archive(&mut self) -> Result<Value, String> {
         self.close();
         let started = Instant::now();
@@ -405,8 +435,8 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
                 sql.push_str(&format!("({id},{id},X'{}')", hex::encode(payload(id))));
             }
             sql.push_str(";COMMIT;");
+            session.maintain_wal()?;
             session.db().exec(&sql)?;
-            session.reopen()?;
             if first % 10_000 == 1 {
                 eprintln!("benchmark load: {}/{} rows", (first + 99).min(rows), rows);
             }
@@ -535,6 +565,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         };
         let start = Instant::now();
         let result = if is_write {
+            session.maintain_wal()?;
             session.db().exec(&sql)?;
             None
         } else {
@@ -552,7 +583,6 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         }
         if is_write && index % 10 == 0 {
             let pause = Instant::now();
-            session.reopen()?;
             if backend == "granatum" && session.journal()?.unarchived_bytes >= 32 * 1024 * 1024 {
                 session.archive()?;
                 session.reopen()?;

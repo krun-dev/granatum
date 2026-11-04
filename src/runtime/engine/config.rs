@@ -4,6 +4,8 @@ use super::*;
 pub(crate) struct RuntimeResourceLimits {
     pub(crate) max_compute_wal_bytes: u64,
     pub(crate) wal_session_rotation_bytes: u64,
+    pub(crate) wal_idle_rotation_bytes: u64,
+    pub(crate) wal_idle_rotation_ms: u64,
     pub(crate) max_temp_file_bytes: u64,
     pub(crate) max_temp_bytes: u64,
     pub(crate) page_cache_bytes: u64,
@@ -11,7 +13,7 @@ pub(crate) struct RuntimeResourceLimits {
 }
 
 impl RuntimeResourceLimits {
-    pub(crate) fn validate(mut self) -> Result<Self, String> {
+    pub(crate) fn validate(self) -> Result<Self, String> {
         if !(MIN_COMPUTE_WAL_BYTES..=MAX_COMPUTE_WAL_BYTES).contains(&self.max_compute_wal_bytes) {
             return Err(format!(
                 "per-database WAL budget must be between {MIN_COMPUTE_WAL_BYTES} and {MAX_COMPUTE_WAL_BYTES} bytes"
@@ -36,9 +38,15 @@ impl RuntimeResourceLimits {
                 "per-database page cache must hold at least one page and may not exceed {MAX_PAGE_CACHE_BYTES} bytes or {MAX_PAGE_CACHE_PAGES} pages"
             ));
         }
-        self.wal_session_rotation_bytes = self
-            .wal_session_rotation_bytes
-            .min(self.max_compute_wal_bytes / 2);
+        if self.wal_session_rotation_bytes > self.max_compute_wal_bytes / 2 {
+            return Err("WAL capacity must be at least twice the rotation threshold".into());
+        }
+        if self.wal_idle_rotation_bytes == 0
+            || self.wal_idle_rotation_bytes > self.wal_session_rotation_bytes
+            || self.wal_idle_rotation_ms > 86_400_000
+        {
+            return Err("idle WAL threshold must be positive and <= forced threshold; idle delay <= one day".into());
+        }
         Ok(self)
     }
 
@@ -159,18 +167,32 @@ pub(super) fn env_bounded_quota_u64(
 }
 
 pub(super) fn runtime_resource_limits_from_env() -> Result<RuntimeResourceLimits, String> {
+    let max_compute_wal_bytes = env_bounded_quota_u64(
+        "GRANATUM_MAX_COMPUTE_WAL_BYTES",
+        DEFAULT_MAX_COMPUTE_WAL_BYTES,
+        MIN_COMPUTE_WAL_BYTES,
+        MAX_COMPUTE_WAL_BYTES,
+    )?;
+    let wal_session_rotation_bytes = env_bounded_quota_u64(
+        "GRANATUM_WAL_SESSION_ROTATION_BYTES",
+        DEFAULT_WAL_SESSION_ROTATION_BYTES.min(max_compute_wal_bytes / 2),
+        1,
+        DEFAULT_WAL_SESSION_ROTATION_BYTES,
+    )?;
     RuntimeResourceLimits {
-        max_compute_wal_bytes: env_bounded_quota_u64(
-            "GRANATUM_MAX_COMPUTE_WAL_BYTES",
-            DEFAULT_MAX_COMPUTE_WAL_BYTES,
-            MIN_COMPUTE_WAL_BYTES,
-            MAX_COMPUTE_WAL_BYTES,
-        )?,
-        wal_session_rotation_bytes: env_bounded_quota_u64(
-            "GRANATUM_WAL_SESSION_ROTATION_BYTES",
-            DEFAULT_WAL_SESSION_ROTATION_BYTES,
+        max_compute_wal_bytes,
+        wal_session_rotation_bytes,
+        wal_idle_rotation_bytes: env_bounded_quota_u64(
+            "GRANATUM_WAL_IDLE_ROTATION_BYTES",
+            (16 * 1024 * 1024).min(wal_session_rotation_bytes),
             1,
             DEFAULT_WAL_SESSION_ROTATION_BYTES,
+        )?,
+        wal_idle_rotation_ms: env_bounded_quota_u64(
+            "GRANATUM_WAL_IDLE_ROTATION_MS",
+            1000,
+            0,
+            86_400_000,
         )?,
         max_temp_file_bytes: env_bounded_quota_u64(
             "GRANATUM_MAX_TEMP_FILE_BYTES",

@@ -1,0 +1,141 @@
+{
+  "source": "2026-11-04-foreground-performance/samples.jsonl",
+  "source_sha256": "fa4fbd5ca054facbae0a8a1b5786a07cf6b3e7fbdb41333df7f70e30fee6e964",
+  "samples": [
+    {
+      "rows": 262144,
+      "repeat": 0,
+      "stage": "write_batch_1",
+      "topology": "one",
+      "latency": {
+        "count": 1000,
+        "max_ms": 57.43587599999999,
+        "p50_ms": 1.315177,
+        "p95_ms": 2.228409,
+        "p99_ms": 10.760364,
+        "wall_ops_per_second": 567.2188726170508,
+        "wall_seconds": 1.762987884
+      }
+    },
+    {
+      "rows": 262144,
+      "repeat": 0,
+      "stage": "write_batch_10",
+      "topology": "one",
+      "latency": {
+        "count": 1000,
+        "max_ms": 41.111014000000004,
+        "p50_ms": 1.802759,
+        "p95_ms": 3.314816,
+        "p99_ms": 5.8972679999999995,
+        "wall_ops_per_second": 431.92073682270706,
+        "wall_seconds": 2.3152396140000002
+      }
+    },
+    {
+      "rows": 262144,
+      "repeat": 0,
+      "stage": "write_batch_100",
+      "topology": "one",
+      "latency": {
+        "count": 100,
+        "max_ms": 93.198508,
+        "p50_ms": 6.771609,
+        "p95_ms": 31.700005000000004,
+        "p99_ms": 89.785297,
+        "wall_ops_per_second": 42.911295195227424,
+        "wall_seconds": 2.33038876
+      }
+    },
+    {
+      "rows": 262144,
+      "repeat": 1,
+      "stage": "write_batch_1",
+      "topology": "one",
+      "latency": {
+        "count": 1000,
+        "max_ms": 56.05383500000001,
+        "p50_ms": 1.3529410000000002,
+        "p95_ms": 3.371728,
+        "p99_ms": 9.028549,
+        "wall_ops_per_second": 529.6612385764716,
+        "wall_seconds": 1.88799921
+      }
+    },
+    {
+      "rows": 262144,
+      "repeat": 1,
+      "stage": "write_batch_10",
+      "topology": "one",
+      "latency": {
+        "count": 1000,
+        "max_ms": 27.242113,
+        "p50_ms": 1.857542,
+        "p95_ms": 4.951404,
+        "p99_ms": 7.149264,
+        "wall_ops_per_second": 398.6584997964789,
+        "wall_seconds": 2.50841259
+      }
+    },
+    {
+      "rows": 262144,
+      "repeat": 1,
+      "stage": "write_batch_100",
+      "topology": "one",
+      "latency": {
+        "count": 100,
+        "max_ms": 103.314322,
+        "p50_ms": 6.964335999999999,
+        "p95_ms": 32.247505000000004,
+        "p99_ms": 70.961517,
+        "wall_ops_per_second": 44.74515797756574,
+        "wall_seconds": 2.234878689
+      }
+    },
+    {
+      "rows": 262144,
+      "repeat": 2,
+      "stage": "write_batch_1",
+      "topology": "one",
+      "latency": {
+        "count": 1000,
+        "max_ms": 47.778595,
+        "p50_ms": 1.308766,
+        "p95_ms": 2.176101,
+        "p99_ms": 10.037471,
+        "wall_ops_per_second": 576.438298189536,
+        "wall_seconds": 1.734791049
+      }
+    },
+    {
+      "rows": 262144,
+      "repeat": 2,
+      "stage": "write_batch_10",
+      "topology": "one",
+      "latency": {
+        "count": 1000,
+        "max_ms": 30.765147,
+        "p50_ms": 1.781964,
+        "p95_ms": 3.321246,
+        "p99_ms": 5.901395,
+        "wall_ops_per_second": 437.1229295103091,
+        "wall_seconds": 2.287685986
+      }
+    },
+    {
+      "rows": 262144,
+      "repeat": 2,
+      "stage": "write_batch_100",
+      "topology": "one",
+      "latency": {
+        "count": 100,
+        "max_ms": 94.64452,
+        "p50_ms": 6.929061,
+        "p95_ms": 29.488611000000002,
+        "p99_ms": 69.85889,
+        "wall_ops_per_second": 45.31377167294374,
+        "wall_seconds": 2.206834618
+      }
+    }
+  ]
+}

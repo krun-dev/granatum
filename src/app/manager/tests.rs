@@ -46,7 +46,9 @@ fn config(max_active: usize) -> RuntimeManagerConfig {
             ..Default::default()
         },
         max_active_runtimes: max_active,
-        wal_session_rotation_bytes: DEFAULT_WAL_SESSION_ROTATION_BYTES,
+        wal_session_rotation_bytes: 64 * 1024,
+        wal_idle_rotation_bytes: 1,
+        wal_idle_rotation_ms: 1000,
         node_page_cache_bytes: active * 4096 * 4,
         node_page_cache_pages: max_active * 4,
         node_compute_wal_bytes: active * 128 * 1024,
@@ -1215,5 +1217,172 @@ fn region_journal_s3_roundtrip_formal_recovery_pitr_and_request_receipts() {
             .execute_request(&zero)
             .unwrap()
             .replayed
+    );
+}
+
+#[test]
+fn wal_maintenance_obeys_idle_and_forced_transaction_boundaries() {
+    let root = TestRoot::new();
+    let id = identity("maintenance");
+    let mut c = config(1);
+    c.node_compute_wal_bytes = 1024 * 1024;
+    c.wal_session_rotation_bytes = 128 * 1024;
+    c.wal_idle_rotation_bytes = 16 * 1024;
+    c.wal_idle_rotation_ms = 1000;
+    let manager = RuntimeManager::open(&root.0, c, id.clone()).unwrap();
+    let lease = manager.acquire(id).unwrap();
+    let mut db = Some(lease.open_database().unwrap());
+    db.as_ref().unwrap().exec("CREATE TABLE data(id INTEGER PRIMARY KEY, v BLOB); INSERT INTO data VALUES(1,zeroblob(40000))").unwrap();
+    assert!(!lease
+        .maintain_wal(&mut db, std::time::Duration::from_millis(999))
+        .unwrap());
+    assert!(lease
+        .maintain_wal(&mut db, std::time::Duration::from_millis(1000))
+        .unwrap());
+    assert_eq!(lease.runtime().lock_state().last_frame, 0);
+    db.as_ref()
+        .unwrap()
+        .exec("BEGIN; INSERT INTO data VALUES(2,zeroblob(200000))")
+        .unwrap();
+    assert!(!lease
+        .maintain_wal(&mut db, std::time::Duration::from_secs(10))
+        .unwrap());
+    db.as_ref().unwrap().exec("COMMIT").unwrap();
+    assert!(lease.runtime().lock_state().last_frame as u64 * 4120 > 128 * 1024);
+    assert!(lease
+        .maintain_wal(&mut db, std::time::Duration::ZERO)
+        .unwrap());
+    assert_eq!(
+        db.as_ref()
+            .unwrap()
+            .query_text("SELECT sum(length(v)) FROM data")
+            .unwrap()
+            .as_deref(),
+        Some("240000")
+    );
+    db.as_ref()
+        .unwrap()
+        .exec("BEGIN; UPDATE data SET v=zeroblob(300000); ROLLBACK")
+        .unwrap();
+    assert!(!lease
+        .maintain_wal(&mut db, std::time::Duration::ZERO)
+        .unwrap());
+    assert_eq!(
+        db.as_ref()
+            .unwrap()
+            .query_text("PRAGMA quick_check")
+            .unwrap()
+            .as_deref(),
+        Some("ok")
+    );
+    drop(db);
+    drop(lease);
+    drop(manager);
+    let mut c = config(1);
+    c.node_compute_wal_bytes = 1024 * 1024;
+    let manager = RuntimeManager::open(&root.0, c, identity("maintenance")).unwrap();
+    let db = manager
+        .acquire(identity("maintenance"))
+        .unwrap()
+        .open_database()
+        .unwrap();
+    assert_eq!(
+        db.query_text("SELECT sum(length(v)) FROM data")
+            .unwrap()
+            .as_deref(),
+        Some("240000")
+    );
+}
+
+#[test]
+fn wal_maintenance_never_resets_another_connections_snapshot() {
+    let root = TestRoot::new();
+    let id = identity("maintenance-reader");
+    let manager = RuntimeManager::open(&root.0, config(1), id.clone()).unwrap();
+    let lease = manager.acquire(id).unwrap();
+    let mut writer = Some(lease.open_database().unwrap());
+    writer
+        .as_ref()
+        .unwrap()
+        .exec("CREATE TABLE data(v); INSERT INTO data VALUES(1)")
+        .unwrap();
+    let reader = lease.open_database().unwrap();
+    reader.exec("BEGIN").unwrap();
+    assert_eq!(
+        reader.query_text("SELECT v FROM data").unwrap().as_deref(),
+        Some("1")
+    );
+    writer
+        .as_ref()
+        .unwrap()
+        .exec("UPDATE data SET v=zeroblob(70000)")
+        .unwrap();
+    assert!(lease
+        .maintain_wal(&mut writer, std::time::Duration::ZERO)
+        .unwrap_err()
+        .contains("busy"));
+    assert_eq!(
+        reader.query_text("SELECT v FROM data").unwrap().as_deref(),
+        Some("1")
+    );
+    reader.exec("COMMIT").unwrap();
+    drop(reader);
+    assert!(lease
+        .maintain_wal(&mut writer, std::time::Duration::ZERO)
+        .unwrap());
+    assert_eq!(
+        writer
+            .as_ref()
+            .unwrap()
+            .query_text("SELECT length(v) FROM data")
+            .unwrap()
+            .as_deref(),
+        Some("70000")
+    );
+}
+
+#[test]
+#[ignore = "100 MiB transaction boundary integration test; run explicitly with one test thread"]
+fn wal_maintenance_allows_50_to_100_mib_before_rotating() {
+    let root = TestRoot::new();
+    let id = identity("maintenance-large");
+    let mut c = config(1);
+    c.node_compute_wal_bytes = 128 * 1024 * 1024;
+    c.wal_session_rotation_bytes = 64 * 1024 * 1024;
+    c.wal_idle_rotation_bytes = 16 * 1024 * 1024;
+    let manager = RuntimeManager::open(&root.0, c, id.clone()).unwrap();
+    let lease = manager.acquire(id).unwrap();
+    let mut db = Some(lease.open_database().unwrap());
+    db.as_ref()
+        .unwrap()
+        .exec("CREATE TABLE data(v); INSERT INTO data VALUES(zeroblob(52428800))")
+        .unwrap();
+    assert!(!lease
+        .maintain_wal(&mut db, std::time::Duration::ZERO)
+        .unwrap());
+    db.as_ref()
+        .unwrap()
+        .exec("INSERT INTO data VALUES(zeroblob(52428800))")
+        .unwrap();
+    assert!(lease.runtime().lock_state().last_frame as u64 * 4120 > 100 * 1024 * 1024);
+    assert_eq!(
+        db.as_ref()
+            .unwrap()
+            .query_text("SELECT sum(length(v)) FROM data")
+            .unwrap()
+            .as_deref(),
+        Some("104857600")
+    );
+    assert!(lease
+        .maintain_wal(&mut db, std::time::Duration::ZERO)
+        .unwrap());
+    assert_eq!(lease.runtime().lock_state().last_frame, 0);
+    assert_eq!(
+        db.as_ref()
+            .unwrap()
+            .query_text("SELECT sum(length(v)) FROM data")
+            .unwrap()
+            .as_deref(),
+        Some("104857600")
     );
 }

@@ -42,6 +42,8 @@ fn configured_compute_wal_limit_fits_protocol_record() {
     let valid = RuntimeResourceLimits {
         max_compute_wal_bytes: MIN_COMPUTE_WAL_BYTES,
         wal_session_rotation_bytes: 1,
+        wal_idle_rotation_bytes: 1,
+        wal_idle_rotation_ms: 1000,
         max_temp_file_bytes: 1,
         max_temp_bytes: 1,
         page_cache_bytes: SQLITE_PAGE_SIZE as u64,
