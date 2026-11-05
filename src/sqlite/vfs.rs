@@ -27,6 +27,9 @@ struct RemoteFile {
     main_handle: *mut MainHandle,
     temp_size: u64,
     wal_header_only: bool,
+    // Successful writes since the last capture, not the physical WAL length:
+    // SQLite restarts a WAL by overwriting its header without truncating it.
+    wal_written_end: u64,
 }
 
 impl RemoteFile {
@@ -216,7 +219,9 @@ fn decode_new_wal_frames(
             return Err(ffi::SQLITE_IOERR_DATA);
         }
     }
-    let mut normalized_tail = tail[..full_bytes].to_vec();
+    let mut payload = Vec::with_capacity(32 + committed_new_frames * header.frame_size);
+    payload.extend_from_slice(header_bytes);
+    payload.extend_from_slice(&tail[..committed_new_frames * header.frame_size]);
     if !partial.is_empty() && !stopped_at_stale_tail {
         let template = commit_template.ok_or(ffi::SQLITE_IOERR_DATA)?;
         let mut padding = template;
@@ -228,7 +233,7 @@ fn decode_new_wal_frames(
         if partial != &padding[..partial.len()] {
             return Err(ffi::SQLITE_IOERR_DATA);
         }
-        normalized_tail.extend_from_slice(&padding);
+        payload.extend_from_slice(&padding);
         committed_new_frames = committed_new_frames
             .checked_add(1)
             .ok_or(ffi::SQLITE_IOERR_DATA)?;
@@ -239,12 +244,6 @@ fn decode_new_wal_frames(
     let end_frame = last_frame
         .checked_add(u32::try_from(committed_new_frames).map_err(|_| ffi::SQLITE_IOERR_DATA)?)
         .ok_or(ffi::SQLITE_IOERR_DATA)?;
-    let committed_bytes = committed_new_frames
-        .checked_mul(header.frame_size)
-        .ok_or(ffi::SQLITE_IOERR_DATA)?;
-    let mut payload = Vec::with_capacity(32 + committed_bytes);
-    payload.extend_from_slice(header_bytes);
-    payload.extend_from_slice(&normalized_tail[..committed_bytes]);
     Ok(Some(CapturedCommit {
         start_frame: last_frame.checked_add(1).ok_or(ffi::SQLITE_IOERR_DATA)?,
         end_frame,
@@ -255,6 +254,9 @@ fn decode_new_wal_frames(
 }
 
 unsafe fn capture_commits(file: &mut RemoteFile) -> c_int {
+    if file.wal_written_end == 0 {
+        return ffi::SQLITE_OK;
+    }
     let methods = unsafe { file.methods() };
     let runtime = unsafe { file.runtime() };
     let mut sqlite_size = 0_i64;
@@ -268,7 +270,10 @@ unsafe fn capture_commits(file: &mut RemoteFile) -> c_int {
     if sqlite_size == 0 {
         return ffi::SQLITE_OK;
     }
-    if sqlite_size < 32 || sqlite_size as u64 > runtime.max_compute_wal_bytes() {
+    if sqlite_size < 32
+        || (sqlite_size as u64) < file.wal_written_end
+        || sqlite_size as u64 > runtime.max_compute_wal_bytes()
+    {
         return ffi::SQLITE_IOERR_DATA;
     }
     let Some(read) = methods.xRead else {
@@ -303,7 +308,7 @@ unsafe fn capture_commits(file: &mut RemoteFile) -> c_int {
         return ffi::SQLITE_IOERR;
     }
     let Some((tail_offset, tail_len)) =
-        (match new_wal_tail_range(sqlite_size as u64, parsed_header.frame_size, last_frame) {
+        (match new_wal_tail_range(file.wal_written_end, parsed_header.frame_size, last_frame) {
             Ok(range) => range,
             Err(rc) => return rc,
         })
@@ -344,6 +349,7 @@ unsafe fn capture_commits(file: &mut RemoteFile) -> c_int {
         &captured.payload,
     ) {
         Ok(()) => {
+            file.wal_written_end = 0;
             crate::support::failpoint::crash("compute-after-keeper-commit");
             ffi::SQLITE_OK
         }
@@ -589,6 +595,13 @@ unsafe extern "C" fn remote_write(
                 }
             }
             if rc == ffi::SQLITE_OK {
+                if file.is_wal() {
+                    file.wal_written_end = if offset == 0 && amount == 32 {
+                        end
+                    } else {
+                        file.wal_written_end.max(end)
+                    };
+                }
                 let mut state = unsafe { file.runtime() }.lock_state();
                 if file.is_wal() {
                     state.wal_writes += 1;
@@ -663,6 +676,7 @@ unsafe extern "C" fn remote_truncate(file: *mut ffi::sqlite3_file, size: i64) ->
             }
         }
         if rc == ffi::SQLITE_OK && file.is_wal() {
+            file.wal_written_end = file.wal_written_end.min(size as u64);
             unsafe { file.runtime() }.lock_state().wal_truncates += 1;
         }
         rc

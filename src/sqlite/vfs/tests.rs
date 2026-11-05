@@ -329,6 +329,7 @@ fn wal_sync_captures_without_parent_fsync_and_temp_still_delegates() {
         main_handle: ptr::null_mut(),
         temp_size: 0,
         wal_header_only: false,
+        wal_written_end: 32 + 4120,
     };
     *runtime.wal_write_owner.lock().unwrap() = Some(std::thread::current().id());
     // FSTAT is emitted by capture_commits. Delegating xSync would return FSYNC
@@ -343,6 +344,116 @@ fn wal_sync_captures_without_parent_fsync_and_temp_still_delegates() {
         unsafe { remote_sync(&mut file.base, 0) },
         ffi::SQLITE_IOERR_FSYNC
     );
+    drop(vfs);
+    drop(runtime);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn reused_physical_wal_does_not_amplify_capture_reads() {
+    use crate::runtime::engine::RuntimeConfig;
+    #[repr(C)]
+    struct TestFile {
+        base: ffi::sqlite3_file,
+        bytes: Vec<u8>,
+        read_bytes: usize,
+    }
+    unsafe extern "C" fn size(file: *mut ffi::sqlite3_file, out: *mut i64) -> c_int {
+        unsafe { *out = (*file.cast::<TestFile>()).bytes.len() as i64 };
+        ffi::SQLITE_OK
+    }
+    unsafe extern "C" fn read(
+        file: *mut ffi::sqlite3_file,
+        out: *mut c_void,
+        amount: c_int,
+        offset: i64,
+    ) -> c_int {
+        let file = unsafe { &mut *file.cast::<TestFile>() };
+        let Some(bytes) = file
+            .bytes
+            .get(offset as usize..offset as usize + amount as usize)
+        else {
+            return ffi::SQLITE_IOERR_SHORT_READ;
+        };
+        unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), out.cast::<u8>(), bytes.len()) };
+        file.read_bytes += bytes.len();
+        ffi::SQLITE_OK
+    }
+    unsafe extern "C" fn write(
+        file: *mut ffi::sqlite3_file,
+        input: *const c_void,
+        amount: c_int,
+        offset: i64,
+    ) -> c_int {
+        let file = unsafe { &mut *file.cast::<TestFile>() };
+        let bytes = unsafe { slice::from_raw_parts(input.cast::<u8>(), amount as usize) };
+        file.bytes[offset as usize..offset as usize + bytes.len()].copy_from_slice(bytes);
+        ffi::SQLITE_OK
+    }
+    let root = std::env::temp_dir().join(format!("granatum-capture-reuse-{}", std::process::id()));
+    let config = RuntimeConfig::new_unsafe_local(
+        crate::model::protocol::tests::record(0, 1, 1).identity,
+        "capture-reuse".into(),
+    )
+    .unwrap();
+    let runtime = Arc::new(Runtime::open(&root, config).unwrap());
+    let vfs = RegisteredVfs::new(runtime.clone()).unwrap();
+    let mut methods: ffi::sqlite3_io_methods = unsafe { std::mem::zeroed() };
+    methods.xFileSize = Some(size);
+    methods.xRead = Some(read);
+    methods.xWrite = Some(write);
+    let mut real = TestFile {
+        base: ffi::sqlite3_file { pMethods: &methods },
+        bytes: vec![0xa5; 64 * 1024 * 1024],
+        read_bytes: 0,
+    };
+    let mut file = RemoteFile {
+        base: ffi::sqlite3_file {
+            pMethods: ptr::null(),
+        },
+        real: &mut real.base,
+        context: &*vfs.context,
+        flags: ffi::SQLITE_OPEN_WAL,
+        main_handle: ptr::null_mut(),
+        temp_size: 0,
+        wal_header_only: false,
+        wal_written_end: 0,
+    };
+    *runtime.wal_write_owner.lock().unwrap() = Some(std::thread::current().id());
+    let (header_bytes, header) = wal_header(4096);
+    let mut checksum = header.checksum;
+    // A new header must also discard the high-water mark of abandoned writes.
+    file.wal_written_end = real.bytes.len() as u64;
+    assert_eq!(
+        unsafe { remote_write(&mut file.base, header_bytes.as_ptr().cast(), 32, 0) },
+        ffi::SQLITE_OK
+    );
+    assert_eq!(file.wal_written_end, 32);
+    assert_eq!(unsafe { remote_sync(&mut file.base, 0) }, ffi::SQLITE_OK);
+    assert_eq!(real.read_bytes, 0);
+    for number in 1..=3 {
+        let frame = wal_frame(header, &mut checksum, 1, 1, number as u8);
+        let offset = 32 + (number - 1) * header.frame_size;
+        assert_eq!(
+            unsafe {
+                remote_write(
+                    &mut file.base,
+                    frame.as_ptr().cast(),
+                    frame.len() as c_int,
+                    offset as i64,
+                )
+            },
+            ffi::SQLITE_OK
+        );
+        assert_eq!(unsafe { remote_sync(&mut file.base, 0) }, ffi::SQLITE_OK);
+        assert_eq!(runtime.lock_state().last_frame, number as u32);
+        assert_eq!(real.read_bytes, number * (32 + header.frame_size));
+        assert_eq!(file.wal_written_end, 0);
+        // Repeated sync must not reread the retained physical tail either.
+        assert_eq!(unsafe { remote_sync(&mut file.base, 0) }, ffi::SQLITE_OK);
+        assert_eq!(real.read_bytes, number * (32 + header.frame_size));
+    }
+    assert_eq!(real.bytes.len(), 64 * 1024 * 1024);
     drop(vfs);
     drop(runtime);
     std::fs::remove_dir_all(root).unwrap();
