@@ -23,6 +23,13 @@ impl SessionClock {
             && now().is_ok_and(|n| n < self.deadline.load(Ordering::Acquire))
     }
 }
+/// A copied MAIN reference or an asynchronous read holds this Arc until its last
+/// remote access completes. The renewal worker releases only unreferenced views.
+#[derive(Debug)]
+pub(super) struct ReadView {
+    pub token: [u8; 32],
+    pub floor: u64,
+}
 #[derive(Debug)]
 pub(super) struct WriterSession {
     pub clock: Arc<SessionClock>,
@@ -31,8 +38,43 @@ pub(super) struct WriterSession {
     identity: WalIdentityV1,
     owner: [u8; 32],
     pub epoch: u64,
+    views: Arc<Mutex<Vec<Arc<ReadView>>>>,
 }
 impl WriterSession {
+    pub(super) fn retain_view(&self, floor: u64, initial: bool) -> Result<Arc<ReadView>, String> {
+        self.ensure()?;
+        let mut token = self.owner;
+        if !initial {
+            use std::io::Read;
+            std::fs::File::open("/dev/urandom")
+                .and_then(|mut f| f.read_exact(&mut token))
+                .map_err(|e| e.to_string())?;
+        }
+        let view = Arc::new(ReadView { token, floor });
+        {
+            let mut views = self.views.lock().unwrap_or_else(|e| e.into_inner());
+            if views.len() >= crate::model::read_view::MAX_READ_VIEWS {
+                return Err("Compute ReadView quota exhausted".into());
+            }
+            // Register before sending: an ambiguous reply must also be released.
+            views.push(view.clone());
+        }
+        if !initial {
+            match self.rpc.call(
+                &self.endpoint,
+                RpcRequest::RetainView {
+                    identity: self.identity.clone(),
+                    token,
+                    owner: self.owner,
+                    floor: Some(floor),
+                },
+            ) {
+                Ok(RpcResponse::ReadViewRetained { token: got }) if got == token => (),
+                result => return Err(format!("retain MAIN ReadView: {result:?}")),
+            }
+        }
+        Ok(view)
+    }
     fn ensure(&self) -> Result<(), String> {
         if self.clock.valid() {
             return Ok(());
@@ -116,6 +158,7 @@ impl WriterSession {
             identity,
             owner,
             epoch,
+            views: Arc::new(Mutex::new(Vec::new())),
         };
         let (clock, rpc, endpoint, identity, owner, epoch) = (
             session.clock.clone(),
@@ -125,6 +168,7 @@ impl WriterSession {
             owner,
             epoch,
         );
+        let views = session.views.clone();
         std::thread::Builder::new()
             .name("writer-renewal".into())
             .spawn(move || {
@@ -138,6 +182,24 @@ impl WriterSession {
                         clock.failed.store(true, Ordering::Release);
                         break;
                     };
+                    let retired = {
+                        let views = views.lock().unwrap_or_else(|e| e.into_inner());
+                        views
+                            .iter()
+                            .find(|v| Arc::strong_count(v) == 1)
+                            .map(|v| v.token)
+                    };
+                    if let Some(token) = retired {
+                        if matches!(rpc.call(&endpoint, RpcRequest::RetainView {
+                            identity: identity.clone(), token, owner, floor: None,
+                        }), Ok(RpcResponse::ReadViewRetained { token: got }) if got == token)
+                        {
+                            views
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .retain(|v| v.token != token);
+                        }
+                    }
                     if sent < next {
                         continue;
                     }
@@ -265,6 +327,28 @@ mod tests {
             0,
             "startup downloaded pages/WAL"
         );
+        let head = b.region_view().unwrap();
+        assert!(matches!(
+            a.keeper_rpc.rotate_wal_session(
+                &a.keeper_endpoint,
+                &a.identity,
+                old_epoch,
+                head.commit_lsn,
+                head.commit_digest,
+            ),
+            Err(RpcError::Fenced { .. })
+        ));
+        assert!(matches!(
+            a.keeper_rpc.freeze_generation(
+                &a.keeper_endpoint,
+                &a.identity,
+                old_epoch,
+                head.commit_lsn,
+                head.commit_digest,
+                head.wal_generation + 1,
+            ),
+            Err(RpcError::Fenced { .. })
+        ));
         let bv = Arc::new(RegisteredVfs::new(b.clone()).unwrap());
         let bdb = Database::open(&bv).unwrap();
         assert_eq!(

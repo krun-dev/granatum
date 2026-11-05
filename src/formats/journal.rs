@@ -43,6 +43,14 @@ pub enum EventPayload {
     CommitWal {
         command: Vec<u8>,
     },
+    ReadViewChanged {
+        identity: WalIdentityV1,
+        head_lsn: u64,
+        head_digest: [u8; 32],
+        token: [u8; 32],
+        owner: [u8; 32],
+        floor: Option<u64>,
+    },
     WriterChanged {
         identity: WalIdentityV1,
         head_lsn: u64,
@@ -64,6 +72,7 @@ impl EventPayload {
             | Self::ReceiptExpiryAdvanced { identity, .. }
             | Self::BaseInstalled { identity, .. }
             | Self::StreamCreated { identity, .. }
+            | Self::ReadViewChanged { identity, .. }
             | Self::WriterChanged { identity, .. }
             | Self::WalSessionRotated { identity, .. } => Ok(identity.clone()),
             Self::CommitWal { command } => WalTxnRecordV1::encoded_identity(command),
@@ -83,6 +92,11 @@ impl EventPayload {
             } => Ok((*head_lsn, *head_digest)),
             Self::StreamCreated { .. } => Ok((0, [0; 32])),
             Self::BaseInstalled {
+                head_lsn,
+                head_digest,
+                ..
+            }
+            | Self::ReadViewChanged {
                 head_lsn,
                 head_digest,
                 ..
@@ -253,6 +267,25 @@ impl RegionEvent {
                 w.u32(2);
                 w.blob(command)?;
             }
+            EventPayload::ReadViewChanged {
+                identity,
+                head_lsn,
+                head_digest,
+                token,
+                owner,
+                floor,
+            } => {
+                w.u32(8);
+                w.identity(identity)?;
+                w.u64(*head_lsn);
+                w.raw(head_digest);
+                w.raw(token);
+                w.raw(owner);
+                w.u32(u32::from(floor.is_some()));
+                if let Some(floor) = floor {
+                    w.u64(*floor);
+                }
+            }
             EventPayload::WriterChanged {
                 identity,
                 head_lsn,
@@ -348,6 +381,26 @@ impl<'a> ValidatedRegionEvent<'a> {
                 expected_epoch: r.u64()?,
                 owner: r.array()?,
             },
+            8 => {
+                let identity = r.identity()?;
+                let head_lsn = r.u64()?;
+                let head_digest = r.array()?;
+                let token = r.array()?;
+                let owner = r.array()?;
+                let floor = match r.u32()? {
+                    0 => None,
+                    1 => Some(r.u64()?),
+                    _ => return Err("invalid ReadView floor tag".into()),
+                };
+                EventPayload::ReadViewChanged {
+                    identity,
+                    head_lsn,
+                    head_digest,
+                    token,
+                    owner,
+                    floor,
+                }
+            }
             _ => return Err("unsupported journal event type".into()),
         };
         r.finish()?;

@@ -9,6 +9,7 @@ use std::thread::ThreadId;
 #[derive(Debug)]
 pub(super) struct MainDirectory {
     pub base: Option<Arc<BaseImage>>,
+    pub retained: Option<Arc<session::ReadView>>,
     pub logical_size: u64,
     pub view_lsn: Option<u64>,
     // Truncation permanently hides the old baseline's suffix, including after regrowth.
@@ -20,6 +21,7 @@ impl MainDirectory {
     pub(super) fn new(pages: PageDirectory) -> Self {
         Self {
             base: None,
+            retained: None,
             logical_size: 0,
             view_lsn: None,
             base_limit: 0,
@@ -58,8 +60,20 @@ impl Runtime {
     pub(super) fn reset_main(&self, base: BaseImage) -> Result<(), String> {
         let size = base.logical_size();
         let view_lsn = Some(base.version());
+        let initial = self
+            .main
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .retained
+            .is_none();
+        let retained = self
+            .session
+            .as_ref()
+            .ok_or("missing WriterSession")?
+            .retain_view(base.version(), initial)?;
         let mut main = self.main.write().unwrap_or_else(|e| e.into_inner());
         main.pages.clear()?;
+        main.retained = Some(retained);
         main.base = Some(Arc::new(base));
         main.logical_size = size;
         main.view_lsn = view_lsn;
@@ -105,16 +119,56 @@ impl Runtime {
     }
 
     pub(crate) fn checkpoint_progress(&self, salt: [u8; 8], log: i32, backfill: i32) {
-        let mut state = self.lock_state();
-        if salt == state.wal_salt && backfill >= 0 {
+        let cut = {
+            let mut state = self.lock_state();
+            if salt != state.wal_salt || backfill < 0 {
+                return;
+            }
             state.checkpointed_frame = state.checkpointed_frame.max(backfill as u32);
-            if log == backfill && log as u32 == state.last_frame {
-                self.main
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .view_lsn = Some(state.commit_lsn);
+            if log != backfill || log as u32 != state.last_frame {
+                return;
+            }
+            state.commit_lsn
+        };
+        {
+            let main = self.main.read().unwrap_or_else(|e| e.into_inner());
+            if main.retained.as_ref().is_some_and(|v| v.floor >= cut) {
+                return;
             }
         }
+        // Publication is optional maintenance. Failure retains the older, safe
+        // history floor; a successful SQLite checkpoint never becomes an error.
+        let Some(session) = self.session.as_ref() else {
+            return;
+        };
+        let Ok(retained) = session.retain_view(cut, false) else {
+            return;
+        };
+        let state = self.lock_state();
+        if state.wal_salt != salt || state.last_frame != log as u32 || state.commit_lsn != cut {
+            return;
+        }
+        let mut main = self.main.write().unwrap_or_else(|e| e.into_inner());
+        if main.retained.as_ref().is_some_and(|v| v.floor >= cut) {
+            return;
+        }
+        let (fallback, base_lsn) = match main.base.as_deref() {
+            Some(BaseImage::Remote(snapshot)) => {
+                (Some(snapshot.clone()), snapshot.manifest().head_lsn)
+            }
+            Some(BaseImage::RegionOverlay { base, base_lsn, .. }) => (base.clone(), *base_lsn),
+            _ => (None, 0),
+        };
+        main.base = Some(Arc::new(BaseImage::RegionOverlay {
+            base: fallback,
+            base_lsn,
+            head_lsn: cut,
+            page_size: SQLITE_PAGE_SIZE as u32,
+            logical_page_count: (main.logical_size / SQLITE_PAGE_SIZE as u64) as u32,
+        }));
+        main.base_limit = main.logical_size;
+        main.view_lsn = Some(cut);
+        main.retained = Some(retained);
     }
 
     pub(crate) fn checkpoint_start(&self) -> Result<(), String> {
@@ -239,7 +293,7 @@ impl Runtime {
                 .checked_add(done as u64)
                 .ok_or("MAIN read offset overflow")?;
             let page_no = absolute / SQLITE_PAGE_SIZE as u64 + 1;
-            let (page, base, size, base_limit, view_lsn) = {
+            let (page, base, size, base_limit, view_lsn, retained) = {
                 let main = pinned.main.read().unwrap_or_else(|e| e.into_inner());
                 (
                     main.pages.get(page_no)?,
@@ -247,6 +301,9 @@ impl Runtime {
                     main.logical_size,
                     main.base_limit,
                     main.view_lsn,
+                    main.retained
+                        .clone()
+                        .ok_or("MAIN has no retained ReadView")?,
                 )
             };
             if absolute >= size {
@@ -270,6 +327,7 @@ impl Runtime {
                     pinned,
                     base.as_ref().ok_or("MAIN is not initialized")?,
                     page_no,
+                    &retained,
                 )?,
             };
             if let Some(base) = base.as_ref() {
@@ -282,7 +340,7 @@ impl Runtime {
                 page.key,
                 start,
                 &mut output[done..done + count],
-                |_| self.read_references(pinned, base.as_deref(), page),
+                |_| self.read_references(pinned, base.as_deref(), page, &retained),
             )? && !metadata_miss;
             result.cache_hits += u64::from(hit);
             result.cache_misses += u64::from(!hit);
@@ -299,6 +357,7 @@ impl Runtime {
         pinned: &MainHandle,
         base: Option<&BaseImage>,
         requested: PageRef,
+        retained: &Arc<session::ReadView>,
     ) -> Result<Vec<u8>, String> {
         let page_no = requested.key.page_no;
         if requested.read_lsn == 0 && page_no == 1 {
@@ -332,6 +391,7 @@ impl Runtime {
             pages.iter().map(|p| p.key.page_no as u32).collect(),
             base_lsn.min(requested.read_lsn),
             requested.read_lsn,
+            retained,
         )?;
         let mut result = None;
         for (entry, expected) in entries.into_iter().zip(pages) {
@@ -368,6 +428,7 @@ impl Runtime {
         pages: Vec<u32>,
         base_lsn: u64,
         at_lsn: u64,
+        retained: &Arc<session::ReadView>,
     ) -> Result<Vec<crate::keeper::rpc::ReadPageEntry>, String> {
         self.page_rpc_calls
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -381,6 +442,7 @@ impl Runtime {
                         pages,
                         base_lsn,
                         at_lsn,
+                        retained.token,
                     )
                     .map_err(|e| e.to_string())
             },
@@ -401,6 +463,7 @@ impl Runtime {
         pinned: &MainHandle,
         base: &Arc<BaseImage>,
         page_no: u64,
+        retained: &Arc<session::ReadView>,
     ) -> Result<PageRef, String> {
         if let Some((key, checksum)) = self.page_cache.known_at(base.version(), page_no) {
             let page = PageRef {
@@ -456,7 +519,7 @@ impl Runtime {
                     pages
                 };
                 let entries = self
-                    .read_keeper_pages(pages, *base_lsn, *head_lsn)
+                    .read_keeper_pages(pages, *base_lsn, *head_lsn, retained)
                     .map_err(|e| e.to_string())?;
                 if count > 1 {
                     let next_end = (end + count as u64).min(u64::from(*logical_page_count) + 1);
@@ -464,6 +527,7 @@ impl Runtime {
                         *base_lsn,
                         *head_lsn,
                         (end..next_end).map(|n| n as u32).collect(),
+                        retained.clone(),
                     );
                 }
                 for entry in entries {

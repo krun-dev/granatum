@@ -174,6 +174,29 @@ impl RecoveryState {
                     ))?;
                 }
             }
+            EventPayload::ReadViewChanged {
+                head_lsn,
+                head_digest,
+                token,
+                owner,
+                floor,
+                ..
+            } => {
+                let head = &mut self
+                    .streams
+                    .get_mut(&stream)
+                    .ok_or("ReadView has no stream")?
+                    .head;
+                if head.commit_lsn != *head_lsn || head.commit_digest != *head_digest {
+                    return Err("ReadView event head mismatch".into());
+                }
+                if let Some(floor) = floor {
+                    head.retention
+                        .pin(*token, *owner, *floor, head.commit_lsn)?;
+                } else {
+                    head.retention.release(*token, *owner)?;
+                }
+            }
             EventPayload::WriterChanged {
                 expected_epoch,
                 owner,

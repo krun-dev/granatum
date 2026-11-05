@@ -351,13 +351,25 @@ impl Runtime {
         let mut main = self.main.write().unwrap_or_else(|e| e.into_inner());
         // Resolver advancement is applied at lookup, not by rewriting every
         // directory entry when an immutable physical Base is installed.
-        main.base = Some(Arc::new(BaseImage::Remote(snapshot.clone())));
-        main.base_limit = snapshot.logical_size();
+        let installed = match main.base.as_deref() {
+            Some(current) if current.version() > snapshot.manifest().head_lsn => {
+                BaseImage::RegionOverlay {
+                    base: Some(snapshot.clone()),
+                    base_lsn: snapshot.manifest().head_lsn,
+                    head_lsn: current.version(),
+                    page_size: SQLITE_PAGE_SIZE as u32,
+                    logical_page_count: u32::try_from(
+                        current.logical_size() / SQLITE_PAGE_SIZE as u64,
+                    )
+                    .map_err(|_| "MAIN page count overflow")?,
+                }
+            }
+            _ => BaseImage::Remote(snapshot),
+        };
+        main.base_limit = installed.logical_size();
+        main.base = Some(Arc::new(installed.clone()));
         drop(main);
-        *self
-            .base
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = BaseImage::Remote(snapshot);
+        *self.base.write().unwrap_or_else(|e| e.into_inner()) = installed;
         Ok(())
     }
 }

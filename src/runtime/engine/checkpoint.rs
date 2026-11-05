@@ -56,6 +56,7 @@ impl Runtime {
     pub(super) fn freeze_generation_for_checkpoint(
         &self,
     ) -> Result<Option<FrozenGenerationV1>, String> {
+        self.check_session()?;
         let initial = self.region_view()?;
         if let Some(frozen) = initial.frozen_generation {
             return Ok(Some(frozen));
@@ -97,6 +98,7 @@ impl Runtime {
         let frozen = match self.keeper_rpc.freeze_generation(
             &self.keeper_endpoint,
             &self.identity,
+            view.writer_epoch,
             view.commit_lsn,
             view.commit_digest,
             new_generation,
@@ -107,7 +109,8 @@ impl Runtime {
                 observed
                     .frozen_generation
                     .filter(|frozen| {
-                        frozen.end_lsn == view.commit_lsn
+                        observed.writer_epoch == view.writer_epoch
+                            && frozen.end_lsn == view.commit_lsn
                             && frozen.end_commit_digest == view.commit_digest
                             && observed.wal_generation == new_generation
                     })
@@ -185,7 +188,7 @@ impl Runtime {
         let view = self.region_view()?;
         if view.frozen_generation.as_ref() != Some(&frozen)
             || view.wal_generation != frozen.wal_generation.saturating_add(1)
-            || view.generation_start_lsn != frozen.end_lsn
+            || view.generation_start_lsn < frozen.end_lsn
             || view.commit_lsn < frozen.end_lsn
         {
             return Err("Region no longer exposes the selected frozen generation".to_string());

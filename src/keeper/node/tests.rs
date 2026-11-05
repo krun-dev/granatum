@@ -189,7 +189,13 @@ fn append_indexed(
         let client = RpcClient::default();
         let head = client.region_view(host.endpoint(), id).unwrap();
         client
-            .rotate_wal_session(host.endpoint(), id, head.commit_lsn, head.commit_digest)
+            .rotate_wal_session(
+                host.endpoint(),
+                id,
+                head.writer_epoch,
+                head.commit_lsn,
+                head.commit_digest,
+            )
             .unwrap();
     }
     let generation = RpcClient::default()
@@ -295,7 +301,13 @@ fn three_layer_rpc_reads_survive_local_record_pruning_truncate_and_restart() {
             .unwrap();
         let head = client.region_view(host.endpoint(), &id).unwrap();
         client
-            .rotate_wal_session(host.endpoint(), &id, head.commit_lsn, head.commit_digest)
+            .rotate_wal_session(
+                host.endpoint(),
+                &id,
+                head.writer_epoch,
+                head.commit_lsn,
+                head.commit_digest,
+            )
             .unwrap();
         wait_empty_records(&host, &id);
         assert!(
@@ -1517,6 +1529,7 @@ fn tcp_request_traverses_meta_and_region_raft_and_survives_restart() {
             .freeze_generation(
                 host.endpoint(),
                 &identity,
+                view.writer_epoch,
                 view.commit_lsn,
                 view.commit_digest,
                 2,
@@ -1650,4 +1663,63 @@ fn tcp_request_traverses_meta_and_region_raft_and_survives_restart() {
     }
 
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn durable_read_view_survives_keeper_restart_and_release_revokes_page_reads() {
+    let root = test_root();
+    let id = identity();
+    let host = KeeperHost::start(
+        &root,
+        "retained-view".into(),
+        id.clone(),
+        KeeperInitialization::New,
+    )
+    .unwrap();
+    initialize_indexed_stream(&host, &id);
+    append_indexed(&host, &id, 0, 1, 1, 7);
+    let rpc = RpcClient::default();
+    let token = [73; 32];
+    let request = RpcRequest::RetainView {
+        identity: id.clone(),
+        token,
+        owner: [0; 32],
+        floor: Some(1),
+    };
+    assert!(
+        matches!(rpc.call(host.endpoint(),request.clone()).unwrap(),RpcResponse::ReadViewRetained {token:t} if t==token)
+    );
+    append_indexed(&host, &id, 1, 1, 1, 9);
+    assert!(
+        matches!(&rpc.read_pages(host.endpoint(),&id,vec![1],0,1,token).unwrap()[0].result,ReadPageResult::Found {source_lsn:1,page} if page==&vec![7;4096])
+    );
+    assert!(rpc
+        .read_pages(host.endpoint(), &id, vec![1], 0, 1, [74; 32])
+        .is_err());
+    drop(host);
+    let host = KeeperHost::start(
+        &root,
+        "retained-view".into(),
+        id.clone(),
+        KeeperInitialization::Existing,
+    )
+    .unwrap();
+    assert!(
+        matches!(&rpc.read_pages(host.endpoint(),&id,vec![1],0,1,token).unwrap()[0].result,ReadPageResult::Found {source_lsn:1,page} if page==&vec![7;4096])
+    );
+    rpc.call(
+        host.endpoint(),
+        RpcRequest::RetainView {
+            identity: id.clone(),
+            token,
+            owner: [0; 32],
+            floor: None,
+        },
+    )
+    .unwrap();
+    assert!(rpc
+        .read_pages(host.endpoint(), &id, vec![1], 0, 1, token)
+        .is_err());
+    drop(host);
+    fs::remove_dir_all(root).unwrap();
 }

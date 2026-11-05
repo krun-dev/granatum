@@ -646,6 +646,51 @@ impl PersistentStateMachine {
             }
             (
                 GroupState::Region(region),
+                RaftAppRequest::RetainView {
+                    identity,
+                    token,
+                    owner,
+                    floor,
+                },
+            ) => {
+                let result = (|| -> ApplyResult<()> {
+                    let stream = Self::validate_region_identity(region, &identity)?;
+                    let mut head = self.current_head_for_apply(changes, &stream, log_id)?;
+                    validate_stream_placement(&head, &identity)?;
+                    if let Some(floor) = floor {
+                        if owner != [0; 32] && head.writer_owner != owner {
+                            return Err(RpcError::Fenced {
+                                current_writer_epoch: head.writer_epoch,
+                            }
+                            .into());
+                        }
+                        head.retention
+                            .pin(token, owner, floor, head.commit_lsn)
+                            .map_err(RpcError::Rejected)?;
+                    } else {
+                        head.retention
+                            .release(token, owner)
+                            .map_err(RpcError::Rejected)?;
+                    }
+                    append_journal_event(
+                        region,
+                        changes,
+                        EventPayload::ReadViewChanged {
+                            identity,
+                            head_lsn: head.commit_lsn,
+                            head_digest: head.commit_digest,
+                            token,
+                            owner,
+                            floor,
+                        },
+                    )?;
+                    changes.heads.insert(stream, head);
+                    Ok(())
+                })();
+                RaftAppResponse::ReadView(finish_apply_result(result)?)
+            }
+            (
+                GroupState::Region(region),
                 RaftAppRequest::ChangeWriter {
                     identity,
                     expected_epoch,
@@ -687,6 +732,7 @@ impl PersistentStateMachine {
                 GroupState::Region(region),
                 RaftAppRequest::FreezeGeneration {
                     identity,
+                    expected_writer_epoch,
                     expected_head_lsn,
                     expected_head_commit_digest,
                     new_generation,
@@ -701,6 +747,12 @@ impl PersistentStateMachine {
                     let stream = Self::validate_region_identity(region, &identity)?;
                     let mut head = self.current_head_for_apply(changes, &stream, log_id)?;
                     validate_stream_placement(&head, &identity)?;
+                    if expected_writer_epoch != head.writer_epoch {
+                        return Err(RpcError::Fenced {
+                            current_writer_epoch: head.writer_epoch,
+                        }
+                        .into());
+                    }
                     let idempotent = head.frozen_generation.as_ref().is_some_and(|frozen| {
                         frozen.end_lsn == expected_head_lsn
                             && frozen.end_commit_digest == expected_head_commit_digest
@@ -759,6 +811,7 @@ impl PersistentStateMachine {
                 GroupState::Region(region),
                 RaftAppRequest::RotateWalSession {
                     identity,
+                    expected_writer_epoch,
                     expected_head_lsn,
                     expected_head_commit_digest,
                 },
@@ -770,6 +823,12 @@ impl PersistentStateMachine {
                     let stream = Self::validate_region_identity(region, &identity)?;
                     let mut head = self.current_head_for_apply(changes, &stream, log_id)?;
                     validate_stream_placement(&head, &identity)?;
+                    if expected_writer_epoch != head.writer_epoch {
+                        return Err(RpcError::Fenced {
+                            current_writer_epoch: head.writer_epoch,
+                        }
+                        .into());
+                    }
                     let changes_session = head.generation_start_lsn != expected_head_lsn;
                     let generation = head
                         .rotate_wal_session(expected_head_lsn, expected_head_commit_digest)

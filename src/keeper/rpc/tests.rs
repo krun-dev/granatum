@@ -32,9 +32,9 @@ struct LoopbackHandler {
 impl RpcHandler for LoopbackHandler {
     fn handle(&self, request: RpcRequest) -> Result<RpcResponse, RpcError> {
         match request {
-            RpcRequest::WriterSession { .. } => Err(RpcError::Protocol(
-                "mock does not grant writer leases".into(),
-            )),
+            RpcRequest::RetainView { .. } | RpcRequest::WriterSession { .. } => Err(
+                RpcError::Protocol("mock does not grant writer leases".into()),
+            ),
             RpcRequest::RaftPeer { .. } | RpcRequest::RaftAdmin { .. } => Err(RpcError::Protocol(
                 "peer traffic requires a real Raft host".into(),
             )),
@@ -115,6 +115,7 @@ impl RpcHandler for LoopbackHandler {
                 })))
             }
             RpcRequest::FreezeGeneration {
+                expected_writer_epoch: _,
                 identity,
                 expected_head_lsn,
                 expected_head_commit_digest,
@@ -299,7 +300,7 @@ fn admin_calls_round_trip_over_tcp() {
         .records;
     assert_eq!(records[0].commit_lsn, 6);
     let pages = client
-        .read_pages(server.endpoint(), &identity, vec![1, 2], 3, 5)
+        .read_pages(server.endpoint(), &identity, vec![1, 2], 3, 5, [0; 32])
         .unwrap();
     assert_eq!(
         pages.iter().map(|page| page.page_no).collect::<Vec<_>>(),
@@ -313,13 +314,13 @@ fn admin_calls_round_trip_over_tcp() {
         5
     );
     let frozen = client
-        .freeze_generation(server.endpoint(), &identity, 5, [7; 32], 3)
+        .freeze_generation(server.endpoint(), &identity, 1, 5, [7; 32], 3)
         .unwrap();
     assert_eq!(frozen.wal_generation, 2);
     assert_eq!((frozen.start_lsn, frozen.end_lsn), (4, 5));
     assert_eq!(
         client
-            .rotate_wal_session(server.endpoint(), &identity, 5, [7; 32])
+            .rotate_wal_session(server.endpoint(), &identity, 1, 5, [7; 32])
             .unwrap(),
         5
     );

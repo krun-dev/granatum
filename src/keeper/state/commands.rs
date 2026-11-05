@@ -2,6 +2,12 @@
 use super::*;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum RaftAppRequest {
+    RetainView {
+        identity: WalIdentityV1,
+        token: [u8; 32],
+        owner: [u8; 32],
+        floor: Option<u64>,
+    },
     ChangeWriter {
         identity: WalIdentityV1,
         expected_epoch: u64,
@@ -48,12 +54,14 @@ pub enum RaftAppRequest {
     },
     FreezeGeneration {
         identity: WalIdentityV1,
+        expected_writer_epoch: u64,
         expected_head_lsn: u64,
         expected_head_commit_digest: [u8; 32],
         new_generation: u64,
     },
     RotateWalSession {
         identity: WalIdentityV1,
+        expected_writer_epoch: u64,
         expected_head_lsn: u64,
         expected_head_commit_digest: [u8; 32],
     },
@@ -83,6 +91,7 @@ pub enum RaftAppRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum RaftAppResponse {
+    ReadView(Result<(), RpcError>),
     WriterChanged(Result<u64, RpcError>),
     RecoveryRoot(Result<[u8; 32], RpcError>),
     ClientRequest(Result<Option<RequestReceipt>, RpcError>),
@@ -102,7 +111,8 @@ pub enum RaftAppResponse {
 impl RaftAppResponse {
     pub(crate) fn archive_backpressure(&self) -> Option<(u64, u64, u64)> {
         let error = match self {
-            Self::WriterChanged(Err(e))
+            Self::ReadView(Err(e))
+            | Self::WriterChanged(Err(e))
             | Self::RecoveryRoot(Err(e))
             | Self::ClientRequest(Err(e))
             | Self::Compaction(Err(e))

@@ -412,6 +412,7 @@ fn records_are_paged_persisted_and_compacted_after_frozen_checkpoint() {
             .block_on(state.apply(vec![entry(
                 4,
                 RaftAppRequest::FreezeGeneration {
+                    expected_writer_epoch: 1,
                     identity: identity.clone(),
                     expected_head_lsn: 2,
                     expected_head_commit_digest: commit_digest,
@@ -733,6 +734,7 @@ fn restart_and_raft_snapshot_preserve_frozen_and_active_generations() {
             entry(
                 3,
                 RaftAppRequest::FreezeGeneration {
+                    expected_writer_epoch: 1,
                     identity: identity.clone(),
                     expected_head_lsn: 1,
                     expected_head_commit_digest: first_digest,
@@ -989,6 +991,7 @@ fn one_region_isolates_two_streams_across_restart_and_gc() {
             .block_on(state.apply(vec![entry(
                 5,
                 RaftAppRequest::FreezeGeneration {
+                    expected_writer_epoch: 1,
                     identity: identity_a.clone(),
                     expected_head_lsn: 1,
                     expected_head_commit_digest: digest_a,
@@ -1126,6 +1129,7 @@ fn checkpoint_three_stage_protocol_is_exactly_idempotent_and_rejects_conflicts()
             &mut state,
             3,
             RaftAppRequest::FreezeGeneration {
+                expected_writer_epoch: 1,
                 identity: identity.clone(),
                 expected_head_lsn: 1,
                 expected_head_commit_digest: head.commit_digest,
@@ -1264,6 +1268,7 @@ fn frozen_checkpoint_allows_active_commits_and_confirms_without_moving_head() {
         &mut state,
         3,
         RaftAppRequest::FreezeGeneration {
+            expected_writer_epoch: 1,
             identity: identity.clone(),
             expected_head_lsn: 1,
             expected_head_commit_digest: first_digest,
@@ -1397,6 +1402,7 @@ fn active_commit_continues_while_frozen_checkpoint_is_pending() {
             &mut state,
             3,
             RaftAppRequest::FreezeGeneration {
+                expected_writer_epoch: 1,
                 identity: identity.clone(),
                 expected_head_lsn: view.commit_lsn,
                 expected_head_commit_digest: view.commit_digest,
@@ -1551,6 +1557,7 @@ fn snapshot_and_restart_preserve_independent_pending_and_sealed_catalogs() {
             entry(
                 6,
                 RaftAppRequest::FreezeGeneration {
+                    expected_writer_epoch: 1,
                     identity: identity_a.clone(),
                     expected_head_lsn: 1,
                     expected_head_commit_digest: digest_a,
@@ -1560,6 +1567,7 @@ fn snapshot_and_restart_preserve_independent_pending_and_sealed_catalogs() {
             entry(
                 7,
                 RaftAppRequest::FreezeGeneration {
+                    expected_writer_epoch: 1,
                     identity: identity_b.clone(),
                     expected_head_lsn: 1,
                     expected_head_commit_digest: digest_b,
@@ -1961,6 +1969,7 @@ fn archive_pending_survives_raft_snapshot_and_confirm_keeps_base_behind_head() {
                 entry(
                     6,
                     RaftAppRequest::RotateWalSession {
+                    expected_writer_epoch: 1,
                         identity: identity.clone(),
                         expected_head_lsn: 1,
                         expected_head_commit_digest: journal::RegionEvent::decode(
@@ -2043,6 +2052,7 @@ fn archive_pending_survives_raft_snapshot_and_confirm_keeps_base_behind_head() {
         .block_on(target.apply(vec![entry(
             11,
             RaftAppRequest::FreezeGeneration {
+                expected_writer_epoch: 1,
                 identity: identity.clone(),
                 expected_head_lsn: view.commit_lsn,
                 expected_head_commit_digest: view.commit_digest,
@@ -2335,6 +2345,7 @@ fn record_gc_does_not_apply_a_marker_captured_before_snapshot_installation() {
             entry(
                 4,
                 RaftAppRequest::RotateWalSession {
+                    expected_writer_epoch: 1,
                     identity: identity.clone(),
                     expected_head_lsn: 2,
                     expected_head_commit_digest: record.digest().unwrap(),
@@ -2494,6 +2505,7 @@ fn journal_cumulative_archived_bytes_can_exceed_backlog_budget() {
                 entries.push(entry(
                     index,
                     RaftAppRequest::RotateWalSession {
+                        expected_writer_epoch: 1,
                         identity: identity.clone(),
                         expected_head_lsn: lsn,
                         expected_head_commit_digest: head,

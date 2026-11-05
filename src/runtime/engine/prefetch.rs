@@ -12,6 +12,7 @@ struct Task {
     session: Arc<session::SessionClock>,
     base_lsn: u64,
     at_lsn: u64,
+    retained: Arc<session::ReadView>,
     pages: Vec<u32>,
     calls: Arc<std::sync::atomic::AtomicU64>,
     _credit: Charge,
@@ -29,6 +30,7 @@ impl PrefetchWork for Task {
             self.pages.clone(),
             self.base_lsn,
             self.at_lsn,
+            self.retained.token,
         ) else {
             return;
         };
@@ -58,7 +60,13 @@ impl PrefetchWork for Task {
     }
 }
 impl Runtime {
-    pub(super) fn prefetch_baseline(&self, base_lsn: u64, at_lsn: u64, pages: Vec<u32>) {
+    pub(super) fn prefetch_baseline(
+        &self,
+        base_lsn: u64,
+        at_lsn: u64,
+        pages: Vec<u32>,
+        retained: Arc<session::ReadView>,
+    ) {
         if pages.is_empty() || pages.len() > 64 {
             return;
         }
@@ -79,6 +87,7 @@ impl Runtime {
             session: self.session_clock(),
             base_lsn,
             at_lsn,
+            retained,
             pages,
             calls: self.page_rpc_calls.clone(),
             _credit: credit,

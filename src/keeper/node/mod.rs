@@ -313,6 +313,18 @@ impl KeeperHost {
                 )?;
                 RaftAppRequest::Commit { request }
             }
+            EventPayload::ReadViewChanged {
+                identity,
+                token,
+                owner,
+                floor,
+                ..
+            } => RaftAppRequest::RetainView {
+                identity,
+                token,
+                owner,
+                floor,
+            },
             EventPayload::WriterChanged {
                 identity,
                 expected_epoch,
@@ -328,6 +340,10 @@ impl KeeperHost {
                 head_lsn,
                 head_digest,
             } => RaftAppRequest::RotateWalSession {
+                expected_writer_epoch: crate::keeper::rpc::RpcClient::default()
+                    .region_view(self.endpoint(), &identity)
+                    .map_err(|e| e.to_string())?
+                    .writer_epoch,
                 identity,
                 expected_head_lsn: head_lsn,
                 expected_head_commit_digest: head_digest,
@@ -340,7 +356,8 @@ impl KeeperHost {
             .block_on(region.write_region(request))
             .map_err(|error| error.to_string())?;
         match result {
-            RaftAppResponse::WriterChanged(Ok(_))
+            RaftAppResponse::ReadView(Ok(_))
+            | RaftAppResponse::WriterChanged(Ok(_))
             | RaftAppResponse::Base(Ok(_))
             | RaftAppResponse::Commit(Ok(_))
             | RaftAppResponse::WalSessionRotated(Ok(_)) => Ok(()),

@@ -672,6 +672,7 @@ fn archive_publication_and_cold_pages_continue_after_failover() {
         .rotate_wal_session(
             host.endpoint(),
             &identity(),
+            head.writer_epoch,
             head.commit_lsn,
             head.commit_digest,
         )

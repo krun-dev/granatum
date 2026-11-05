@@ -26,24 +26,31 @@ impl Runtime {
     /// SQLite holds its WAL write/reset locks. Advance the replicated session
     /// before allowing reuse of local frame numbers; MAIN and connections stay live.
     pub(crate) fn begin_native_wal_session(&self) -> Result<(), String> {
+        self.check_session()?;
         let _commit = self.commit_guard.lock().unwrap_or_else(|e| e.into_inner());
         if self.lock_state().last_frame == 0 {
             return Ok(());
         }
         let view = self.region_view()?;
-        if view.commit_lsn != self.lock_state().commit_lsn {
+        let state = self.lock_state();
+        if view.commit_lsn != state.commit_lsn || view.writer_epoch != state.writer_epoch {
             return Err("WAL reset lost writer ownership".into());
         }
+        let (salt, last_frame) = (state.wal_salt, state.last_frame);
+        drop(state);
+        self.checkpoint_progress(salt, last_frame as i32, last_frame as i32);
         crate::support::failpoint::crash("compute-before-native-wal-reset");
         let _stage = crate::support::rotation::stage(crate::support::rotation::Stage::SwitchRpc);
         if let Err(error) = self.keeper_rpc.rotate_wal_session(
             &self.keeper_endpoint,
             &self.identity,
+            view.writer_epoch,
             view.commit_lsn,
             view.commit_digest,
         ) {
             let observed = self.region_view()?;
-            if observed.generation_start_lsn != view.commit_lsn
+            if observed.writer_epoch != view.writer_epoch
+                || observed.generation_start_lsn != view.commit_lsn
                 || observed.commit_lsn != view.commit_lsn
                 || observed.commit_digest != view.commit_digest
                 || observed.wal_generation != view.wal_generation

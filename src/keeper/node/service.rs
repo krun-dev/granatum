@@ -62,6 +62,7 @@ impl KeeperService {
             | RpcRequest::FetchRegionRecords { identity, .. }
             | RpcRequest::ReadPage { identity, .. }
             | RpcRequest::ReadPages { identity, .. }
+            | RpcRequest::RetainView { identity, .. }
             | RpcRequest::WriterSession { identity, .. }
             | RpcRequest::RegionView { identity }
             | RpcRequest::FreezeGeneration { identity, .. }
@@ -222,6 +223,27 @@ impl RegionService {
 
     pub(super) async fn dispatch(&self, request: RpcRequest) -> Result<RpcResponse, RpcError> {
         match request {
+            RpcRequest::RetainView {
+                identity,
+                token,
+                owner,
+                floor,
+            } => {
+                match self
+                    .write_region(RaftAppRequest::RetainView {
+                        identity,
+                        token,
+                        owner,
+                        floor,
+                    })
+                    .await?
+                {
+                    RaftAppResponse::ReadView(result) => {
+                        result.map(|()| RpcResponse::ReadViewRetained { token })
+                    }
+                    response => Err(unexpected_raft_response("RetainView", response)),
+                }
+            }
             RpcRequest::WriterSession {
                 identity,
                 owner,
@@ -410,6 +432,7 @@ impl RegionService {
             }
             RpcRequest::FreezeGeneration {
                 identity,
+                expected_writer_epoch,
                 expected_head_lsn,
                 expected_head_commit_digest,
                 new_generation,
@@ -418,6 +441,7 @@ impl RegionService {
                 match self
                     .write_region(RaftAppRequest::FreezeGeneration {
                         identity: identity.clone(),
+                        expected_writer_epoch,
                         expected_head_lsn,
                         expected_head_commit_digest,
                         new_generation,
@@ -435,6 +459,7 @@ impl RegionService {
             }
             RpcRequest::RotateWalSession {
                 identity,
+                expected_writer_epoch,
                 expected_head_lsn,
                 expected_head_commit_digest,
             } => {
@@ -442,6 +467,7 @@ impl RegionService {
                 match self
                     .write_region(RaftAppRequest::RotateWalSession {
                         identity: identity.clone(),
+                        expected_writer_epoch,
                         expected_head_lsn,
                         expected_head_commit_digest,
                     })
@@ -599,19 +625,20 @@ impl RpcHandler for KeeperService {
         {
             return self.benchmark_operation(cluster_id, *group, operation);
         }
-        let (identity, page_nos, base_lsn, at_lsn, single) = match request {
+        let (identity, page_nos, base_lsn, at_lsn, single, retention_token) = match request {
             RpcRequest::ReadPage {
                 identity,
                 page_no,
                 base_lsn,
                 at_lsn,
-            } => (identity, vec![page_no], base_lsn, at_lsn, true),
+            } => (identity, vec![page_no], base_lsn, at_lsn, true,None),
             RpcRequest::ReadPages {
+                retention_token,
                 identity,
                 page_nos,
                 base_lsn,
                 at_lsn,
-            } => (identity, page_nos, base_lsn, at_lsn, false),
+            } => (identity, page_nos, base_lsn, at_lsn, false,Some(retention_token)),
             request => return self.handle.block_on(async {
                 tokio::time::timeout(crate::keeper::rpc::DEFAULT_RPC_TIMEOUT, self.dispatch(request))
                     .await.map_err(|_| RpcError::OutcomeUnknown("Keeper operation deadline exceeded; resolve the original request before retrying".into()))?
@@ -626,6 +653,13 @@ impl RpcHandler for KeeperService {
         // durable commit receipt. Repeating a quorum read for every batch adds
         // latency without strengthening the visibility of that fixed cut.
         let plan = self.handle.block_on(async {
+            if let Some(token) = retention_token {
+                region
+                    .region_state
+                    .validate_read_view(&identity, &token, at_lsn)
+                    .await?;
+            }
+
             region
                 .region_state
                 .page_read_plan(&identity, &page_nos, base_lsn, at_lsn)

@@ -864,6 +864,7 @@ pub struct ShardStateV1 {
     pub commit_lsn: u64,
     pub writer_epoch: u64,
     pub writer_owner: [u8; 32],
+    pub retention: crate::model::read_view::Retention,
     pub wal_generation: u64,
     pub generation_start_lsn: u64,
     pub generation_start_page_count: u32,
@@ -890,6 +891,7 @@ impl ShardStateV1 {
             commit_lsn: 0,
             writer_epoch: 1,
             writer_owner: [0; 32],
+            retention: Default::default(),
             wal_generation: 1,
             generation_start_lsn: 0,
             generation_start_page_count: 0,
@@ -914,10 +916,20 @@ impl ShardStateV1 {
         if self.writer_epoch != expected_epoch {
             return Err("writer session was fenced".into());
         }
-        self.writer_epoch = self
+        let epoch = self
             .writer_epoch
             .checked_add(1)
             .ok_or("writer epoch overflow")?;
+        let previous_owner = self.writer_owner;
+        let mut retention = self.retention.clone();
+        retention
+            .views
+            .retain(|_, v| v.owner == [0; 32] || v.owner != previous_owner);
+        if owner != [0; 32] {
+            retention.pin(owner, owner, self.commit_lsn, self.commit_lsn)?;
+        }
+        self.retention = retention;
+        self.writer_epoch = epoch;
         self.writer_owner = owner;
         self.generation_start_lsn = self.commit_lsn;
         self.generation_start_page_count = self.logical_page_count;
@@ -1179,6 +1191,7 @@ impl ShardStateV1 {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        self.retention.validate(self.commit_lsn)?;
         if self.page_size == 0 {
             if self.generation_start_page_count != 0 {
                 return Err("uninitialized session has page geometry".into());
@@ -1275,6 +1288,13 @@ impl ShardStateV1 {
         body.extend_from_slice(&self.archived_commit_digest);
         body.extend_from_slice(&self.base_manifest_digest);
         body.extend_from_slice(&self.writer_owner);
+        put_u64(&mut body, self.retention.gc_floor);
+        put_u32(&mut body, self.retention.views.len() as u32);
+        for (token, view) in &self.retention.views {
+            body.extend_from_slice(token);
+            body.extend_from_slice(&view.owner);
+            put_u64(&mut body, view.floor_lsn);
+        }
         encode_envelope(SNAPSHOT_MAGIC, &body)
     }
 
@@ -1314,6 +1334,24 @@ impl ShardStateV1 {
         let archived_commit_digest = cursor.array()?;
         let base_manifest_digest = cursor.array()?;
         let writer_owner = cursor.array()?;
+        let gc_floor = cursor.u64()?;
+        let view_count = cursor.u32()? as usize;
+        if view_count > crate::model::read_view::MAX_READ_VIEWS {
+            return Err("snapshot ReadView quota exceeded".into());
+        }
+        let mut retention = crate::model::read_view::Retention {
+            gc_floor,
+            views: Default::default(),
+        };
+        for _ in 0..view_count {
+            let token = cursor.array()?;
+            let owner = cursor.array()?;
+            let floor = cursor.u64()?;
+            if retention.views.contains_key(&token) {
+                return Err("duplicate snapshot ReadView token".into());
+            }
+            retention.pin(token, owner, floor, commit_lsn)?;
+        }
         cursor.finish()?;
         let state = Self {
             identity,
@@ -1322,6 +1360,7 @@ impl ShardStateV1 {
             commit_lsn,
             writer_epoch,
             writer_owner,
+            retention,
             wal_generation,
             generation_start_lsn,
             generation_start_page_count,

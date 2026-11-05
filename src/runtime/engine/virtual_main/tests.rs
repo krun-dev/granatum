@@ -263,3 +263,61 @@ fn mmap_pins_survive_checkpoint_replacement_and_cache_eviction() {
         );
     }
 }
+
+#[test]
+fn checkpoint_advances_retention_only_after_full_backfill_and_retires_after_last_io() {
+    let f = Fixture::new();
+    let writer = f.db();
+    seed(&writer);
+    let old = f.runtime.main.read().unwrap().retained.clone().unwrap();
+    let reader = f.db();
+    reader.exec("BEGIN").unwrap();
+    assert_eq!(sum(&reader), 0);
+    writer.exec("UPDATE t SET v=7 WHERE id=1").unwrap();
+    let (log, done) = writer.checkpoint().unwrap();
+    assert!(done < log);
+    assert_eq!(
+        f.runtime
+            .main
+            .read()
+            .unwrap()
+            .retained
+            .as_ref()
+            .unwrap()
+            .token,
+        old.token
+    );
+    reader.exec("COMMIT").unwrap();
+    let (log, done) = writer.checkpoint().unwrap();
+    assert_eq!(log, done);
+    let current = f.runtime.main.read().unwrap().retained.clone().unwrap();
+    assert!(current.floor > old.floor);
+    assert_ne!(current.token, old.token);
+    let read = |token, cut| {
+        f.runtime.keeper_rpc.read_pages(
+            &f.runtime.keeper_endpoint,
+            &f.runtime.identity,
+            vec![1],
+            0,
+            cut,
+            token,
+        )
+    };
+    // The local Arc represents a remote foreground read or queued prefetch.
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    assert!(read(old.token, old.floor).is_ok());
+    let (token, cut) = (old.token, old.floor);
+    drop(old);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while read(token, cut).is_ok() {
+        assert!(
+            std::time::Instant::now() < until,
+            "retired view was never released"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    f.runtime.page_cache.clear().unwrap();
+    writer.release_pager();
+    assert_eq!(sum(&writer), 7);
+    assert!(read(current.token, current.floor).is_ok());
+}
