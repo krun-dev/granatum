@@ -59,7 +59,7 @@ summary=dict(status=status,reads=reads,writes=writes,runs=rows,
              raw_sha256=hashlib.sha256(raw.encode()).hexdigest())
 (root/'summary.json').write_text(json.dumps(summary,indent=2)+'\n')
 with (root/'per-stage.csv').open('w') as f:
-    w=csv.DictWriter(f,fieldnames=[k for k in rows[0] if k!='delta']);w.writeheader()
+    w=csv.DictWriter(f,fieldnames=[k for k in rows[0] if k!='delta'],lineterminator='\n');w.writeheader()
     w.writerows({k:v for k,v in r.items() if k!='delta'} for r in rows)
 for path in ['/System/Library/Fonts/STHeiti Light.ttc','/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc']:
     if Path(path).exists():
@@ -105,3 +105,6 @@ fig.text(.05,.075,'测试更新已有行，每事务 BEGIN IMMEDIATE / COMMIT；
 fig.savefig(root/'writes.png',dpi=170,facecolor='white');fig.savefig(root/'writes.svg',facecolor='white');plt.close(fig)
 for r in reads:print(r['temperature'],r['stage'],round(r['sqlite']['rate'],2),round(r['granatum']['rate'],2),round(r['granatum_vs_sqlite'],3))
 for r in writes:print('write',r['batch'],round(r['sqlite']['tps'],2),round(r['granatum']['tps'],2),round(r['granatum_vs_sqlite'],3))
+
+for path in root.glob('*.svg'):
+    path.write_text('\n'.join(line.rstrip() for line in path.read_text().splitlines())+'\n')
