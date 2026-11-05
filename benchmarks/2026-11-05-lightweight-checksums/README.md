@@ -4,7 +4,7 @@
 
 ## 本次实现
 
-- WAL 的页/帧检错复用 SQLite checksum。Compute 只检查结构；Keeper 入口检查路由、结构和时效，完整 WAL 与内容身份验证放在每个副本的 Raft apply；恢复解码仍验证。公开可变记录 encode 仍完整检查。
+- WAL 的页/帧检错复用 SQLite checksum。Compute 协议准备层只检查结构；VFS 捕获层仍扫描原生 checksum 以识别提交与填充边界。Keeper 入口检查路由、结构和时效，完整 WAL 与内容身份验证放在每个副本的 Raft apply；恢复解码仍验证。公开可变记录 encode 仍完整检查。
 - 请求幂等、内容寻址、Journal/提交链使用非密码学 XXH3-128。提交指纹绑定请求内容指纹、精确元数据和帧头，不再重复扫描整笔页内容。固定 32 字节槽保存 128 位指纹及算法标记，不代表 256 位碰撞强度。
 - Raft 磁盘记录（含长度）、独立 Range GET 页、Base chunk、磁盘缓存页及快照 payload 使用 CRC32C。数据库 identity、epoch、LSN、顺序、幂等冲突和持久化屏障仍保留。
 - 合并前一轮尚未实测的借用页解码、Compute 准备结果复用、LSN-only 元数据访问、共享 Journal/arena 缓冲；本次收益不能全部归于算法替换。

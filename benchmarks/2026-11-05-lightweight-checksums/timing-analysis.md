@@ -24,3 +24,5 @@ Compute 准备、Keeper 入口和 WAL 命令处理明显下降，符合删除重
 `DecideArchive` 仍会在 Region 写锁内分析整批 Journal；本次降低了分析的计算成本，没有消除这个批量处理边界。日志同步累计 14.588 → 15.138 秒，并未随编码/校验一起下降。下一步若继续优化，需要分别验证持久提交/调度，以及轮转和归档决定造成的长尾，不能用减少持久性或人工归档来换分数。
 
 [全部打点与各轮样本](timing-summary.json) · [端到端报告](README.md)
+
+补充复核：`compute_prepare` 从 `Runtime::append_record` 才开始，不含 VFS 捕获的 WAL 本地读回、checksum 扫描及两次缓冲复制。百行三轮都有一次轮转、19 次 MAIN 缓存 miss、124 次业务 RPC（没有新增连接）和 4 次 Range GET；归档/恢复没有完成计数增长，准入等待为零。进一步结论及未计时路径见 [当前瓶颈复核](../../docs/performance.md#进一步复核10100-行的新增耗时)。

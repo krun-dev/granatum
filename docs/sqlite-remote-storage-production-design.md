@@ -105,7 +105,7 @@ VFS 捕获 WAL header、salt、frame checksum 链、提交帧及完整事务边�
 
 RPC 路由只读取 WAL 前缀 identity；编码及路由重试借用请求，避免整笔深拷贝。已编码的 WAL command 和 Raft peer payload 使用 Serde 整块字节接口；Raft 应用数据使用共享不可变的 `bytes::Bytes`，entry 克隆共享 payload，日志与 peer 编码也走整块字节路径。各层仍有外层编码及缓冲复制，不是端到端零复制。
 
-Compute 的 `PreparedWalTxn` 从捕获缓冲借用页内容，检查结构并生成请求身份与编码；SQLite 已计算 WAL checksum，Compute 不重复扫描页来校验。Keeper 入口检查结构、路由、时效，完整的 WAL checksum 和请求内容指纹验证集中到每个副本的 Raft apply。公开可变记录的 `encode()` 仍完整验证；轻量 inspect 结果不能作为已验证数据使用。
+Compute 的 `PreparedWalTxn` 从捕获缓冲借用页内容，检查结构并生成请求身份与编码；协议准备层不再重复扫描页面；更早的 VFS 捕获层仍会读回本地 WAL 新增尾部，校验 checksum、识别提交边界并处理 FULL 模式的重复帧/部分填充。该捕获成本不在 `compute_prepare` 打点内。Keeper 入口检查结构、路由、时效，完整的 WAL checksum 和请求内容指纹验证集中到每个副本的 Raft apply。公开可变记录的 `encode()` 仍完整验证；轻量 inspect 结果不能作为已验证数据使用。
 
 `ValidatedWalTxn` 的页面直接引用原始编码，不为每页分配、复制缓冲；apply/Journal 复用已算出的提交指纹和偏移。请求内容指纹使用 XXH3-128；提交指纹由请求指纹、精确元数据和帧头生成，不再扫描全部页面。仅取 LSN 的路径不计算内容摘要。Journal 事件共享不可变缓冲给 arena，内存统计仍计入实际预留容量。
 
