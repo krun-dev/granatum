@@ -1,4 +1,30 @@
 pub trait ObjectStore: Send + Sync {
+    /// Stream one immutable range in order. Consumers may use independently
+    /// verified blocks before EOF; an error must never imply full residency.
+    /// Implementations must not replay bytes on an internal retry.
+    fn stream_range(
+        &self,
+        key: &str,
+        object_size: u64,
+        offset: u64,
+        length: u64,
+        consume: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let bytes = self.read_range(key, object_size, offset, length)?;
+        if bytes.len() as u64 != length {
+            return Err("short streamed range".into());
+        }
+        consume(&bytes)
+    }
+    /// Stable physical namespace, excluding credentials. Unknown stores opt out
+    /// of persistent caching unless their caller supplies an explicit namespace.
+    fn cache_namespace(&self) -> Option<String> {
+        None
+    }
+
+    fn read_immutable(&self, object: &crate::model::objects::ObjectRef) -> Result<Vec<u8>, String> {
+        self.read_range(&object.key, object.size, 0, object.size)
+    }
     /// 原子比较完整的小指针；S3 实现使用 ETag + If-Match。
     fn compare_and_swap(
         &self,

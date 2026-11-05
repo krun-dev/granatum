@@ -120,7 +120,7 @@ impl KeeperConnection {
             host.enable_archive(
                 Arc::new(crate::storage::s3::S3Store::from_env()?),
                 archive_config,
-            );
+            )?;
         }
         let endpoint = host.endpoint().to_string();
         let transport = TcpKeeperTransport::default();

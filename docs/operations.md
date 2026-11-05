@@ -76,6 +76,24 @@
 
 ## 缓存、TEMP 与固定限制
 
+目标块优先的实验路径可同时配置 `GRANATUM_BASE_DISK_CACHE_BYTES=1073741824`、`GRANATUM_BASE_FAST_WINDOW_BYTES=4194304`、`GRANATUM_BASE_FAST_GETS_PER_SECOND=32`。窗口默认 `0`（未启用）；允许 64 KiB–8 MiB 的 64 KiB 整数倍，GET 速率允许 1–1000，默认 32。正窗口必须配合足够的磁盘预算。容量的 1/16 用于完整校验的索引缓存，15/16 用于窗口缓存，目录为 Keeper root 下 `base-fast-cache-v1/{indexes,windows}`。切换模式不会删除旧缓存目录；旧目录占用应另外核算，必须停用对应实例后再清理。
+
+fast 模式先获取目标块至窗口尾部的 Range，再在后台补齐窗口前部；通常每窗口 1–2 GET，不下载整个 64 MiB Bundle。目标块通过已验证 Page Index 的 CRC 后即可交给查询，不等待窗口完成或 fsync。完整窗口才原子落盘，每次磁盘读取仍使用索引中的期望 CRC 校验；窗口不是通过整个 Bundle digest 验证的对象。同窗口并发缺页合并，最多 2 个活动窗口、4096 个驻留与活动条目。每个活动任务持有一个窗口缓冲，安装时另有一份副本；另计尚未释放的完成任务、客户端缓冲、已有内存缓存和读请求结果，不能将磁盘容量或并发上限当作进程 RSS 硬上限；驻留和下载预留字节受窗口磁盘预算限制。
+
+速率限制只覆盖该 Keeper Host 的 fast 窗口 GET 启动，前台首次 Range 优先于尚未开始的前部补齐；不覆盖索引、元数据、归档及原路径读取，也不是跨节点/bucket 总 QPS 配额。已开始的 HTTP 流不能抢占，两个槽位都忙时新窗口需要等待。流中断不发布部分文件，已独立校验并返回的块仍有效；后续需求可重新下载。磁盘安装失败后退回原范围读取。关闭 reader 会停止后续 GET、等待活动下载退出；进程被强杀后的 `.part` 在重启时删除。
+
+`archive_reads.fast_cache` 提供 `gets/bytes/hits/joined/early_returns/failures/corruptions/install_failures/evictions` 与 `active/resident_bytes/reserved_bytes`。`early_returns` 表示目标块交付时窗口任务尚未完成，不能等同于整个 SQL 已返回。比较 S3 成本必须等 `active=0` 再取总计数。基准脚本支持 `--fast-window-mib 4 --fast-gets-per-second 32`，保存查询结束与后台完成两套快照；[数据盘实验](../benchmarks/2026-11-05-fast-path/README.md)说明结果口径。
+
+未配置 fast 窗口时，Keeper 可显式设置 `GRANATUM_BASE_DISK_CACHE_BYTES=1073741824` 启用 1 GiB 的 Page Base 不可变对象磁盘缓存；默认 `0` 保持原范围读取路径。缓存位于每个 Keeper root 的 `object-cache-v1/`，应将 Keeper root 放在数据盘。容量属于整个 Keeper Host，跨 Region 共用，不是每库各一份；最大 4096 个对象。设置为 `0` 不会自动删除既有缓存文件。
+
+缓存以 endpoint、region、bucket、S3 root、对象 key、size 和 digest 定位。首次缺页完整获取不超过 64 MiB + 64 B 的 Bundle 或索引，校验对象后 fsync 临时文件、原子改名并同步目录。后续按需读取本地块，保留原有内存缓存和快照/截断判断。重启后首次访问重新验证整个对象，驻留期间每次物理读取验证 64 KiB 块 CRC；损坏文件移除后重新下载。缓存目录必须独占，符号链接和未知文件会阻止打开。
+
+同一 Host 同时最多一个整对象下载；其他缺页等待后重查缓存，缓存命中不等待网络锁。按 LRU 在下载前腾出空间，使驻留对象与当前临时下载的逻辑文件字节之和不超过预算；最大对象下载 payload 约 64 MiB，另有 S3 客户端缓冲和块校验元数据。预算太小或对象太大时继续原范围读取。缓存安装失败时当前请求使用已校验的数据，此进程后续退回范围读取，并增加 `object_cache_install_failures`。
+
+这是可选的第一阶段实现：仅覆盖 Page Base；Segment/恢复对象仍沿用原路径。尚无磁盘空闲水位、租户公平配额、4/8 MiB 窗口策略和跨 Keeper 的 S3 QPS 限速。单下载并发限制不等于每秒请求限制。稀疏访问可能显著增加下载字节，应同时检查 GET 数、冷查询首包和总耗时。
+
+`archive_reads` 增加 `object_cache_hits/downloads/download_bytes/evictions/corruptions/install_failures/resident_bytes`。其中驻留字节是瞬时值，其余是进程累计计数；`base_range_requests` 和 `range_bytes` 记录实际存储读取，不把磁盘命中计成 S3 请求。HTTP 重试仍以 `s3_http` 计数为准。
+
 | 直接 Runtime 配置 | 默认 |
 | --- | ---: |
 | `GRANATUM_PAGE_CACHE_BYTES` / `GRANATUM_PAGE_CACHE_PAGES` | 64 MiB / 16384 页；同时受两项约束 |

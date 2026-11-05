@@ -14,6 +14,8 @@ pub struct BaseReader {
     requests: AtomicU64,
     bytes: AtomicU64,
     hits: AtomicU64,
+    disk: Option<super::object_cache::ObjectCache>,
+    fast: Option<super::window_cache::WindowCache>,
 }
 impl BaseReader {
     pub fn new(store: Arc<dyn ObjectStore>) -> Self {
@@ -24,16 +26,80 @@ impl BaseReader {
             requests: AtomicU64::new(0),
             bytes: AtomicU64::new(0),
             hits: AtomicU64::new(0),
+            disk: None,
+            fast: None,
         }
     }
     pub fn stats(&self) -> (u64, u64, u64) {
+        let disk = self.disk_stats();
+        let fast = self.fast_stats();
         (
-            self.requests.load(Ordering::Relaxed),
-            self.bytes.load(Ordering::Relaxed),
+            self.requests.load(Ordering::Relaxed) + disk.downloads + fast.gets,
+            self.bytes.load(Ordering::Relaxed) + disk.download_bytes + fast.bytes,
             self.hits.load(Ordering::Relaxed),
         )
     }
+    pub(crate) fn with_disk_cache(
+        mut self,
+        root: &std::path::Path,
+        namespace: String,
+        capacity: u64,
+    ) -> Result<Self, String> {
+        self.disk = Some(super::object_cache::ObjectCache::open(
+            root, namespace, capacity,
+        )?);
+        Ok(self)
+    }
+    pub(crate) fn disk_stats(&self) -> super::object_cache::CacheStats {
+        self.disk
+            .as_ref()
+            .map(|disk| disk.stats())
+            .unwrap_or_default()
+    }
+    pub(crate) fn with_fast_cache(
+        self,
+        root: &std::path::Path,
+        namespace: String,
+        capacity: u64,
+        window: u64,
+        gets: u32,
+    ) -> Result<Self, String> {
+        // Index objects keep full-object verification. The shared disk budget
+        // is split, rather than independently granting each cache the full cap.
+        let index_capacity = capacity / 16;
+        let mut this =
+            self.with_disk_cache(&root.join("indexes"), namespace.clone(), index_capacity)?;
+        this.fast = Some(super::window_cache::WindowCache::open(
+            &root.join("windows"),
+            namespace,
+            capacity - index_capacity,
+            window,
+            gets,
+            this.store.clone(),
+        )?);
+        Ok(this)
+    }
+    pub(crate) fn fast_stats(&self) -> super::window_cache::WindowStats {
+        self.fast.as_ref().map(|c| c.stats()).unwrap_or_default()
+    }
     fn read(&self, object: &ObjectRef, offset: u64, length: u64) -> Result<Vec<u8>, String> {
+        if let Some(disk) = &self.disk {
+            if disk.accepts(object) {
+                match disk.read(self.store.as_ref(), object, offset, length) {
+                    Ok(bytes) => return Ok(bytes),
+                    Err(_) if !disk.accepts(object) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        self.read_uncached(object, offset, length)
+    }
+    fn read_uncached(
+        &self,
+        object: &ObjectRef,
+        offset: u64,
+        length: u64,
+    ) -> Result<Vec<u8>, String> {
         let bytes = self
             .store
             .read_range(&object.key, object.size, offset, length)?;
@@ -127,7 +193,19 @@ impl BaseReader {
         } else {
             drop(cache);
             let length = chunk.count as u64 * PAGE_BYTES as u64;
-            let bytes = self.read(&chunk.bundle, chunk.offset, length)?;
+            let bytes = if let Some(fast) = self.fast.as_ref().filter(|f| f.accepts(&chunk)) {
+                match fast.read(&chunk) {
+                    Ok(bytes) => bytes,
+                    Err(_) if !fast.accepts(&chunk) => {
+                        self.read_uncached(&chunk.bundle, chunk.offset, length)?
+                    }
+                    Err(e) => return Err(e),
+                }
+            } else if self.fast.is_some() {
+                self.read_uncached(&chunk.bundle, chunk.offset, length)?
+            } else {
+                self.read(&chunk.bundle, chunk.offset, length)?
+            };
             if bytes.len() as u64 != length
                 || crate::model::objects::checksum(&bytes) != chunk.checksum
             {
@@ -149,8 +227,13 @@ impl BaseReader {
     }
 
     /// Coalesce adjacent requested verification blocks into bounded Range GETs.
-    /// A random single-page miss still downloads only one 64 KiB block.
+    /// Without disk residency a random miss downloads only one 64 KiB block.
     pub(crate) fn prefetch(&self, base: &BaseManifest, pages: &[u32]) -> Result<(), String> {
+        // The streaming window owns speculative widening. Do not wait here for
+        // additional blocks before satisfying the caller's actual page list.
+        if self.fast.is_some() {
+            return Ok(());
+        }
         let mut wanted = pages.to_vec();
         // Retain small random reads, but amortize GET latency for a proven
         // sequential run by reading its aligned 1 MiB window once into cache.

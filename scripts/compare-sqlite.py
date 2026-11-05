@@ -64,6 +64,15 @@ def summary(root, records):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--remote-keepers', nargs=3, help='three hosts for topology three; one remains local')
+    parser.add_argument('--keeper-port', type=int, default=29451)
+    parser.add_argument('--base-disk-cache-mib', type=int, default=0,
+                        help='opt-in Keeper immutable Base object cache; zero disables it')
+    parser.add_argument('--cache-reuse-probes', action='store_true',
+                        help='clear disk cache per cold stage; repeat with fresh Compute and restarted Keepers')
+    parser.add_argument('--fast-window-mib', type=int, default=0, choices=[0, 1, 2, 4, 8])
+    parser.add_argument('--fast-gets-per-second', type=int, default=32)
+    parser.add_argument('--ssh-user', default='root')
     parser.add_argument('--binary', type=Path, default=PROJECT / 'target/release/granatum')
     parser.add_argument('--output', type=Path, default=PROJECT / 'benchmarks/results')
     parser.add_argument('--rows', type=int, default=65536, help='1024-byte payload per row (default: 65536)')
@@ -95,6 +104,12 @@ def main():
     parser.add_argument('--virtual-host-style', action='store_true')
     parser.add_argument('--minio-image', help='use an existing image instead of building pinned MinIO')
     args = parser.parse_args()
+    if args.base_disk_cache_mib < 0:
+        parser.error('--base-disk-cache-mib must be nonnegative')
+    if args.fast_window_mib and args.base_disk_cache_mib * 15 < args.fast_window_mib * 16:
+        parser.error('fast window requires sufficient disk cache budget')
+    if not 1 <= args.fast_gets_per_second <= 1000:
+        parser.error('fast GET rate must be between 1 and 1000')
     if not (1 <= args.archive_interval_ms <= 3600000 and 1 <= args.archive_target_mib <= 64 and args.stress_samples >= 1):
         parser.error('invalid background archive interval/target or stress sample count')
     if not (1 <= args.archive_batch_mib <= 64 and args.archive_batch_mib <= args.journal_backlog_mib <= 128
@@ -129,6 +144,9 @@ def main():
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(('BENCH_', 'GRANATUM_', 'S3_', 'AWS_')) and not k.lower().endswith('_proxy')}
     env.update(BENCH_NATIVE_PERSISTENT='true', BENCH_BACKGROUND='true', BENCH_ROTATE_BYTES=str(args.wal_rotate_mib * 1024 * 1024),
+               GRANATUM_BASE_DISK_CACHE_BYTES=str(args.base_disk_cache_mib * 1024 * 1024),
+               GRANATUM_BASE_FAST_WINDOW_BYTES=str(args.fast_window_mib * 1024 * 1024),
+               GRANATUM_BASE_FAST_GETS_PER_SECOND=str(args.fast_gets_per_second),
                BENCH_ARCHIVE_INTERVAL_MS=str(args.archive_interval_ms),
                GRANATUM_WAL_IDLE_ROTATION_BYTES=str(args.wal_idle_mib * 1024 * 1024),
                GRANATUM_WAL_IDLE_ROTATION_MS=str(args.wal_idle_ms),
@@ -162,7 +180,9 @@ def main():
     metadata = dict(status='running', run_id=run_id, rows=args.rows, repeats=args.repeats, smoke=args.smoke,
                     write_batches=args.write_batches, writes_only=args.writes_only,
                     started_utc=datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                    topologies=args.topologies, wal_rotate_mib=args.wal_rotate_mib, wal_idle_mib=args.wal_idle_mib, wal_idle_ms=args.wal_idle_ms, wal_capacity_mib=args.wal_capacity_mib, same_host=True, http_layer=False,
+                    topologies=args.topologies, wal_rotate_mib=args.wal_rotate_mib, wal_idle_mib=args.wal_idle_mib, wal_idle_ms=args.wal_idle_ms, wal_capacity_mib=args.wal_capacity_mib, same_host=not bool(args.remote_keepers), http_layer=False,
+                    remote_keepers=args.remote_keepers, keeper_port=args.keeper_port,
+                    topology_hosts={'native':['10.132.0.5'],'one':['10.132.0.5'],'three':args.remote_keepers},
                     background_archive=True, archive_interval_ms=args.archive_interval_ms, archive_target_mib=args.archive_target_mib,
                     journal_backlog_mib=args.journal_backlog_mib, archive_batch_mib=args.archive_batch_mib,
                     recovery_interval_ms=args.recovery_interval_ms, recovery_checkpoint_ms=args.recovery_checkpoint_ms,
@@ -171,10 +191,14 @@ def main():
                     foreground_manual_archive=False, stress_samples=args.stress_samples if args.rotation_stress else 0,
                     background_compaction=False,
                     storage='external S3' if args.endpoint else 'Docker MinIO (local functional comparison)',
-                    s3_root='dev/sqlite/perf/' + run_id, endpoint=args.endpoint, bucket=args.bucket,
+                    s3_root='dev/benchmark/granatum/' + run_id, endpoint=args.endpoint, bucket=args.bucket,
                     region=args.region, virtual_host_style=args.virtual_host_style,
                     os=platform.platform(), architecture=platform.machine(), logical_cpus=os.cpu_count(),
                     os_page_cache='not flushed', sqlite_pager_kib=2000, granatum_page_cache_bytes=4194304,
+                    base_disk_cache_bytes=args.base_disk_cache_mib * 1024 * 1024,
+                    fast_window_bytes=args.fast_window_mib * 1024 * 1024,
+                    fast_gets_per_second=args.fast_gets_per_second,
+                    cache_reuse_probes=args.cache_reuse_probes,
                     binary_sha256=os.environ.get('BENCH_BINARY_SHA256', sha256(binary)),
                     sqlite_c_sha256=sha256(PROJECT / 'vendor/sqlite/sqlite3.c'),
                     sqlite_h_sha256=sha256(PROJECT / 'vendor/sqlite/sqlite3.h'),
@@ -183,7 +207,7 @@ def main():
     (root / 'source.patch').write_text(source_info['patch'])
     runner_copy = root / 'runner'
     runner_copy.mkdir()
-    for name in ('compare-sqlite.sh', 'compare-sqlite.py', 'keeper-test-cluster.py', 'create-s3-bucket.py', 'benchmark-minio.Dockerfile'):
+    for name in ('compare-sqlite.sh', 'compare-sqlite.py', 'keeper-test-cluster.py', 'create-s3-bucket.py', 'benchmark-minio.Dockerfile', 'performance-remote-cluster.py', 'performance-remote-node.py'):
         shutil.copyfile(PROJECT / 'scripts' / name, runner_copy / name)
     if Path('/proc/cpuinfo').exists():
         metadata['cpu_model'] = next((line.split(':', 1)[1].strip()
@@ -224,6 +248,14 @@ def main():
     started = time.monotonic()
     nodes_type = module('keeper-test-cluster.py', 'raft_performance').Nodes
 
+    local_nodes_type = nodes_type
+    remote_nodes_type = None
+    if args.remote_keepers:
+        remote_nodes_type = module('performance-remote-cluster.py', 'remote_cluster').remote_nodes_type(local_nodes_type)
+        remote_nodes_type.hosts = args.remote_keepers
+        remote_nodes_type.keeper_port = args.keeper_port
+        remote_nodes_type.ssh_user = args.ssh_user
+
     def execute(mode, stage, action, case, repeat, samples=1, **settings):
         current = dict(env, BENCH_ROWS=str(args.rows), BENCH_SAMPLES=str(samples), BENCH_BATCH='1')
         current.update({k: str(v) for k, v in settings.items()})
@@ -231,6 +263,7 @@ def main():
             current['BENCH_KEEPER_SEEDS'] = json.dumps(nodes.endpoints)
         print('{} repeat {}: {}'.format(mode, repeat + 1, stage), flush=True)
         command = [str(binary), 'benchmark', 'native' if mode == 'native' else 'granatum', action, str(case)]
+        keeper_before_process = [json.loads(nodes.admin(i, {'benchmark': {'operation': 'stats'}})['benchmark']) for i in range(nodes.count)] if nodes else []
         t = time.monotonic()
         backlog_samples = []
         monitor_stop = threading.Event()
@@ -266,6 +299,27 @@ def main():
         if process.returncode:
             raise RuntimeError('{} {}: {}'.format(mode, stage, redact(stderr[-2000:])))
         record = json.loads(stdout)
+        process_wall_seconds = time.monotonic() - t
+        if nodes and action in ('random', 'range'):
+            drain_started = time.monotonic()
+            while True:
+                drained = [json.loads(nodes.admin(i, {'benchmark': {'operation': 'stats'}})['benchmark']) for i in range(nodes.count)]
+                if not any(item.get('archive_reads', {}).get('fast_cache', {}).get('active', 0) for item in drained):
+                    break
+                if time.monotonic() - drain_started > 60:
+                    raise RuntimeError('fast cache background downloads did not drain')
+                time.sleep(.01)
+            record['background_drain_seconds'] = time.monotonic() - drain_started
+            record['keeper_after_drain'] = drained
+            record['keeper_http_through_drain'] = {
+                key: sum(item.get('s3_http', {}).get(key, 0) for item in drained)
+                     - sum(item.get('s3_http', {}).get(key, 0) for item in keeper_before_process)
+                for key in drained[0].get('s3_http', {})}
+            record['keeper_base_bytes_through_drain'] = sum(item.get('archive_reads', {}).get('range_bytes', 0) for item in drained) - sum(item.get('archive_reads', {}).get('range_bytes', 0) for item in keeper_before_process)
+        record['keeper_before_process'] = keeper_before_process
+        if 'after' in record and 's3_http' in record['after']:
+            record['process_s3_http'] = {key: value - sum(item.get('s3_http', {}).get(key, 0) for item in keeper_before_process)
+                                         for key, value in record['after']['s3_http'].items()}
         if action in ('init', 'hot', 'writes', 'random', 'range') and not record.get('validation'):
             raise RuntimeError('missing SQL validation: ' + stage)
         if action == 'init':
@@ -277,11 +331,15 @@ def main():
             region = before['region']
             if region['archived_lsn'] != region['commit_lsn'] or not region['base_lsn']:
                 raise RuntimeError('cold stage requires fully archived Page Base')
-            if after['archive_reads']['base_range_requests'] <= before['archive_reads']['base_range_requests']:
+            process_base_requests = record['after']['archive_reads']['base_range_requests'] - sum(
+                item.get('archive_reads', {}).get('base_range_requests', 0) for item in keeper_before_process)
+            record['process_base_requests'] = process_base_requests
+            first_cold = stage in ('cold_point', 'cold_range_1000')
+            if first_cold and (args.cache_reuse_probes or not args.base_disk_cache_mib) and process_base_requests <= 0:
                 raise RuntimeError('cold stage did not read Page Base from S3')
         record.update(topology=mode, stage=stage, repeat=repeat, rows=args.rows,
                       backlog_samples=backlog_samples,
-                      process_wall_seconds=time.monotonic() - t)
+                      process_wall_seconds=process_wall_seconds)
         records.append(record)
         with (root / 'samples.jsonl').open('a') as out:
             out.write(redact(json.dumps(record)) + '\n')
@@ -329,7 +387,8 @@ def main():
                 env.update(S3_ROOT=metadata['s3_root'] + '/{}-{}'.format(mode, repeat),
                            BENCH_CLUSTER_ID=run_id + '-{}-{}'.format(mode, repeat))
                 if mode != 'native':
-                    nodes = nodes_type(str(binary), case.parent / 'keepers', 1 if mode == 'one' else 3, env['BENCH_CLUSTER_ID'], env)
+                    selected_nodes_type = remote_nodes_type if mode == 'three' and remote_nodes_type else local_nodes_type
+                    nodes = selected_nodes_type(str(binary), case.parent / 'keepers', 1 if mode == 'one' else 3, env['BENCH_CLUSTER_ID'], env)
                 execute(mode, 'load', 'init', case, repeat)
                 execute(mode, 'hot_point', 'hot', case, repeat, 100 if args.smoke else 10000)
                 for batch in args.write_batches:
@@ -346,8 +405,17 @@ def main():
                 for stage, action, count in [('cold_point', 'random', 20 if args.smoke else 500),
                                              ('cold_range_1000', 'range', 2 if args.smoke else 20)]:
                     if nodes:
-                        nodes.restart(False)
+                        if args.cache_reuse_probes:
+                            nodes.stop()
+                            nodes.clear_object_cache()
+                            nodes.start(False)
+                        else:
+                            nodes.restart(False)
                     execute(mode, stage, action, case, repeat, count, BENCH_ROTATE_BYTES=1, GRANATUM_WAL_IDLE_ROTATION_BYTES=1, BENCH_RANGE=1000)
+                    if nodes and args.cache_reuse_probes:
+                        execute(mode, stage + '_compute_restart', action, case, repeat, count, BENCH_ROTATE_BYTES=1, GRANATUM_WAL_IDLE_ROTATION_BYTES=1, BENCH_RANGE=1000)
+                        nodes.restart(False)
+                        execute(mode, stage + '_keeper_restart', action, case, repeat, count, BENCH_ROTATE_BYTES=1, GRANATUM_WAL_IDLE_ROTATION_BYTES=1, BENCH_RANGE=1000)
                 if args.rotation_stress and mode != 'native':
                     nodes.restart(True)
                     execute(mode, 'rotation_stress', 'writes', case, repeat, args.stress_samples, BENCH_BATCH=100)

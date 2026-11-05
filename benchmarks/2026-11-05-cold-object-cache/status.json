@@ -1,0 +1,23 @@
+[
+  {
+    "phase": "smoke-on",
+    "status": "complete",
+    "started_utc": "2026-11-05T07:38:20.417709+00:00",
+    "returncode": 0,
+    "finished_utc": "2026-11-05T07:38:38.098864+00:00"
+  },
+  {
+    "phase": "disk-off-256",
+    "status": "complete",
+    "started_utc": "2026-11-05T07:38:38.099242+00:00",
+    "returncode": 0,
+    "finished_utc": "2026-11-05T07:46:09.910620+00:00"
+  },
+  {
+    "phase": "disk-on-256",
+    "status": "complete",
+    "started_utc": "2026-11-05T07:46:09.911011+00:00",
+    "returncode": 0,
+    "finished_utc": "2026-11-05T07:51:21.137233+00:00"
+  }
+]

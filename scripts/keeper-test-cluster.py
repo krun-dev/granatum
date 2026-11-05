@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Keeper process lifecycle shared by comparison and multihost tests."""
 import json
+import shutil
 import socket
 import subprocess
 import time
@@ -82,6 +83,17 @@ class Nodes:
         self.stop()
         self.start(background)
         return time.monotonic() - started
+
+    def clear_object_cache(self):
+        if self.children:
+            raise RuntimeError('stop Keepers before clearing disposable cache')
+        for i in range(self.count):
+            for name in ('object-cache-v1', 'base-fast-cache-v1'):
+                path = self.root / 'node-{}'.format(i + 1) / name
+                if path.exists():
+                    if path.is_symlink():
+                        raise RuntimeError('refusing symlink cache path')
+                    shutil.rmtree(str(path))
 
     def close(self):
         self.stop()

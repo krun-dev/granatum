@@ -1,0 +1,2598 @@
+diff --git a/scripts/cleanup-performance.py b/scripts/cleanup-performance.py
+index 4c91b43..853bd54 100644
+--- a/scripts/cleanup-performance.py
++++ b/scripts/cleanup-performance.py
+@@ -19,7 +19,7 @@ def main():
+         metadata = json.loads(path.read_text())
+         run_id = metadata["run_id"]
+         if (not re.fullmatch(r"run-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{32}", run_id)
+-                or metadata["s3_root"] != "dev/sqlite/perf/" + run_id
++                or metadata["s3_root"] not in ("dev/benchmark/granatum/" + run_id, "dev/sqlite/perf/" + run_id)
+                 or not re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", metadata["bucket"])
+                 or metadata["endpoint"] != "https://tos-s3-cn-beijing.ivolces.com"
+                 or metadata["status"] not in ("complete", "failed", "stopped")):
+diff --git a/scripts/compare-sqlite.py b/scripts/compare-sqlite.py
+index 5dc53e1..e9dd90f 100755
+--- a/scripts/compare-sqlite.py
++++ b/scripts/compare-sqlite.py
+@@ -64,6 +64,15 @@ def summary(root, records):
+ 
+ def main():
+     parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('--remote-keepers', nargs=3, help='three hosts for topology three; one remains local')
++    parser.add_argument('--keeper-port', type=int, default=29451)
++    parser.add_argument('--base-disk-cache-mib', type=int, default=0,
++                        help='opt-in Keeper immutable Base object cache; zero disables it')
++    parser.add_argument('--cache-reuse-probes', action='store_true',
++                        help='clear disk cache per cold stage; repeat with fresh Compute and restarted Keepers')
++    parser.add_argument('--fast-window-mib', type=int, default=0, choices=[0, 1, 2, 4, 8])
++    parser.add_argument('--fast-gets-per-second', type=int, default=32)
++    parser.add_argument('--ssh-user', default='root')
+     parser.add_argument('--binary', type=Path, default=PROJECT / 'target/release/granatum')
+     parser.add_argument('--output', type=Path, default=PROJECT / 'benchmarks/results')
+     parser.add_argument('--rows', type=int, default=65536, help='1024-byte payload per row (default: 65536)')
+@@ -95,6 +104,12 @@ def main():
+     parser.add_argument('--virtual-host-style', action='store_true')
+     parser.add_argument('--minio-image', help='use an existing image instead of building pinned MinIO')
+     args = parser.parse_args()
++    if args.base_disk_cache_mib < 0:
++        parser.error('--base-disk-cache-mib must be nonnegative')
++    if args.fast_window_mib and args.base_disk_cache_mib * 15 < args.fast_window_mib * 16:
++        parser.error('fast window requires sufficient disk cache budget')
++    if not 1 <= args.fast_gets_per_second <= 1000:
++        parser.error('fast GET rate must be between 1 and 1000')
+     if not (1 <= args.archive_interval_ms <= 3600000 and 1 <= args.archive_target_mib <= 64 and args.stress_samples >= 1):
+         parser.error('invalid background archive interval/target or stress sample count')
+     if not (1 <= args.archive_batch_mib <= 64 and args.archive_batch_mib <= args.journal_backlog_mib <= 128
+@@ -129,6 +144,9 @@ def main():
+     env = {k: v for k, v in os.environ.items()
+            if not k.startswith(('BENCH_', 'GRANATUM_', 'S3_', 'AWS_')) and not k.lower().endswith('_proxy')}
+     env.update(BENCH_NATIVE_PERSISTENT='true', BENCH_BACKGROUND='true', BENCH_ROTATE_BYTES=str(args.wal_rotate_mib * 1024 * 1024),
++               GRANATUM_BASE_DISK_CACHE_BYTES=str(args.base_disk_cache_mib * 1024 * 1024),
++               GRANATUM_BASE_FAST_WINDOW_BYTES=str(args.fast_window_mib * 1024 * 1024),
++               GRANATUM_BASE_FAST_GETS_PER_SECOND=str(args.fast_gets_per_second),
+                BENCH_ARCHIVE_INTERVAL_MS=str(args.archive_interval_ms),
+                GRANATUM_WAL_IDLE_ROTATION_BYTES=str(args.wal_idle_mib * 1024 * 1024),
+                GRANATUM_WAL_IDLE_ROTATION_MS=str(args.wal_idle_ms),
+@@ -162,7 +180,9 @@ def main():
+     metadata = dict(status='running', run_id=run_id, rows=args.rows, repeats=args.repeats, smoke=args.smoke,
+                     write_batches=args.write_batches, writes_only=args.writes_only,
+                     started_utc=datetime.datetime.now(datetime.timezone.utc).isoformat(),
+-                    topologies=args.topologies, wal_rotate_mib=args.wal_rotate_mib, wal_idle_mib=args.wal_idle_mib, wal_idle_ms=args.wal_idle_ms, wal_capacity_mib=args.wal_capacity_mib, same_host=True, http_layer=False,
++                    topologies=args.topologies, wal_rotate_mib=args.wal_rotate_mib, wal_idle_mib=args.wal_idle_mib, wal_idle_ms=args.wal_idle_ms, wal_capacity_mib=args.wal_capacity_mib, same_host=not bool(args.remote_keepers), http_layer=False,
++                    remote_keepers=args.remote_keepers, keeper_port=args.keeper_port,
++                    topology_hosts={'native':['10.132.0.5'],'one':['10.132.0.5'],'three':args.remote_keepers},
+                     background_archive=True, archive_interval_ms=args.archive_interval_ms, archive_target_mib=args.archive_target_mib,
+                     journal_backlog_mib=args.journal_backlog_mib, archive_batch_mib=args.archive_batch_mib,
+                     recovery_interval_ms=args.recovery_interval_ms, recovery_checkpoint_ms=args.recovery_checkpoint_ms,
+@@ -171,10 +191,14 @@ def main():
+                     foreground_manual_archive=False, stress_samples=args.stress_samples if args.rotation_stress else 0,
+                     background_compaction=False,
+                     storage='external S3' if args.endpoint else 'Docker MinIO (local functional comparison)',
+-                    s3_root='dev/sqlite/perf/' + run_id, endpoint=args.endpoint, bucket=args.bucket,
++                    s3_root='dev/benchmark/granatum/' + run_id, endpoint=args.endpoint, bucket=args.bucket,
+                     region=args.region, virtual_host_style=args.virtual_host_style,
+                     os=platform.platform(), architecture=platform.machine(), logical_cpus=os.cpu_count(),
+                     os_page_cache='not flushed', sqlite_pager_kib=2000, granatum_page_cache_bytes=4194304,
++                    base_disk_cache_bytes=args.base_disk_cache_mib * 1024 * 1024,
++                    fast_window_bytes=args.fast_window_mib * 1024 * 1024,
++                    fast_gets_per_second=args.fast_gets_per_second,
++                    cache_reuse_probes=args.cache_reuse_probes,
+                     binary_sha256=os.environ.get('BENCH_BINARY_SHA256', sha256(binary)),
+                     sqlite_c_sha256=sha256(PROJECT / 'vendor/sqlite/sqlite3.c'),
+                     sqlite_h_sha256=sha256(PROJECT / 'vendor/sqlite/sqlite3.h'),
+@@ -183,7 +207,7 @@ def main():
+     (root / 'source.patch').write_text(source_info['patch'])
+     runner_copy = root / 'runner'
+     runner_copy.mkdir()
+-    for name in ('compare-sqlite.sh', 'compare-sqlite.py', 'keeper-test-cluster.py', 'create-s3-bucket.py', 'benchmark-minio.Dockerfile'):
++    for name in ('compare-sqlite.sh', 'compare-sqlite.py', 'keeper-test-cluster.py', 'create-s3-bucket.py', 'benchmark-minio.Dockerfile', 'performance-remote-cluster.py', 'performance-remote-node.py'):
+         shutil.copyfile(PROJECT / 'scripts' / name, runner_copy / name)
+     if Path('/proc/cpuinfo').exists():
+         metadata['cpu_model'] = next((line.split(':', 1)[1].strip()
+@@ -224,6 +248,14 @@ def main():
+     started = time.monotonic()
+     nodes_type = module('keeper-test-cluster.py', 'raft_performance').Nodes
+ 
++    local_nodes_type = nodes_type
++    remote_nodes_type = None
++    if args.remote_keepers:
++        remote_nodes_type = module('performance-remote-cluster.py', 'remote_cluster').remote_nodes_type(local_nodes_type)
++        remote_nodes_type.hosts = args.remote_keepers
++        remote_nodes_type.keeper_port = args.keeper_port
++        remote_nodes_type.ssh_user = args.ssh_user
++
+     def execute(mode, stage, action, case, repeat, samples=1, **settings):
+         current = dict(env, BENCH_ROWS=str(args.rows), BENCH_SAMPLES=str(samples), BENCH_BATCH='1')
+         current.update({k: str(v) for k, v in settings.items()})
+@@ -231,6 +263,7 @@ def main():
+             current['BENCH_KEEPER_SEEDS'] = json.dumps(nodes.endpoints)
+         print('{} repeat {}: {}'.format(mode, repeat + 1, stage), flush=True)
+         command = [str(binary), 'benchmark', 'native' if mode == 'native' else 'granatum', action, str(case)]
++        keeper_before_process = [json.loads(nodes.admin(i, {'benchmark': {'operation': 'stats'}})['benchmark']) for i in range(nodes.count)] if nodes else []
+         t = time.monotonic()
+         backlog_samples = []
+         monitor_stop = threading.Event()
+@@ -266,6 +299,27 @@ def main():
+         if process.returncode:
+             raise RuntimeError('{} {}: {}'.format(mode, stage, redact(stderr[-2000:])))
+         record = json.loads(stdout)
++        process_wall_seconds = time.monotonic() - t
++        if nodes and action in ('random', 'range'):
++            drain_started = time.monotonic()
++            while True:
++                drained = [json.loads(nodes.admin(i, {'benchmark': {'operation': 'stats'}})['benchmark']) for i in range(nodes.count)]
++                if not any(item.get('archive_reads', {}).get('fast_cache', {}).get('active', 0) for item in drained):
++                    break
++                if time.monotonic() - drain_started > 60:
++                    raise RuntimeError('fast cache background downloads did not drain')
++                time.sleep(.01)
++            record['background_drain_seconds'] = time.monotonic() - drain_started
++            record['keeper_after_drain'] = drained
++            record['keeper_http_through_drain'] = {
++                key: sum(item.get('s3_http', {}).get(key, 0) for item in drained)
++                     - sum(item.get('s3_http', {}).get(key, 0) for item in keeper_before_process)
++                for key in drained[0].get('s3_http', {})}
++            record['keeper_base_bytes_through_drain'] = sum(item.get('archive_reads', {}).get('range_bytes', 0) for item in drained) - sum(item.get('archive_reads', {}).get('range_bytes', 0) for item in keeper_before_process)
++        record['keeper_before_process'] = keeper_before_process
++        if 'after' in record and 's3_http' in record['after']:
++            record['process_s3_http'] = {key: value - sum(item.get('s3_http', {}).get(key, 0) for item in keeper_before_process)
++                                         for key, value in record['after']['s3_http'].items()}
+         if action in ('init', 'hot', 'writes', 'random', 'range') and not record.get('validation'):
+             raise RuntimeError('missing SQL validation: ' + stage)
+         if action == 'init':
+@@ -277,11 +331,15 @@ def main():
+             region = before['region']
+             if region['archived_lsn'] != region['commit_lsn'] or not region['base_lsn']:
+                 raise RuntimeError('cold stage requires fully archived Page Base')
+-            if after['archive_reads']['base_range_requests'] <= before['archive_reads']['base_range_requests']:
++            process_base_requests = record['after']['archive_reads']['base_range_requests'] - sum(
++                item.get('archive_reads', {}).get('base_range_requests', 0) for item in keeper_before_process)
++            record['process_base_requests'] = process_base_requests
++            first_cold = stage in ('cold_point', 'cold_range_1000')
++            if first_cold and (args.cache_reuse_probes or not args.base_disk_cache_mib) and process_base_requests <= 0:
+                 raise RuntimeError('cold stage did not read Page Base from S3')
+         record.update(topology=mode, stage=stage, repeat=repeat, rows=args.rows,
+                       backlog_samples=backlog_samples,
+-                      process_wall_seconds=time.monotonic() - t)
++                      process_wall_seconds=process_wall_seconds)
+         records.append(record)
+         with (root / 'samples.jsonl').open('a') as out:
+             out.write(redact(json.dumps(record)) + '\n')
+@@ -329,7 +387,8 @@ def main():
+                 env.update(S3_ROOT=metadata['s3_root'] + '/{}-{}'.format(mode, repeat),
+                            BENCH_CLUSTER_ID=run_id + '-{}-{}'.format(mode, repeat))
+                 if mode != 'native':
+-                    nodes = nodes_type(str(binary), case.parent / 'keepers', 1 if mode == 'one' else 3, env['BENCH_CLUSTER_ID'], env)
++                    selected_nodes_type = remote_nodes_type if mode == 'three' and remote_nodes_type else local_nodes_type
++                    nodes = selected_nodes_type(str(binary), case.parent / 'keepers', 1 if mode == 'one' else 3, env['BENCH_CLUSTER_ID'], env)
+                 execute(mode, 'load', 'init', case, repeat)
+                 execute(mode, 'hot_point', 'hot', case, repeat, 100 if args.smoke else 10000)
+                 for batch in args.write_batches:
+@@ -346,8 +405,17 @@ def main():
+                 for stage, action, count in [('cold_point', 'random', 20 if args.smoke else 500),
+                                              ('cold_range_1000', 'range', 2 if args.smoke else 20)]:
+                     if nodes:
+-                        nodes.restart(False)
++                        if args.cache_reuse_probes:
++                            nodes.stop()
++                            nodes.clear_object_cache()
++                            nodes.start(False)
++                        else:
++                            nodes.restart(False)
+                     execute(mode, stage, action, case, repeat, count, BENCH_ROTATE_BYTES=1, GRANATUM_WAL_IDLE_ROTATION_BYTES=1, BENCH_RANGE=1000)
++                    if nodes and args.cache_reuse_probes:
++                        execute(mode, stage + '_compute_restart', action, case, repeat, count, BENCH_ROTATE_BYTES=1, GRANATUM_WAL_IDLE_ROTATION_BYTES=1, BENCH_RANGE=1000)
++                        nodes.restart(False)
++                        execute(mode, stage + '_keeper_restart', action, case, repeat, count, BENCH_ROTATE_BYTES=1, GRANATUM_WAL_IDLE_ROTATION_BYTES=1, BENCH_RANGE=1000)
+                 if args.rotation_stress and mode != 'native':
+                     nodes.restart(True)
+                     execute(mode, 'rotation_stress', 'writes', case, repeat, args.stress_samples, BENCH_BATCH=100)
+diff --git a/scripts/keeper-test-cluster.py b/scripts/keeper-test-cluster.py
+index a3f1009..6eab48e 100644
+--- a/scripts/keeper-test-cluster.py
++++ b/scripts/keeper-test-cluster.py
+@@ -1,6 +1,7 @@
+ #!/usr/bin/env python3
+ """Keeper process lifecycle shared by comparison and multihost tests."""
+ import json
++import shutil
+ import socket
+ import subprocess
+ import time
+@@ -83,6 +84,17 @@ class Nodes:
+         self.start(background)
+         return time.monotonic() - started
+ 
++    def clear_object_cache(self):
++        if self.children:
++            raise RuntimeError('stop Keepers before clearing disposable cache')
++        for i in range(self.count):
++            for name in ('object-cache-v1', 'base-fast-cache-v1'):
++                path = self.root / 'node-{}'.format(i + 1) / name
++                if path.exists():
++                    if path.is_symlink():
++                        raise RuntimeError('refusing symlink cache path')
++                    shutil.rmtree(str(path))
++
+     def close(self):
+         self.stop()
+         for log in self.logs:
+diff --git a/scripts/performance-remote-cluster.py b/scripts/performance-remote-cluster.py
+index 8d07578..a037b7a 100644
+--- a/scripts/performance-remote-cluster.py
++++ b/scripts/performance-remote-cluster.py
+@@ -8,19 +8,26 @@ import time
+ def remote_nodes_type(base):
+     class RemoteNodes(base):
+         remote=True
++        def clear_object_cache(self):
++            if self.children:
++                raise RuntimeError('stop remote Keepers before clearing disposable cache')
++            helper=str(Path(__file__).with_name('performance-remote-node.py').resolve())
++            for i,host in enumerate(self.hosts):
++                settings=dict(operation='clear_object_cache',root=str(self.root/'node-{}'.format(i+1)))
++                subprocess.run(['ssh','-o','BatchMode=yes','-o','ConnectTimeout=6','-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile=/root/granatum-bench-20261105-3host/known_hosts',self.ssh_user+'@'+host,'python3',helper],input=json.dumps(settings)+'\n',universal_newlines=True,check=True)
+         def start(self,background):
+             self.background=background
+             self.endpoints=['tcp://{}:{}'.format(host,self.keeper_port) for host in self.hosts]
+             members={i+1:endpoint for i,endpoint in enumerate(self.endpoints)}
+-            env={k:v for k,v in self.env.items() if k.startswith('S3_')}
+-            env.update(GRANATUM_ARCHIVE_INTERVAL_MS='1000' if background else '0',GRANATUM_COMPACTION_INTERVAL_MS='0')
++            env={k:v for k,v in self.env.items() if k.startswith(('S3_', 'GRANATUM_'))}
++            env.update(GRANATUM_ARCHIVE_INTERVAL_MS=self.env.get('BENCH_ARCHIVE_INTERVAL_MS', '1000') if background else '0',GRANATUM_COMPACTION_INTERVAL_MS='0')
+             helper=str(Path(__file__).with_name('performance-remote-node.py').resolve())
+             for i,host in enumerate(self.hosts):
+                 config=json.loads((self.root/'node-{}.json'.format(i+1)).read_text())
+                 config.update(listen=host+':'+str(self.keeper_port),advertise=self.endpoints[i],initial_members=members)
+                 log=(self.root/'ssh-node-{}-{}.log'.format(i+1,len(self.logs))).open('w')
+                 self.logs.append(log)
+-                child=subprocess.Popen(['ssh','-o','BatchMode=yes','-o','ConnectTimeout=6','-o','StrictHostKeyChecking=no','-o','UserKnownHostsFile=/dev/null',self.ssh_user+'@'+host,'python3',helper],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=log,universal_newlines=True)
++                child=subprocess.Popen(['ssh','-o','BatchMode=yes','-o','ConnectTimeout=6','-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile=/root/granatum-bench-20261105-3host/known_hosts',self.ssh_user+'@'+host,'python3',helper],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=log,universal_newlines=True)
+                 self.children.append(child)
+                 child.stdin.write(json.dumps(dict(binary=self.binary,root=str(self.root/'node-{}'.format(i+1)),cluster=self.cluster,config=config,environment=env))+'\n');child.stdin.flush()
+                 ready=child.stdout.readline()
+@@ -31,7 +38,11 @@ def remote_nodes_type(base):
+                 if any(c.poll() is not None for c in self.children):raise RuntimeError('remote Keeper exited during startup')
+                 try:
+                     statuses=[self.admin(i,{'benchmark':{'operation':'stats'}}) for i in range(self.count)]
+-                    if any(s['leader']==s['node_id'] for s in statuses):return
++                    leaders = {s['leader'] for s in statuses}
++                    if len(leaders) == 1 and next(iter(leaders)) is not None and any(s['leader']==s['node_id'] for s in statuses):
++                        with (self.root/'cluster-starts.jsonl').open('a') as audit:
++                            audit.write(json.dumps(dict(hosts=self.hosts, endpoints=self.endpoints, statuses=statuses, background=background, archive_interval_ms=env['GRANATUM_ARCHIVE_INTERVAL_MS']))+'\n')
++                        return
+                 except (RuntimeError,subprocess.TimeoutExpired):pass
+                 time.sleep(.05)
+             raise RuntimeError('remote Keeper startup timed out')
+diff --git a/scripts/performance-remote-node.py b/scripts/performance-remote-node.py
+index 9c65a50..d37c5cd 100644
+--- a/scripts/performance-remote-node.py
++++ b/scripts/performance-remote-node.py
+@@ -4,6 +4,7 @@ import json
+ import os
+ from pathlib import Path
+ import select
++import shutil
+ import signal
+ import subprocess
+ import sys
+@@ -14,6 +15,18 @@ def main():
+     os.umask(0o077)
+     settings=json.loads(sys.stdin.readline())
+     root=Path(settings['root'])
++    if settings.get('operation') == 'clear_object_cache':
++        # Only disposable cache below this task's generated run/node paths.
++        expected=Path('/mnt/vdb/granatum-bench-20261105-cold-cache')
++        if expected not in root.parents or not root.name.startswith('node-') or root.parent.name != 'keepers' or not any(p.name.startswith('run-') for p in root.parents):
++            raise RuntimeError('cache path is outside owned benchmark run')
++        for name in ('object-cache-v1', 'base-fast-cache-v1'):
++            path=root/name
++            if path.exists():
++                if any(p.is_symlink() for p in [path]+list(path.parents)):
++                    raise RuntimeError('refusing symlink cache path')
++                shutil.rmtree(str(path))
++        return 0
+     root.mkdir(parents=True,exist_ok=True)
+     config=root.parent/(root.name+'.json')
+     config.write_text(json.dumps(settings['config']))
+diff --git a/src/app/cli.rs b/src/app/cli.rs
+index e555fe0..d6aacd4 100644
+--- a/src/app/cli.rs
++++ b/src/app/cli.rs
+@@ -357,7 +357,7 @@ fn real_main() -> Result<(), String> {
+                 config,
+             )?;
+             if let Some(store) = store {
+-                host.enable_archive(store, archive);
++                host.enable_archive(store, archive)?;
+             }
+             println!(
+                 "{}",
+diff --git a/src/keeper/node/mod.rs b/src/keeper/node/mod.rs
+index da4e6fa..eeb5d03 100644
+--- a/src/keeper/node/mod.rs
++++ b/src/keeper/node/mod.rs
+@@ -349,20 +349,67 @@ impl KeeperHost {
+         )
+     }
+ 
+-    pub(crate) fn bind_archive_store(&self, store: Arc<dyn crate::storage::objects::ObjectStore>) {
++    pub(crate) fn bind_archive_store(
++        &self,
++        store: Arc<dyn crate::storage::objects::ObjectStore>,
++    ) -> Result<(), String> {
++        let capacity = match std::env::var("GRANATUM_BASE_DISK_CACHE_BYTES") {
++            Ok(value) => value
++                .parse::<u64>()
++                .map_err(|_| "invalid GRANATUM_BASE_DISK_CACHE_BYTES")?,
++            Err(std::env::VarError::NotPresent) => 0,
++            Err(_) => return Err("invalid GRANATUM_BASE_DISK_CACHE_BYTES".into()),
++        };
++        let window = std::env::var("GRANATUM_BASE_FAST_WINDOW_BYTES")
++            .unwrap_or_else(|_| "0".into())
++            .parse::<u64>()
++            .map_err(|_| "invalid GRANATUM_BASE_FAST_WINDOW_BYTES")?;
++        let gets = std::env::var("GRANATUM_BASE_FAST_GETS_PER_SECOND")
++            .unwrap_or_else(|_| "32".into())
++            .parse::<u32>()
++            .map_err(|_| "invalid GRANATUM_BASE_FAST_GETS_PER_SECOND")?;
++        if window > 0 && capacity == 0 {
++            return Err("fast cache requires a disk cache budget".into());
++        }
++        let reader = if window > 0 {
++            let namespace = store
++                .cache_namespace()
++                .ok_or("object store has no persistent cache namespace")?;
++            crate::storage::reader::ArchiveReader::with_fast_cache(
++                store,
++                &self.root.join("base-fast-cache-v1"),
++                namespace,
++                capacity,
++                window,
++                gets,
++            )?
++        } else if capacity > 0 {
++            let namespace = store
++                .cache_namespace()
++                .ok_or("object store has no persistent cache namespace")?;
++            crate::storage::reader::ArchiveReader::with_disk_cache(
++                store,
++                &self.root.join("object-cache-v1"),
++                namespace,
++                capacity,
++            )?
++        } else {
++            crate::storage::reader::ArchiveReader::new(store)
++        };
+         *self
+             .service
+             .archive_reader
+             .write()
+-            .unwrap_or_else(|e| e.into_inner()) =
+-            Some(Arc::new(crate::storage::reader::ArchiveReader::new(store)));
++            .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(reader));
++        Ok(())
+     }
+ 
+     pub(crate) fn enable_archive(
+         &mut self,
+         store: Arc<dyn crate::storage::objects::ObjectStore>,
+         config: ArchiveConfig,
+-    ) {
++    ) -> Result<(), String> {
++        self.bind_archive_store(store.clone())?;
+         if self.compactor.is_none() && !config.compaction_interval.is_zero() {
+             self.compactor = Some(workers::start_compactor(
+                 self.service.clone(),
+@@ -371,7 +418,6 @@ impl KeeperHost {
+                 config.compaction_interval,
+             ));
+         }
+-        self.bind_archive_store(store.clone());
+         if !config.interval.is_zero() {
+             self.archiver = Some(workers::start_archiver(
+                 self.service.clone(),
+@@ -387,6 +433,7 @@ impl KeeperHost {
+                 ));
+             }
+         }
++        Ok(())
+     }
+     pub(crate) fn compaction_status(&self, region_id: u64) -> Result<CompactionStatus, String> {
+         let region = self.service.region(region_id).map_err(|e| e.to_string())?;
+diff --git a/src/keeper/node/tests.rs b/src/keeper/node/tests.rs
+index c1286fd..c0a98a2 100644
+--- a/src/keeper/node/tests.rs
++++ b/src/keeper/node/tests.rs
+@@ -270,7 +270,7 @@ fn three_layer_rpc_reads_survive_local_record_pruning_truncate_and_restart() {
+             KeeperInitialization::New,
+         )
+         .unwrap();
+-        host.bind_archive_store(store.clone());
++        host.bind_archive_store(store.clone()).unwrap();
+         initialize_indexed_stream(&host, &id);
+         append_indexed(&host, &id, 0, 2, 2, 7);
+         host.archive_journal(indexed_namespace(&id), store.as_ref())
+@@ -320,7 +320,7 @@ fn three_layer_rpc_reads_survive_local_record_pruning_truncate_and_restart() {
+         KeeperInitialization::Existing,
+     )
+     .unwrap();
+-    host.bind_archive_store(store);
++    host.bind_archive_store(store).unwrap();
+     wait_empty_records(&host, &id);
+     let client = RpcClient::default();
+     assert!(
+@@ -395,7 +395,7 @@ fn slow_s3_read_does_not_hold_the_region_write_lock_or_drift_its_snapshot() {
+         )
+         .unwrap(),
+     );
+-    host.bind_archive_store(store.clone());
++    host.bind_archive_store(store.clone()).unwrap();
+     initialize_indexed_stream(&host, &id);
+     append_indexed(&host, &id, 0, 1, 1, 7);
+     host.archive_journal(indexed_namespace(&id), store.as_ref())
+@@ -442,7 +442,7 @@ fn cold_page_in_300_segments_needs_only_one_index_and_one_page_range() {
+         KeeperInitialization::New,
+     )
+     .unwrap();
+-    host.bind_archive_store(store.clone());
++    host.bind_archive_store(store.clone()).unwrap();
+     initialize_indexed_stream(&host, &id);
+     for previous in 0..300 {
+         let (page, value) = if previous == 0 { (2, 7) } else { (1, 9) };
+@@ -472,7 +472,7 @@ fn cold_page_in_300_segments_needs_only_one_index_and_one_page_range() {
+         KeeperInitialization::Existing,
+     )
+     .unwrap();
+-    host.bind_archive_store(store);
++    host.bind_archive_store(store).unwrap();
+     assert!(
+         matches!(RpcClient::default().read_page(host.endpoint(),&id,2,0,300).unwrap(),
+             ReadPageResult::Found {page,source_lsn:1} if page==vec![7;4096])
+@@ -534,7 +534,7 @@ fn compaction_resumes_persisted_plan_and_snapshot_preserves_new_page_base() {
+         KeeperInitialization::New,
+     )
+     .unwrap();
+-    host.bind_archive_store(store.clone());
++    host.bind_archive_store(store.clone()).unwrap();
+     initialize_indexed_stream(&host, &id);
+     append_indexed(&host, &id, 0, 2, 2, 7);
+     host.archive_journal(indexed_namespace(&id), store.as_ref())
+@@ -559,7 +559,7 @@ fn compaction_resumes_persisted_plan_and_snapshot_preserves_new_page_base() {
+         KeeperInitialization::Existing,
+     )
+     .unwrap();
+-    host.bind_archive_store(store.clone());
++    host.bind_archive_store(store.clone()).unwrap();
+     {
+         let region = host.service.region(id.storage_shard_id).unwrap();
+         assert_eq!(
+@@ -604,6 +604,114 @@ fn compaction_resumes_persisted_plan_and_snapshot_preserves_new_page_base() {
+     fs::remove_dir_all(root).unwrap();
+ }
+ 
++#[test]
++fn disk_resident_base_preserves_snapshot_and_truncate_fence_across_restart() {
++    resident_base_preserves_snapshot_and_truncate_fence_across_restart(false);
++}
++
++#[test]
++fn fast_base_preserves_snapshot_and_truncate_fence_across_restart() {
++    resident_base_preserves_snapshot_and_truncate_fence_across_restart(true);
++}
++
++fn resident_base_preserves_snapshot_and_truncate_fence_across_restart(fast: bool) {
++    let root = test_root();
++    let id = identity();
++    let store = Arc::new(crate::storage::objects::TestStore::default());
++    let host = KeeperHost::start(
++        &root,
++        "keeper-node-test".into(),
++        id.clone(),
++        KeeperInitialization::New,
++    )
++    .unwrap();
++    host.bind_archive_store(store.clone()).unwrap();
++    initialize_indexed_stream(&host, &id);
++    append_indexed(&host, &id, 0, 2, 2, 7);
++    host.archive_journal(indexed_namespace(&id), store.as_ref())
++        .unwrap();
++    host.compact(&id).unwrap().unwrap();
++    let bind = |host: &KeeperHost| {
++        *host.service.archive_reader.write().unwrap() = Some(Arc::new(
++            if fast {
++                crate::storage::reader::ArchiveReader::with_fast_cache(
++                    store.clone(),
++                    &root.join("base-fast-cache-v1"),
++                    "test-store".into(),
++                    1024 * 1024,
++                    65536,
++                    100,
++                )
++            } else {
++                crate::storage::reader::ArchiveReader::with_disk_cache(
++                    store.clone(),
++                    &root.join("object-cache-v1"),
++                    "test-store".into(),
++                    1024 * 1024,
++                )
++            }
++            .unwrap(),
++        ));
++    };
++    bind(&host);
++    assert!(
++        matches!(RpcClient::default().read_page(host.endpoint(), &id, 2, 0, 1).unwrap(),
++        ReadPageResult::Found {page, source_lsn: 1} if page == vec![7; 4096])
++    );
++    assert_eq!(
++        host.archive_read_stats().object_cache_downloads,
++        if fast { 1 } else { 2 }
++    );
++    if fast {
++        let deadline = std::time::Instant::now() + Duration::from_secs(5);
++        while host.archive_read_stats().fast_cache.active > 0 {
++            assert!(std::time::Instant::now() < deadline);
++            std::thread::sleep(Duration::from_millis(5));
++        }
++    }
++    append_indexed(&host, &id, 1, 1, 1, 8);
++    host.archive_journal(indexed_namespace(&id), store.as_ref())
++        .unwrap();
++    append_indexed(&host, &id, 2, 1, 2, 9);
++    host.archive_journal(indexed_namespace(&id), store.as_ref())
++        .unwrap();
++    assert!(matches!(
++        RpcClient::default()
++            .read_page(host.endpoint(), &id, 2, 0, 3)
++            .unwrap(),
++        ReadPageResult::PageAbsent
++    ));
++    drop(host);
++    let host = KeeperHost::start(
++        &root,
++        "keeper-node-test".into(),
++        id.clone(),
++        KeeperInitialization::Existing,
++    )
++    .unwrap();
++    bind(&host);
++    assert!(
++        matches!(RpcClient::default().read_page(host.endpoint(), &id, 2, 0, 1).unwrap(),
++        ReadPageResult::Found {page, source_lsn: 1} if page == vec![7; 4096])
++    );
++    assert!(matches!(
++        RpcClient::default()
++            .read_page(host.endpoint(), &id, 2, 0, 3)
++            .unwrap(),
++        ReadPageResult::PageAbsent
++    ));
++    assert_eq!(host.archive_read_stats().object_cache_downloads, 0);
++    assert_eq!(
++        host.archive_read_stats().object_cache_hits,
++        if fast { 1 } else { 2 }
++    );
++    if fast {
++        assert_eq!(host.archive_read_stats().fast_cache.gets, 0);
++    }
++    drop(host);
++    fs::remove_dir_all(root).unwrap();
++}
++
+ #[test]
+ fn background_compactor_materializes_archived_pages_in_multiple_regions() {
+     let root = test_root();
+@@ -630,7 +738,8 @@ fn background_compactor_materializes_archived_pages_in_multiple_regions() {
+             compaction_interval: Duration::from_millis(20),
+             target_bytes: 1,
+         },
+-    );
++    )
++    .unwrap();
+     let deadline = Instant::now() + Duration::from_secs(10);
+     for stream in [&id, &second] {
+         loop {
+@@ -672,7 +781,7 @@ fn compacted_truncate_and_regrow_never_resurrect_old_page_contents() {
+         KeeperInitialization::New,
+     )
+     .unwrap();
+-    host.bind_archive_store(store.clone());
++    host.bind_archive_store(store.clone()).unwrap();
+     initialize_indexed_stream(&host, &id);
+     append_indexed(&host, &id, 0, 2, 2, 7);
+     host.archive_journal(indexed_namespace(&id), store.as_ref())
+@@ -774,7 +883,8 @@ fn new_tail_waits_a_fresh_interval_after_the_previous_batch_is_published() {
+             interval: Duration::from_secs(1),
+             target_bytes: crate::formats::journal::TARGET_SEGMENT_BYTES as u64,
+         },
+-    );
++    )
++    .unwrap();
+     waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+     append_indexed(&host, &id, 1, 1, 1, 9);
+     *release.0.lock().unwrap() = true;
+@@ -858,7 +968,8 @@ fn background_archiver_uses_age_retries_pending_and_does_not_block_other_regions
+             interval: Duration::from_millis(50),
+             target_bytes: crate::formats::journal::TARGET_SEGMENT_BYTES as u64,
+         },
+-    );
++    )
++    .unwrap();
+     for id in [&first, &second] {
+         initialize_indexed_stream(&host, id);
+         append_indexed(&host, id, 0, 1, 1, 7);
+@@ -950,7 +1061,8 @@ fn background_size_trigger_and_restart_pending_do_not_wait_for_age_limit() {
+             interval: Duration::from_secs(60),
+             target_bytes: crate::formats::journal::TARGET_SEGMENT_BYTES as u64,
+         },
+-    );
++    )
++    .unwrap();
+     wait_archive(&host, 41, 1); // pending decisions resume even below both thresholds.
+     drop(host);
+     let mut host = KeeperHost::start(
+@@ -967,7 +1079,8 @@ fn background_size_trigger_and_restart_pending_do_not_wait_for_age_limit() {
+             interval: Duration::from_secs(60),
+             target_bytes: 1,
+         },
+-    );
++    )
++    .unwrap();
+     append_indexed(&host, &id, 1, 1, 1, 8);
+     wait_archive(&host, 41, 2); // size threshold triggers within five seconds, not sixty.
+     drop(host);
+diff --git a/src/keeper/node/tests/admission.rs b/src/keeper/node/tests/admission.rs
+index e797eb8..deb1ff0 100644
+--- a/src/keeper/node/tests/admission.rs
++++ b/src/keeper/node/tests/admission.rs
+@@ -219,7 +219,8 @@ fn cold_recovery_projection_yields_between_archives_and_force_publishes_full_cut
+             compaction_interval: Duration::ZERO,
+             ..ArchiveConfig::default()
+         },
+-    );
++    )
++    .unwrap();
+     let until = Instant::now() + Duration::from_secs(5);
+     loop {
+         if region
+@@ -332,7 +333,8 @@ fn blocked_recovery_download_does_not_block_writes_or_next_archive() {
+             target_bytes: 1,
+             compaction_interval: Duration::ZERO,
+         },
+-    );
++    )
++    .unwrap();
+     waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+     let host = Arc::new(host);
+     let writer_host = host.clone();
+diff --git a/src/keeper/node/tests/multi.rs b/src/keeper/node/tests/multi.rs
+index a58aa95..d45e60c 100644
+--- a/src/keeper/node/tests/multi.rs
++++ b/src/keeper/node/tests/multi.rs
+@@ -615,7 +615,7 @@ fn archive_publication_and_cold_pages_continue_after_failover() {
+     wait_map(&hosts);
+     let store = Arc::new(TestStore::default());
+     for host in hosts.iter().flatten() {
+-        host.bind_archive_store(store.clone());
++        host.bind_archive_store(store.clone()).unwrap();
+     }
+     let first = leader(&hosts, group());
+     let host = hosts[first].as_ref().unwrap();
+@@ -649,7 +649,8 @@ fn archive_publication_and_cold_pages_continue_after_failover() {
+                 compaction_interval: Duration::ZERO,
+                 target_bytes: 1,
+             },
+-        );
++        )
++        .unwrap();
+     }
+     let host = hosts[next].as_ref().unwrap();
+     let until = Instant::now() + Duration::from_secs(15);
+diff --git a/src/runtime/engine/connection.rs b/src/runtime/engine/connection.rs
+index 48cd36c..6102759 100644
+--- a/src/runtime/engine/connection.rs
++++ b/src/runtime/engine/connection.rs
+@@ -120,7 +120,7 @@ impl KeeperConnection {
+             host.enable_archive(
+                 Arc::new(crate::storage::s3::S3Store::from_env()?),
+                 archive_config,
+-            );
++            )?;
+         }
+         let endpoint = host.endpoint().to_string();
+         let transport = TcpKeeperTransport::default();
+diff --git a/src/storage/base_reader.rs b/src/storage/base_reader.rs
+index 1a9c9d3..b21ca4c 100644
+--- a/src/storage/base_reader.rs
++++ b/src/storage/base_reader.rs
+@@ -14,6 +14,8 @@ pub struct BaseReader {
+     requests: AtomicU64,
+     bytes: AtomicU64,
+     hits: AtomicU64,
++    disk: Option<super::object_cache::ObjectCache>,
++    fast: Option<super::window_cache::WindowCache>,
+ }
+ impl BaseReader {
+     pub fn new(store: Arc<dyn ObjectStore>) -> Self {
+@@ -24,16 +26,80 @@ impl BaseReader {
+             requests: AtomicU64::new(0),
+             bytes: AtomicU64::new(0),
+             hits: AtomicU64::new(0),
++            disk: None,
++            fast: None,
+         }
+     }
+     pub fn stats(&self) -> (u64, u64, u64) {
++        let disk = self.disk_stats();
++        let fast = self.fast_stats();
+         (
+-            self.requests.load(Ordering::Relaxed),
+-            self.bytes.load(Ordering::Relaxed),
++            self.requests.load(Ordering::Relaxed) + disk.downloads + fast.gets,
++            self.bytes.load(Ordering::Relaxed) + disk.download_bytes + fast.bytes,
+             self.hits.load(Ordering::Relaxed),
+         )
+     }
++    pub(crate) fn with_disk_cache(
++        mut self,
++        root: &std::path::Path,
++        namespace: String,
++        capacity: u64,
++    ) -> Result<Self, String> {
++        self.disk = Some(super::object_cache::ObjectCache::open(
++            root, namespace, capacity,
++        )?);
++        Ok(self)
++    }
++    pub(crate) fn disk_stats(&self) -> super::object_cache::CacheStats {
++        self.disk
++            .as_ref()
++            .map(|disk| disk.stats())
++            .unwrap_or_default()
++    }
++    pub(crate) fn with_fast_cache(
++        self,
++        root: &std::path::Path,
++        namespace: String,
++        capacity: u64,
++        window: u64,
++        gets: u32,
++    ) -> Result<Self, String> {
++        // Index objects keep full-object verification. The shared disk budget
++        // is split, rather than independently granting each cache the full cap.
++        let index_capacity = capacity / 16;
++        let mut this =
++            self.with_disk_cache(&root.join("indexes"), namespace.clone(), index_capacity)?;
++        this.fast = Some(super::window_cache::WindowCache::open(
++            &root.join("windows"),
++            namespace,
++            capacity - index_capacity,
++            window,
++            gets,
++            this.store.clone(),
++        )?);
++        Ok(this)
++    }
++    pub(crate) fn fast_stats(&self) -> super::window_cache::WindowStats {
++        self.fast.as_ref().map(|c| c.stats()).unwrap_or_default()
++    }
+     fn read(&self, object: &ObjectRef, offset: u64, length: u64) -> Result<Vec<u8>, String> {
++        if let Some(disk) = &self.disk {
++            if disk.accepts(object) {
++                match disk.read(self.store.as_ref(), object, offset, length) {
++                    Ok(bytes) => return Ok(bytes),
++                    Err(_) if !disk.accepts(object) => {}
++                    Err(error) => return Err(error),
++                }
++            }
++        }
++        self.read_uncached(object, offset, length)
++    }
++    fn read_uncached(
++        &self,
++        object: &ObjectRef,
++        offset: u64,
++        length: u64,
++    ) -> Result<Vec<u8>, String> {
+         let bytes = self
+             .store
+             .read_range(&object.key, object.size, offset, length)?;
+@@ -127,7 +193,19 @@ impl BaseReader {
+         } else {
+             drop(cache);
+             let length = chunk.count as u64 * PAGE_BYTES as u64;
+-            let bytes = self.read(&chunk.bundle, chunk.offset, length)?;
++            let bytes = if let Some(fast) = self.fast.as_ref().filter(|f| f.accepts(&chunk)) {
++                match fast.read(&chunk) {
++                    Ok(bytes) => bytes,
++                    Err(_) if !fast.accepts(&chunk) => {
++                        self.read_uncached(&chunk.bundle, chunk.offset, length)?
++                    }
++                    Err(e) => return Err(e),
++                }
++            } else if self.fast.is_some() {
++                self.read_uncached(&chunk.bundle, chunk.offset, length)?
++            } else {
++                self.read(&chunk.bundle, chunk.offset, length)?
++            };
+             if bytes.len() as u64 != length
+                 || crate::model::objects::checksum(&bytes) != chunk.checksum
+             {
+@@ -149,8 +227,13 @@ impl BaseReader {
+     }
+ 
+     /// Coalesce adjacent requested verification blocks into bounded Range GETs.
+-    /// A random single-page miss still downloads only one 64 KiB block.
++    /// Without disk residency a random miss downloads only one 64 KiB block.
+     pub(crate) fn prefetch(&self, base: &BaseManifest, pages: &[u32]) -> Result<(), String> {
++        // The streaming window owns speculative widening. Do not wait here for
++        // additional blocks before satisfying the caller's actual page list.
++        if self.fast.is_some() {
++            return Ok(());
++        }
+         let mut wanted = pages.to_vec();
+         // Retain small random reads, but amortize GET latency for a proven
+         // sequential run by reading its aligned 1 MiB window once into cache.
+diff --git a/src/storage/mod.rs b/src/storage/mod.rs
+index 3629e67..c56182e 100644
+--- a/src/storage/mod.rs
++++ b/src/storage/mod.rs
+@@ -1,6 +1,7 @@
+ pub mod base_reader;
+ pub mod checkpoint;
+ pub mod compaction;
++mod object_cache;
+ pub mod objects;
+ pub mod page_cache;
+ mod prefetch;
+@@ -9,3 +10,4 @@ pub mod reader;
+ pub mod recovery;
+ pub mod replay;
+ pub mod s3;
++mod window_cache;
+diff --git a/src/storage/objects.rs b/src/storage/objects.rs
+index 69fc5ce..b60c29a 100644
+--- a/src/storage/objects.rs
++++ b/src/storage/objects.rs
+@@ -1,4 +1,30 @@
+ pub trait ObjectStore: Send + Sync {
++    /// Stream one immutable range in order. Consumers may use independently
++    /// verified blocks before EOF; an error must never imply full residency.
++    /// Implementations must not replay bytes on an internal retry.
++    fn stream_range(
++        &self,
++        key: &str,
++        object_size: u64,
++        offset: u64,
++        length: u64,
++        consume: &mut dyn FnMut(&[u8]) -> Result<(), String>,
++    ) -> Result<(), String> {
++        let bytes = self.read_range(key, object_size, offset, length)?;
++        if bytes.len() as u64 != length {
++            return Err("short streamed range".into());
++        }
++        consume(&bytes)
++    }
++    /// Stable physical namespace, excluding credentials. Unknown stores opt out
++    /// of persistent caching unless their caller supplies an explicit namespace.
++    fn cache_namespace(&self) -> Option<String> {
++        None
++    }
++
++    fn read_immutable(&self, object: &crate::model::objects::ObjectRef) -> Result<Vec<u8>, String> {
++        self.read_range(&object.key, object.size, 0, object.size)
++    }
+     /// 原子比较完整的小指针；S3 实现使用 ETag + If-Match。
+     fn compare_and_swap(
+         &self,
+diff --git a/src/storage/reader.rs b/src/storage/reader.rs
+index 1ff8d5e..ee3c5cf 100644
+--- a/src/storage/reader.rs
++++ b/src/storage/reader.rs
+@@ -40,12 +40,20 @@ pub struct PageReadPlan {
+ 
+ #[derive(Debug, Clone, Default, serde::Serialize)]
+ pub struct ReadStats {
++    pub fast_cache: super::window_cache::WindowStats,
+     pub range_requests: u64,
+     pub range_bytes: u64,
+     pub index_cache_hits: u64,
+     pub summary_skips: u64,
+     pub base_cache_hits: u64,
+     pub base_range_requests: u64,
++    pub object_cache_hits: u64,
++    pub object_cache_downloads: u64,
++    pub object_cache_download_bytes: u64,
++    pub object_cache_evictions: u64,
++    pub object_cache_corruptions: u64,
++    pub object_cache_install_failures: u64,
++    pub object_cache_resident_bytes: u64,
+ }
+ 
+ struct CacheEntry {
+@@ -72,6 +80,34 @@ pub struct ArchiveReader {
+ }
+ 
+ impl ArchiveReader {
++    pub(crate) fn with_fast_cache(
++        store: Arc<dyn ObjectStore>,
++        root: &std::path::Path,
++        namespace: String,
++        capacity: u64,
++        window: u64,
++        gets: u32,
++    ) -> Result<Self, String> {
++        let mut reader = Self::new(store.clone());
++        reader.bases = Arc::new(
++            super::base_reader::BaseReader::new(store)
++                .with_fast_cache(root, namespace, capacity, window, gets)?,
++        );
++        Ok(reader)
++    }
++    pub(crate) fn with_disk_cache(
++        store: Arc<dyn ObjectStore>,
++        root: &std::path::Path,
++        namespace: String,
++        capacity: u64,
++    ) -> Result<Self, String> {
++        let mut reader = Self::new(store.clone());
++        reader.bases = Arc::new(
++            crate::storage::base_reader::BaseReader::new(store)
++                .with_disk_cache(root, namespace, capacity)?,
++        );
++        Ok(reader)
++    }
+     pub fn new(store: Arc<dyn ObjectStore>) -> Self {
+         let ranges = Arc::new(crate::storage::prefetch::RangeStats::default());
+         Self {
+@@ -110,7 +146,16 @@ impl ArchiveReader {
+     }
+     pub fn stats(&self) -> ReadStats {
+         let (base_requests, base_bytes, base_hits) = self.bases.stats();
++        let disk = self.bases.disk_stats();
+         ReadStats {
++            fast_cache: self.bases.fast_stats(),
++            object_cache_hits: disk.hits,
++            object_cache_downloads: disk.downloads,
++            object_cache_download_bytes: disk.download_bytes,
++            object_cache_evictions: disk.evictions,
++            object_cache_corruptions: disk.corruptions,
++            object_cache_install_failures: disk.install_failures,
++            object_cache_resident_bytes: disk.resident_bytes,
+             base_cache_hits: base_hits,
+             base_range_requests: base_requests,
+             range_requests: self.ranges.requests.load(Ordering::Relaxed) + base_requests,
+diff --git a/src/storage/s3.rs b/src/storage/s3.rs
+index c748754..c55d1da 100644
+--- a/src/storage/s3.rs
++++ b/src/storage/s3.rs
+@@ -16,6 +16,7 @@ const RETRY_DELAYS_MS: [u64; 5] = [50, 100, 200, 400, 800];
+ const MAX_READ_RACE_RETRIES: usize = 3;
+ 
+ struct StoreInner {
++    namespace: String,
+     // Drop the blocking operator before the runtime it uses.
+     op: BlockingOperator,
+     _runtime: tokio::runtime::Runtime,
+@@ -102,6 +103,8 @@ impl S3Store {
+         {
+             return Ok(Self { inner });
+         }
++        let namespace = serde_json::to_string(&(&endpoint, &region, &bucket, &object_root))
++            .map_err(|e| e.to_string())?;
+         let mut builder = S3::default()
+             .bucket(&bucket)
+             .region(&region)
+@@ -149,6 +152,7 @@ impl S3Store {
+             );
+         }
+         let inner = Arc::new(StoreInner {
++            namespace,
+             op,
+             _runtime: runtime,
+         });
+@@ -230,13 +234,26 @@ impl S3Store {
+         object_size: u64,
+         offset: u64,
+         length: u64,
++    ) -> Result<Vec<u8>, String> {
++        self.read_range_budget(
++            key,
++            object_size,
++            offset,
++            length,
++            crate::formats::journal::MAX_FOOTER_BYTES as u64,
++        )
++    }
++    fn read_range_budget(
++        &self,
++        key: &str,
++        object_size: u64,
++        offset: u64,
++        length: u64,
++        budget: u64,
+     ) -> Result<Vec<u8>, String> {
+         use std::io::Read;
+         let end = offset.checked_add(length).ok_or("S3 range overflow")?;
+-        if length == 0
+-            || end > object_size
+-            || length > crate::formats::journal::MAX_FOOTER_BYTES as u64
+-        {
++        if length == 0 || end > object_size || length > budget {
+             return Err("S3 range is outside its immutable object or read budget".into());
+         }
+         self.retry_temporary(|| {
+@@ -407,6 +424,61 @@ fn required_env(name: &str) -> Result<String, String> {
+ }
+ 
+ impl ObjectStore for crate::storage::s3::S3Store {
++    fn stream_range(
++        &self,
++        key: &str,
++        object_size: u64,
++        offset: u64,
++        length: u64,
++        consume: &mut dyn FnMut(&[u8]) -> Result<(), String>,
++    ) -> Result<(), String> {
++        use std::io::Read;
++        let end = offset.checked_add(length).ok_or("S3 range overflow")?;
++        if length == 0 || end > object_size || length > 8 * 1024 * 1024 {
++            return Err("stream range outside object/read budget".into());
++        }
++        // A known, bounded range avoids HEAD and OpenDAL's chunked-reader GETs.
++        // No retry here: some verified bytes may already have reached a caller.
++        let reader = self.inner.op.reader(key).map_err(|e| e.to_string())?;
++        let mut stream = reader
++            .into_std_read(offset..end)
++            .map_err(|e| e.to_string())?;
++        let mut remaining = length;
++        let mut buffer = [0; 64 * 1024];
++        while remaining > 0 {
++            let size = remaining.min(buffer.len() as u64) as usize;
++            let n = stream
++                .read(&mut buffer[..size])
++                .map_err(|e| e.to_string())?;
++            if n == 0 {
++                return Err("short S3 streamed range".into());
++            }
++            consume(&buffer[..n])?;
++            remaining -= n as u64;
++        }
++        if stream.read(&mut buffer[..1]).map_err(|e| e.to_string())? != 0 {
++            return Err("ignored S3 streamed range".into());
++        }
++        Ok(())
++    }
++    fn cache_namespace(&self) -> Option<String> {
++        Some(self.inner.namespace.clone())
++    }
++    fn read_immutable(&self, object: &crate::model::objects::ObjectRef) -> Result<Vec<u8>, String> {
++        crate::support::rotation::measure_read(
++            crate::support::rotation::Read::S3Range,
++            || {
++                self.read_range_budget(
++                    &object.key,
++                    object.size,
++                    0,
++                    object.size,
++                    crate::storage::object_cache::MAX_OBJECT_BYTES,
++                )
++            },
++            Vec::len,
++        )
++    }
+     fn compare_and_swap(
+         &self,
+         key: &str,
+diff --git a/src/storage/s3/tests.rs b/src/storage/s3/tests.rs
+index 119c8a5..cd2a855 100644
+--- a/src/storage/s3/tests.rs
++++ b/src/storage/s3/tests.rs
+@@ -1,5 +1,83 @@
+ use super::*;
+ 
++#[test]
++fn range_stream_delivers_first_block_before_http_body_finishes_without_head() {
++    use std::io::{Read, Write};
++    use std::sync::mpsc;
++    opendal::install_default();
++    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
++    let endpoint = format!("http://{}", listener.local_addr().unwrap());
++    let (release, wait) = mpsc::channel();
++    let server = thread::spawn(move || {
++        let (mut socket, _) = listener.accept().unwrap();
++        socket
++            .set_read_timeout(Some(Duration::from_secs(5)))
++            .unwrap();
++        let mut request = Vec::new();
++        while !request.ends_with(b"\r\n\r\n") {
++            let mut byte = [0];
++            socket.read_exact(&mut byte).unwrap();
++            request.push(byte[0]);
++        }
++        let request = String::from_utf8(request).unwrap().to_lowercase();
++        assert!(request.starts_with("get "));
++        assert!(request.contains("range: bytes=65536-196607"));
++        socket.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 131072\r\nContent-Range: bytes 65536-196607/262144\r\nConnection: close\r\n\r\n").unwrap();
++        socket.write_all(&vec![7; 65536]).unwrap();
++        wait.recv_timeout(Duration::from_secs(5)).unwrap();
++        socket.write_all(&vec![8; 65536]).unwrap();
++    });
++    let runtime = tokio::runtime::Builder::new_multi_thread()
++        .worker_threads(2)
++        .enable_all()
++        .build()
++        .unwrap();
++    let op = {
++        let _guard = runtime.enter();
++        BlockingOperator::new(
++            Operator::new(
++                S3::default()
++                    .bucket("test")
++                    .region("test")
++                    .endpoint(&endpoint)
++                    .access_key_id("test")
++                    .secret_access_key("test"),
++            )
++            .unwrap()
++            .layer(opendal::layers::TimeoutLayer::new()),
++        )
++        .unwrap()
++    };
++    let store = S3Store {
++        inner: Arc::new(StoreInner {
++            namespace: "test".into(),
++            op,
++            _runtime: runtime,
++        }),
++    };
++    let (first, received) = mpsc::channel();
++    let worker = thread::spawn(move || {
++        let mut bytes = Vec::new();
++        store
++            .stream_range("object", 262144, 65536, 131072, &mut |chunk| {
++                bytes.extend_from_slice(chunk);
++                if bytes.len() == 65536 {
++                    first.send(()).unwrap();
++                }
++                Ok(())
++            })
++            .unwrap();
++        bytes
++    });
++    let early = received.recv_timeout(Duration::from_secs(2));
++    release.send(()).unwrap();
++    server.join().unwrap();
++    let bytes = worker.join().unwrap();
++    assert!(early.is_ok(), "reader buffered the whole HTTP body");
++    assert_eq!(&bytes[..65536], &vec![7; 65536]);
++    assert_eq!(&bytes[65536..], &vec![8; 65536]);
++}
++
+ #[test]
+ fn bounded_read_size_checks_reject_limit_plus_one_and_wrong_exact_size() {
+     validate_content_length("object", 1024, 1024, None).unwrap();
+diff --git a/src/storage/object_cache.rs b/src/storage/object_cache.rs
+new file mode 100644
+index 0000000..725721f
+--- /dev/null
++++ b/src/storage/object_cache.rs
+@@ -0,0 +1,313 @@
++//! Disposable, node-wide residency for immutable Page Base objects.
++//!
++//! One cold download is admitted at a time. Hits do not take the download lock;
++//! waiters recheck residency before fetching. This bounds both GET concurrency
++//! and transient memory to one Bundle (it is not a requests/second limiter).
++use crate::model::objects::{digest, Fingerprint, ObjectRef};
++use crate::storage::objects::ObjectStore;
++use crate::support::path_safety::reject_symlink_components;
++use sha2::{Digest, Sha256};
++use std::collections::VecDeque;
++use std::fs::{self, File, OpenOptions};
++use std::io::{Read, Seek, SeekFrom, Write};
++use std::path::{Path, PathBuf};
++use std::sync::atomic::{AtomicU64, Ordering};
++use std::sync::Mutex;
++
++pub(crate) const MAX_OBJECT_BYTES: u64 = 64 * 1024 * 1024 + 64;
++const MAX_ENTRIES: usize = 4096;
++
++struct Entry {
++    name: String,
++    size: u64,
++    checksums: Option<Vec<u32>>,
++}
++#[derive(Default)]
++struct State {
++    entries: VecDeque<Entry>,
++    bytes: u64,
++}
++#[derive(Default, Debug, Clone, serde::Serialize)]
++pub struct CacheStats {
++    pub hits: u64,
++    pub downloads: u64,
++    pub download_bytes: u64,
++    pub evictions: u64,
++    pub corruptions: u64,
++    pub install_failures: u64,
++    pub resident_bytes: u64,
++}
++pub struct ObjectCache {
++    root: PathBuf,
++    namespace: String,
++    capacity: u64,
++    state: Mutex<State>,
++    download: Mutex<()>,
++    _owner: File,
++    hits: AtomicU64,
++    downloads: AtomicU64,
++    download_bytes: AtomicU64,
++    evictions: AtomicU64,
++    corruptions: AtomicU64,
++    install_failures: AtomicU64,
++}
++impl ObjectCache {
++    pub fn open(root: &Path, namespace: String, capacity: u64) -> Result<Self, String> {
++        reject_symlink_components(root, "object cache", true)?;
++        fs::create_dir_all(root).map_err(|e| e.to_string())?;
++        reject_symlink_components(root, "object cache", false)?;
++        let owner_path = root.join("LOCK");
++        reject_symlink_components(&owner_path, "object cache lock", true)?;
++        let owner = OpenOptions::new()
++            .create(true)
++            .truncate(false)
++            .write(true)
++            .open(owner_path)
++            .map_err(|e| e.to_string())?;
++        owner
++            .try_lock()
++            .map_err(|e| format!("lock object cache: {e}"))?;
++        let mut existing = Vec::new();
++        for item in fs::read_dir(root).map_err(|e| e.to_string())? {
++            let item = item.map_err(|e| e.to_string())?;
++            let name = item
++                .file_name()
++                .into_string()
++                .map_err(|_| "invalid cache filename")?;
++            if !item.file_type().map_err(|e| e.to_string())?.is_file() {
++                return Err("object cache contains a non-regular file".into());
++            }
++            if name == "LOCK" {
++                continue;
++            }
++            let valid = |suffix: &str| {
++                name.strip_suffix(suffix).is_some_and(|hash| {
++                    hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_hexdigit())
++                })
++            };
++            if valid(".part") {
++                fs::remove_file(item.path()).map_err(|e| e.to_string())?;
++            } else if valid(".blob") {
++                let metadata = item.metadata().map_err(|e| e.to_string())?;
++                existing.push((
++                    metadata.modified().map_err(|e| e.to_string())?,
++                    Entry {
++                        name,
++                        size: metadata.len(),
++                        checksums: None,
++                    },
++                ));
++            } else {
++                return Err("object cache contains an unrecognized file".into());
++            }
++        }
++        existing.sort_by_key(|(time, _)| *time);
++        let entries: VecDeque<_> = existing.into_iter().map(|(_, entry)| entry).collect();
++        let bytes = entries.iter().map(|entry| entry.size).sum();
++        let cache = Self {
++            root: root.to_owned(),
++            namespace,
++            capacity,
++            state: Mutex::new(State { entries, bytes }),
++            download: Mutex::new(()),
++            _owner: owner,
++            hits: AtomicU64::new(0),
++            downloads: AtomicU64::new(0),
++            download_bytes: AtomicU64::new(0),
++            evictions: AtomicU64::new(0),
++            corruptions: AtomicU64::new(0),
++            install_failures: AtomicU64::new(0),
++        };
++        cache.make_room(&mut cache.state.lock().unwrap(), 0)?;
++        Ok(cache)
++    }
++    pub fn accepts(&self, object: &ObjectRef) -> bool {
++        self.install_failures.load(Ordering::Relaxed) == 0
++            && object.size > 0
++            && object.size <= MAX_OBJECT_BYTES
++            && object.size <= self.capacity
++    }
++    fn name(&self, object: &ObjectRef) -> String {
++        let mut hash = Sha256::new();
++        for bytes in [
++            self.namespace.as_bytes(),
++            object.key.as_bytes(),
++            &object.size.to_le_bytes(),
++            &object.digest,
++        ] {
++            hash.update((bytes.len() as u64).to_le_bytes());
++            hash.update(bytes);
++        }
++        format!("{}.blob", hex::encode(hash.finalize()))
++    }
++    fn remove(&self, state: &mut State, index: usize) -> Result<(), String> {
++        let entry = &state.entries[index];
++        match fs::remove_file(self.root.join(&entry.name)) {
++            Ok(()) => {}
++            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
++            Err(e) => return Err(e.to_string()),
++        }
++        state.bytes -= entry.size;
++        state.entries.remove(index);
++        Ok(())
++    }
++    fn make_room(&self, state: &mut State, size: u64) -> Result<(), String> {
++        while state.bytes > self.capacity - size || state.entries.len() >= MAX_ENTRIES {
++            self.remove(state, 0)?;
++            self.evictions.fetch_add(1, Ordering::Relaxed);
++        }
++        Ok(())
++    }
++    fn cached(
++        &self,
++        object: &ObjectRef,
++        name: &str,
++        offset: u64,
++        length: u64,
++    ) -> Result<Option<Vec<u8>>, String> {
++        // Read and eviction share this lock, so an actively read file cannot
++        // be unlinked. No network I/O is performed while holding it.
++        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
++        let Some(index) = state.entries.iter().position(|entry| entry.name == name) else {
++            return Ok(None);
++        };
++        let entry = &state.entries[index];
++        let result = (|| -> std::io::Result<(Vec<u8>, Vec<u32>)> {
++            let path = self.root.join(name);
++            if !fs::symlink_metadata(&path)?.file_type().is_file() {
++                return Err(std::io::Error::other("cache entry is not a regular file"));
++            }
++            let mut file = File::open(path)?;
++            if entry.size != object.size || file.metadata()?.len() != object.size {
++                return Err(std::io::Error::other("cached object size mismatch"));
++            }
++            let checksums = if let Some(checksums) = &entry.checksums {
++                checksums.clone()
++            } else {
++                let mut hash = Fingerprint::new();
++                let mut buffer = [0; 64 * 1024];
++                let mut checksums = Vec::new();
++                let mut remaining = object.size;
++                while remaining > 0 {
++                    let n = remaining.min(buffer.len() as u64) as usize;
++                    file.read_exact(&mut buffer[..n])?;
++                    hash.update(&buffer[..n]);
++                    checksums.push(crc32c::crc32c(&buffer[..n]));
++                    remaining -= n as u64;
++                }
++                if hash.finalize() != object.digest {
++                    return Err(std::io::Error::other("cached object digest mismatch"));
++                }
++                checksums
++            };
++            let first = offset / 65536;
++            let end = (offset + length).div_ceil(65536) * 65536;
++            file.seek(SeekFrom::Start(first * 65536))?;
++            let mut bytes = vec![0; (end.min(object.size) - first * 65536) as usize];
++            file.read_exact(&mut bytes)?;
++            for (i, chunk) in bytes.chunks(65536).enumerate() {
++                if crc32c::crc32c(chunk) != checksums[first as usize + i] {
++                    return Err(std::io::Error::other("cached block checksum mismatch"));
++                }
++            }
++            // Best effort recency across restarts; runtime LRU is authoritative.
++            let _ = file.set_modified(std::time::SystemTime::now());
++            let start = (offset - first * 65536) as usize;
++            Ok((bytes[start..start + length as usize].to_vec(), checksums))
++        })();
++        match result {
++            Ok((bytes, checksums)) => {
++                let mut entry = state.entries.remove(index).unwrap();
++                entry.checksums = Some(checksums);
++                state.entries.push_back(entry);
++                self.hits.fetch_add(1, Ordering::Relaxed);
++                Ok(Some(bytes))
++            }
++            Err(_) => {
++                self.corruptions.fetch_add(1, Ordering::Relaxed);
++                self.remove(&mut state, index)?;
++                Ok(None)
++            }
++        }
++    }
++    pub fn read(
++        &self,
++        store: &dyn ObjectStore,
++        object: &ObjectRef,
++        offset: u64,
++        length: u64,
++    ) -> Result<Vec<u8>, String> {
++        if !self.accepts(object)
++            || length == 0
++            || offset
++                .checked_add(length)
++                .is_none_or(|end| end > object.size)
++        {
++            return Err("invalid object cache range".into());
++        }
++        let name = self.name(object);
++        if let Some(bytes) = self.cached(object, &name, offset, length)? {
++            return Ok(bytes);
++        }
++        let _download = self.download.lock().unwrap_or_else(|e| e.into_inner());
++        if !self.accepts(object) {
++            return Err("object cache disabled after a disk install failure".into());
++        }
++        if let Some(bytes) = self.cached(object, &name, offset, length)? {
++            return Ok(bytes);
++        }
++        self.make_room(&mut self.state.lock().unwrap(), object.size)?;
++        self.downloads.fetch_add(1, Ordering::Relaxed);
++        let bytes = store.read_immutable(object)?;
++        self.download_bytes
++            .fetch_add(bytes.len() as u64, Ordering::Relaxed);
++        if bytes.len() as u64 != object.size || digest(&bytes) != object.digest {
++            return Err("downloaded object size/digest mismatch".into());
++        }
++        let temp = self.root.join(name.replace(".blob", ".part"));
++        let result = (|| -> std::io::Result<()> {
++            let mut file = OpenOptions::new()
++                .create_new(true)
++                .write(true)
++                .open(&temp)?;
++            file.write_all(&bytes)?;
++            file.sync_all()?;
++            fs::rename(&temp, self.root.join(&name))?;
++            File::open(&self.root)?.sync_all()?;
++            Ok(())
++        })();
++        if result.is_err() {
++            let _ = fs::remove_file(&temp);
++            // No entry was published, including when directory sync failed.
++            let _ = fs::remove_file(self.root.join(&name));
++            // The remote bytes were validated already. A full or failing local
++            // disk must not fail this query or repeatedly download whole files.
++            // Subsequent requests use the existing bounded range-read path.
++            self.install_failures.fetch_add(1, Ordering::Relaxed);
++            return Ok(bytes[offset as usize..(offset + length) as usize].to_vec());
++        }
++        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
++        state.bytes += object.size;
++        let checksums = Some(bytes.chunks(65536).map(crc32c::crc32c).collect());
++        state.entries.push_back(Entry {
++            name,
++            size: object.size,
++            checksums,
++        });
++        Ok(bytes[offset as usize..(offset + length) as usize].to_vec())
++    }
++    pub fn stats(&self) -> CacheStats {
++        CacheStats {
++            hits: self.hits.load(Ordering::Relaxed),
++            downloads: self.downloads.load(Ordering::Relaxed),
++            download_bytes: self.download_bytes.load(Ordering::Relaxed),
++            evictions: self.evictions.load(Ordering::Relaxed),
++            corruptions: self.corruptions.load(Ordering::Relaxed),
++            install_failures: self.install_failures.load(Ordering::Relaxed),
++            resident_bytes: self.state.lock().unwrap().bytes,
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests;
+diff --git a/src/storage/object_cache/tests.rs b/src/storage/object_cache/tests.rs
+new file mode 100644
+index 0000000..23d5f4b
+--- /dev/null
++++ b/src/storage/object_cache/tests.rs
+@@ -0,0 +1,249 @@
++use super::*;
++use crate::storage::objects::TestStore;
++use std::sync::{atomic::AtomicBool, Arc, Barrier};
++
++static NEXT: AtomicU64 = AtomicU64::new(0);
++struct Fixture {
++    root: PathBuf,
++    store: Arc<CountingStore>,
++}
++#[derive(Default)]
++struct CountingStore {
++    data: TestStore,
++    reads: AtomicU64,
++    short: AtomicBool,
++}
++impl ObjectStore for CountingStore {
++    fn read_range(
++        &self,
++        key: &str,
++        size: u64,
++        offset: u64,
++        length: u64,
++    ) -> Result<Vec<u8>, String> {
++        self.reads.fetch_add(1, Ordering::SeqCst);
++        std::thread::sleep(std::time::Duration::from_millis(5));
++        let mut bytes = self.data.read_range(key, size, offset, length)?;
++        if self.short.swap(false, Ordering::SeqCst) {
++            bytes.pop();
++        }
++        Ok(bytes)
++    }
++    fn put_immutable(&self, key: &str, bytes: &[u8]) -> Result<(), String> {
++        self.data.put_immutable(key, bytes)
++    }
++    fn read_optional(&self, _: &str, _: usize) -> Result<Option<Vec<u8>>, String> {
++        unreachable!()
++    }
++}
++impl Fixture {
++    fn new() -> Self {
++        Self {
++            root: std::env::temp_dir().canonicalize().unwrap().join(format!(
++                "granatum-object-cache-{}-{}",
++                std::process::id(),
++                NEXT.fetch_add(1, Ordering::SeqCst)
++            )),
++            store: Arc::new(CountingStore::default()),
++        }
++    }
++    fn object(&self, key: &str, byte: u8, size: usize) -> ObjectRef {
++        let bytes = vec![byte; size];
++        self.store.put_immutable(key, &bytes).unwrap();
++        ObjectRef {
++            key: key.into(),
++            size: size as u64,
++            digest: digest(&bytes),
++        }
++    }
++    fn cache(&self, capacity: u64) -> ObjectCache {
++        ObjectCache::open(&self.root, "bucket/root".into(), capacity).unwrap()
++    }
++}
++impl Drop for Fixture {
++    fn drop(&mut self) {
++        let _ = fs::remove_dir_all(&self.root);
++    }
++}
++
++#[test]
++fn concurrent_misses_download_once_and_restart_reuses_verified_disk_bytes() {
++    let f = Fixture::new();
++    let object = f.object("bundle", 7, 140_000);
++    let cache = Arc::new(f.cache(200_000));
++    let barrier = Arc::new(Barrier::new(12));
++    std::thread::scope(|scope| {
++        for _ in 0..12 {
++            let (barrier, cache, object, store) = (
++                barrier.clone(),
++                cache.clone(),
++                object.clone(),
++                f.store.clone(),
++            );
++            scope.spawn(move || {
++                barrier.wait();
++                assert_eq!(
++                    cache.read(store.as_ref(), &object, 65530, 20).unwrap(),
++                    vec![7; 20]
++                );
++            });
++        }
++    });
++    assert_eq!(f.store.reads.load(Ordering::SeqCst), 1);
++    assert_eq!(cache.stats().download_bytes, object.size);
++    assert_eq!(cache.stats().hits, 11);
++    drop(cache);
++    let cache = f.cache(200_000);
++    assert_eq!(
++        cache.read(f.store.as_ref(), &object, 139990, 10).unwrap(),
++        vec![7; 10]
++    );
++    assert_eq!(cache.stats().downloads, 0);
++    assert_eq!(f.store.reads.load(Ordering::SeqCst), 1);
++}
++
++#[test]
++fn short_and_wrong_digest_downloads_never_publish_and_can_retry() {
++    let f = Fixture::new();
++    let object = f.object("index", 3, 100);
++    let cache = f.cache(200);
++    f.store.short.store(true, Ordering::SeqCst);
++    assert!(cache.read(f.store.as_ref(), &object, 0, 10).is_err());
++    assert_eq!(cache.stats().resident_bytes, 0);
++    let mut wrong = object.clone();
++    wrong.digest = digest(&[4; 100]);
++    assert!(cache.read(f.store.as_ref(), &wrong, 0, 10).is_err());
++    assert!(!f.root.join(cache.name(&wrong)).exists());
++    assert_eq!(
++        cache.read(f.store.as_ref(), &object, 0, 10).unwrap(),
++        vec![3; 10]
++    );
++    assert_eq!(cache.stats().downloads, 3);
++}
++
++#[test]
++fn corruption_is_refetched_both_during_residency_and_after_restart() {
++    let f = Fixture::new();
++    let object = f.object("bundle", 5, 140_000);
++    let cache = f.cache(200_000);
++    cache.read(f.store.as_ref(), &object, 0, 10).unwrap();
++    let path = f.root.join(cache.name(&object));
++    let corrupt = || {
++        let mut file = OpenOptions::new().write(true).open(&path).unwrap();
++        file.seek(SeekFrom::Start(70_000)).unwrap();
++        file.write_all(&[9]).unwrap();
++    };
++    corrupt();
++    assert_eq!(
++        cache.read(f.store.as_ref(), &object, 69_999, 10).unwrap(),
++        vec![5; 10]
++    );
++    assert_eq!(cache.stats().corruptions, 1);
++    drop(cache);
++    corrupt();
++    let cache = f.cache(200_000);
++    assert_eq!(
++        cache.read(f.store.as_ref(), &object, 0, 10).unwrap(),
++        vec![5; 10]
++    );
++    assert_eq!(cache.stats().corruptions, 1);
++    assert_eq!(f.store.reads.load(Ordering::SeqCst), 3);
++}
++
++#[test]
++fn lru_budget_includes_download_space_and_is_reapplied_on_restart() {
++    let f = Fixture::new();
++    let a = f.object("a", 1, 100);
++    let b = f.object("b", 2, 100);
++    let c = f.object("c", 3, 100);
++    let cache = f.cache(200);
++    for object in [&a, &b, &a, &c] {
++        cache.read(f.store.as_ref(), object, 0, 1).unwrap();
++    }
++    assert_eq!(cache.stats().resident_bytes, 200);
++    assert_eq!(cache.stats().evictions, 1);
++    assert!(f.root.join(cache.name(&a)).exists());
++    assert!(!f.root.join(cache.name(&b)).exists());
++    drop(cache);
++    let cache = f.cache(100);
++    assert_eq!(cache.stats().resident_bytes, 100);
++    assert_eq!(cache.stats().evictions, 1);
++    assert!(!cache.accepts(&ObjectRef {
++        size: 101,
++        ..a.clone()
++    }));
++    assert!(!cache.accepts(&ObjectRef {
++        size: MAX_OBJECT_BYTES + 1,
++        ..a
++    }));
++}
++
++#[test]
++fn namespace_and_object_identity_prevent_stale_reuse() {
++    let f = Fixture::new();
++    let a = f.object("same-key", 1, 100);
++    let cache = f.cache(1000);
++    cache.read(f.store.as_ref(), &a, 0, 1).unwrap();
++    let name = cache.name(&a);
++    drop(cache);
++    let cache = ObjectCache::open(&f.root, "other-bucket/root".into(), 1000).unwrap();
++    assert_ne!(name, cache.name(&a));
++    cache.read(f.store.as_ref(), &a, 0, 1).unwrap();
++    let mut b = a.clone();
++    b.digest = digest(&[2; 100]);
++    f.store
++        .data
++        .0
++        .lock()
++        .unwrap()
++        .insert(b.key.clone(), vec![2; 100]);
++    assert_ne!(cache.name(&a), cache.name(&b));
++    assert_eq!(cache.read(f.store.as_ref(), &b, 0, 1).unwrap(), vec![2]);
++    assert_eq!(f.store.reads.load(Ordering::SeqCst), 3);
++}
++
++#[test]
++fn exclusive_owner_orphan_cleanup_and_unknown_path_protection() {
++    let f = Fixture::new();
++    let cache = f.cache(100);
++    assert!(ObjectCache::open(&f.root, "bucket/root".into(), 100).is_err());
++    drop(cache);
++    let part = f.root.join(format!("{}.part", "a".repeat(64)));
++    fs::write(&part, b"incomplete").unwrap();
++    drop(f.cache(100));
++    assert!(!part.exists());
++    let unknown = f.root.join("user-data");
++    fs::write(&unknown, b"preserve").unwrap();
++    assert!(ObjectCache::open(&f.root, "bucket/root".into(), 100).is_err());
++    assert_eq!(fs::read(&unknown).unwrap(), b"preserve");
++}
++
++#[test]
++fn failed_disk_install_serves_validated_bytes_and_disables_whole_object_downloads() {
++    let f = Fixture::new();
++    let object = f.object("bundle", 5, 100);
++    let cache = f.cache(1000);
++    // Simulate an install I/O failure without depending on user permissions.
++    let part = f.root.join(cache.name(&object).replace(".blob", ".part"));
++    fs::write(part, b"incomplete").unwrap();
++    assert_eq!(
++        cache.read(f.store.as_ref(), &object, 5, 10).unwrap(),
++        vec![5; 10]
++    );
++    assert_eq!(cache.stats().install_failures, 1);
++    assert_eq!(cache.stats().resident_bytes, 0);
++    assert!(!cache.accepts(&object));
++}
++
++#[cfg(unix)]
++#[test]
++fn symlink_cache_paths_are_rejected_without_touching_target() {
++    let f = Fixture::new();
++    fs::create_dir_all(&f.root).unwrap();
++    let target = f.root.join("target");
++    fs::create_dir(&target).unwrap();
++    let link = f.root.join("link");
++    std::os::unix::fs::symlink(&target, &link).unwrap();
++    assert!(ObjectCache::open(&link, "bucket/root".into(), 100).is_err());
++    assert_eq!(fs::read_dir(target).unwrap().count(), 0);
++}
+diff --git a/src/storage/window_cache.rs b/src/storage/window_cache.rs
+new file mode 100644
+index 0000000..c41bdb7
+--- /dev/null
++++ b/src/storage/window_cache.rs
+@@ -0,0 +1,509 @@
++//! Demand-first, disposable Page Base windows. A verified index supplies every
++//! returned block's checksum. A complete window is NOT a verified whole Bundle.
++use crate::formats::page_base::ChunkRef;
++use crate::model::objects::checksum;
++use crate::storage::objects::ObjectStore;
++use crate::support::path_safety::reject_symlink_components;
++use sha2::{Digest, Sha256};
++use std::collections::VecDeque;
++use std::fs::{self, File, OpenOptions};
++use std::io::{Read, Seek, SeekFrom, Write};
++use std::path::{Path, PathBuf};
++use std::sync::{Arc, Condvar, Mutex};
++use std::time::{Duration, Instant};
++
++const BLOCK: u64 = 65536;
++const HEADER: u64 = 64;
++const MAX_ENTRIES: usize = 4096;
++const MAX_DOWNLOADS: usize = 2;
++
++#[derive(Default, Debug, Clone, serde::Serialize)]
++pub struct WindowStats {
++    pub gets: u64,
++    pub bytes: u64,
++    pub hits: u64,
++    pub joined: u64,
++    pub early_returns: u64,
++    pub failures: u64,
++    pub corruptions: u64,
++    pub install_failures: u64,
++    pub evictions: u64,
++    pub active: usize,
++    pub resident_bytes: u64,
++    pub reserved_bytes: u64,
++}
++struct Entry {
++    name: String,
++    size: u64,
++}
++struct Progress {
++    bytes: Vec<u8>,
++    // Two ordered, non-overlapping streams: [pivot, suffix), [0, prefix).
++    pivot: usize,
++    suffix: usize,
++    prefix: usize,
++    done: Option<Result<(), String>>,
++    invalid: bool,
++}
++struct Job {
++    progress: Mutex<Progress>,
++    changed: Condvar,
++}
++struct State {
++    entries: VecDeque<Entry>,
++    jobs: Vec<(String, Arc<Job>)>,
++    stats: WindowStats,
++    stopped: bool,
++    next_get: Instant,
++    demand_gets: usize,
++}
++struct Shared {
++    root: PathBuf,
++    namespace: String,
++    capacity: u64,
++    window: u64,
++    interval: Duration,
++    store: Arc<dyn ObjectStore>,
++    state: Mutex<State>,
++    changed: Condvar,
++    _owner: File,
++}
++pub struct WindowCache(Arc<Shared>);
++impl WindowCache {
++    pub fn open(
++        root: &Path,
++        namespace: String,
++        capacity: u64,
++        window: u64,
++        gets_per_second: u32,
++        store: Arc<dyn ObjectStore>,
++    ) -> Result<Self, String> {
++        if !(BLOCK..=8 * 1024 * 1024).contains(&window)
++            || !window.is_multiple_of(BLOCK)
++            || capacity < window
++            || !(1..=1000).contains(&gets_per_second)
++        {
++            return Err("invalid fast cache window/capacity/GET rate".into());
++        }
++        reject_symlink_components(root, "fast cache", true)?;
++        fs::create_dir_all(root).map_err(|e| e.to_string())?;
++        reject_symlink_components(root, "fast cache", false)?;
++        let lock = root.join("LOCK");
++        reject_symlink_components(&lock, "fast cache lock", true)?;
++        let owner = OpenOptions::new()
++            .create(true)
++            .truncate(false)
++            .write(true)
++            .open(lock)
++            .map_err(|e| e.to_string())?;
++        owner
++            .try_lock()
++            .map_err(|e| format!("lock fast cache: {e}"))?;
++        let mut entries = Vec::new();
++        for item in fs::read_dir(root).map_err(|e| e.to_string())? {
++            let item = item.map_err(|e| e.to_string())?;
++            let name = item
++                .file_name()
++                .into_string()
++                .map_err(|_| "invalid cache name")?;
++            if !item.file_type().map_err(|e| e.to_string())?.is_file() {
++                return Err("fast cache contains a non-regular file".into());
++            }
++            if name == "LOCK" {
++                continue;
++            }
++            let valid = |suffix| {
++                name.strip_suffix(suffix)
++                    .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
++            };
++            if valid(".part") {
++                fs::remove_file(item.path()).map_err(|e| e.to_string())?;
++            } else if valid(".window") {
++                let meta = item.metadata().map_err(|e| e.to_string())?;
++                entries.push((
++                    meta.modified().map_err(|e| e.to_string())?,
++                    Entry {
++                        name,
++                        size: meta.len(),
++                    },
++                ));
++            } else {
++                return Err("fast cache contains an unrecognized file".into());
++            }
++        }
++        entries.sort_by_key(|(time, _)| *time);
++        let entries: VecDeque<_> = entries.into_iter().map(|(_, e)| e).collect();
++        let stats = WindowStats {
++            resident_bytes: entries.iter().map(|e| e.size).sum(),
++            ..Default::default()
++        };
++        let shared = Arc::new(Shared {
++            root: root.into(),
++            namespace,
++            capacity,
++            window,
++            interval: Duration::from_secs_f64(1.0 / gets_per_second as f64),
++            store,
++            state: Mutex::new(State {
++                entries,
++                jobs: Vec::new(),
++                stats,
++                stopped: false,
++                next_get: Instant::now(),
++                demand_gets: 0,
++            }),
++            changed: Condvar::new(),
++            _owner: owner,
++        });
++        {
++            let mut state = shared.state.lock().unwrap();
++            while state.stats.resident_bytes > capacity || state.entries.len() >= MAX_ENTRIES {
++                shared.evict(&mut state, 0)?;
++            }
++        }
++        Ok(Self(shared))
++    }
++    pub fn accepts(&self, chunk: &ChunkRef) -> bool {
++        let state = self.0.state.lock().unwrap();
++        chunk.offset >= HEADER
++            && (chunk.offset - HEADER).is_multiple_of(BLOCK)
++            && chunk.count > 0
++            && chunk.count <= 16
++            && chunk
++                .offset
++                .checked_add(chunk.count as u64 * 4096)
++                .is_some_and(|e| e <= chunk.bundle.size)
++            && state.stats.install_failures == 0
++            && !state.stopped
++    }
++    pub fn stats(&self) -> WindowStats {
++        self.0.state.lock().unwrap().stats.clone()
++    }
++    pub fn read(&self, chunk: &ChunkRef) -> Result<Vec<u8>, String> {
++        if !self.accepts(chunk) {
++            return Err("fast cache does not accept chunk".into());
++        }
++        let shared = &self.0;
++        let start = HEADER + (chunk.offset - HEADER) / shared.window * shared.window;
++        let size = shared.window.min(chunk.bundle.size - start);
++        let offset = (chunk.offset - start) as usize;
++        let length = chunk.count as usize * 4096;
++        let name = shared.name(chunk, start, size);
++        let mut state = shared.state.lock().unwrap();
++        let job = loop {
++            if state.stopped {
++                return Err("fast cache stopped".into());
++            }
++            if let Some(i) = state.entries.iter().position(|e| e.name == name) {
++                let result = shared.disk_read(&name, size, offset, length);
++                if let Ok(bytes) = result {
++                    if checksum(&bytes) == chunk.checksum {
++                        let entry = state.entries.remove(i).unwrap();
++                        state.entries.push_back(entry);
++                        state.stats.hits += 1;
++                        return Ok(bytes);
++                    }
++                }
++                state.stats.corruptions += 1;
++                shared.evict(&mut state, i)?;
++            }
++            if let Some((_, job)) = state.jobs.iter().find(|(n, _)| *n == name) {
++                let job = job.clone();
++                state.stats.joined += 1;
++                break job;
++            }
++            if state.stats.install_failures > 0 {
++                return Err("fast cache disk disabled".into());
++            }
++            if state.jobs.len() < MAX_DOWNLOADS
++                && state.stats.reserved_bytes + size <= shared.capacity
++            {
++                while state.stats.resident_bytes + state.stats.reserved_bytes + size
++                    > shared.capacity
++                    || state.entries.len() + state.jobs.len() >= MAX_ENTRIES
++                {
++                    shared.evict(&mut state, 0)?;
++                }
++                let job = Arc::new(Job {
++                    progress: Mutex::new(Progress {
++                        bytes: vec![0; size as usize],
++                        pivot: offset,
++                        suffix: offset,
++                        prefix: 0,
++                        done: None,
++                        invalid: false,
++                    }),
++                    changed: Condvar::new(),
++                });
++                state.jobs.push((name.clone(), job.clone()));
++                state.stats.reserved_bytes += size;
++                state.stats.active += 1;
++                let (shared, job_clone, chunk, name_clone) =
++                    (shared.clone(), job.clone(), chunk.clone(), name.clone());
++                let spawned = std::thread::Builder::new()
++                    .name("base-window".into())
++                    .spawn(move || {
++                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
++                            shared.download(&job_clone, &chunk, &name_clone, start, size, offset)
++                        }))
++                        .unwrap_or_else(|_| Err("fast cache worker panicked".into()));
++                        shared.finish(&job_clone, &name_clone, size, result);
++                    });
++                if let Err(e) = spawned {
++                    state.jobs.retain(|(n, _)| n != &name);
++                    state.stats.reserved_bytes -= size;
++                    state.stats.active -= 1;
++                    self.0.changed.notify_all();
++                    return Err(format!("start cache worker: {e}"));
++                }
++                break job;
++            }
++            state = shared.changed.wait(state).unwrap();
++        };
++        drop(state);
++        let mut progress = job.progress.lock().unwrap_or_else(|e| e.into_inner());
++        loop {
++            let end = offset + length;
++            if end <= progress.prefix || (offset >= progress.pivot && end <= progress.suffix) {
++                let bytes = progress.bytes[offset..end].to_vec();
++                if checksum(&bytes) != chunk.checksum {
++                    progress.invalid = true;
++                    drop(progress);
++                    let mut state = shared.state.lock().unwrap();
++                    state.stats.corruptions += 1;
++                    if let Some(i) = state.entries.iter().position(|e| e.name == name) {
++                        shared.evict(&mut state, i)?;
++                    }
++                    return Err("streamed Page Base block checksum mismatch".into());
++                }
++                let early = progress.done.is_none();
++                drop(progress);
++                if early {
++                    shared.state.lock().unwrap().stats.early_returns += 1;
++                }
++                return Ok(bytes);
++            }
++            if let Some(result) = &progress.done {
++                return Err(result
++                    .clone()
++                    .err()
++                    .unwrap_or_else(|| "incomplete fast window".into()));
++            }
++            progress = job
++                .changed
++                .wait(progress)
++                .unwrap_or_else(|e| e.into_inner());
++        }
++    }
++}
++impl Shared {
++    fn name(&self, chunk: &ChunkRef, start: u64, size: u64) -> String {
++        let mut hash = Sha256::new();
++        for bytes in [
++            self.namespace.as_bytes(),
++            chunk.bundle.key.as_bytes(),
++            &chunk.bundle.digest,
++            &chunk.bundle.size.to_le_bytes(),
++            &start.to_le_bytes(),
++            &size.to_le_bytes(),
++        ] {
++            hash.update((bytes.len() as u64).to_le_bytes());
++            hash.update(bytes);
++        }
++        format!("{}.window", hex::encode(hash.finalize()))
++    }
++    fn evict(&self, state: &mut State, i: usize) -> Result<(), String> {
++        let entry = state
++            .entries
++            .get(i)
++            .ok_or("cache reservation exceeds capacity")?;
++        match fs::remove_file(self.root.join(&entry.name)) {
++            Ok(()) => (),
++            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
++            Err(e) => return Err(e.to_string()),
++        }
++        state.stats.resident_bytes -= entry.size;
++        state.entries.remove(i);
++        state.stats.evictions += 1;
++        Ok(())
++    }
++    fn disk_read(
++        &self,
++        name: &str,
++        size: u64,
++        offset: usize,
++        length: usize,
++    ) -> Result<Vec<u8>, String> {
++        let path = self.root.join(name);
++        if !fs::symlink_metadata(&path)
++            .map_err(|e| e.to_string())?
++            .file_type()
++            .is_file()
++        {
++            return Err("cache entry is not a regular file".into());
++        }
++        let mut file = File::open(path).map_err(|e| e.to_string())?;
++        if file.metadata().map_err(|e| e.to_string())?.len() != size {
++            return Err("window size mismatch".into());
++        }
++        file.seek(SeekFrom::Start(offset as u64))
++            .map_err(|e| e.to_string())?;
++        let mut bytes = vec![0; length];
++        file.read_exact(&mut bytes).map_err(|e| e.to_string())?;
++        let _ = file.set_modified(std::time::SystemTime::now());
++        Ok(bytes)
++    }
++    fn admit_get(&self, demand: bool) -> Result<(), String> {
++        let mut state = self.state.lock().unwrap();
++        if demand {
++            state.demand_gets += 1;
++        }
++        loop {
++            if state.stopped {
++                if demand {
++                    state.demand_gets -= 1;
++                }
++                self.changed.notify_all();
++                return Err("fast cache stopped".into());
++            }
++            let now = Instant::now();
++            if now >= state.next_get && (demand || state.demand_gets == 0) {
++                if demand {
++                    state.demand_gets -= 1;
++                }
++                state.next_get = now + self.interval;
++                state.stats.gets += 1;
++                self.changed.notify_all();
++                return Ok(());
++            }
++            let delay = state
++                .next_get
++                .saturating_duration_since(now)
++                .max(Duration::from_millis(1));
++            state = self.changed.wait_timeout(state, delay).unwrap().0;
++        }
++    }
++    fn download(
++        &self,
++        job: &Job,
++        chunk: &ChunkRef,
++        name: &str,
++        start: u64,
++        size: u64,
++        pivot: usize,
++    ) -> Result<(), String> {
++        for (from, to, demand) in [(pivot, size as usize, true), (0, pivot, false)] {
++            if from == to {
++                continue;
++            }
++            self.admit_get(demand)?;
++            let mut position = from;
++            self.store.stream_range(
++                &chunk.bundle.key,
++                chunk.bundle.size,
++                start + from as u64,
++                (to - from) as u64,
++                &mut |bytes| {
++                    {
++                        let mut state = self.state.lock().unwrap();
++                        state.stats.bytes += bytes.len() as u64;
++                        if state.stopped {
++                            return Err("fast cache stopped".into());
++                        }
++                    }
++                    let mut progress = job.progress.lock().unwrap_or_else(|e| e.into_inner());
++                    if progress.invalid || bytes.len() > to - position {
++                        return Err("invalid streamed window".into());
++                    }
++                    progress.bytes[position..position + bytes.len()].copy_from_slice(bytes);
++                    position += bytes.len();
++                    let target_end = pivot + chunk.count as usize * 4096;
++                    if demand
++                        && progress.suffix < target_end
++                        && position >= target_end
++                        && checksum(&progress.bytes[pivot..target_end]) != chunk.checksum
++                    {
++                        progress.invalid = true;
++                        drop(progress);
++                        self.state.lock().unwrap().stats.corruptions += 1;
++                        return Err("streamed Page Base block checksum mismatch".into());
++                    }
++                    if demand {
++                        progress.suffix = position;
++                    } else {
++                        progress.prefix = position;
++                    }
++                    job.changed.notify_all();
++                    Ok(())
++                },
++            )?;
++            if position != to {
++                return Err("short streamed window".into());
++            }
++        }
++        let progress = job.progress.lock().unwrap_or_else(|e| e.into_inner());
++        if progress.invalid {
++            return Err("invalid streamed window".into());
++        }
++        let bytes = progress.bytes.clone();
++        drop(progress);
++        let temp = self.root.join(name.replace(".window", ".part"));
++        let result = (|| -> std::io::Result<()> {
++            let mut file = OpenOptions::new()
++                .create_new(true)
++                .write(true)
++                .open(&temp)?;
++            file.write_all(&bytes)?;
++            file.sync_all()?;
++            fs::rename(&temp, self.root.join(name))?;
++            File::open(&self.root)?.sync_all()
++        })();
++        if result.is_err() {
++            let _ = fs::remove_file(temp);
++            let _ = fs::remove_file(self.root.join(name));
++            self.state.lock().unwrap().stats.install_failures += 1;
++            // Already received blocks can still be checked against their index.
++            return Err("fast cache install failed".into());
++        }
++        Ok(())
++    }
++    fn finish(&self, job: &Job, name: &str, size: u64, mut result: Result<(), String>) {
++        // Publish only complete files. Every future disk read STILL verifies
++        // against its trusted ChunkRef; no downloaded checksum is a trust root.
++        let mut state = self.state.lock().unwrap();
++        let mut progress = job.progress.lock().unwrap_or_else(|e| e.into_inner());
++        if progress.invalid {
++            result = Err("invalid streamed window".into());
++        }
++        if result.is_ok() {
++            state.entries.push_back(Entry {
++                name: name.into(),
++                size,
++            });
++            state.stats.resident_bytes += size;
++        } else {
++            state.stats.failures += 1;
++            let _ = fs::remove_file(self.root.join(name.replace(".window", ".part")));
++            let _ = fs::remove_file(self.root.join(name));
++        }
++        progress.done = Some(result);
++        job.changed.notify_all();
++        state.jobs.retain(|(n, _)| n != name);
++        state.stats.reserved_bytes -= size;
++        state.stats.active -= 1;
++        self.changed.notify_all();
++    }
++}
++impl Drop for WindowCache {
++    fn drop(&mut self) {
++        let mut state = self.0.state.lock().unwrap();
++        state.stopped = true;
++        self.0.changed.notify_all();
++        while state.stats.active > 0 {
++            state = self.0.changed.wait(state).unwrap();
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests;
+diff --git a/src/storage/window_cache/tests.rs b/src/storage/window_cache/tests.rs
+new file mode 100644
+index 0000000..f0ea53a
+--- /dev/null
++++ b/src/storage/window_cache/tests.rs
+@@ -0,0 +1,328 @@
++use super::*;
++use crate::model::objects::{digest, ObjectRef};
++use crate::storage::objects::TestStore;
++use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
++use std::sync::mpsc;
++
++static NEXT: AtomicU64 = AtomicU64::new(0);
++#[derive(Default)]
++struct Store {
++    data: TestStore,
++    calls: Mutex<Vec<(String, u64, u64, Instant)>>,
++    hold: Mutex<bool>,
++    changed: Condvar,
++    fail: AtomicBool,
++    panic: AtomicBool,
++}
++impl ObjectStore for Store {
++    fn read_range(
++        &self,
++        key: &str,
++        size: u64,
++        offset: u64,
++        length: u64,
++    ) -> Result<Vec<u8>, String> {
++        self.data.read_range(key, size, offset, length)
++    }
++    fn stream_range(
++        &self,
++        key: &str,
++        size: u64,
++        offset: u64,
++        length: u64,
++        consume: &mut dyn FnMut(&[u8]) -> Result<(), String>,
++    ) -> Result<(), String> {
++        self.calls
++            .lock()
++            .unwrap()
++            .push((key.into(), offset, length, Instant::now()));
++        assert!(
++            !self.panic.swap(false, Ordering::SeqCst),
++            "injected worker panic"
++        );
++        let bytes = self.data.read_range(key, size, offset, length)?;
++        for block in bytes.chunks(BLOCK as usize) {
++            consume(block)?;
++            let mut hold = self.hold.lock().unwrap();
++            while *hold {
++                hold = self.changed.wait(hold).unwrap();
++            }
++            if self.fail.swap(false, Ordering::SeqCst) {
++                return Err("injected stream failure".into());
++            }
++        }
++        Ok(())
++    }
++    fn put_immutable(&self, key: &str, bytes: &[u8]) -> Result<(), String> {
++        self.data.put_immutable(key, bytes)
++    }
++    fn read_optional(&self, _: &str, _: usize) -> Result<Option<Vec<u8>>, String> {
++        unreachable!()
++    }
++}
++struct Fixture {
++    root: PathBuf,
++    store: Arc<Store>,
++}
++impl Fixture {
++    fn new() -> Self {
++        Self {
++            root: std::env::temp_dir().canonicalize().unwrap().join(format!(
++                "granatum-fast-{}-{}",
++                std::process::id(),
++                NEXT.fetch_add(1, Ordering::SeqCst)
++            )),
++            store: Arc::new(Store::default()),
++        }
++    }
++    fn chunk(&self, key: &str, block: u64) -> ChunkRef {
++        let mut bytes = vec![0; HEADER as usize];
++        for b in 0..8 {
++            bytes.extend(vec![b as u8 + 1; BLOCK as usize]);
++        }
++        self.store.put_immutable(key, &bytes).unwrap();
++        ChunkRef {
++            first: 1 + block as u32 * 16,
++            count: 16,
++            bundle: ObjectRef {
++                key: key.into(),
++                size: bytes.len() as u64,
++                digest: digest(&bytes),
++            },
++            offset: HEADER + block * BLOCK,
++            checksum: checksum(&vec![block as u8 + 1; BLOCK as usize]),
++        }
++    }
++    fn cache(&self, capacity: u64) -> Arc<WindowCache> {
++        Arc::new(
++            WindowCache::open(
++                &self.root,
++                "bucket/root".into(),
++                capacity,
++                4 * BLOCK,
++                100,
++                self.store.clone(),
++            )
++            .unwrap(),
++        )
++    }
++    fn release(&self) {
++        *self.store.hold.lock().unwrap() = false;
++        self.store.changed.notify_all();
++    }
++}
++impl Drop for Fixture {
++    fn drop(&mut self) {
++        self.release();
++        let _ = fs::remove_dir_all(&self.root);
++    }
++}
++fn drain(cache: &WindowCache) {
++    let deadline = Instant::now() + Duration::from_secs(5);
++    let mut state = cache.0.state.lock().unwrap();
++    while state.stats.active > 0 {
++        assert!(Instant::now() < deadline, "worker did not drain");
++        state = cache
++            .0
++            .changed
++            .wait_timeout(state, Duration::from_millis(50))
++            .unwrap()
++            .0;
++    }
++}
++
++#[test]
++fn target_first_returns_before_tail_and_coalesces_waiters_without_blocking_other_object() {
++    let f = Fixture::new();
++    let chunk = f.chunk("a", 2);
++    let other = f.chunk("b", 3);
++    *f.store.hold.lock().unwrap() = true;
++    let cache = f.cache(8 * BLOCK);
++    let (tx, rx) = mpsc::channel();
++    let worker = {
++        let (cache, chunk) = (cache.clone(), chunk.clone());
++        std::thread::spawn(move || tx.send(cache.read(&chunk)).unwrap())
++    };
++    let early = rx.recv_timeout(Duration::from_secs(2));
++    if early.is_err() {
++        f.release();
++    }
++    assert_eq!(early.unwrap().unwrap(), vec![3; BLOCK as usize]);
++    assert_eq!(cache.stats().active, 1);
++    assert_eq!(cache.read(&chunk).unwrap(), vec![3; BLOCK as usize]);
++    let (tx, rx) = mpsc::channel();
++    let second = {
++        let cache = cache.clone();
++        std::thread::spawn(move || tx.send(cache.read(&other)).unwrap())
++    };
++    let early_other = rx.recv_timeout(Duration::from_secs(2));
++    f.release();
++    assert_eq!(early_other.unwrap().unwrap(), vec![4; BLOCK as usize]);
++    worker.join().unwrap();
++    second.join().unwrap();
++    drain(&cache);
++    let calls = f.store.calls.lock().unwrap();
++    assert_eq!(calls.len(), 4); // suffix + prefix per window, no waiter GET.
++    assert_eq!(calls[0].1, chunk.offset);
++    assert_eq!(cache.stats().bytes, 8 * BLOCK);
++    assert!(cache.stats().joined >= 1);
++    assert!(cache.stats().early_returns >= 3);
++}
++
++#[test]
++fn beginning_middle_and_end_of_object_reuse_windows_after_restart() {
++    let f = Fixture::new();
++    let chunks: Vec<_> = [0, 3, 4, 7].into_iter().map(|b| f.chunk("a", b)).collect();
++    let cache = f.cache(8 * BLOCK);
++    for chunk in &chunks {
++        assert_eq!(
++            cache.read(chunk).unwrap()[0],
++            (chunk.first - 1) as u8 / 16 + 1
++        );
++    }
++    drain(&cache);
++    assert_eq!(cache.stats().gets, 2); // started at each window's beginning.
++    assert_eq!(cache.stats().resident_bytes, 8 * BLOCK);
++    drop(cache);
++    let cache = f.cache(8 * BLOCK);
++    for chunk in &chunks {
++        cache.read(chunk).unwrap();
++    }
++    assert_eq!(cache.stats().gets, 0);
++    assert_eq!(cache.stats().hits, 4);
++}
++
++#[test]
++fn late_failure_preserves_verified_return_but_never_publishes_partial_file() {
++    let f = Fixture::new();
++    let chunk = f.chunk("a", 1);
++    let missing = f.chunk("a", 0);
++    *f.store.hold.lock().unwrap() = true;
++    f.store.fail.store(true, Ordering::SeqCst);
++    let cache = f.cache(4 * BLOCK);
++    let (tx, rx) = mpsc::channel();
++    let worker = {
++        let (cache, chunk) = (cache.clone(), chunk.clone());
++        std::thread::spawn(move || tx.send(cache.read(&chunk)).unwrap())
++    };
++    let result = rx.recv_timeout(Duration::from_secs(2));
++    f.release();
++    assert_eq!(result.unwrap().unwrap(), vec![2; BLOCK as usize]);
++    worker.join().unwrap();
++    drain(&cache);
++    assert_eq!(cache.stats().resident_bytes, 0);
++    assert_eq!(cache.stats().failures, 1);
++    cache.read(&missing).unwrap();
++    drain(&cache);
++    assert_eq!(cache.stats().resident_bytes, 4 * BLOCK);
++}
++
++#[test]
++fn trusted_checksum_rejects_corrupt_network_and_disk_bytes() {
++    let f = Fixture::new();
++    let chunk = f.chunk("a", 0);
++    let cache = f.cache(4 * BLOCK);
++    f.store.data.0.lock().unwrap().get_mut("a").unwrap()[HEADER as usize] ^= 1;
++    assert!(cache.read(&chunk).is_err());
++    drain(&cache);
++    assert_eq!(cache.stats().resident_bytes, 0);
++    f.store.data.0.lock().unwrap().get_mut("a").unwrap()[HEADER as usize] ^= 1;
++    cache.read(&chunk).unwrap();
++    drain(&cache);
++    let path = cache.0.root.join(cache.0.name(&chunk, HEADER, 4 * BLOCK));
++    fs::write(&path, vec![9; 4 * BLOCK as usize]).unwrap();
++    cache.read(&chunk).unwrap();
++    drain(&cache);
++    assert_eq!(cache.stats().corruptions, 2);
++    drop(cache);
++    fs::write(path, vec![9; 4 * BLOCK as usize]).unwrap();
++    let cache = f.cache(4 * BLOCK);
++    cache.read(&chunk).unwrap();
++    drain(&cache);
++    assert_eq!(cache.stats().corruptions, 1);
++}
++
++#[test]
++fn disk_budget_eviction_identity_and_rate_limit() {
++    let f = Fixture::new();
++    let cache = f.cache(4 * BLOCK);
++    for b in [1, 5, 1] {
++        cache.read(&f.chunk("a", b)).unwrap();
++        drain(&cache);
++        assert!(cache.stats().resident_bytes + cache.stats().reserved_bytes <= 4 * BLOCK);
++    }
++    assert_eq!(cache.stats().gets, 6);
++    assert_eq!(cache.stats().evictions, 2);
++    let calls = f.store.calls.lock().unwrap();
++    for pair in calls.windows(2) {
++        assert!(pair[1].3.duration_since(pair[0].3) >= Duration::from_millis(8));
++    }
++    drop(calls);
++    drop(cache);
++    let cache = WindowCache::open(
++        &f.root,
++        "different namespace".into(),
++        4 * BLOCK,
++        4 * BLOCK,
++        100,
++        f.store.clone(),
++    )
++    .unwrap();
++    cache.read(&f.chunk("a", 1)).unwrap();
++    drain(&cache);
++    assert_eq!(cache.stats().gets, 2);
++}
++
++#[test]
++fn panic_short_stream_and_install_error_release_waiters_and_reservations() {
++    let f = Fixture::new();
++    let chunk = f.chunk("a", 0);
++    let cache = f.cache(4 * BLOCK);
++    f.store.panic.store(true, Ordering::SeqCst);
++    assert!(cache.read(&chunk).is_err());
++    drain(&cache);
++    assert_eq!(cache.stats().reserved_bytes, 0);
++    let part = cache.0.root.join(
++        cache
++            .0
++            .name(&chunk, HEADER, 4 * BLOCK)
++            .replace(".window", ".part"),
++    );
++    fs::write(part, b"incomplete").unwrap();
++    assert_eq!(cache.read(&chunk).unwrap(), vec![1; BLOCK as usize]);
++    drain(&cache);
++    assert_eq!(cache.stats().install_failures, 1);
++    assert!(!cache.accepts(&chunk));
++    assert_eq!(cache.stats().resident_bytes, 0);
++}
++
++#[test]
++fn ownership_orphan_cleanup_and_path_safety() {
++    let f = Fixture::new();
++    let cache = f.cache(4 * BLOCK);
++    assert!(WindowCache::open(
++        &f.root,
++        "bucket/root".into(),
++        4 * BLOCK,
++        4 * BLOCK,
++        100,
++        f.store.clone()
++    )
++    .is_err());
++    drop(cache);
++    let part = f.root.join(format!("{}.part", "a".repeat(64)));
++    fs::write(&part, b"incomplete").unwrap();
++    drop(f.cache(4 * BLOCK));
++    assert!(!part.exists());
++    fs::write(f.root.join("user-file"), b"preserve").unwrap();
++    assert!(WindowCache::open(
++        &f.root,
++        "bucket/root".into(),
++        4 * BLOCK,
++        4 * BLOCK,
++        100,
++        f.store.clone()
++    )
++    .is_err());
++    assert_eq!(fs::read(f.root.join("user-file")).unwrap(), b"preserve");
++}

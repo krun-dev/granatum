@@ -1,0 +1,15 @@
+{
+  "sha256": "029caa4dafc9bf9e29c29eb7228319e6b80bdad8c002f181721feaa36bb6c16b",
+  "profile": "release",
+  "features": [
+    "benchmarks"
+  ],
+  "build_host": "10.132.40.201",
+  "compute_host": "10.132.0.5",
+  "keeper_hosts": [
+    "10.132.0.5",
+    "10.132.0.6",
+    "10.132.0.7"
+  ],
+  "data_root": "/mnt/vdb/granatum-bench-20261105-cold-cache/fast-v1"
+}

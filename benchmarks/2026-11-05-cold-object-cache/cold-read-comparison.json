@@ -1,0 +1,8382 @@
+{
+  "samples": [
+    {
+      "phase": "disk-off-256",
+      "topology": "one",
+      "stage": "cold_point",
+      "repeat": 0,
+      "query_count": 500,
+      "qps": 84.95631822055222,
+      "p50_ms": 8.81061,
+      "p99_ms": 70.846049,
+      "max_ms": 121.85009099999999,
+      "first_sql_ms": 78.386678,
+      "startup_ms": 681.158671,
+      "query_loop_ms": 5885.377455999999,
+      "process_wall_ms": 6746.157109737396,
+      "query_get": 681,
+      "process_get": 685,
+      "query_head": 0,
+      "process_head": 2,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 683,
+      "query_range_mib": 44.68999004364014,
+      "process_range_mib": 45.83065605163574,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 0,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 0.0
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "one",
+      "stage": "cold_point_compute_restart",
+      "repeat": 0,
+      "query_count": 500,
+      "qps": 82.70851029329147,
+      "p50_ms": 9.538575,
+      "p99_ms": 74.908092,
+      "max_ms": 113.850668,
+      "first_sql_ms": 32.262265,
+      "startup_ms": 108.508059,
+      "query_loop_ms": 6045.327116,
+      "process_wall_ms": 6163.28689455986,
+      "query_get": 680,
+      "process_get": 682,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 681,
+      "query_range_mib": 44.3125,
+      "process_range_mib": 44.375,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 0,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 0.0
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "one",
+      "stage": "cold_point_keeper_restart",
+      "repeat": 0,
+      "query_count": 500,
+      "qps": 86.52400804069475,
+      "p50_ms": 8.858664000000001,
+      "p99_ms": 73.340986,
+      "max_ms": 90.719961,
+      "first_sql_ms": 70.843757,
+      "startup_ms": 282.146257,
+      "query_loop_ms": 5778.742933,
+      "process_wall_ms": 6070.853695273399,
+      "query_get": 681,
+      "process_get": 684,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 683,
+      "query_range_mib": 44.68999004364014,
+      "process_range_mib": 45.83065605163574,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 0,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 0.0
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "one",
+      "stage": "cold_range_1000",
+      "repeat": 0,
+      "query_count": 20,
+      "qps": 13.4783003064859,
+      "p50_ms": 67.475845,
+      "p99_ms": 158.16430400000002,
+      "max_ms": 158.16430400000002,
+      "first_sql_ms": 158.16430400000002,
+      "startup_ms": 289.41139,
+      "query_loop_ms": 1483.866626,
+      "process_wall_ms": 1782.3217064142227,
+      "query_get": 99,
+      "process_get": 102,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 101,
+      "query_range_mib": 47.81499004364014,
+      "process_range_mib": 48.95565605163574,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 0,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 0.0
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "one",
+      "stage": "cold_range_1000_compute_restart",
+      "repeat": 0,
+      "query_count": 20,
+      "qps": 19.27329419772737,
+      "p50_ms": 48.708344000000004,
+      "p99_ms": 79.76875199999999,
+      "max_ms": 79.76875199999999,
+      "first_sql_ms": 79.76875199999999,
+      "startup_ms": 123.278644,
+      "query_loop_ms": 1037.705324,
+      "process_wall_ms": 1170.1243817806244,
+      "query_get": 98,
+      "process_get": 100,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 99,
+      "query_range_mib": 47.4375,
+      "process_range_mib": 47.5,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 0,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 0.0
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "one",
+      "stage": "cold_range_1000_keeper_restart",
+      "repeat": 0,
+      "query_count": 20,
+      "qps": 16.461715388129967,
+      "p50_ms": 53.704437,
+      "p99_ms": 132.849719,
+      "max_ms": 132.849719,
+      "first_sql_ms": 104.108015,
+      "startup_ms": 246.834528,
+      "query_loop_ms": 1214.940213,
+      "process_wall_ms": 1471.3849425315857,
+      "query_get": 99,
+      "process_get": 102,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 101,
+      "query_range_mib": 47.81499004364014,
+      "process_range_mib": 48.95565605163574,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 0,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 0.0
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "three",
+      "stage": "cold_point",
+      "repeat": 0,
+      "query_count": 500,
+      "qps": 84.07528242707596,
+      "p50_ms": 8.916409,
+      "p99_ms": 60.55232,
+      "max_ms": 90.301227,
+      "first_sql_ms": 60.55232,
+      "startup_ms": 490.92331299999995,
+      "query_loop_ms": 5947.051090000001,
+      "process_wall_ms": 6612.580507993698,
+      "query_get": 681,
+      "process_get": 685,
+      "query_head": 0,
+      "process_head": 2,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 683,
+      "query_range_mib": 44.68999004364014,
+      "process_range_mib": 45.83065605163574,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 0,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 0.0
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "three",
+      "stage": "cold_point_compute_restart",
+      "repeat": 0,
+      "query_count": 500,
+      "qps": 84.33623491761621,
+      "p50_ms": 8.946538,
+      "p99_ms": 64.581407,
+      "max_ms": 93.37510999999999,
+      "first_sql_ms": 66.791466,
+      "startup_ms": 122.407444,
+      "query_loop_ms": 5928.649773,
+      "process_wall_ms": 6174.507781863213,
+      "query_get": 680,
+      "process_get": 682,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 681,
+      "query_range_mib": 44.3125,
+      "process_range_mib": 44.375,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 0,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 0.0
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "three",
+      "stage": "cold_point_keeper_restart",
+      "repeat": 0,
+      "query_count": 500,
+      "qps": 80.42732106329426,
+      "p50_ms": 9.369016,
+      "p99_ms": 54.879031000000005,
+      "max_ms": 145.678928,
+      "first_sql_ms": 54.879031000000005,
+      "startup_ms": 228.036901,
+      "query_loop_ms": 6216.792918,
+      "process_wall_ms": 6459.978237748146,
+      "query_get": 681,
+      "process_get": 684,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 683,
+      "query_range_mib": 44.68999004364014,
+      "process_range_mib": 45.83065605163574,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 0,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 0.0
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "three",
+      "stage": "cold_range_1000",
+      "repeat": 0,
+      "query_count": 20,
+      "qps": 16.091577062074172,
+      "p50_ms": 51.667405,
+      "p99_ms": 195.29576600000001,
+      "max_ms": 195.29576600000001,
+      "first_sql_ms": 126.04204399999999,
+      "startup_ms": 269.312969,
+      "query_loop_ms": 1242.886258,
+      "process_wall_ms": 1527.5433361530304,
+      "query_get": 99,
+      "process_get": 102,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 101,
+      "query_range_mib": 47.81499004364014,
+      "process_range_mib": 48.95565605163574,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 0,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 0.0
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "three",
+      "stage": "cold_range_1000_compute_restart",
+      "repeat": 0,
+      "query_count": 20,
+      "qps": 16.7134898147968,
+      "p50_ms": 55.917267,
+      "p99_ms": 147.088783,
+      "max_ms": 147.088783,
+      "first_sql_ms": 147.088783,
+      "startup_ms": 91.245914,
+      "query_loop_ms": 1196.638178,
+      "process_wall_ms": 1303.0342757701874,
+      "query_get": 98,
+      "process_get": 100,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 99,
+      "query_range_mib": 47.4375,
+      "process_range_mib": 47.5,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 0,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 0.0
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "three",
+      "stage": "cold_range_1000_keeper_restart",
+      "repeat": 0,
+      "query_count": 20,
+      "qps": 15.008410863532033,
+      "p50_ms": 59.556641,
+      "p99_ms": 129.282747,
+      "max_ms": 129.282747,
+      "first_sql_ms": 112.329527,
+      "startup_ms": 243.81760599999998,
+      "query_loop_ms": 1332.58612,
+      "process_wall_ms": 1591.789349913597,
+      "query_get": 99,
+      "process_get": 102,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 101,
+      "query_range_mib": 47.81499004364014,
+      "process_range_mib": 48.95565605163574,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 0,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 0.0
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "three",
+      "stage": "cold_point",
+      "repeat": 1,
+      "query_count": 500,
+      "qps": 82.43379352130461,
+      "p50_ms": 9.285264999999999,
+      "p99_ms": 57.992961,
+      "max_ms": 79.51749099999999,
+      "first_sql_ms": 60.597192,
+      "startup_ms": 431.65173400000003,
+      "query_loop_ms": 6065.47362,
+      "process_wall_ms": 6512.157469987869,
+      "query_get": 681,
+      "process_get": 685,
+      "query_head": 0,
+      "process_head": 2,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 683,
+      "query_range_mib": 44.68999004364014,
+      "process_range_mib": 45.83065605163574,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 0,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 0.0
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "three",
+      "stage": "cold_point_compute_restart",
+      "repeat": 1,
+      "query_count": 500,
+      "qps": 76.843215719615,
+      "p50_ms": 9.772436,
+      "p99_ms": 80.63840499999999,
+      "max_ms": 121.30721799999999,
+      "first_sql_ms": 32.985085,
+      "startup_ms": 124.698706,
+      "query_loop_ms": 6506.755284999999,
+      "process_wall_ms": 6646.276772022247,
+      "query_get": 680,
+      "process_get": 682,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 681,
+      "query_range_mib": 44.3125,
+      "process_range_mib": 44.375,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 0,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 0.0
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "three",
+      "stage": "cold_point_keeper_restart",
+      "repeat": 1,
+      "query_count": 500,
+      "qps": 74.6467135085792,
+      "p50_ms": 10.690277,
+      "p99_ms": 68.19708700000001,
+      "max_ms": 117.952502,
+      "first_sql_ms": 51.304483,
+      "startup_ms": 327.117084,
+      "query_loop_ms": 6698.218535,
+      "process_wall_ms": 7040.991708636284,
+      "query_get": 681,
+      "process_get": 684,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 683,
+      "query_range_mib": 44.68999004364014,
+      "process_range_mib": 45.83065605163574,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 0,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 0.0
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "three",
+      "stage": "cold_range_1000",
+      "repeat": 1,
+      "query_count": 20,
+      "qps": 16.09358551299464,
+      "p50_ms": 59.958704000000004,
+      "p99_ms": 152.387138,
+      "max_ms": 152.387138,
+      "first_sql_ms": 91.476432,
+      "startup_ms": 244.809172,
+      "query_loop_ms": 1242.731148,
+      "process_wall_ms": 1568.0785477161407,
+      "query_get": 99,
+      "process_get": 102,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 101,
+      "query_range_mib": 47.81499004364014,
+      "process_range_mib": 48.95565605163574,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 0,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 0.0
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "three",
+      "stage": "cold_range_1000_compute_restart",
+      "repeat": 1,
+      "query_count": 20,
+      "qps": 15.406691039641046,
+      "p50_ms": 60.64899,
+      "p99_ms": 147.013935,
+      "max_ms": 147.013935,
+      "first_sql_ms": 147.013935,
+      "startup_ms": 124.33855700000001,
+      "query_loop_ms": 1298.13728,
+      "process_wall_ms": 1437.3663067817688,
+      "query_get": 98,
+      "process_get": 100,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 99,
+      "query_range_mib": 47.4375,
+      "process_range_mib": 47.5,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 0,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 0.0
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "three",
+      "stage": "cold_range_1000_keeper_restart",
+      "repeat": 1,
+      "query_count": 20,
+      "qps": 14.906079339296141,
+      "p50_ms": 57.494306,
+      "p99_ms": 179.812356,
+      "max_ms": 179.812356,
+      "first_sql_ms": 123.98500399999999,
+      "startup_ms": 265.820811,
+      "query_loop_ms": 1341.734439,
+      "process_wall_ms": 1623.0718940496445,
+      "query_get": 99,
+      "process_get": 102,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 101,
+      "query_range_mib": 47.81499004364014,
+      "process_range_mib": 48.95565605163574,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 0,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 0.0
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "one",
+      "stage": "cold_point",
+      "repeat": 1,
+      "query_count": 500,
+      "qps": 79.40088030196557,
+      "p50_ms": 9.955943,
+      "p99_ms": 67.325298,
+      "max_ms": 193.422663,
+      "first_sql_ms": 49.853519,
+      "startup_ms": 347.334098,
+      "query_loop_ms": 6297.159403000001,
+      "process_wall_ms": 6654.4099152088165,
+      "query_get": 681,
+      "process_get": 685,
+      "query_head": 0,
+      "process_head": 2,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 683,
+      "query_range_mib": 44.68999004364014,
+      "process_range_mib": 45.83065605163574,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 0,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 0.0
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "one",
+      "stage": "cold_point_compute_restart",
+      "repeat": 1,
+      "query_count": 500,
+      "qps": 69.43839575258843,
+      "p50_ms": 10.507295,
+      "p99_ms": 83.063606,
+      "max_ms": 321.338728,
+      "first_sql_ms": 46.146814,
+      "startup_ms": 173.056911,
+      "query_loop_ms": 7200.627183,
+      "process_wall_ms": 7383.484110236168,
+      "query_get": 680,
+      "process_get": 682,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 681,
+      "query_range_mib": 44.3125,
+      "process_range_mib": 44.375,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 0,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 0.0
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "one",
+      "stage": "cold_point_keeper_restart",
+      "repeat": 1,
+      "query_count": 500,
+      "qps": 79.83744470332836,
+      "p50_ms": 9.699719,
+      "p99_ms": 63.097445,
+      "max_ms": 186.87914999999998,
+      "first_sql_ms": 55.95227,
+      "startup_ms": 252.89048600000004,
+      "query_loop_ms": 6262.72549,
+      "process_wall_ms": 6525.31610429287,
+      "query_get": 681,
+      "process_get": 684,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 683,
+      "query_range_mib": 44.68999004364014,
+      "process_range_mib": 45.83065605163574,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 0,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 0.0
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "one",
+      "stage": "cold_range_1000",
+      "repeat": 1,
+      "query_count": 20,
+      "qps": 17.52480135079066,
+      "p50_ms": 50.265978000000004,
+      "p99_ms": 148.480849,
+      "max_ms": 148.480849,
+      "first_sql_ms": 73.13396399999999,
+      "startup_ms": 262.648367,
+      "query_loop_ms": 1141.239755,
+      "process_wall_ms": 1413.6397391557693,
+      "query_get": 99,
+      "process_get": 102,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 101,
+      "query_range_mib": 47.81499004364014,
+      "process_range_mib": 48.95565605163574,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 0,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 0.0
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "one",
+      "stage": "cold_range_1000_compute_restart",
+      "repeat": 1,
+      "query_count": 20,
+      "qps": 17.09542488033878,
+      "p50_ms": 53.57266,
+      "p99_ms": 132.096147,
+      "max_ms": 132.096147,
+      "first_sql_ms": 132.096147,
+      "startup_ms": 127.68447799999998,
+      "query_loop_ms": 1169.903652,
+      "process_wall_ms": 1307.4519634246826,
+      "query_get": 98,
+      "process_get": 100,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 99,
+      "query_range_mib": 47.4375,
+      "process_range_mib": 47.5,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 0,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 0.0
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "one",
+      "stage": "cold_range_1000_keeper_restart",
+      "repeat": 1,
+      "query_count": 20,
+      "qps": 17.888069876553743,
+      "p50_ms": 46.166686,
+      "p99_ms": 133.431042,
+      "max_ms": 133.431042,
+      "first_sql_ms": 102.050425,
+      "startup_ms": 394.771216,
+      "query_loop_ms": 1118.063611,
+      "process_wall_ms": 1522.2133100032806,
+      "query_get": 99,
+      "process_get": 102,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 101,
+      "query_range_mib": 47.81499004364014,
+      "process_range_mib": 48.95565605163574,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 0,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 0.0
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "one",
+      "stage": "cold_point",
+      "repeat": 2,
+      "query_count": 500,
+      "qps": 80.50287515922028,
+      "p50_ms": 9.676654,
+      "p99_ms": 74.530322,
+      "max_ms": 98.481366,
+      "first_sql_ms": 74.530322,
+      "startup_ms": 385.558851,
+      "query_loop_ms": 6210.958292,
+      "process_wall_ms": 6606.4252853393555,
+      "query_get": 681,
+      "process_get": 685,
+      "query_head": 0,
+      "process_head": 2,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 683,
+      "query_range_mib": 44.68999004364014,
+      "process_range_mib": 45.83065605163574,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 0,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 0.0
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "one",
+      "stage": "cold_point_compute_restart",
+      "repeat": 2,
+      "query_count": 500,
+      "qps": 76.80254919383916,
+      "p50_ms": 10.060173,
+      "p99_ms": 63.556599000000006,
+      "max_ms": 169.045072,
+      "first_sql_ms": 52.160923999999994,
+      "startup_ms": 113.673611,
+      "query_loop_ms": 6510.200576,
+      "process_wall_ms": 6634.164288640022,
+      "query_get": 680,
+      "process_get": 682,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 681,
+      "query_range_mib": 44.3125,
+      "process_range_mib": 44.375,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 0,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 0.0
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "one",
+      "stage": "cold_point_keeper_restart",
+      "repeat": 2,
+      "query_count": 500,
+      "qps": 74.40384074756865,
+      "p50_ms": 9.820057,
+      "p99_ms": 78.678205,
+      "max_ms": 286.51939300000004,
+      "first_sql_ms": 89.167159,
+      "startup_ms": 318.492122,
+      "query_loop_ms": 6720.083197,
+      "process_wall_ms": 7048.8894283771515,
+      "query_get": 681,
+      "process_get": 684,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 683,
+      "query_range_mib": 44.68999004364014,
+      "process_range_mib": 45.83065605163574,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 0,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 0.0
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "one",
+      "stage": "cold_range_1000",
+      "repeat": 2,
+      "query_count": 20,
+      "qps": 14.065756091767668,
+      "p50_ms": 60.128060999999995,
+      "p99_ms": 194.04232499999998,
+      "max_ms": 194.04232499999998,
+      "first_sql_ms": 157.006352,
+      "startup_ms": 355.10744300000005,
+      "query_loop_ms": 1421.892991,
+      "process_wall_ms": 1786.918893456459,
+      "query_get": 99,
+      "process_get": 102,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 101,
+      "query_range_mib": 47.81499004364014,
+      "process_range_mib": 48.95565605163574,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 0,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 0.0
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "one",
+      "stage": "cold_range_1000_compute_restart",
+      "repeat": 2,
+      "query_count": 20,
+      "qps": 17.144218677924364,
+      "p50_ms": 51.689044,
+      "p99_ms": 149.00297600000002,
+      "max_ms": 149.00297600000002,
+      "first_sql_ms": 149.00297600000002,
+      "startup_ms": 135.617244,
+      "query_loop_ms": 1166.574014,
+      "process_wall_ms": 1313.5989904403687,
+      "query_get": 98,
+      "process_get": 100,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 99,
+      "query_range_mib": 47.4375,
+      "process_range_mib": 47.5,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 0,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 0.0
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "one",
+      "stage": "cold_range_1000_keeper_restart",
+      "repeat": 2,
+      "query_count": 20,
+      "qps": 15.655729579722706,
+      "p50_ms": 54.940292,
+      "p99_ms": 148.27193599999998,
+      "max_ms": 148.27193599999998,
+      "first_sql_ms": 148.27193599999998,
+      "startup_ms": 443.36449100000004,
+      "query_loop_ms": 1277.487574,
+      "process_wall_ms": 1731.2047332525253,
+      "query_get": 99,
+      "process_get": 102,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 101,
+      "query_range_mib": 47.81499004364014,
+      "process_range_mib": 48.95565605163574,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 0,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 0.0
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "three",
+      "stage": "cold_point",
+      "repeat": 2,
+      "query_count": 500,
+      "qps": 77.59717707838965,
+      "p50_ms": 10.275276,
+      "p99_ms": 67.992394,
+      "max_ms": 85.606487,
+      "first_sql_ms": 57.16069,
+      "startup_ms": 315.564952,
+      "query_loop_ms": 6443.533371,
+      "process_wall_ms": 6776.462659239769,
+      "query_get": 681,
+      "process_get": 685,
+      "query_head": 0,
+      "process_head": 2,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 683,
+      "query_range_mib": 44.68999004364014,
+      "process_range_mib": 45.83065605163574,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 0,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 0.0
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "three",
+      "stage": "cold_point_compute_restart",
+      "repeat": 2,
+      "query_count": 500,
+      "qps": 81.80644866432436,
+      "p50_ms": 9.321329,
+      "p99_ms": 63.66785599999999,
+      "max_ms": 77.16541600000001,
+      "first_sql_ms": 48.989487999999994,
+      "startup_ms": 129.72052,
+      "query_loop_ms": 6111.987602,
+      "process_wall_ms": 6257.021635770798,
+      "query_get": 680,
+      "process_get": 682,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 681,
+      "query_range_mib": 44.3125,
+      "process_range_mib": 44.375,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 0,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 0.0
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "three",
+      "stage": "cold_point_keeper_restart",
+      "repeat": 2,
+      "query_count": 500,
+      "qps": 78.21109531142008,
+      "p50_ms": 10.007616,
+      "p99_ms": 59.449574,
+      "max_ms": 85.50832,
+      "first_sql_ms": 50.154866,
+      "startup_ms": 245.718486,
+      "query_loop_ms": 6392.954836000001,
+      "process_wall_ms": 6655.287191271782,
+      "query_get": 681,
+      "process_get": 684,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 683,
+      "query_range_mib": 44.68999004364014,
+      "process_range_mib": 45.83065605163574,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 0,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 0.0
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "three",
+      "stage": "cold_range_1000",
+      "repeat": 2,
+      "query_count": 20,
+      "qps": 13.92249147952571,
+      "p50_ms": 60.752489,
+      "p99_ms": 181.581427,
+      "max_ms": 181.581427,
+      "first_sql_ms": 181.581427,
+      "startup_ms": 462.65385999999995,
+      "query_loop_ms": 1436.524492,
+      "process_wall_ms": 1915.1765257120132,
+      "query_get": 99,
+      "process_get": 102,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 101,
+      "query_range_mib": 47.81499004364014,
+      "process_range_mib": 48.95565605163574,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 0,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 0.0
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "three",
+      "stage": "cold_range_1000_compute_restart",
+      "repeat": 2,
+      "query_count": 20,
+      "qps": 15.8875839931584,
+      "p50_ms": 60.301034,
+      "p99_ms": 117.47863699999999,
+      "max_ms": 117.47863699999999,
+      "first_sql_ms": 92.138356,
+      "startup_ms": 115.885338,
+      "query_loop_ms": 1258.844643,
+      "process_wall_ms": 1389.4731253385544,
+      "query_get": 98,
+      "process_get": 100,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 99,
+      "query_range_mib": 47.4375,
+      "process_range_mib": 47.5,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 0,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 0.0
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "three",
+      "stage": "cold_range_1000_keeper_restart",
+      "repeat": 2,
+      "query_count": 20,
+      "qps": 12.94217418584144,
+      "p50_ms": 69.80026000000001,
+      "p99_ms": 197.89031500000002,
+      "max_ms": 197.89031500000002,
+      "first_sql_ms": 125.413416,
+      "startup_ms": 277.985308,
+      "query_loop_ms": 1545.335406,
+      "process_wall_ms": 1968.1158363819122,
+      "query_get": 99,
+      "process_get": 102,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 101,
+      "query_range_mib": 47.81499004364014,
+      "process_range_mib": 48.95565605163574,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 0,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 0.0
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "one",
+      "stage": "cold_point",
+      "repeat": 0,
+      "query_count": 500,
+      "qps": 144.11907870468877,
+      "p50_ms": 0.185692,
+      "p99_ms": 1.2582769999999999,
+      "max_ms": 785.247321,
+      "first_sql_ms": 785.247321,
+      "startup_ms": 1193.539769,
+      "query_loop_ms": 3469.353291,
+      "process_wall_ms": 4673.353284597397,
+      "query_get": 6,
+      "process_get": 10,
+      "query_head": 0,
+      "process_head": 2,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 8,
+      "query_range_mib": 281.9481077194214,
+      "process_range_mib": 347.02633476257324,
+      "object_downloads": 8,
+      "object_download_mib": 347.02633476257324,
+      "object_hits": 675,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 347.02633476257324
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "one",
+      "stage": "cold_point_compute_restart",
+      "repeat": 0,
+      "query_count": 500,
+      "qps": 4342.667828347681,
+      "p50_ms": 0.210707,
+      "p99_ms": 0.5196740000000001,
+      "max_ms": 1.633367,
+      "first_sql_ms": 1.633367,
+      "startup_ms": 182.45234799999997,
+      "query_loop_ms": 115.136598,
+      "process_wall_ms": 307.2722554206848,
+      "query_get": 0,
+      "process_get": 1,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 0,
+      "query_range_mib": 0.0,
+      "process_range_mib": 0.0,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 681,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 347.02633476257324
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "one",
+      "stage": "cold_point_keeper_restart",
+      "repeat": 0,
+      "query_count": 500,
+      "qps": 2908.3222997886646,
+      "p50_ms": 0.15674100000000002,
+      "p99_ms": 1.787231,
+      "max_ms": 18.671180999999997,
+      "first_sql_ms": 18.671180999999997,
+      "startup_ms": 120.68140500000001,
+      "query_loop_ms": 171.920423,
+      "process_wall_ms": 302.1795004606247,
+      "query_get": 0,
+      "process_get": 1,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 0,
+      "query_range_mib": 0.0,
+      "process_range_mib": 0.0,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 683,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 347.02633476257324
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "one",
+      "stage": "cold_range_1000",
+      "repeat": 0,
+      "query_count": 20,
+      "qps": 5.6161101273009075,
+      "p50_ms": 9.489972,
+      "p99_ms": 783.3691120000001,
+      "max_ms": 783.3691120000001,
+      "first_sql_ms": 773.741583,
+      "startup_ms": 1020.089553,
+      "query_loop_ms": 3561.183728,
+      "process_wall_ms": 4589.735195040703,
+      "query_get": 6,
+      "process_get": 9,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 8,
+      "query_range_mib": 281.9481077194214,
+      "process_range_mib": 347.02633476257324,
+      "object_downloads": 8,
+      "object_download_mib": 347.02633476257324,
+      "object_hits": 93,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 347.02633476257324
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "one",
+      "stage": "cold_range_1000_compute_restart",
+      "repeat": 0,
+      "query_count": 20,
+      "qps": 108.22549474473232,
+      "p50_ms": 9.122404000000001,
+      "p99_ms": 14.174681,
+      "max_ms": 14.174681,
+      "first_sql_ms": 11.476992000000001,
+      "startup_ms": 136.993809,
+      "query_loop_ms": 184.79934,
+      "process_wall_ms": 331.1212807893753,
+      "query_get": 0,
+      "process_get": 1,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 0,
+      "query_range_mib": 0.0,
+      "process_range_mib": 0.0,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 99,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 347.02633476257324
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "one",
+      "stage": "cold_range_1000_keeper_restart",
+      "repeat": 0,
+      "query_count": 20,
+      "qps": 77.04911950327296,
+      "p50_ms": 9.349146,
+      "p99_ms": 30.19633,
+      "max_ms": 30.19633,
+      "first_sql_ms": 28.907698999999997,
+      "startup_ms": 161.53086,
+      "query_loop_ms": 259.57467299999996,
+      "process_wall_ms": 430.80344796180725,
+      "query_get": 0,
+      "process_get": 1,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 0,
+      "query_range_mib": 0.0,
+      "process_range_mib": 0.0,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 101,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 347.02633476257324
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "three",
+      "stage": "cold_point",
+      "repeat": 0,
+      "query_count": 500,
+      "qps": 138.23482085040922,
+      "p50_ms": 0.405224,
+      "p99_ms": 1.318208,
+      "max_ms": 786.993862,
+      "first_sql_ms": 786.993862,
+      "startup_ms": 1103.4619089999999,
+      "query_loop_ms": 3617.03366,
+      "process_wall_ms": 4736.648336052895,
+      "query_get": 6,
+      "process_get": 10,
+      "query_head": 0,
+      "process_head": 2,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 8,
+      "query_range_mib": 281.9481077194214,
+      "process_range_mib": 347.02633476257324,
+      "object_downloads": 8,
+      "object_download_mib": 347.02633476257324,
+      "object_hits": 675,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 347.02633476257324
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "three",
+      "stage": "cold_point_compute_restart",
+      "repeat": 0,
+      "query_count": 500,
+      "qps": 2140.6473831442,
+      "p50_ms": 0.411886,
+      "p99_ms": 0.8635029999999999,
+      "max_ms": 2.0773200000000003,
+      "first_sql_ms": 2.0773200000000003,
+      "startup_ms": 119.610331,
+      "query_loop_ms": 233.57420000000002,
+      "process_wall_ms": 367.82753467559814,
+      "query_get": 0,
+      "process_get": 1,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 0,
+      "query_range_mib": 0.0,
+      "process_range_mib": 0.0,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 681,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 347.02633476257324
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "three",
+      "stage": "cold_point_keeper_restart",
+      "repeat": 0,
+      "query_count": 500,
+      "qps": 1692.895864754468,
+      "p50_ms": 0.33418400000000004,
+      "p99_ms": 2.405085,
+      "max_ms": 19.443863,
+      "first_sql_ms": 19.443863,
+      "startup_ms": 136.23477400000002,
+      "query_loop_ms": 295.351894,
+      "process_wall_ms": 447.15261459350586,
+      "query_get": 0,
+      "process_get": 1,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 0,
+      "query_range_mib": 0.0,
+      "process_range_mib": 0.0,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 683,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 347.02633476257324
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "three",
+      "stage": "cold_range_1000",
+      "repeat": 0,
+      "query_count": 20,
+      "qps": 5.568500517229475,
+      "p50_ms": 11.554696,
+      "p99_ms": 783.684183,
+      "max_ms": 783.684183,
+      "first_sql_ms": 783.684183,
+      "startup_ms": 1036.55488,
+      "query_loop_ms": 3591.631165,
+      "process_wall_ms": 4643.307879567146,
+      "query_get": 6,
+      "process_get": 9,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 8,
+      "query_range_mib": 281.9481077194214,
+      "process_range_mib": 347.02633476257324,
+      "object_downloads": 8,
+      "object_download_mib": 347.02633476257324,
+      "object_hits": 93,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 347.02633476257324
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "three",
+      "stage": "cold_range_1000_compute_restart",
+      "repeat": 0,
+      "query_count": 20,
+      "qps": 91.64840232387537,
+      "p50_ms": 11.324387,
+      "p99_ms": 13.672374,
+      "max_ms": 13.672374,
+      "first_sql_ms": 13.672374,
+      "startup_ms": 238.911612,
+      "query_loop_ms": 218.225299,
+      "process_wall_ms": 471.1758941411972,
+      "query_get": 0,
+      "process_get": 1,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 0,
+      "query_range_mib": 0.0,
+      "process_range_mib": 0.0,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 99,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 347.02633476257324
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "three",
+      "stage": "cold_range_1000_keeper_restart",
+      "repeat": 0,
+      "query_count": 20,
+      "qps": 68.78010008474361,
+      "p50_ms": 11.341207,
+      "p99_ms": 30.905458,
+      "max_ms": 30.905458,
+      "first_sql_ms": 30.905458,
+      "startup_ms": 135.152798,
+      "query_loop_ms": 290.781781,
+      "process_wall_ms": 441.52386486530304,
+      "query_get": 0,
+      "process_get": 1,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 0,
+      "query_range_mib": 0.0,
+      "process_range_mib": 0.0,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 101,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 347.02633476257324
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "three",
+      "stage": "cold_point",
+      "repeat": 1,
+      "query_count": 500,
+      "qps": 128.6150272981447,
+      "p50_ms": 0.370547,
+      "p99_ms": 1.40203,
+      "max_ms": 982.067672,
+      "first_sql_ms": 809.361124,
+      "startup_ms": 1233.25525,
+      "query_loop_ms": 3887.570609,
+      "process_wall_ms": 5137.731820344925,
+      "query_get": 6,
+      "process_get": 10,
+      "query_head": 0,
+      "process_head": 2,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 8,
+      "query_range_mib": 281.9481077194214,
+      "process_range_mib": 347.02633476257324,
+      "object_downloads": 8,
+      "object_download_mib": 347.02633476257324,
+      "object_hits": 675,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 347.02633476257324
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "three",
+      "stage": "cold_point_compute_restart",
+      "repeat": 1,
+      "query_count": 500,
+      "qps": 2100.394593570874,
+      "p50_ms": 0.418632,
+      "p99_ms": 0.94709,
+      "max_ms": 2.298163,
+      "first_sql_ms": 2.298163,
+      "startup_ms": 449.45921,
+      "query_loop_ms": 238.050508,
+      "process_wall_ms": 702.1443396806717,
+      "query_get": 0,
+      "process_get": 1,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 0,
+      "query_range_mib": 0.0,
+      "process_range_mib": 0.0,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 681,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 347.02633476257324
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "three",
+      "stage": "cold_point_keeper_restart",
+      "repeat": 1,
+      "query_count": 500,
+      "qps": 1522.1669010281084,
+      "p50_ms": 0.39127900000000004,
+      "p99_ms": 2.324814,
+      "max_ms": 23.900088999999998,
+      "first_sql_ms": 23.900088999999998,
+      "startup_ms": 133.10425800000002,
+      "query_loop_ms": 328.479091,
+      "process_wall_ms": 598.0166643857956,
+      "query_get": 0,
+      "process_get": 1,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 0,
+      "query_range_mib": 0.0,
+      "process_range_mib": 0.0,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 683,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 347.02633476257324
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "three",
+      "stage": "cold_range_1000",
+      "repeat": 1,
+      "query_count": 20,
+      "qps": 5.461861435711031,
+      "p50_ms": 11.629511,
+      "p99_ms": 800.114468,
+      "max_ms": 800.114468,
+      "first_sql_ms": 800.114468,
+      "startup_ms": 1094.014307,
+      "query_loop_ms": 3661.755289,
+      "process_wall_ms": 4771.2142765522,
+      "query_get": 6,
+      "process_get": 9,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 8,
+      "query_range_mib": 281.9481077194214,
+      "process_range_mib": 347.02633476257324,
+      "object_downloads": 8,
+      "object_download_mib": 347.02633476257324,
+      "object_hits": 93,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 347.02633476257324
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "three",
+      "stage": "cold_range_1000_compute_restart",
+      "repeat": 1,
+      "query_count": 20,
+      "qps": 91.23291301053048,
+      "p50_ms": 11.354451,
+      "p99_ms": 12.904977,
+      "max_ms": 12.904977,
+      "first_sql_ms": 12.904977,
+      "startup_ms": 111.384528,
+      "query_loop_ms": 219.219132,
+      "process_wall_ms": 345.0296223163605,
+      "query_get": 0,
+      "process_get": 1,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 0,
+      "query_range_mib": 0.0,
+      "process_range_mib": 0.0,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 99,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 347.02633476257324
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "three",
+      "stage": "cold_range_1000_keeper_restart",
+      "repeat": 1,
+      "query_count": 20,
+      "qps": 65.97963175777822,
+      "p50_ms": 11.317643,
+      "p99_ms": 35.585314,
+      "max_ms": 35.585314,
+      "first_sql_ms": 35.585314,
+      "startup_ms": 133.549072,
+      "query_loop_ms": 303.12384999999995,
+      "process_wall_ms": 511.3302767276764,
+      "query_get": 0,
+      "process_get": 1,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 0,
+      "query_range_mib": 0.0,
+      "process_range_mib": 0.0,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 101,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 347.02633476257324
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "one",
+      "stage": "cold_point",
+      "repeat": 1,
+      "query_count": 500,
+      "qps": 140.4652030933599,
+      "p50_ms": 0.193051,
+      "p99_ms": 1.1601350000000001,
+      "max_ms": 803.043669,
+      "first_sql_ms": 803.043669,
+      "startup_ms": 1228.779892,
+      "query_loop_ms": 3559.600449,
+      "process_wall_ms": 4798.246443271637,
+      "query_get": 6,
+      "process_get": 10,
+      "query_head": 0,
+      "process_head": 2,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 8,
+      "query_range_mib": 281.9481077194214,
+      "process_range_mib": 347.02633476257324,
+      "object_downloads": 8,
+      "object_download_mib": 347.02633476257324,
+      "object_hits": 675,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 347.02633476257324
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "one",
+      "stage": "cold_point_compute_restart",
+      "repeat": 1,
+      "query_count": 500,
+      "qps": 4089.8122107102004,
+      "p50_ms": 0.209304,
+      "p99_ms": 0.5784969999999999,
+      "max_ms": 1.5614089999999998,
+      "first_sql_ms": 1.5614089999999998,
+      "startup_ms": 117.865079,
+      "query_loop_ms": 122.255002,
+      "process_wall_ms": 249.75214898586273,
+      "query_get": 0,
+      "process_get": 1,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 0,
+      "query_range_mib": 0.0,
+      "process_range_mib": 0.0,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 681,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 347.02633476257324
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "one",
+      "stage": "cold_point_keeper_restart",
+      "repeat": 1,
+      "query_count": 500,
+      "qps": 2444.622982323088,
+      "p50_ms": 0.203278,
+      "p99_ms": 1.892446,
+      "max_ms": 22.103875,
+      "first_sql_ms": 22.103875,
+      "startup_ms": 240.532436,
+      "query_loop_ms": 204.530516,
+      "process_wall_ms": 454.5665979385376,
+      "query_get": 0,
+      "process_get": 1,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 0,
+      "query_range_mib": 0.0,
+      "process_range_mib": 0.0,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 683,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 347.02633476257324
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "one",
+      "stage": "cold_range_1000",
+      "repeat": 1,
+      "query_count": 20,
+      "qps": 5.508147945198601,
+      "p50_ms": 9.258872,
+      "p99_ms": 806.385279,
+      "max_ms": 806.385279,
+      "first_sql_ms": 806.385279,
+      "startup_ms": 1152.2186219999999,
+      "query_loop_ms": 3630.984534,
+      "process_wall_ms": 4792.818397283554,
+      "query_get": 6,
+      "process_get": 9,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 8,
+      "query_range_mib": 281.9481077194214,
+      "process_range_mib": 347.02633476257324,
+      "object_downloads": 8,
+      "object_download_mib": 347.02633476257324,
+      "object_hits": 93,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 347.02633476257324
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "one",
+      "stage": "cold_range_1000_compute_restart",
+      "repeat": 1,
+      "query_count": 20,
+      "qps": 111.14461256721916,
+      "p50_ms": 8.984295,
+      "p99_ms": 11.20203,
+      "max_ms": 11.20203,
+      "first_sql_ms": 11.162510000000001,
+      "startup_ms": 94.286271,
+      "query_loop_ms": 179.945744,
+      "process_wall_ms": 283.5236191749573,
+      "query_get": 0,
+      "process_get": 1,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 0,
+      "query_range_mib": 0.0,
+      "process_range_mib": 0.0,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 99,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 347.02633476257324
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "one",
+      "stage": "cold_range_1000_keeper_restart",
+      "repeat": 1,
+      "query_count": 20,
+      "qps": 73.66402491635552,
+      "p50_ms": 9.444552,
+      "p99_ms": 32.827545,
+      "max_ms": 32.827545,
+      "first_sql_ms": 32.827545,
+      "startup_ms": 130.844016,
+      "query_loop_ms": 271.502949,
+      "process_wall_ms": 411.7130786180496,
+      "query_get": 0,
+      "process_get": 1,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 0,
+      "query_range_mib": 0.0,
+      "process_range_mib": 0.0,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 101,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 347.02633476257324
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "one",
+      "stage": "cold_point",
+      "repeat": 2,
+      "query_count": 500,
+      "qps": 142.70445455431172,
+      "p50_ms": 0.164084,
+      "p99_ms": 1.112481,
+      "max_ms": 791.745729,
+      "first_sql_ms": 791.745729,
+      "startup_ms": 1174.30547,
+      "query_loop_ms": 3503.744866,
+      "process_wall_ms": 4687.9232078790665,
+      "query_get": 6,
+      "process_get": 10,
+      "query_head": 0,
+      "process_head": 2,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 8,
+      "query_range_mib": 281.9481077194214,
+      "process_range_mib": 347.02633476257324,
+      "object_downloads": 8,
+      "object_download_mib": 347.02633476257324,
+      "object_hits": 675,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 347.02633476257324
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "one",
+      "stage": "cold_point_compute_restart",
+      "repeat": 2,
+      "query_count": 500,
+      "qps": 3855.9027547494693,
+      "p50_ms": 0.235835,
+      "p99_ms": 0.7222,
+      "max_ms": 1.583182,
+      "first_sql_ms": 1.583182,
+      "startup_ms": 111.102571,
+      "query_loop_ms": 129.67132,
+      "process_wall_ms": 249.87979233264923,
+      "query_get": 0,
+      "process_get": 1,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 0,
+      "query_range_mib": 0.0,
+      "process_range_mib": 0.0,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 681,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 347.02633476257324
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "one",
+      "stage": "cold_point_keeper_restart",
+      "repeat": 2,
+      "query_count": 500,
+      "qps": 2681.6082301774513,
+      "p50_ms": 0.156524,
+      "p99_ms": 1.948095,
+      "max_ms": 22.740197,
+      "first_sql_ms": 22.740197,
+      "startup_ms": 148.390827,
+      "query_loop_ms": 186.455275,
+      "process_wall_ms": 344.266876578331,
+      "query_get": 0,
+      "process_get": 1,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 0,
+      "query_range_mib": 0.0,
+      "process_range_mib": 0.0,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 683,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 347.02633476257324
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "one",
+      "stage": "cold_range_1000",
+      "repeat": 2,
+      "query_count": 20,
+      "qps": 5.601031371676368,
+      "p50_ms": 8.908437,
+      "p99_ms": 781.511051,
+      "max_ms": 781.511051,
+      "first_sql_ms": 777.70847,
+      "startup_ms": 983.37779,
+      "query_loop_ms": 3570.77093,
+      "process_wall_ms": 4563.637971878052,
+      "query_get": 6,
+      "process_get": 9,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 8,
+      "query_range_mib": 281.9481077194214,
+      "process_range_mib": 347.02633476257324,
+      "object_downloads": 8,
+      "object_download_mib": 347.02633476257324,
+      "object_hits": 93,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 347.02633476257324
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "one",
+      "stage": "cold_range_1000_compute_restart",
+      "repeat": 2,
+      "query_count": 20,
+      "qps": 117.32549517679877,
+      "p50_ms": 8.695749,
+      "p99_ms": 11.535673999999998,
+      "max_ms": 11.535673999999998,
+      "first_sql_ms": 11.535673999999998,
+      "startup_ms": 106.48415,
+      "query_loop_ms": 170.46593299999998,
+      "process_wall_ms": 286.19053959846497,
+      "query_get": 0,
+      "process_get": 1,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 0,
+      "query_range_mib": 0.0,
+      "process_range_mib": 0.0,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 99,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 347.02633476257324
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "one",
+      "stage": "cold_range_1000_keeper_restart",
+      "repeat": 2,
+      "query_count": 20,
+      "qps": 81.5095317490956,
+      "p50_ms": 8.889426,
+      "p99_ms": 28.436320000000002,
+      "max_ms": 28.436320000000002,
+      "first_sql_ms": 28.436320000000002,
+      "startup_ms": 134.800937,
+      "query_loop_ms": 245.37007599999998,
+      "process_wall_ms": 390.7293379306793,
+      "query_get": 0,
+      "process_get": 1,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 0,
+      "query_range_mib": 0.0,
+      "process_range_mib": 0.0,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 101,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 347.02633476257324
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "three",
+      "stage": "cold_point",
+      "repeat": 2,
+      "query_count": 500,
+      "qps": 137.4840293017831,
+      "p50_ms": 0.298555,
+      "p99_ms": 1.418798,
+      "max_ms": 804.59815,
+      "first_sql_ms": 804.59815,
+      "startup_ms": 1686.0431,
+      "query_loop_ms": 3636.786051,
+      "process_wall_ms": 5337.300315499306,
+      "query_get": 6,
+      "process_get": 10,
+      "query_head": 0,
+      "process_head": 2,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 8,
+      "query_range_mib": 281.9481077194214,
+      "process_range_mib": 347.02633476257324,
+      "object_downloads": 8,
+      "object_download_mib": 347.02633476257324,
+      "object_hits": 675,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 347.02633476257324
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "three",
+      "stage": "cold_point_compute_restart",
+      "repeat": 2,
+      "query_count": 500,
+      "qps": 2361.503119973054,
+      "p50_ms": 0.336309,
+      "p99_ms": 0.77625,
+      "max_ms": 1.907892,
+      "first_sql_ms": 1.907892,
+      "startup_ms": 116.418015,
+      "query_loop_ms": 211.72955299999998,
+      "process_wall_ms": 342.55896508693695,
+      "query_get": 0,
+      "process_get": 1,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 0,
+      "query_range_mib": 0.0,
+      "process_range_mib": 0.0,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 681,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 347.02633476257324
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "three",
+      "stage": "cold_point_keeper_restart",
+      "repeat": 2,
+      "query_count": 500,
+      "qps": 1710.5420766341392,
+      "p50_ms": 0.347594,
+      "p99_ms": 2.020911,
+      "max_ms": 20.352043000000002,
+      "first_sql_ms": 20.352043000000002,
+      "startup_ms": 140.099266,
+      "query_loop_ms": 292.304999,
+      "process_wall_ms": 505.97287714481354,
+      "query_get": 0,
+      "process_get": 1,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 0,
+      "query_range_mib": 0.0,
+      "process_range_mib": 0.0,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 683,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 347.02633476257324
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "three",
+      "stage": "cold_range_1000",
+      "repeat": 2,
+      "query_count": 20,
+      "qps": 5.5670056118734506,
+      "p50_ms": 10.898891,
+      "p99_ms": 782.700932,
+      "max_ms": 782.700932,
+      "first_sql_ms": 782.700932,
+      "startup_ms": 994.363793,
+      "query_loop_ms": 3592.595624,
+      "process_wall_ms": 4602.535381913185,
+      "query_get": 6,
+      "process_get": 9,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 8,
+      "query_range_mib": 281.9481077194214,
+      "process_range_mib": 347.02633476257324,
+      "object_downloads": 8,
+      "object_download_mib": 347.02633476257324,
+      "object_hits": 93,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 347.02633476257324
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "three",
+      "stage": "cold_range_1000_compute_restart",
+      "repeat": 2,
+      "query_count": 20,
+      "qps": 100.45462498492866,
+      "p50_ms": 10.148917,
+      "p99_ms": 12.163689999999999,
+      "max_ms": 12.163689999999999,
+      "first_sql_ms": 12.163689999999999,
+      "startup_ms": 100.739465,
+      "query_loop_ms": 199.094865,
+      "process_wall_ms": 313.8748109340668,
+      "query_get": 0,
+      "process_get": 1,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 0,
+      "query_range_mib": 0.0,
+      "process_range_mib": 0.0,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 99,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 347.02633476257324
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "three",
+      "stage": "cold_range_1000_keeper_restart",
+      "repeat": 2,
+      "query_count": 20,
+      "qps": 70.14422343258339,
+      "p50_ms": 10.795462,
+      "p99_ms": 30.531840000000003,
+      "max_ms": 30.531840000000003,
+      "first_sql_ms": 30.531840000000003,
+      "startup_ms": 103.213896,
+      "query_loop_ms": 285.12682900000004,
+      "process_wall_ms": 488.4412884712219,
+      "query_get": 0,
+      "process_get": 1,
+      "query_head": 0,
+      "process_head": 1,
+      "process_http_errors": 0,
+      "process_transport_errors": 0,
+      "process_base_requests": 0,
+      "query_range_mib": 0.0,
+      "process_range_mib": 0.0,
+      "object_downloads": 0,
+      "object_download_mib": 0.0,
+      "object_hits": 101,
+      "object_evictions": 0,
+      "object_corruptions": 0,
+      "object_install_failures": 0,
+      "resident_mib": 347.02633476257324
+    }
+  ],
+  "groups": [
+    {
+      "phase": "disk-off-256",
+      "topology": "one",
+      "stage": "cold_point",
+      "repeats": 3,
+      "query_count": {
+        "median": 500,
+        "min": 500,
+        "max": 500,
+        "values": [
+          500,
+          500,
+          500
+        ]
+      },
+      "qps": {
+        "median": 80.50287515922028,
+        "min": 79.40088030196557,
+        "max": 84.95631822055222,
+        "values": [
+          84.95631822055222,
+          79.40088030196557,
+          80.50287515922028
+        ]
+      },
+      "p50_ms": {
+        "median": 9.676654,
+        "min": 8.81061,
+        "max": 9.955943,
+        "values": [
+          8.81061,
+          9.955943,
+          9.676654
+        ]
+      },
+      "p99_ms": {
+        "median": 70.846049,
+        "min": 67.325298,
+        "max": 74.530322,
+        "values": [
+          70.846049,
+          67.325298,
+          74.530322
+        ]
+      },
+      "max_ms": {
+        "median": 121.85009099999999,
+        "min": 98.481366,
+        "max": 193.422663,
+        "values": [
+          121.85009099999999,
+          193.422663,
+          98.481366
+        ]
+      },
+      "first_sql_ms": {
+        "median": 74.530322,
+        "min": 49.853519,
+        "max": 78.386678,
+        "values": [
+          78.386678,
+          49.853519,
+          74.530322
+        ]
+      },
+      "startup_ms": {
+        "median": 385.558851,
+        "min": 347.334098,
+        "max": 681.158671,
+        "values": [
+          681.158671,
+          347.334098,
+          385.558851
+        ]
+      },
+      "query_loop_ms": {
+        "median": 6210.958292,
+        "min": 5885.377455999999,
+        "max": 6297.159403000001,
+        "values": [
+          5885.377455999999,
+          6297.159403000001,
+          6210.958292
+        ]
+      },
+      "process_wall_ms": {
+        "median": 6654.4099152088165,
+        "min": 6606.4252853393555,
+        "max": 6746.157109737396,
+        "values": [
+          6746.157109737396,
+          6654.4099152088165,
+          6606.4252853393555
+        ]
+      },
+      "query_get": {
+        "median": 681,
+        "min": 681,
+        "max": 681,
+        "values": [
+          681,
+          681,
+          681
+        ]
+      },
+      "process_get": {
+        "median": 685,
+        "min": 685,
+        "max": 685,
+        "values": [
+          685,
+          685,
+          685
+        ]
+      },
+      "query_head": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_head": {
+        "median": 2,
+        "min": 2,
+        "max": 2,
+        "values": [
+          2,
+          2,
+          2
+        ]
+      },
+      "process_http_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_transport_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_base_requests": {
+        "median": 683,
+        "min": 683,
+        "max": 683,
+        "values": [
+          683,
+          683,
+          683
+        ]
+      },
+      "query_range_mib": {
+        "median": 44.68999004364014,
+        "min": 44.68999004364014,
+        "max": 44.68999004364014,
+        "values": [
+          44.68999004364014,
+          44.68999004364014,
+          44.68999004364014
+        ]
+      },
+      "process_range_mib": {
+        "median": 45.83065605163574,
+        "min": 45.83065605163574,
+        "max": 45.83065605163574,
+        "values": [
+          45.83065605163574,
+          45.83065605163574,
+          45.83065605163574
+        ]
+      },
+      "object_downloads": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_download_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "object_hits": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_evictions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_corruptions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_install_failures": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "resident_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "one",
+      "stage": "cold_point_compute_restart",
+      "repeats": 3,
+      "query_count": {
+        "median": 500,
+        "min": 500,
+        "max": 500,
+        "values": [
+          500,
+          500,
+          500
+        ]
+      },
+      "qps": {
+        "median": 76.80254919383916,
+        "min": 69.43839575258843,
+        "max": 82.70851029329147,
+        "values": [
+          82.70851029329147,
+          69.43839575258843,
+          76.80254919383916
+        ]
+      },
+      "p50_ms": {
+        "median": 10.060173,
+        "min": 9.538575,
+        "max": 10.507295,
+        "values": [
+          9.538575,
+          10.507295,
+          10.060173
+        ]
+      },
+      "p99_ms": {
+        "median": 74.908092,
+        "min": 63.556599000000006,
+        "max": 83.063606,
+        "values": [
+          74.908092,
+          83.063606,
+          63.556599000000006
+        ]
+      },
+      "max_ms": {
+        "median": 169.045072,
+        "min": 113.850668,
+        "max": 321.338728,
+        "values": [
+          113.850668,
+          321.338728,
+          169.045072
+        ]
+      },
+      "first_sql_ms": {
+        "median": 46.146814,
+        "min": 32.262265,
+        "max": 52.160923999999994,
+        "values": [
+          32.262265,
+          46.146814,
+          52.160923999999994
+        ]
+      },
+      "startup_ms": {
+        "median": 113.673611,
+        "min": 108.508059,
+        "max": 173.056911,
+        "values": [
+          108.508059,
+          173.056911,
+          113.673611
+        ]
+      },
+      "query_loop_ms": {
+        "median": 6510.200576,
+        "min": 6045.327116,
+        "max": 7200.627183,
+        "values": [
+          6045.327116,
+          7200.627183,
+          6510.200576
+        ]
+      },
+      "process_wall_ms": {
+        "median": 6634.164288640022,
+        "min": 6163.28689455986,
+        "max": 7383.484110236168,
+        "values": [
+          6163.28689455986,
+          7383.484110236168,
+          6634.164288640022
+        ]
+      },
+      "query_get": {
+        "median": 680,
+        "min": 680,
+        "max": 680,
+        "values": [
+          680,
+          680,
+          680
+        ]
+      },
+      "process_get": {
+        "median": 682,
+        "min": 682,
+        "max": 682,
+        "values": [
+          682,
+          682,
+          682
+        ]
+      },
+      "query_head": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_head": {
+        "median": 1,
+        "min": 1,
+        "max": 1,
+        "values": [
+          1,
+          1,
+          1
+        ]
+      },
+      "process_http_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_transport_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_base_requests": {
+        "median": 681,
+        "min": 681,
+        "max": 681,
+        "values": [
+          681,
+          681,
+          681
+        ]
+      },
+      "query_range_mib": {
+        "median": 44.3125,
+        "min": 44.3125,
+        "max": 44.3125,
+        "values": [
+          44.3125,
+          44.3125,
+          44.3125
+        ]
+      },
+      "process_range_mib": {
+        "median": 44.375,
+        "min": 44.375,
+        "max": 44.375,
+        "values": [
+          44.375,
+          44.375,
+          44.375
+        ]
+      },
+      "object_downloads": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_download_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "object_hits": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_evictions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_corruptions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_install_failures": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "resident_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "one",
+      "stage": "cold_point_keeper_restart",
+      "repeats": 3,
+      "query_count": {
+        "median": 500,
+        "min": 500,
+        "max": 500,
+        "values": [
+          500,
+          500,
+          500
+        ]
+      },
+      "qps": {
+        "median": 79.83744470332836,
+        "min": 74.40384074756865,
+        "max": 86.52400804069475,
+        "values": [
+          86.52400804069475,
+          79.83744470332836,
+          74.40384074756865
+        ]
+      },
+      "p50_ms": {
+        "median": 9.699719,
+        "min": 8.858664000000001,
+        "max": 9.820057,
+        "values": [
+          8.858664000000001,
+          9.699719,
+          9.820057
+        ]
+      },
+      "p99_ms": {
+        "median": 73.340986,
+        "min": 63.097445,
+        "max": 78.678205,
+        "values": [
+          73.340986,
+          63.097445,
+          78.678205
+        ]
+      },
+      "max_ms": {
+        "median": 186.87914999999998,
+        "min": 90.719961,
+        "max": 286.51939300000004,
+        "values": [
+          90.719961,
+          186.87914999999998,
+          286.51939300000004
+        ]
+      },
+      "first_sql_ms": {
+        "median": 70.843757,
+        "min": 55.95227,
+        "max": 89.167159,
+        "values": [
+          70.843757,
+          55.95227,
+          89.167159
+        ]
+      },
+      "startup_ms": {
+        "median": 282.146257,
+        "min": 252.89048600000004,
+        "max": 318.492122,
+        "values": [
+          282.146257,
+          252.89048600000004,
+          318.492122
+        ]
+      },
+      "query_loop_ms": {
+        "median": 6262.72549,
+        "min": 5778.742933,
+        "max": 6720.083197,
+        "values": [
+          5778.742933,
+          6262.72549,
+          6720.083197
+        ]
+      },
+      "process_wall_ms": {
+        "median": 6525.31610429287,
+        "min": 6070.853695273399,
+        "max": 7048.8894283771515,
+        "values": [
+          6070.853695273399,
+          6525.31610429287,
+          7048.8894283771515
+        ]
+      },
+      "query_get": {
+        "median": 681,
+        "min": 681,
+        "max": 681,
+        "values": [
+          681,
+          681,
+          681
+        ]
+      },
+      "process_get": {
+        "median": 684,
+        "min": 684,
+        "max": 684,
+        "values": [
+          684,
+          684,
+          684
+        ]
+      },
+      "query_head": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_head": {
+        "median": 1,
+        "min": 1,
+        "max": 1,
+        "values": [
+          1,
+          1,
+          1
+        ]
+      },
+      "process_http_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_transport_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_base_requests": {
+        "median": 683,
+        "min": 683,
+        "max": 683,
+        "values": [
+          683,
+          683,
+          683
+        ]
+      },
+      "query_range_mib": {
+        "median": 44.68999004364014,
+        "min": 44.68999004364014,
+        "max": 44.68999004364014,
+        "values": [
+          44.68999004364014,
+          44.68999004364014,
+          44.68999004364014
+        ]
+      },
+      "process_range_mib": {
+        "median": 45.83065605163574,
+        "min": 45.83065605163574,
+        "max": 45.83065605163574,
+        "values": [
+          45.83065605163574,
+          45.83065605163574,
+          45.83065605163574
+        ]
+      },
+      "object_downloads": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_download_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "object_hits": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_evictions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_corruptions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_install_failures": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "resident_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "one",
+      "stage": "cold_range_1000",
+      "repeats": 3,
+      "query_count": {
+        "median": 20,
+        "min": 20,
+        "max": 20,
+        "values": [
+          20,
+          20,
+          20
+        ]
+      },
+      "qps": {
+        "median": 14.065756091767668,
+        "min": 13.4783003064859,
+        "max": 17.52480135079066,
+        "values": [
+          13.4783003064859,
+          17.52480135079066,
+          14.065756091767668
+        ]
+      },
+      "p50_ms": {
+        "median": 60.128060999999995,
+        "min": 50.265978000000004,
+        "max": 67.475845,
+        "values": [
+          67.475845,
+          50.265978000000004,
+          60.128060999999995
+        ]
+      },
+      "p99_ms": {
+        "median": 158.16430400000002,
+        "min": 148.480849,
+        "max": 194.04232499999998,
+        "values": [
+          158.16430400000002,
+          148.480849,
+          194.04232499999998
+        ]
+      },
+      "max_ms": {
+        "median": 158.16430400000002,
+        "min": 148.480849,
+        "max": 194.04232499999998,
+        "values": [
+          158.16430400000002,
+          148.480849,
+          194.04232499999998
+        ]
+      },
+      "first_sql_ms": {
+        "median": 157.006352,
+        "min": 73.13396399999999,
+        "max": 158.16430400000002,
+        "values": [
+          158.16430400000002,
+          73.13396399999999,
+          157.006352
+        ]
+      },
+      "startup_ms": {
+        "median": 289.41139,
+        "min": 262.648367,
+        "max": 355.10744300000005,
+        "values": [
+          289.41139,
+          262.648367,
+          355.10744300000005
+        ]
+      },
+      "query_loop_ms": {
+        "median": 1421.892991,
+        "min": 1141.239755,
+        "max": 1483.866626,
+        "values": [
+          1483.866626,
+          1141.239755,
+          1421.892991
+        ]
+      },
+      "process_wall_ms": {
+        "median": 1782.3217064142227,
+        "min": 1413.6397391557693,
+        "max": 1786.918893456459,
+        "values": [
+          1782.3217064142227,
+          1413.6397391557693,
+          1786.918893456459
+        ]
+      },
+      "query_get": {
+        "median": 99,
+        "min": 99,
+        "max": 99,
+        "values": [
+          99,
+          99,
+          99
+        ]
+      },
+      "process_get": {
+        "median": 102,
+        "min": 102,
+        "max": 102,
+        "values": [
+          102,
+          102,
+          102
+        ]
+      },
+      "query_head": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_head": {
+        "median": 1,
+        "min": 1,
+        "max": 1,
+        "values": [
+          1,
+          1,
+          1
+        ]
+      },
+      "process_http_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_transport_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_base_requests": {
+        "median": 101,
+        "min": 101,
+        "max": 101,
+        "values": [
+          101,
+          101,
+          101
+        ]
+      },
+      "query_range_mib": {
+        "median": 47.81499004364014,
+        "min": 47.81499004364014,
+        "max": 47.81499004364014,
+        "values": [
+          47.81499004364014,
+          47.81499004364014,
+          47.81499004364014
+        ]
+      },
+      "process_range_mib": {
+        "median": 48.95565605163574,
+        "min": 48.95565605163574,
+        "max": 48.95565605163574,
+        "values": [
+          48.95565605163574,
+          48.95565605163574,
+          48.95565605163574
+        ]
+      },
+      "object_downloads": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_download_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "object_hits": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_evictions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_corruptions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_install_failures": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "resident_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "one",
+      "stage": "cold_range_1000_compute_restart",
+      "repeats": 3,
+      "query_count": {
+        "median": 20,
+        "min": 20,
+        "max": 20,
+        "values": [
+          20,
+          20,
+          20
+        ]
+      },
+      "qps": {
+        "median": 17.144218677924364,
+        "min": 17.09542488033878,
+        "max": 19.27329419772737,
+        "values": [
+          19.27329419772737,
+          17.09542488033878,
+          17.144218677924364
+        ]
+      },
+      "p50_ms": {
+        "median": 51.689044,
+        "min": 48.708344000000004,
+        "max": 53.57266,
+        "values": [
+          48.708344000000004,
+          53.57266,
+          51.689044
+        ]
+      },
+      "p99_ms": {
+        "median": 132.096147,
+        "min": 79.76875199999999,
+        "max": 149.00297600000002,
+        "values": [
+          79.76875199999999,
+          132.096147,
+          149.00297600000002
+        ]
+      },
+      "max_ms": {
+        "median": 132.096147,
+        "min": 79.76875199999999,
+        "max": 149.00297600000002,
+        "values": [
+          79.76875199999999,
+          132.096147,
+          149.00297600000002
+        ]
+      },
+      "first_sql_ms": {
+        "median": 132.096147,
+        "min": 79.76875199999999,
+        "max": 149.00297600000002,
+        "values": [
+          79.76875199999999,
+          132.096147,
+          149.00297600000002
+        ]
+      },
+      "startup_ms": {
+        "median": 127.68447799999998,
+        "min": 123.278644,
+        "max": 135.617244,
+        "values": [
+          123.278644,
+          127.68447799999998,
+          135.617244
+        ]
+      },
+      "query_loop_ms": {
+        "median": 1166.574014,
+        "min": 1037.705324,
+        "max": 1169.903652,
+        "values": [
+          1037.705324,
+          1169.903652,
+          1166.574014
+        ]
+      },
+      "process_wall_ms": {
+        "median": 1307.4519634246826,
+        "min": 1170.1243817806244,
+        "max": 1313.5989904403687,
+        "values": [
+          1170.1243817806244,
+          1307.4519634246826,
+          1313.5989904403687
+        ]
+      },
+      "query_get": {
+        "median": 98,
+        "min": 98,
+        "max": 98,
+        "values": [
+          98,
+          98,
+          98
+        ]
+      },
+      "process_get": {
+        "median": 100,
+        "min": 100,
+        "max": 100,
+        "values": [
+          100,
+          100,
+          100
+        ]
+      },
+      "query_head": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_head": {
+        "median": 1,
+        "min": 1,
+        "max": 1,
+        "values": [
+          1,
+          1,
+          1
+        ]
+      },
+      "process_http_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_transport_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_base_requests": {
+        "median": 99,
+        "min": 99,
+        "max": 99,
+        "values": [
+          99,
+          99,
+          99
+        ]
+      },
+      "query_range_mib": {
+        "median": 47.4375,
+        "min": 47.4375,
+        "max": 47.4375,
+        "values": [
+          47.4375,
+          47.4375,
+          47.4375
+        ]
+      },
+      "process_range_mib": {
+        "median": 47.5,
+        "min": 47.5,
+        "max": 47.5,
+        "values": [
+          47.5,
+          47.5,
+          47.5
+        ]
+      },
+      "object_downloads": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_download_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "object_hits": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_evictions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_corruptions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_install_failures": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "resident_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "one",
+      "stage": "cold_range_1000_keeper_restart",
+      "repeats": 3,
+      "query_count": {
+        "median": 20,
+        "min": 20,
+        "max": 20,
+        "values": [
+          20,
+          20,
+          20
+        ]
+      },
+      "qps": {
+        "median": 16.461715388129967,
+        "min": 15.655729579722706,
+        "max": 17.888069876553743,
+        "values": [
+          16.461715388129967,
+          17.888069876553743,
+          15.655729579722706
+        ]
+      },
+      "p50_ms": {
+        "median": 53.704437,
+        "min": 46.166686,
+        "max": 54.940292,
+        "values": [
+          53.704437,
+          46.166686,
+          54.940292
+        ]
+      },
+      "p99_ms": {
+        "median": 133.431042,
+        "min": 132.849719,
+        "max": 148.27193599999998,
+        "values": [
+          132.849719,
+          133.431042,
+          148.27193599999998
+        ]
+      },
+      "max_ms": {
+        "median": 133.431042,
+        "min": 132.849719,
+        "max": 148.27193599999998,
+        "values": [
+          132.849719,
+          133.431042,
+          148.27193599999998
+        ]
+      },
+      "first_sql_ms": {
+        "median": 104.108015,
+        "min": 102.050425,
+        "max": 148.27193599999998,
+        "values": [
+          104.108015,
+          102.050425,
+          148.27193599999998
+        ]
+      },
+      "startup_ms": {
+        "median": 394.771216,
+        "min": 246.834528,
+        "max": 443.36449100000004,
+        "values": [
+          246.834528,
+          394.771216,
+          443.36449100000004
+        ]
+      },
+      "query_loop_ms": {
+        "median": 1214.940213,
+        "min": 1118.063611,
+        "max": 1277.487574,
+        "values": [
+          1214.940213,
+          1118.063611,
+          1277.487574
+        ]
+      },
+      "process_wall_ms": {
+        "median": 1522.2133100032806,
+        "min": 1471.3849425315857,
+        "max": 1731.2047332525253,
+        "values": [
+          1471.3849425315857,
+          1522.2133100032806,
+          1731.2047332525253
+        ]
+      },
+      "query_get": {
+        "median": 99,
+        "min": 99,
+        "max": 99,
+        "values": [
+          99,
+          99,
+          99
+        ]
+      },
+      "process_get": {
+        "median": 102,
+        "min": 102,
+        "max": 102,
+        "values": [
+          102,
+          102,
+          102
+        ]
+      },
+      "query_head": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_head": {
+        "median": 1,
+        "min": 1,
+        "max": 1,
+        "values": [
+          1,
+          1,
+          1
+        ]
+      },
+      "process_http_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_transport_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_base_requests": {
+        "median": 101,
+        "min": 101,
+        "max": 101,
+        "values": [
+          101,
+          101,
+          101
+        ]
+      },
+      "query_range_mib": {
+        "median": 47.81499004364014,
+        "min": 47.81499004364014,
+        "max": 47.81499004364014,
+        "values": [
+          47.81499004364014,
+          47.81499004364014,
+          47.81499004364014
+        ]
+      },
+      "process_range_mib": {
+        "median": 48.95565605163574,
+        "min": 48.95565605163574,
+        "max": 48.95565605163574,
+        "values": [
+          48.95565605163574,
+          48.95565605163574,
+          48.95565605163574
+        ]
+      },
+      "object_downloads": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_download_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "object_hits": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_evictions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_corruptions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_install_failures": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "resident_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "three",
+      "stage": "cold_point",
+      "repeats": 3,
+      "query_count": {
+        "median": 500,
+        "min": 500,
+        "max": 500,
+        "values": [
+          500,
+          500,
+          500
+        ]
+      },
+      "qps": {
+        "median": 82.43379352130461,
+        "min": 77.59717707838965,
+        "max": 84.07528242707596,
+        "values": [
+          84.07528242707596,
+          82.43379352130461,
+          77.59717707838965
+        ]
+      },
+      "p50_ms": {
+        "median": 9.285264999999999,
+        "min": 8.916409,
+        "max": 10.275276,
+        "values": [
+          8.916409,
+          9.285264999999999,
+          10.275276
+        ]
+      },
+      "p99_ms": {
+        "median": 60.55232,
+        "min": 57.992961,
+        "max": 67.992394,
+        "values": [
+          60.55232,
+          57.992961,
+          67.992394
+        ]
+      },
+      "max_ms": {
+        "median": 85.606487,
+        "min": 79.51749099999999,
+        "max": 90.301227,
+        "values": [
+          90.301227,
+          79.51749099999999,
+          85.606487
+        ]
+      },
+      "first_sql_ms": {
+        "median": 60.55232,
+        "min": 57.16069,
+        "max": 60.597192,
+        "values": [
+          60.55232,
+          60.597192,
+          57.16069
+        ]
+      },
+      "startup_ms": {
+        "median": 431.65173400000003,
+        "min": 315.564952,
+        "max": 490.92331299999995,
+        "values": [
+          490.92331299999995,
+          431.65173400000003,
+          315.564952
+        ]
+      },
+      "query_loop_ms": {
+        "median": 6065.47362,
+        "min": 5947.051090000001,
+        "max": 6443.533371,
+        "values": [
+          5947.051090000001,
+          6065.47362,
+          6443.533371
+        ]
+      },
+      "process_wall_ms": {
+        "median": 6612.580507993698,
+        "min": 6512.157469987869,
+        "max": 6776.462659239769,
+        "values": [
+          6612.580507993698,
+          6512.157469987869,
+          6776.462659239769
+        ]
+      },
+      "query_get": {
+        "median": 681,
+        "min": 681,
+        "max": 681,
+        "values": [
+          681,
+          681,
+          681
+        ]
+      },
+      "process_get": {
+        "median": 685,
+        "min": 685,
+        "max": 685,
+        "values": [
+          685,
+          685,
+          685
+        ]
+      },
+      "query_head": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_head": {
+        "median": 2,
+        "min": 2,
+        "max": 2,
+        "values": [
+          2,
+          2,
+          2
+        ]
+      },
+      "process_http_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_transport_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_base_requests": {
+        "median": 683,
+        "min": 683,
+        "max": 683,
+        "values": [
+          683,
+          683,
+          683
+        ]
+      },
+      "query_range_mib": {
+        "median": 44.68999004364014,
+        "min": 44.68999004364014,
+        "max": 44.68999004364014,
+        "values": [
+          44.68999004364014,
+          44.68999004364014,
+          44.68999004364014
+        ]
+      },
+      "process_range_mib": {
+        "median": 45.83065605163574,
+        "min": 45.83065605163574,
+        "max": 45.83065605163574,
+        "values": [
+          45.83065605163574,
+          45.83065605163574,
+          45.83065605163574
+        ]
+      },
+      "object_downloads": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_download_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "object_hits": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_evictions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_corruptions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_install_failures": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "resident_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "three",
+      "stage": "cold_point_compute_restart",
+      "repeats": 3,
+      "query_count": {
+        "median": 500,
+        "min": 500,
+        "max": 500,
+        "values": [
+          500,
+          500,
+          500
+        ]
+      },
+      "qps": {
+        "median": 81.80644866432436,
+        "min": 76.843215719615,
+        "max": 84.33623491761621,
+        "values": [
+          84.33623491761621,
+          76.843215719615,
+          81.80644866432436
+        ]
+      },
+      "p50_ms": {
+        "median": 9.321329,
+        "min": 8.946538,
+        "max": 9.772436,
+        "values": [
+          8.946538,
+          9.772436,
+          9.321329
+        ]
+      },
+      "p99_ms": {
+        "median": 64.581407,
+        "min": 63.66785599999999,
+        "max": 80.63840499999999,
+        "values": [
+          64.581407,
+          80.63840499999999,
+          63.66785599999999
+        ]
+      },
+      "max_ms": {
+        "median": 93.37510999999999,
+        "min": 77.16541600000001,
+        "max": 121.30721799999999,
+        "values": [
+          93.37510999999999,
+          121.30721799999999,
+          77.16541600000001
+        ]
+      },
+      "first_sql_ms": {
+        "median": 48.989487999999994,
+        "min": 32.985085,
+        "max": 66.791466,
+        "values": [
+          66.791466,
+          32.985085,
+          48.989487999999994
+        ]
+      },
+      "startup_ms": {
+        "median": 124.698706,
+        "min": 122.407444,
+        "max": 129.72052,
+        "values": [
+          122.407444,
+          124.698706,
+          129.72052
+        ]
+      },
+      "query_loop_ms": {
+        "median": 6111.987602,
+        "min": 5928.649773,
+        "max": 6506.755284999999,
+        "values": [
+          5928.649773,
+          6506.755284999999,
+          6111.987602
+        ]
+      },
+      "process_wall_ms": {
+        "median": 6257.021635770798,
+        "min": 6174.507781863213,
+        "max": 6646.276772022247,
+        "values": [
+          6174.507781863213,
+          6646.276772022247,
+          6257.021635770798
+        ]
+      },
+      "query_get": {
+        "median": 680,
+        "min": 680,
+        "max": 680,
+        "values": [
+          680,
+          680,
+          680
+        ]
+      },
+      "process_get": {
+        "median": 682,
+        "min": 682,
+        "max": 682,
+        "values": [
+          682,
+          682,
+          682
+        ]
+      },
+      "query_head": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_head": {
+        "median": 1,
+        "min": 1,
+        "max": 1,
+        "values": [
+          1,
+          1,
+          1
+        ]
+      },
+      "process_http_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_transport_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_base_requests": {
+        "median": 681,
+        "min": 681,
+        "max": 681,
+        "values": [
+          681,
+          681,
+          681
+        ]
+      },
+      "query_range_mib": {
+        "median": 44.3125,
+        "min": 44.3125,
+        "max": 44.3125,
+        "values": [
+          44.3125,
+          44.3125,
+          44.3125
+        ]
+      },
+      "process_range_mib": {
+        "median": 44.375,
+        "min": 44.375,
+        "max": 44.375,
+        "values": [
+          44.375,
+          44.375,
+          44.375
+        ]
+      },
+      "object_downloads": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_download_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "object_hits": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_evictions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_corruptions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_install_failures": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "resident_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "three",
+      "stage": "cold_point_keeper_restart",
+      "repeats": 3,
+      "query_count": {
+        "median": 500,
+        "min": 500,
+        "max": 500,
+        "values": [
+          500,
+          500,
+          500
+        ]
+      },
+      "qps": {
+        "median": 78.21109531142008,
+        "min": 74.6467135085792,
+        "max": 80.42732106329426,
+        "values": [
+          80.42732106329426,
+          74.6467135085792,
+          78.21109531142008
+        ]
+      },
+      "p50_ms": {
+        "median": 10.007616,
+        "min": 9.369016,
+        "max": 10.690277,
+        "values": [
+          9.369016,
+          10.690277,
+          10.007616
+        ]
+      },
+      "p99_ms": {
+        "median": 59.449574,
+        "min": 54.879031000000005,
+        "max": 68.19708700000001,
+        "values": [
+          54.879031000000005,
+          68.19708700000001,
+          59.449574
+        ]
+      },
+      "max_ms": {
+        "median": 117.952502,
+        "min": 85.50832,
+        "max": 145.678928,
+        "values": [
+          145.678928,
+          117.952502,
+          85.50832
+        ]
+      },
+      "first_sql_ms": {
+        "median": 51.304483,
+        "min": 50.154866,
+        "max": 54.879031000000005,
+        "values": [
+          54.879031000000005,
+          51.304483,
+          50.154866
+        ]
+      },
+      "startup_ms": {
+        "median": 245.718486,
+        "min": 228.036901,
+        "max": 327.117084,
+        "values": [
+          228.036901,
+          327.117084,
+          245.718486
+        ]
+      },
+      "query_loop_ms": {
+        "median": 6392.954836000001,
+        "min": 6216.792918,
+        "max": 6698.218535,
+        "values": [
+          6216.792918,
+          6698.218535,
+          6392.954836000001
+        ]
+      },
+      "process_wall_ms": {
+        "median": 6655.287191271782,
+        "min": 6459.978237748146,
+        "max": 7040.991708636284,
+        "values": [
+          6459.978237748146,
+          7040.991708636284,
+          6655.287191271782
+        ]
+      },
+      "query_get": {
+        "median": 681,
+        "min": 681,
+        "max": 681,
+        "values": [
+          681,
+          681,
+          681
+        ]
+      },
+      "process_get": {
+        "median": 684,
+        "min": 684,
+        "max": 684,
+        "values": [
+          684,
+          684,
+          684
+        ]
+      },
+      "query_head": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_head": {
+        "median": 1,
+        "min": 1,
+        "max": 1,
+        "values": [
+          1,
+          1,
+          1
+        ]
+      },
+      "process_http_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_transport_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_base_requests": {
+        "median": 683,
+        "min": 683,
+        "max": 683,
+        "values": [
+          683,
+          683,
+          683
+        ]
+      },
+      "query_range_mib": {
+        "median": 44.68999004364014,
+        "min": 44.68999004364014,
+        "max": 44.68999004364014,
+        "values": [
+          44.68999004364014,
+          44.68999004364014,
+          44.68999004364014
+        ]
+      },
+      "process_range_mib": {
+        "median": 45.83065605163574,
+        "min": 45.83065605163574,
+        "max": 45.83065605163574,
+        "values": [
+          45.83065605163574,
+          45.83065605163574,
+          45.83065605163574
+        ]
+      },
+      "object_downloads": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_download_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "object_hits": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_evictions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_corruptions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_install_failures": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "resident_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "three",
+      "stage": "cold_range_1000",
+      "repeats": 3,
+      "query_count": {
+        "median": 20,
+        "min": 20,
+        "max": 20,
+        "values": [
+          20,
+          20,
+          20
+        ]
+      },
+      "qps": {
+        "median": 16.091577062074172,
+        "min": 13.92249147952571,
+        "max": 16.09358551299464,
+        "values": [
+          16.091577062074172,
+          16.09358551299464,
+          13.92249147952571
+        ]
+      },
+      "p50_ms": {
+        "median": 59.958704000000004,
+        "min": 51.667405,
+        "max": 60.752489,
+        "values": [
+          51.667405,
+          59.958704000000004,
+          60.752489
+        ]
+      },
+      "p99_ms": {
+        "median": 181.581427,
+        "min": 152.387138,
+        "max": 195.29576600000001,
+        "values": [
+          195.29576600000001,
+          152.387138,
+          181.581427
+        ]
+      },
+      "max_ms": {
+        "median": 181.581427,
+        "min": 152.387138,
+        "max": 195.29576600000001,
+        "values": [
+          195.29576600000001,
+          152.387138,
+          181.581427
+        ]
+      },
+      "first_sql_ms": {
+        "median": 126.04204399999999,
+        "min": 91.476432,
+        "max": 181.581427,
+        "values": [
+          126.04204399999999,
+          91.476432,
+          181.581427
+        ]
+      },
+      "startup_ms": {
+        "median": 269.312969,
+        "min": 244.809172,
+        "max": 462.65385999999995,
+        "values": [
+          269.312969,
+          244.809172,
+          462.65385999999995
+        ]
+      },
+      "query_loop_ms": {
+        "median": 1242.886258,
+        "min": 1242.731148,
+        "max": 1436.524492,
+        "values": [
+          1242.886258,
+          1242.731148,
+          1436.524492
+        ]
+      },
+      "process_wall_ms": {
+        "median": 1568.0785477161407,
+        "min": 1527.5433361530304,
+        "max": 1915.1765257120132,
+        "values": [
+          1527.5433361530304,
+          1568.0785477161407,
+          1915.1765257120132
+        ]
+      },
+      "query_get": {
+        "median": 99,
+        "min": 99,
+        "max": 99,
+        "values": [
+          99,
+          99,
+          99
+        ]
+      },
+      "process_get": {
+        "median": 102,
+        "min": 102,
+        "max": 102,
+        "values": [
+          102,
+          102,
+          102
+        ]
+      },
+      "query_head": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_head": {
+        "median": 1,
+        "min": 1,
+        "max": 1,
+        "values": [
+          1,
+          1,
+          1
+        ]
+      },
+      "process_http_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_transport_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_base_requests": {
+        "median": 101,
+        "min": 101,
+        "max": 101,
+        "values": [
+          101,
+          101,
+          101
+        ]
+      },
+      "query_range_mib": {
+        "median": 47.81499004364014,
+        "min": 47.81499004364014,
+        "max": 47.81499004364014,
+        "values": [
+          47.81499004364014,
+          47.81499004364014,
+          47.81499004364014
+        ]
+      },
+      "process_range_mib": {
+        "median": 48.95565605163574,
+        "min": 48.95565605163574,
+        "max": 48.95565605163574,
+        "values": [
+          48.95565605163574,
+          48.95565605163574,
+          48.95565605163574
+        ]
+      },
+      "object_downloads": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_download_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "object_hits": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_evictions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_corruptions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_install_failures": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "resident_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "three",
+      "stage": "cold_range_1000_compute_restart",
+      "repeats": 3,
+      "query_count": {
+        "median": 20,
+        "min": 20,
+        "max": 20,
+        "values": [
+          20,
+          20,
+          20
+        ]
+      },
+      "qps": {
+        "median": 15.8875839931584,
+        "min": 15.406691039641046,
+        "max": 16.7134898147968,
+        "values": [
+          16.7134898147968,
+          15.406691039641046,
+          15.8875839931584
+        ]
+      },
+      "p50_ms": {
+        "median": 60.301034,
+        "min": 55.917267,
+        "max": 60.64899,
+        "values": [
+          55.917267,
+          60.64899,
+          60.301034
+        ]
+      },
+      "p99_ms": {
+        "median": 147.013935,
+        "min": 117.47863699999999,
+        "max": 147.088783,
+        "values": [
+          147.088783,
+          147.013935,
+          117.47863699999999
+        ]
+      },
+      "max_ms": {
+        "median": 147.013935,
+        "min": 117.47863699999999,
+        "max": 147.088783,
+        "values": [
+          147.088783,
+          147.013935,
+          117.47863699999999
+        ]
+      },
+      "first_sql_ms": {
+        "median": 147.013935,
+        "min": 92.138356,
+        "max": 147.088783,
+        "values": [
+          147.088783,
+          147.013935,
+          92.138356
+        ]
+      },
+      "startup_ms": {
+        "median": 115.885338,
+        "min": 91.245914,
+        "max": 124.33855700000001,
+        "values": [
+          91.245914,
+          124.33855700000001,
+          115.885338
+        ]
+      },
+      "query_loop_ms": {
+        "median": 1258.844643,
+        "min": 1196.638178,
+        "max": 1298.13728,
+        "values": [
+          1196.638178,
+          1298.13728,
+          1258.844643
+        ]
+      },
+      "process_wall_ms": {
+        "median": 1389.4731253385544,
+        "min": 1303.0342757701874,
+        "max": 1437.3663067817688,
+        "values": [
+          1303.0342757701874,
+          1437.3663067817688,
+          1389.4731253385544
+        ]
+      },
+      "query_get": {
+        "median": 98,
+        "min": 98,
+        "max": 98,
+        "values": [
+          98,
+          98,
+          98
+        ]
+      },
+      "process_get": {
+        "median": 100,
+        "min": 100,
+        "max": 100,
+        "values": [
+          100,
+          100,
+          100
+        ]
+      },
+      "query_head": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_head": {
+        "median": 1,
+        "min": 1,
+        "max": 1,
+        "values": [
+          1,
+          1,
+          1
+        ]
+      },
+      "process_http_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_transport_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_base_requests": {
+        "median": 99,
+        "min": 99,
+        "max": 99,
+        "values": [
+          99,
+          99,
+          99
+        ]
+      },
+      "query_range_mib": {
+        "median": 47.4375,
+        "min": 47.4375,
+        "max": 47.4375,
+        "values": [
+          47.4375,
+          47.4375,
+          47.4375
+        ]
+      },
+      "process_range_mib": {
+        "median": 47.5,
+        "min": 47.5,
+        "max": 47.5,
+        "values": [
+          47.5,
+          47.5,
+          47.5
+        ]
+      },
+      "object_downloads": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_download_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "object_hits": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_evictions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_corruptions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_install_failures": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "resident_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "phase": "disk-off-256",
+      "topology": "three",
+      "stage": "cold_range_1000_keeper_restart",
+      "repeats": 3,
+      "query_count": {
+        "median": 20,
+        "min": 20,
+        "max": 20,
+        "values": [
+          20,
+          20,
+          20
+        ]
+      },
+      "qps": {
+        "median": 14.906079339296141,
+        "min": 12.94217418584144,
+        "max": 15.008410863532033,
+        "values": [
+          15.008410863532033,
+          14.906079339296141,
+          12.94217418584144
+        ]
+      },
+      "p50_ms": {
+        "median": 59.556641,
+        "min": 57.494306,
+        "max": 69.80026000000001,
+        "values": [
+          59.556641,
+          57.494306,
+          69.80026000000001
+        ]
+      },
+      "p99_ms": {
+        "median": 179.812356,
+        "min": 129.282747,
+        "max": 197.89031500000002,
+        "values": [
+          129.282747,
+          179.812356,
+          197.89031500000002
+        ]
+      },
+      "max_ms": {
+        "median": 179.812356,
+        "min": 129.282747,
+        "max": 197.89031500000002,
+        "values": [
+          129.282747,
+          179.812356,
+          197.89031500000002
+        ]
+      },
+      "first_sql_ms": {
+        "median": 123.98500399999999,
+        "min": 112.329527,
+        "max": 125.413416,
+        "values": [
+          112.329527,
+          123.98500399999999,
+          125.413416
+        ]
+      },
+      "startup_ms": {
+        "median": 265.820811,
+        "min": 243.81760599999998,
+        "max": 277.985308,
+        "values": [
+          243.81760599999998,
+          265.820811,
+          277.985308
+        ]
+      },
+      "query_loop_ms": {
+        "median": 1341.734439,
+        "min": 1332.58612,
+        "max": 1545.335406,
+        "values": [
+          1332.58612,
+          1341.734439,
+          1545.335406
+        ]
+      },
+      "process_wall_ms": {
+        "median": 1623.0718940496445,
+        "min": 1591.789349913597,
+        "max": 1968.1158363819122,
+        "values": [
+          1591.789349913597,
+          1623.0718940496445,
+          1968.1158363819122
+        ]
+      },
+      "query_get": {
+        "median": 99,
+        "min": 99,
+        "max": 99,
+        "values": [
+          99,
+          99,
+          99
+        ]
+      },
+      "process_get": {
+        "median": 102,
+        "min": 102,
+        "max": 102,
+        "values": [
+          102,
+          102,
+          102
+        ]
+      },
+      "query_head": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_head": {
+        "median": 1,
+        "min": 1,
+        "max": 1,
+        "values": [
+          1,
+          1,
+          1
+        ]
+      },
+      "process_http_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_transport_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_base_requests": {
+        "median": 101,
+        "min": 101,
+        "max": 101,
+        "values": [
+          101,
+          101,
+          101
+        ]
+      },
+      "query_range_mib": {
+        "median": 47.81499004364014,
+        "min": 47.81499004364014,
+        "max": 47.81499004364014,
+        "values": [
+          47.81499004364014,
+          47.81499004364014,
+          47.81499004364014
+        ]
+      },
+      "process_range_mib": {
+        "median": 48.95565605163574,
+        "min": 48.95565605163574,
+        "max": 48.95565605163574,
+        "values": [
+          48.95565605163574,
+          48.95565605163574,
+          48.95565605163574
+        ]
+      },
+      "object_downloads": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_download_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "object_hits": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_evictions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_corruptions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_install_failures": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "resident_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "one",
+      "stage": "cold_point",
+      "repeats": 3,
+      "query_count": {
+        "median": 500,
+        "min": 500,
+        "max": 500,
+        "values": [
+          500,
+          500,
+          500
+        ]
+      },
+      "qps": {
+        "median": 142.70445455431172,
+        "min": 140.4652030933599,
+        "max": 144.11907870468877,
+        "values": [
+          144.11907870468877,
+          140.4652030933599,
+          142.70445455431172
+        ]
+      },
+      "p50_ms": {
+        "median": 0.185692,
+        "min": 0.164084,
+        "max": 0.193051,
+        "values": [
+          0.185692,
+          0.193051,
+          0.164084
+        ]
+      },
+      "p99_ms": {
+        "median": 1.1601350000000001,
+        "min": 1.112481,
+        "max": 1.2582769999999999,
+        "values": [
+          1.2582769999999999,
+          1.1601350000000001,
+          1.112481
+        ]
+      },
+      "max_ms": {
+        "median": 791.745729,
+        "min": 785.247321,
+        "max": 803.043669,
+        "values": [
+          785.247321,
+          803.043669,
+          791.745729
+        ]
+      },
+      "first_sql_ms": {
+        "median": 791.745729,
+        "min": 785.247321,
+        "max": 803.043669,
+        "values": [
+          785.247321,
+          803.043669,
+          791.745729
+        ]
+      },
+      "startup_ms": {
+        "median": 1193.539769,
+        "min": 1174.30547,
+        "max": 1228.779892,
+        "values": [
+          1193.539769,
+          1228.779892,
+          1174.30547
+        ]
+      },
+      "query_loop_ms": {
+        "median": 3503.744866,
+        "min": 3469.353291,
+        "max": 3559.600449,
+        "values": [
+          3469.353291,
+          3559.600449,
+          3503.744866
+        ]
+      },
+      "process_wall_ms": {
+        "median": 4687.9232078790665,
+        "min": 4673.353284597397,
+        "max": 4798.246443271637,
+        "values": [
+          4673.353284597397,
+          4798.246443271637,
+          4687.9232078790665
+        ]
+      },
+      "query_get": {
+        "median": 6,
+        "min": 6,
+        "max": 6,
+        "values": [
+          6,
+          6,
+          6
+        ]
+      },
+      "process_get": {
+        "median": 10,
+        "min": 10,
+        "max": 10,
+        "values": [
+          10,
+          10,
+          10
+        ]
+      },
+      "query_head": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_head": {
+        "median": 2,
+        "min": 2,
+        "max": 2,
+        "values": [
+          2,
+          2,
+          2
+        ]
+      },
+      "process_http_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_transport_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_base_requests": {
+        "median": 8,
+        "min": 8,
+        "max": 8,
+        "values": [
+          8,
+          8,
+          8
+        ]
+      },
+      "query_range_mib": {
+        "median": 281.9481077194214,
+        "min": 281.9481077194214,
+        "max": 281.9481077194214,
+        "values": [
+          281.9481077194214,
+          281.9481077194214,
+          281.9481077194214
+        ]
+      },
+      "process_range_mib": {
+        "median": 347.02633476257324,
+        "min": 347.02633476257324,
+        "max": 347.02633476257324,
+        "values": [
+          347.02633476257324,
+          347.02633476257324,
+          347.02633476257324
+        ]
+      },
+      "object_downloads": {
+        "median": 8,
+        "min": 8,
+        "max": 8,
+        "values": [
+          8,
+          8,
+          8
+        ]
+      },
+      "object_download_mib": {
+        "median": 347.02633476257324,
+        "min": 347.02633476257324,
+        "max": 347.02633476257324,
+        "values": [
+          347.02633476257324,
+          347.02633476257324,
+          347.02633476257324
+        ]
+      },
+      "object_hits": {
+        "median": 675,
+        "min": 675,
+        "max": 675,
+        "values": [
+          675,
+          675,
+          675
+        ]
+      },
+      "object_evictions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_corruptions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_install_failures": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "resident_mib": {
+        "median": 347.02633476257324,
+        "min": 347.02633476257324,
+        "max": 347.02633476257324,
+        "values": [
+          347.02633476257324,
+          347.02633476257324,
+          347.02633476257324
+        ]
+      }
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "one",
+      "stage": "cold_point_compute_restart",
+      "repeats": 3,
+      "query_count": {
+        "median": 500,
+        "min": 500,
+        "max": 500,
+        "values": [
+          500,
+          500,
+          500
+        ]
+      },
+      "qps": {
+        "median": 4089.8122107102004,
+        "min": 3855.9027547494693,
+        "max": 4342.667828347681,
+        "values": [
+          4342.667828347681,
+          4089.8122107102004,
+          3855.9027547494693
+        ]
+      },
+      "p50_ms": {
+        "median": 0.210707,
+        "min": 0.209304,
+        "max": 0.235835,
+        "values": [
+          0.210707,
+          0.209304,
+          0.235835
+        ]
+      },
+      "p99_ms": {
+        "median": 0.5784969999999999,
+        "min": 0.5196740000000001,
+        "max": 0.7222,
+        "values": [
+          0.5196740000000001,
+          0.5784969999999999,
+          0.7222
+        ]
+      },
+      "max_ms": {
+        "median": 1.583182,
+        "min": 1.5614089999999998,
+        "max": 1.633367,
+        "values": [
+          1.633367,
+          1.5614089999999998,
+          1.583182
+        ]
+      },
+      "first_sql_ms": {
+        "median": 1.583182,
+        "min": 1.5614089999999998,
+        "max": 1.633367,
+        "values": [
+          1.633367,
+          1.5614089999999998,
+          1.583182
+        ]
+      },
+      "startup_ms": {
+        "median": 117.865079,
+        "min": 111.102571,
+        "max": 182.45234799999997,
+        "values": [
+          182.45234799999997,
+          117.865079,
+          111.102571
+        ]
+      },
+      "query_loop_ms": {
+        "median": 122.255002,
+        "min": 115.136598,
+        "max": 129.67132,
+        "values": [
+          115.136598,
+          122.255002,
+          129.67132
+        ]
+      },
+      "process_wall_ms": {
+        "median": 249.87979233264923,
+        "min": 249.75214898586273,
+        "max": 307.2722554206848,
+        "values": [
+          307.2722554206848,
+          249.75214898586273,
+          249.87979233264923
+        ]
+      },
+      "query_get": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_get": {
+        "median": 1,
+        "min": 1,
+        "max": 1,
+        "values": [
+          1,
+          1,
+          1
+        ]
+      },
+      "query_head": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_head": {
+        "median": 1,
+        "min": 1,
+        "max": 1,
+        "values": [
+          1,
+          1,
+          1
+        ]
+      },
+      "process_http_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_transport_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_base_requests": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "query_range_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "process_range_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "object_downloads": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_download_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "object_hits": {
+        "median": 681,
+        "min": 681,
+        "max": 681,
+        "values": [
+          681,
+          681,
+          681
+        ]
+      },
+      "object_evictions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_corruptions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_install_failures": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "resident_mib": {
+        "median": 347.02633476257324,
+        "min": 347.02633476257324,
+        "max": 347.02633476257324,
+        "values": [
+          347.02633476257324,
+          347.02633476257324,
+          347.02633476257324
+        ]
+      }
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "one",
+      "stage": "cold_point_keeper_restart",
+      "repeats": 3,
+      "query_count": {
+        "median": 500,
+        "min": 500,
+        "max": 500,
+        "values": [
+          500,
+          500,
+          500
+        ]
+      },
+      "qps": {
+        "median": 2681.6082301774513,
+        "min": 2444.622982323088,
+        "max": 2908.3222997886646,
+        "values": [
+          2908.3222997886646,
+          2444.622982323088,
+          2681.6082301774513
+        ]
+      },
+      "p50_ms": {
+        "median": 0.15674100000000002,
+        "min": 0.156524,
+        "max": 0.203278,
+        "values": [
+          0.15674100000000002,
+          0.203278,
+          0.156524
+        ]
+      },
+      "p99_ms": {
+        "median": 1.892446,
+        "min": 1.787231,
+        "max": 1.948095,
+        "values": [
+          1.787231,
+          1.892446,
+          1.948095
+        ]
+      },
+      "max_ms": {
+        "median": 22.103875,
+        "min": 18.671180999999997,
+        "max": 22.740197,
+        "values": [
+          18.671180999999997,
+          22.103875,
+          22.740197
+        ]
+      },
+      "first_sql_ms": {
+        "median": 22.103875,
+        "min": 18.671180999999997,
+        "max": 22.740197,
+        "values": [
+          18.671180999999997,
+          22.103875,
+          22.740197
+        ]
+      },
+      "startup_ms": {
+        "median": 148.390827,
+        "min": 120.68140500000001,
+        "max": 240.532436,
+        "values": [
+          120.68140500000001,
+          240.532436,
+          148.390827
+        ]
+      },
+      "query_loop_ms": {
+        "median": 186.455275,
+        "min": 171.920423,
+        "max": 204.530516,
+        "values": [
+          171.920423,
+          204.530516,
+          186.455275
+        ]
+      },
+      "process_wall_ms": {
+        "median": 344.266876578331,
+        "min": 302.1795004606247,
+        "max": 454.5665979385376,
+        "values": [
+          302.1795004606247,
+          454.5665979385376,
+          344.266876578331
+        ]
+      },
+      "query_get": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_get": {
+        "median": 1,
+        "min": 1,
+        "max": 1,
+        "values": [
+          1,
+          1,
+          1
+        ]
+      },
+      "query_head": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_head": {
+        "median": 1,
+        "min": 1,
+        "max": 1,
+        "values": [
+          1,
+          1,
+          1
+        ]
+      },
+      "process_http_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_transport_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_base_requests": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "query_range_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "process_range_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "object_downloads": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_download_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "object_hits": {
+        "median": 683,
+        "min": 683,
+        "max": 683,
+        "values": [
+          683,
+          683,
+          683
+        ]
+      },
+      "object_evictions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_corruptions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_install_failures": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "resident_mib": {
+        "median": 347.02633476257324,
+        "min": 347.02633476257324,
+        "max": 347.02633476257324,
+        "values": [
+          347.02633476257324,
+          347.02633476257324,
+          347.02633476257324
+        ]
+      }
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "one",
+      "stage": "cold_range_1000",
+      "repeats": 3,
+      "query_count": {
+        "median": 20,
+        "min": 20,
+        "max": 20,
+        "values": [
+          20,
+          20,
+          20
+        ]
+      },
+      "qps": {
+        "median": 5.601031371676368,
+        "min": 5.508147945198601,
+        "max": 5.6161101273009075,
+        "values": [
+          5.6161101273009075,
+          5.508147945198601,
+          5.601031371676368
+        ]
+      },
+      "p50_ms": {
+        "median": 9.258872,
+        "min": 8.908437,
+        "max": 9.489972,
+        "values": [
+          9.489972,
+          9.258872,
+          8.908437
+        ]
+      },
+      "p99_ms": {
+        "median": 783.3691120000001,
+        "min": 781.511051,
+        "max": 806.385279,
+        "values": [
+          783.3691120000001,
+          806.385279,
+          781.511051
+        ]
+      },
+      "max_ms": {
+        "median": 783.3691120000001,
+        "min": 781.511051,
+        "max": 806.385279,
+        "values": [
+          783.3691120000001,
+          806.385279,
+          781.511051
+        ]
+      },
+      "first_sql_ms": {
+        "median": 777.70847,
+        "min": 773.741583,
+        "max": 806.385279,
+        "values": [
+          773.741583,
+          806.385279,
+          777.70847
+        ]
+      },
+      "startup_ms": {
+        "median": 1020.089553,
+        "min": 983.37779,
+        "max": 1152.2186219999999,
+        "values": [
+          1020.089553,
+          1152.2186219999999,
+          983.37779
+        ]
+      },
+      "query_loop_ms": {
+        "median": 3570.77093,
+        "min": 3561.183728,
+        "max": 3630.984534,
+        "values": [
+          3561.183728,
+          3630.984534,
+          3570.77093
+        ]
+      },
+      "process_wall_ms": {
+        "median": 4589.735195040703,
+        "min": 4563.637971878052,
+        "max": 4792.818397283554,
+        "values": [
+          4589.735195040703,
+          4792.818397283554,
+          4563.637971878052
+        ]
+      },
+      "query_get": {
+        "median": 6,
+        "min": 6,
+        "max": 6,
+        "values": [
+          6,
+          6,
+          6
+        ]
+      },
+      "process_get": {
+        "median": 9,
+        "min": 9,
+        "max": 9,
+        "values": [
+          9,
+          9,
+          9
+        ]
+      },
+      "query_head": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_head": {
+        "median": 1,
+        "min": 1,
+        "max": 1,
+        "values": [
+          1,
+          1,
+          1
+        ]
+      },
+      "process_http_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_transport_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_base_requests": {
+        "median": 8,
+        "min": 8,
+        "max": 8,
+        "values": [
+          8,
+          8,
+          8
+        ]
+      },
+      "query_range_mib": {
+        "median": 281.9481077194214,
+        "min": 281.9481077194214,
+        "max": 281.9481077194214,
+        "values": [
+          281.9481077194214,
+          281.9481077194214,
+          281.9481077194214
+        ]
+      },
+      "process_range_mib": {
+        "median": 347.02633476257324,
+        "min": 347.02633476257324,
+        "max": 347.02633476257324,
+        "values": [
+          347.02633476257324,
+          347.02633476257324,
+          347.02633476257324
+        ]
+      },
+      "object_downloads": {
+        "median": 8,
+        "min": 8,
+        "max": 8,
+        "values": [
+          8,
+          8,
+          8
+        ]
+      },
+      "object_download_mib": {
+        "median": 347.02633476257324,
+        "min": 347.02633476257324,
+        "max": 347.02633476257324,
+        "values": [
+          347.02633476257324,
+          347.02633476257324,
+          347.02633476257324
+        ]
+      },
+      "object_hits": {
+        "median": 93,
+        "min": 93,
+        "max": 93,
+        "values": [
+          93,
+          93,
+          93
+        ]
+      },
+      "object_evictions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_corruptions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_install_failures": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "resident_mib": {
+        "median": 347.02633476257324,
+        "min": 347.02633476257324,
+        "max": 347.02633476257324,
+        "values": [
+          347.02633476257324,
+          347.02633476257324,
+          347.02633476257324
+        ]
+      }
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "one",
+      "stage": "cold_range_1000_compute_restart",
+      "repeats": 3,
+      "query_count": {
+        "median": 20,
+        "min": 20,
+        "max": 20,
+        "values": [
+          20,
+          20,
+          20
+        ]
+      },
+      "qps": {
+        "median": 111.14461256721916,
+        "min": 108.22549474473232,
+        "max": 117.32549517679877,
+        "values": [
+          108.22549474473232,
+          111.14461256721916,
+          117.32549517679877
+        ]
+      },
+      "p50_ms": {
+        "median": 8.984295,
+        "min": 8.695749,
+        "max": 9.122404000000001,
+        "values": [
+          9.122404000000001,
+          8.984295,
+          8.695749
+        ]
+      },
+      "p99_ms": {
+        "median": 11.535673999999998,
+        "min": 11.20203,
+        "max": 14.174681,
+        "values": [
+          14.174681,
+          11.20203,
+          11.535673999999998
+        ]
+      },
+      "max_ms": {
+        "median": 11.535673999999998,
+        "min": 11.20203,
+        "max": 14.174681,
+        "values": [
+          14.174681,
+          11.20203,
+          11.535673999999998
+        ]
+      },
+      "first_sql_ms": {
+        "median": 11.476992000000001,
+        "min": 11.162510000000001,
+        "max": 11.535673999999998,
+        "values": [
+          11.476992000000001,
+          11.162510000000001,
+          11.535673999999998
+        ]
+      },
+      "startup_ms": {
+        "median": 106.48415,
+        "min": 94.286271,
+        "max": 136.993809,
+        "values": [
+          136.993809,
+          94.286271,
+          106.48415
+        ]
+      },
+      "query_loop_ms": {
+        "median": 179.945744,
+        "min": 170.46593299999998,
+        "max": 184.79934,
+        "values": [
+          184.79934,
+          179.945744,
+          170.46593299999998
+        ]
+      },
+      "process_wall_ms": {
+        "median": 286.19053959846497,
+        "min": 283.5236191749573,
+        "max": 331.1212807893753,
+        "values": [
+          331.1212807893753,
+          283.5236191749573,
+          286.19053959846497
+        ]
+      },
+      "query_get": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_get": {
+        "median": 1,
+        "min": 1,
+        "max": 1,
+        "values": [
+          1,
+          1,
+          1
+        ]
+      },
+      "query_head": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_head": {
+        "median": 1,
+        "min": 1,
+        "max": 1,
+        "values": [
+          1,
+          1,
+          1
+        ]
+      },
+      "process_http_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_transport_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_base_requests": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "query_range_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "process_range_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "object_downloads": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_download_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "object_hits": {
+        "median": 99,
+        "min": 99,
+        "max": 99,
+        "values": [
+          99,
+          99,
+          99
+        ]
+      },
+      "object_evictions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_corruptions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_install_failures": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "resident_mib": {
+        "median": 347.02633476257324,
+        "min": 347.02633476257324,
+        "max": 347.02633476257324,
+        "values": [
+          347.02633476257324,
+          347.02633476257324,
+          347.02633476257324
+        ]
+      }
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "one",
+      "stage": "cold_range_1000_keeper_restart",
+      "repeats": 3,
+      "query_count": {
+        "median": 20,
+        "min": 20,
+        "max": 20,
+        "values": [
+          20,
+          20,
+          20
+        ]
+      },
+      "qps": {
+        "median": 77.04911950327296,
+        "min": 73.66402491635552,
+        "max": 81.5095317490956,
+        "values": [
+          77.04911950327296,
+          73.66402491635552,
+          81.5095317490956
+        ]
+      },
+      "p50_ms": {
+        "median": 9.349146,
+        "min": 8.889426,
+        "max": 9.444552,
+        "values": [
+          9.349146,
+          9.444552,
+          8.889426
+        ]
+      },
+      "p99_ms": {
+        "median": 30.19633,
+        "min": 28.436320000000002,
+        "max": 32.827545,
+        "values": [
+          30.19633,
+          32.827545,
+          28.436320000000002
+        ]
+      },
+      "max_ms": {
+        "median": 30.19633,
+        "min": 28.436320000000002,
+        "max": 32.827545,
+        "values": [
+          30.19633,
+          32.827545,
+          28.436320000000002
+        ]
+      },
+      "first_sql_ms": {
+        "median": 28.907698999999997,
+        "min": 28.436320000000002,
+        "max": 32.827545,
+        "values": [
+          28.907698999999997,
+          32.827545,
+          28.436320000000002
+        ]
+      },
+      "startup_ms": {
+        "median": 134.800937,
+        "min": 130.844016,
+        "max": 161.53086,
+        "values": [
+          161.53086,
+          130.844016,
+          134.800937
+        ]
+      },
+      "query_loop_ms": {
+        "median": 259.57467299999996,
+        "min": 245.37007599999998,
+        "max": 271.502949,
+        "values": [
+          259.57467299999996,
+          271.502949,
+          245.37007599999998
+        ]
+      },
+      "process_wall_ms": {
+        "median": 411.7130786180496,
+        "min": 390.7293379306793,
+        "max": 430.80344796180725,
+        "values": [
+          430.80344796180725,
+          411.7130786180496,
+          390.7293379306793
+        ]
+      },
+      "query_get": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_get": {
+        "median": 1,
+        "min": 1,
+        "max": 1,
+        "values": [
+          1,
+          1,
+          1
+        ]
+      },
+      "query_head": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_head": {
+        "median": 1,
+        "min": 1,
+        "max": 1,
+        "values": [
+          1,
+          1,
+          1
+        ]
+      },
+      "process_http_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_transport_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_base_requests": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "query_range_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "process_range_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "object_downloads": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_download_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "object_hits": {
+        "median": 101,
+        "min": 101,
+        "max": 101,
+        "values": [
+          101,
+          101,
+          101
+        ]
+      },
+      "object_evictions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_corruptions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_install_failures": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "resident_mib": {
+        "median": 347.02633476257324,
+        "min": 347.02633476257324,
+        "max": 347.02633476257324,
+        "values": [
+          347.02633476257324,
+          347.02633476257324,
+          347.02633476257324
+        ]
+      }
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "three",
+      "stage": "cold_point",
+      "repeats": 3,
+      "query_count": {
+        "median": 500,
+        "min": 500,
+        "max": 500,
+        "values": [
+          500,
+          500,
+          500
+        ]
+      },
+      "qps": {
+        "median": 137.4840293017831,
+        "min": 128.6150272981447,
+        "max": 138.23482085040922,
+        "values": [
+          138.23482085040922,
+          128.6150272981447,
+          137.4840293017831
+        ]
+      },
+      "p50_ms": {
+        "median": 0.370547,
+        "min": 0.298555,
+        "max": 0.405224,
+        "values": [
+          0.405224,
+          0.370547,
+          0.298555
+        ]
+      },
+      "p99_ms": {
+        "median": 1.40203,
+        "min": 1.318208,
+        "max": 1.418798,
+        "values": [
+          1.318208,
+          1.40203,
+          1.418798
+        ]
+      },
+      "max_ms": {
+        "median": 804.59815,
+        "min": 786.993862,
+        "max": 982.067672,
+        "values": [
+          786.993862,
+          982.067672,
+          804.59815
+        ]
+      },
+      "first_sql_ms": {
+        "median": 804.59815,
+        "min": 786.993862,
+        "max": 809.361124,
+        "values": [
+          786.993862,
+          809.361124,
+          804.59815
+        ]
+      },
+      "startup_ms": {
+        "median": 1233.25525,
+        "min": 1103.4619089999999,
+        "max": 1686.0431,
+        "values": [
+          1103.4619089999999,
+          1233.25525,
+          1686.0431
+        ]
+      },
+      "query_loop_ms": {
+        "median": 3636.786051,
+        "min": 3617.03366,
+        "max": 3887.570609,
+        "values": [
+          3617.03366,
+          3887.570609,
+          3636.786051
+        ]
+      },
+      "process_wall_ms": {
+        "median": 5137.731820344925,
+        "min": 4736.648336052895,
+        "max": 5337.300315499306,
+        "values": [
+          4736.648336052895,
+          5137.731820344925,
+          5337.300315499306
+        ]
+      },
+      "query_get": {
+        "median": 6,
+        "min": 6,
+        "max": 6,
+        "values": [
+          6,
+          6,
+          6
+        ]
+      },
+      "process_get": {
+        "median": 10,
+        "min": 10,
+        "max": 10,
+        "values": [
+          10,
+          10,
+          10
+        ]
+      },
+      "query_head": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_head": {
+        "median": 2,
+        "min": 2,
+        "max": 2,
+        "values": [
+          2,
+          2,
+          2
+        ]
+      },
+      "process_http_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_transport_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_base_requests": {
+        "median": 8,
+        "min": 8,
+        "max": 8,
+        "values": [
+          8,
+          8,
+          8
+        ]
+      },
+      "query_range_mib": {
+        "median": 281.9481077194214,
+        "min": 281.9481077194214,
+        "max": 281.9481077194214,
+        "values": [
+          281.9481077194214,
+          281.9481077194214,
+          281.9481077194214
+        ]
+      },
+      "process_range_mib": {
+        "median": 347.02633476257324,
+        "min": 347.02633476257324,
+        "max": 347.02633476257324,
+        "values": [
+          347.02633476257324,
+          347.02633476257324,
+          347.02633476257324
+        ]
+      },
+      "object_downloads": {
+        "median": 8,
+        "min": 8,
+        "max": 8,
+        "values": [
+          8,
+          8,
+          8
+        ]
+      },
+      "object_download_mib": {
+        "median": 347.02633476257324,
+        "min": 347.02633476257324,
+        "max": 347.02633476257324,
+        "values": [
+          347.02633476257324,
+          347.02633476257324,
+          347.02633476257324
+        ]
+      },
+      "object_hits": {
+        "median": 675,
+        "min": 675,
+        "max": 675,
+        "values": [
+          675,
+          675,
+          675
+        ]
+      },
+      "object_evictions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_corruptions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_install_failures": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "resident_mib": {
+        "median": 347.02633476257324,
+        "min": 347.02633476257324,
+        "max": 347.02633476257324,
+        "values": [
+          347.02633476257324,
+          347.02633476257324,
+          347.02633476257324
+        ]
+      }
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "three",
+      "stage": "cold_point_compute_restart",
+      "repeats": 3,
+      "query_count": {
+        "median": 500,
+        "min": 500,
+        "max": 500,
+        "values": [
+          500,
+          500,
+          500
+        ]
+      },
+      "qps": {
+        "median": 2140.6473831442,
+        "min": 2100.394593570874,
+        "max": 2361.503119973054,
+        "values": [
+          2140.6473831442,
+          2100.394593570874,
+          2361.503119973054
+        ]
+      },
+      "p50_ms": {
+        "median": 0.411886,
+        "min": 0.336309,
+        "max": 0.418632,
+        "values": [
+          0.411886,
+          0.418632,
+          0.336309
+        ]
+      },
+      "p99_ms": {
+        "median": 0.8635029999999999,
+        "min": 0.77625,
+        "max": 0.94709,
+        "values": [
+          0.8635029999999999,
+          0.94709,
+          0.77625
+        ]
+      },
+      "max_ms": {
+        "median": 2.0773200000000003,
+        "min": 1.907892,
+        "max": 2.298163,
+        "values": [
+          2.0773200000000003,
+          2.298163,
+          1.907892
+        ]
+      },
+      "first_sql_ms": {
+        "median": 2.0773200000000003,
+        "min": 1.907892,
+        "max": 2.298163,
+        "values": [
+          2.0773200000000003,
+          2.298163,
+          1.907892
+        ]
+      },
+      "startup_ms": {
+        "median": 119.610331,
+        "min": 116.418015,
+        "max": 449.45921,
+        "values": [
+          119.610331,
+          449.45921,
+          116.418015
+        ]
+      },
+      "query_loop_ms": {
+        "median": 233.57420000000002,
+        "min": 211.72955299999998,
+        "max": 238.050508,
+        "values": [
+          233.57420000000002,
+          238.050508,
+          211.72955299999998
+        ]
+      },
+      "process_wall_ms": {
+        "median": 367.82753467559814,
+        "min": 342.55896508693695,
+        "max": 702.1443396806717,
+        "values": [
+          367.82753467559814,
+          702.1443396806717,
+          342.55896508693695
+        ]
+      },
+      "query_get": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_get": {
+        "median": 1,
+        "min": 1,
+        "max": 1,
+        "values": [
+          1,
+          1,
+          1
+        ]
+      },
+      "query_head": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_head": {
+        "median": 1,
+        "min": 1,
+        "max": 1,
+        "values": [
+          1,
+          1,
+          1
+        ]
+      },
+      "process_http_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_transport_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_base_requests": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "query_range_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "process_range_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "object_downloads": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_download_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "object_hits": {
+        "median": 681,
+        "min": 681,
+        "max": 681,
+        "values": [
+          681,
+          681,
+          681
+        ]
+      },
+      "object_evictions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_corruptions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_install_failures": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "resident_mib": {
+        "median": 347.02633476257324,
+        "min": 347.02633476257324,
+        "max": 347.02633476257324,
+        "values": [
+          347.02633476257324,
+          347.02633476257324,
+          347.02633476257324
+        ]
+      }
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "three",
+      "stage": "cold_point_keeper_restart",
+      "repeats": 3,
+      "query_count": {
+        "median": 500,
+        "min": 500,
+        "max": 500,
+        "values": [
+          500,
+          500,
+          500
+        ]
+      },
+      "qps": {
+        "median": 1692.895864754468,
+        "min": 1522.1669010281084,
+        "max": 1710.5420766341392,
+        "values": [
+          1692.895864754468,
+          1522.1669010281084,
+          1710.5420766341392
+        ]
+      },
+      "p50_ms": {
+        "median": 0.347594,
+        "min": 0.33418400000000004,
+        "max": 0.39127900000000004,
+        "values": [
+          0.33418400000000004,
+          0.39127900000000004,
+          0.347594
+        ]
+      },
+      "p99_ms": {
+        "median": 2.324814,
+        "min": 2.020911,
+        "max": 2.405085,
+        "values": [
+          2.405085,
+          2.324814,
+          2.020911
+        ]
+      },
+      "max_ms": {
+        "median": 20.352043000000002,
+        "min": 19.443863,
+        "max": 23.900088999999998,
+        "values": [
+          19.443863,
+          23.900088999999998,
+          20.352043000000002
+        ]
+      },
+      "first_sql_ms": {
+        "median": 20.352043000000002,
+        "min": 19.443863,
+        "max": 23.900088999999998,
+        "values": [
+          19.443863,
+          23.900088999999998,
+          20.352043000000002
+        ]
+      },
+      "startup_ms": {
+        "median": 136.23477400000002,
+        "min": 133.10425800000002,
+        "max": 140.099266,
+        "values": [
+          136.23477400000002,
+          133.10425800000002,
+          140.099266
+        ]
+      },
+      "query_loop_ms": {
+        "median": 295.351894,
+        "min": 292.304999,
+        "max": 328.479091,
+        "values": [
+          295.351894,
+          328.479091,
+          292.304999
+        ]
+      },
+      "process_wall_ms": {
+        "median": 505.97287714481354,
+        "min": 447.15261459350586,
+        "max": 598.0166643857956,
+        "values": [
+          447.15261459350586,
+          598.0166643857956,
+          505.97287714481354
+        ]
+      },
+      "query_get": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_get": {
+        "median": 1,
+        "min": 1,
+        "max": 1,
+        "values": [
+          1,
+          1,
+          1
+        ]
+      },
+      "query_head": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_head": {
+        "median": 1,
+        "min": 1,
+        "max": 1,
+        "values": [
+          1,
+          1,
+          1
+        ]
+      },
+      "process_http_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_transport_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_base_requests": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "query_range_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "process_range_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "object_downloads": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_download_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "object_hits": {
+        "median": 683,
+        "min": 683,
+        "max": 683,
+        "values": [
+          683,
+          683,
+          683
+        ]
+      },
+      "object_evictions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_corruptions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_install_failures": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "resident_mib": {
+        "median": 347.02633476257324,
+        "min": 347.02633476257324,
+        "max": 347.02633476257324,
+        "values": [
+          347.02633476257324,
+          347.02633476257324,
+          347.02633476257324
+        ]
+      }
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "three",
+      "stage": "cold_range_1000",
+      "repeats": 3,
+      "query_count": {
+        "median": 20,
+        "min": 20,
+        "max": 20,
+        "values": [
+          20,
+          20,
+          20
+        ]
+      },
+      "qps": {
+        "median": 5.5670056118734506,
+        "min": 5.461861435711031,
+        "max": 5.568500517229475,
+        "values": [
+          5.568500517229475,
+          5.461861435711031,
+          5.5670056118734506
+        ]
+      },
+      "p50_ms": {
+        "median": 11.554696,
+        "min": 10.898891,
+        "max": 11.629511,
+        "values": [
+          11.554696,
+          11.629511,
+          10.898891
+        ]
+      },
+      "p99_ms": {
+        "median": 783.684183,
+        "min": 782.700932,
+        "max": 800.114468,
+        "values": [
+          783.684183,
+          800.114468,
+          782.700932
+        ]
+      },
+      "max_ms": {
+        "median": 783.684183,
+        "min": 782.700932,
+        "max": 800.114468,
+        "values": [
+          783.684183,
+          800.114468,
+          782.700932
+        ]
+      },
+      "first_sql_ms": {
+        "median": 783.684183,
+        "min": 782.700932,
+        "max": 800.114468,
+        "values": [
+          783.684183,
+          800.114468,
+          782.700932
+        ]
+      },
+      "startup_ms": {
+        "median": 1036.55488,
+        "min": 994.363793,
+        "max": 1094.014307,
+        "values": [
+          1036.55488,
+          1094.014307,
+          994.363793
+        ]
+      },
+      "query_loop_ms": {
+        "median": 3592.595624,
+        "min": 3591.631165,
+        "max": 3661.755289,
+        "values": [
+          3591.631165,
+          3661.755289,
+          3592.595624
+        ]
+      },
+      "process_wall_ms": {
+        "median": 4643.307879567146,
+        "min": 4602.535381913185,
+        "max": 4771.2142765522,
+        "values": [
+          4643.307879567146,
+          4771.2142765522,
+          4602.535381913185
+        ]
+      },
+      "query_get": {
+        "median": 6,
+        "min": 6,
+        "max": 6,
+        "values": [
+          6,
+          6,
+          6
+        ]
+      },
+      "process_get": {
+        "median": 9,
+        "min": 9,
+        "max": 9,
+        "values": [
+          9,
+          9,
+          9
+        ]
+      },
+      "query_head": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_head": {
+        "median": 1,
+        "min": 1,
+        "max": 1,
+        "values": [
+          1,
+          1,
+          1
+        ]
+      },
+      "process_http_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_transport_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_base_requests": {
+        "median": 8,
+        "min": 8,
+        "max": 8,
+        "values": [
+          8,
+          8,
+          8
+        ]
+      },
+      "query_range_mib": {
+        "median": 281.9481077194214,
+        "min": 281.9481077194214,
+        "max": 281.9481077194214,
+        "values": [
+          281.9481077194214,
+          281.9481077194214,
+          281.9481077194214
+        ]
+      },
+      "process_range_mib": {
+        "median": 347.02633476257324,
+        "min": 347.02633476257324,
+        "max": 347.02633476257324,
+        "values": [
+          347.02633476257324,
+          347.02633476257324,
+          347.02633476257324
+        ]
+      },
+      "object_downloads": {
+        "median": 8,
+        "min": 8,
+        "max": 8,
+        "values": [
+          8,
+          8,
+          8
+        ]
+      },
+      "object_download_mib": {
+        "median": 347.02633476257324,
+        "min": 347.02633476257324,
+        "max": 347.02633476257324,
+        "values": [
+          347.02633476257324,
+          347.02633476257324,
+          347.02633476257324
+        ]
+      },
+      "object_hits": {
+        "median": 93,
+        "min": 93,
+        "max": 93,
+        "values": [
+          93,
+          93,
+          93
+        ]
+      },
+      "object_evictions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_corruptions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_install_failures": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "resident_mib": {
+        "median": 347.02633476257324,
+        "min": 347.02633476257324,
+        "max": 347.02633476257324,
+        "values": [
+          347.02633476257324,
+          347.02633476257324,
+          347.02633476257324
+        ]
+      }
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "three",
+      "stage": "cold_range_1000_compute_restart",
+      "repeats": 3,
+      "query_count": {
+        "median": 20,
+        "min": 20,
+        "max": 20,
+        "values": [
+          20,
+          20,
+          20
+        ]
+      },
+      "qps": {
+        "median": 91.64840232387537,
+        "min": 91.23291301053048,
+        "max": 100.45462498492866,
+        "values": [
+          91.64840232387537,
+          91.23291301053048,
+          100.45462498492866
+        ]
+      },
+      "p50_ms": {
+        "median": 11.324387,
+        "min": 10.148917,
+        "max": 11.354451,
+        "values": [
+          11.324387,
+          11.354451,
+          10.148917
+        ]
+      },
+      "p99_ms": {
+        "median": 12.904977,
+        "min": 12.163689999999999,
+        "max": 13.672374,
+        "values": [
+          13.672374,
+          12.904977,
+          12.163689999999999
+        ]
+      },
+      "max_ms": {
+        "median": 12.904977,
+        "min": 12.163689999999999,
+        "max": 13.672374,
+        "values": [
+          13.672374,
+          12.904977,
+          12.163689999999999
+        ]
+      },
+      "first_sql_ms": {
+        "median": 12.904977,
+        "min": 12.163689999999999,
+        "max": 13.672374,
+        "values": [
+          13.672374,
+          12.904977,
+          12.163689999999999
+        ]
+      },
+      "startup_ms": {
+        "median": 111.384528,
+        "min": 100.739465,
+        "max": 238.911612,
+        "values": [
+          238.911612,
+          111.384528,
+          100.739465
+        ]
+      },
+      "query_loop_ms": {
+        "median": 218.225299,
+        "min": 199.094865,
+        "max": 219.219132,
+        "values": [
+          218.225299,
+          219.219132,
+          199.094865
+        ]
+      },
+      "process_wall_ms": {
+        "median": 345.0296223163605,
+        "min": 313.8748109340668,
+        "max": 471.1758941411972,
+        "values": [
+          471.1758941411972,
+          345.0296223163605,
+          313.8748109340668
+        ]
+      },
+      "query_get": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_get": {
+        "median": 1,
+        "min": 1,
+        "max": 1,
+        "values": [
+          1,
+          1,
+          1
+        ]
+      },
+      "query_head": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_head": {
+        "median": 1,
+        "min": 1,
+        "max": 1,
+        "values": [
+          1,
+          1,
+          1
+        ]
+      },
+      "process_http_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_transport_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_base_requests": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "query_range_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "process_range_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "object_downloads": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_download_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "object_hits": {
+        "median": 99,
+        "min": 99,
+        "max": 99,
+        "values": [
+          99,
+          99,
+          99
+        ]
+      },
+      "object_evictions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_corruptions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_install_failures": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "resident_mib": {
+        "median": 347.02633476257324,
+        "min": 347.02633476257324,
+        "max": 347.02633476257324,
+        "values": [
+          347.02633476257324,
+          347.02633476257324,
+          347.02633476257324
+        ]
+      }
+    },
+    {
+      "phase": "disk-on-256",
+      "topology": "three",
+      "stage": "cold_range_1000_keeper_restart",
+      "repeats": 3,
+      "query_count": {
+        "median": 20,
+        "min": 20,
+        "max": 20,
+        "values": [
+          20,
+          20,
+          20
+        ]
+      },
+      "qps": {
+        "median": 68.78010008474361,
+        "min": 65.97963175777822,
+        "max": 70.14422343258339,
+        "values": [
+          68.78010008474361,
+          65.97963175777822,
+          70.14422343258339
+        ]
+      },
+      "p50_ms": {
+        "median": 11.317643,
+        "min": 10.795462,
+        "max": 11.341207,
+        "values": [
+          11.341207,
+          11.317643,
+          10.795462
+        ]
+      },
+      "p99_ms": {
+        "median": 30.905458,
+        "min": 30.531840000000003,
+        "max": 35.585314,
+        "values": [
+          30.905458,
+          35.585314,
+          30.531840000000003
+        ]
+      },
+      "max_ms": {
+        "median": 30.905458,
+        "min": 30.531840000000003,
+        "max": 35.585314,
+        "values": [
+          30.905458,
+          35.585314,
+          30.531840000000003
+        ]
+      },
+      "first_sql_ms": {
+        "median": 30.905458,
+        "min": 30.531840000000003,
+        "max": 35.585314,
+        "values": [
+          30.905458,
+          35.585314,
+          30.531840000000003
+        ]
+      },
+      "startup_ms": {
+        "median": 133.549072,
+        "min": 103.213896,
+        "max": 135.152798,
+        "values": [
+          135.152798,
+          133.549072,
+          103.213896
+        ]
+      },
+      "query_loop_ms": {
+        "median": 290.781781,
+        "min": 285.12682900000004,
+        "max": 303.12384999999995,
+        "values": [
+          290.781781,
+          303.12384999999995,
+          285.12682900000004
+        ]
+      },
+      "process_wall_ms": {
+        "median": 488.4412884712219,
+        "min": 441.52386486530304,
+        "max": 511.3302767276764,
+        "values": [
+          441.52386486530304,
+          511.3302767276764,
+          488.4412884712219
+        ]
+      },
+      "query_get": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_get": {
+        "median": 1,
+        "min": 1,
+        "max": 1,
+        "values": [
+          1,
+          1,
+          1
+        ]
+      },
+      "query_head": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_head": {
+        "median": 1,
+        "min": 1,
+        "max": 1,
+        "values": [
+          1,
+          1,
+          1
+        ]
+      },
+      "process_http_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_transport_errors": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "process_base_requests": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "query_range_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "process_range_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "object_downloads": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_download_mib": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "object_hits": {
+        "median": 101,
+        "min": 101,
+        "max": 101,
+        "values": [
+          101,
+          101,
+          101
+        ]
+      },
+      "object_evictions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_corruptions": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "object_install_failures": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0
+        ]
+      },
+      "resident_mib": {
+        "median": 347.02633476257324,
+        "min": 347.02633476257324,
+        "max": 347.02633476257324,
+        "values": [
+          347.02633476257324,
+          347.02633476257324,
+          347.02633476257324
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "sha256": "4c43acc443513258be90aeef6477fdfa6fd135bf09ccf2601e9b80d570686d09",
+  "profile": "release",
+  "features": [
+    "benchmarks"
+  ],
+  "production_difference_from_measured_build": "Explicit directory unlock after active downloads finish; see lifecycle-fix.patch."
+}

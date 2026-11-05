@@ -1,5 +1,9 @@
 # 端到端性能现状与剩余瓶颈
 
+Fast 路径实现与实测见[目标块优先的窗口缓存](../benchmarks/2026-11-05-fast-path/README.md)：需要区分首条 SQL、查询循环、进程启动和后台下载完成后的总开销。
+
+冷读新增：[Keeper 磁盘对象缓存与数据盘三机对照](../benchmarks/2026-11-05-cold-object-cache/README.md)。同一二进制对比缓存关闭/开启，同时重跑数据盘 SQLite 基线；GET、下载字节、首次查询和跨重启复用分别统计。完整 Bundle 模式降低请求量，但可能增加首次范围读取耗时，默认仍关闭。
+
 更新：2026-11-05。最新结果见 [轻量校验与验证复用复测](../benchmarks/2026-11-05-lightweight-checksums/README.md)。单 Compute + 单 Keeper，同机 TCP，TOS 走内网；SQLite 使用已有样本，没有重跑。
 
 ## 测量边界

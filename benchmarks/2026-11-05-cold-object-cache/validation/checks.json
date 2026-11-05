@@ -1,0 +1,24 @@
+{
+  "benchmark_feature_tests": {
+    "passed": 230,
+    "ignored": 8,
+    "failed": 0
+  },
+  "make_test_all": {
+    "status": "passed",
+    "default_tests_passed": 228,
+    "ignored": 8,
+    "integration": true,
+    "failpoints": true,
+    "multinode_process": true,
+    "deterministic_chaos": true,
+    "module_boundaries": true,
+    "fmt": true,
+    "clippy": true
+  },
+  "host_test_tmpdir": "/private/tmp",
+  "notes": [
+    "First macOS full-test invocation hit existing symlink rejection for /var; rerun used canonical TMPDIR.",
+    "Initial smoke harness required a GET inside timed SQL; changed to require Page Base downloads across the whole fresh process, since small bundles can be loaded during SQLite initialization."
+  ]
+}

@@ -16,6 +16,7 @@ const RETRY_DELAYS_MS: [u64; 5] = [50, 100, 200, 400, 800];
 const MAX_READ_RACE_RETRIES: usize = 3;
 
 struct StoreInner {
+    namespace: String,
     // Drop the blocking operator before the runtime it uses.
     op: BlockingOperator,
     _runtime: tokio::runtime::Runtime,
@@ -102,6 +103,8 @@ impl S3Store {
         {
             return Ok(Self { inner });
         }
+        let namespace = serde_json::to_string(&(&endpoint, &region, &bucket, &object_root))
+            .map_err(|e| e.to_string())?;
         let mut builder = S3::default()
             .bucket(&bucket)
             .region(&region)
@@ -149,6 +152,7 @@ impl S3Store {
             );
         }
         let inner = Arc::new(StoreInner {
+            namespace,
             op,
             _runtime: runtime,
         });
@@ -231,12 +235,25 @@ impl S3Store {
         offset: u64,
         length: u64,
     ) -> Result<Vec<u8>, String> {
+        self.read_range_budget(
+            key,
+            object_size,
+            offset,
+            length,
+            crate::formats::journal::MAX_FOOTER_BYTES as u64,
+        )
+    }
+    fn read_range_budget(
+        &self,
+        key: &str,
+        object_size: u64,
+        offset: u64,
+        length: u64,
+        budget: u64,
+    ) -> Result<Vec<u8>, String> {
         use std::io::Read;
         let end = offset.checked_add(length).ok_or("S3 range overflow")?;
-        if length == 0
-            || end > object_size
-            || length > crate::formats::journal::MAX_FOOTER_BYTES as u64
-        {
+        if length == 0 || end > object_size || length > budget {
             return Err("S3 range is outside its immutable object or read budget".into());
         }
         self.retry_temporary(|| {
@@ -407,6 +424,61 @@ fn required_env(name: &str) -> Result<String, String> {
 }
 
 impl ObjectStore for crate::storage::s3::S3Store {
+    fn stream_range(
+        &self,
+        key: &str,
+        object_size: u64,
+        offset: u64,
+        length: u64,
+        consume: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        use std::io::Read;
+        let end = offset.checked_add(length).ok_or("S3 range overflow")?;
+        if length == 0 || end > object_size || length > 8 * 1024 * 1024 {
+            return Err("stream range outside object/read budget".into());
+        }
+        // A known, bounded range avoids HEAD and OpenDAL's chunked-reader GETs.
+        // No retry here: some verified bytes may already have reached a caller.
+        let reader = self.inner.op.reader(key).map_err(|e| e.to_string())?;
+        let mut stream = reader
+            .into_std_read(offset..end)
+            .map_err(|e| e.to_string())?;
+        let mut remaining = length;
+        let mut buffer = [0; 64 * 1024];
+        while remaining > 0 {
+            let size = remaining.min(buffer.len() as u64) as usize;
+            let n = stream
+                .read(&mut buffer[..size])
+                .map_err(|e| e.to_string())?;
+            if n == 0 {
+                return Err("short S3 streamed range".into());
+            }
+            consume(&buffer[..n])?;
+            remaining -= n as u64;
+        }
+        if stream.read(&mut buffer[..1]).map_err(|e| e.to_string())? != 0 {
+            return Err("ignored S3 streamed range".into());
+        }
+        Ok(())
+    }
+    fn cache_namespace(&self) -> Option<String> {
+        Some(self.inner.namespace.clone())
+    }
+    fn read_immutable(&self, object: &crate::model::objects::ObjectRef) -> Result<Vec<u8>, String> {
+        crate::support::rotation::measure_read(
+            crate::support::rotation::Read::S3Range,
+            || {
+                self.read_range_budget(
+                    &object.key,
+                    object.size,
+                    0,
+                    object.size,
+                    crate::storage::object_cache::MAX_OBJECT_BYTES,
+                )
+            },
+            Vec::len,
+        )
+    }
     fn compare_and_swap(
         &self,
         key: &str,

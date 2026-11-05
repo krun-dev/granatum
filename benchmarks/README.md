@@ -1,5 +1,9 @@
 # Granatum 与单机 SQLite 性能对照
 
+Fast 路径：[目标块优先与后台窗口缓存的数据盘对照](2026-11-05-fast-path/README.md)。使用 `--base-disk-cache-mib 1024 --fast-window-mib 4 --fast-gets-per-second 32 --cache-reuse-probes`，分别统计前台返回与后台下载完成的成本。
+
+冷读缓存专项：[2026-11-05 数据盘上的单 Keeper、三机 Keeper 与 SQLite 对照](2026-11-05-cold-object-cache/README.md)。使用 `--base-disk-cache-mib 1024 --cache-reuse-probes` 比较首次空磁盘缓存、Compute 重启和 Keeper 重启；设为 0 即为原范围读取对照。测试输出目录决定 SQLite/Compute/Keeper 数据所在文件系统。
+
 最新结果：[轻量校验与验证复用的端到端复测](2026-11-05-lightweight-checksums/README.md)。架构说明见[当前实现](../docs/sqlite-remote-storage-production-design.md)，计时解释与待验证瓶颈见[性能分析](../docs/performance.md)。
 
 ## 默认运行与单 Keeper 复测

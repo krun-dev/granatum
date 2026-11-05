@@ -1,6 +1,7 @@
 pub mod base_reader;
 pub mod checkpoint;
 pub mod compaction;
+mod object_cache;
 pub mod objects;
 pub mod page_cache;
 mod prefetch;
@@ -9,3 +10,4 @@ pub mod reader;
 pub mod recovery;
 pub mod replay;
 pub mod s3;
+mod window_cache;

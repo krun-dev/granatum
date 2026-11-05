@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import select
+import shutil
 import signal
 import subprocess
 import sys
@@ -14,6 +15,18 @@ def main():
     os.umask(0o077)
     settings=json.loads(sys.stdin.readline())
     root=Path(settings['root'])
+    if settings.get('operation') == 'clear_object_cache':
+        # Only disposable cache below this task's generated run/node paths.
+        expected=Path('/mnt/vdb/granatum-bench-20261105-cold-cache')
+        if expected not in root.parents or not root.name.startswith('node-') or root.parent.name != 'keepers' or not any(p.name.startswith('run-') for p in root.parents):
+            raise RuntimeError('cache path is outside owned benchmark run')
+        for name in ('object-cache-v1', 'base-fast-cache-v1'):
+            path=root/name
+            if path.exists():
+                if any(p.is_symlink() for p in [path]+list(path.parents)):
+                    raise RuntimeError('refusing symlink cache path')
+                shutil.rmtree(str(path))
+        return 0
     root.mkdir(parents=True,exist_ok=True)
     config=root.parent/(root.name+'.json')
     config.write_text(json.dumps(settings['config']))

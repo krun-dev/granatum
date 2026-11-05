@@ -357,7 +357,7 @@ fn real_main() -> Result<(), String> {
                 config,
             )?;
             if let Some(store) = store {
-                host.enable_archive(store, archive);
+                host.enable_archive(store, archive)?;
             }
             println!(
                 "{}",

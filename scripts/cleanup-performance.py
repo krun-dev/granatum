@@ -19,7 +19,7 @@ def main():
         metadata = json.loads(path.read_text())
         run_id = metadata["run_id"]
         if (not re.fullmatch(r"run-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{32}", run_id)
-                or metadata["s3_root"] != "dev/sqlite/perf/" + run_id
+                or metadata["s3_root"] not in ("dev/benchmark/granatum/" + run_id, "dev/sqlite/perf/" + run_id)
                 or not re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", metadata["bucket"])
                 or metadata["endpoint"] != "https://tos-s3-cn-beijing.ivolces.com"
                 or metadata["status"] not in ("complete", "failed", "stopped")):

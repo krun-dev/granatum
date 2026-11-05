@@ -1,0 +1,10 @@
+{
+  "phase": "disk-off-256",
+  "status": "complete",
+  "stages": 109,
+  "timed_stages": 78,
+  "operations": 119820,
+  "sql_validation": true,
+  "no_foreground_manual_archive": true,
+  "binary_sha256": "a2359bd8a058dd9a68ec349b76290466d2eccba7a291fa7d0baebb9e7d7740b7"
+}

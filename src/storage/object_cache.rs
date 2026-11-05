@@ -1,0 +1,313 @@
+//! Disposable, node-wide residency for immutable Page Base objects.
+//!
+//! One cold download is admitted at a time. Hits do not take the download lock;
+//! waiters recheck residency before fetching. This bounds both GET concurrency
+//! and transient memory to one Bundle (it is not a requests/second limiter).
+use crate::model::objects::{digest, Fingerprint, ObjectRef};
+use crate::storage::objects::ObjectStore;
+use crate::support::path_safety::reject_symlink_components;
+use sha2::{Digest, Sha256};
+use std::collections::VecDeque;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+
+pub(crate) const MAX_OBJECT_BYTES: u64 = 64 * 1024 * 1024 + 64;
+const MAX_ENTRIES: usize = 4096;
+
+struct Entry {
+    name: String,
+    size: u64,
+    checksums: Option<Vec<u32>>,
+}
+#[derive(Default)]
+struct State {
+    entries: VecDeque<Entry>,
+    bytes: u64,
+}
+#[derive(Default, Debug, Clone, serde::Serialize)]
+pub struct CacheStats {
+    pub hits: u64,
+    pub downloads: u64,
+    pub download_bytes: u64,
+    pub evictions: u64,
+    pub corruptions: u64,
+    pub install_failures: u64,
+    pub resident_bytes: u64,
+}
+pub struct ObjectCache {
+    root: PathBuf,
+    namespace: String,
+    capacity: u64,
+    state: Mutex<State>,
+    download: Mutex<()>,
+    _owner: File,
+    hits: AtomicU64,
+    downloads: AtomicU64,
+    download_bytes: AtomicU64,
+    evictions: AtomicU64,
+    corruptions: AtomicU64,
+    install_failures: AtomicU64,
+}
+impl ObjectCache {
+    pub fn open(root: &Path, namespace: String, capacity: u64) -> Result<Self, String> {
+        reject_symlink_components(root, "object cache", true)?;
+        fs::create_dir_all(root).map_err(|e| e.to_string())?;
+        reject_symlink_components(root, "object cache", false)?;
+        let owner_path = root.join("LOCK");
+        reject_symlink_components(&owner_path, "object cache lock", true)?;
+        let owner = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(owner_path)
+            .map_err(|e| e.to_string())?;
+        owner
+            .try_lock()
+            .map_err(|e| format!("lock object cache: {e}"))?;
+        let mut existing = Vec::new();
+        for item in fs::read_dir(root).map_err(|e| e.to_string())? {
+            let item = item.map_err(|e| e.to_string())?;
+            let name = item
+                .file_name()
+                .into_string()
+                .map_err(|_| "invalid cache filename")?;
+            if !item.file_type().map_err(|e| e.to_string())?.is_file() {
+                return Err("object cache contains a non-regular file".into());
+            }
+            if name == "LOCK" {
+                continue;
+            }
+            let valid = |suffix: &str| {
+                name.strip_suffix(suffix).is_some_and(|hash| {
+                    hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_hexdigit())
+                })
+            };
+            if valid(".part") {
+                fs::remove_file(item.path()).map_err(|e| e.to_string())?;
+            } else if valid(".blob") {
+                let metadata = item.metadata().map_err(|e| e.to_string())?;
+                existing.push((
+                    metadata.modified().map_err(|e| e.to_string())?,
+                    Entry {
+                        name,
+                        size: metadata.len(),
+                        checksums: None,
+                    },
+                ));
+            } else {
+                return Err("object cache contains an unrecognized file".into());
+            }
+        }
+        existing.sort_by_key(|(time, _)| *time);
+        let entries: VecDeque<_> = existing.into_iter().map(|(_, entry)| entry).collect();
+        let bytes = entries.iter().map(|entry| entry.size).sum();
+        let cache = Self {
+            root: root.to_owned(),
+            namespace,
+            capacity,
+            state: Mutex::new(State { entries, bytes }),
+            download: Mutex::new(()),
+            _owner: owner,
+            hits: AtomicU64::new(0),
+            downloads: AtomicU64::new(0),
+            download_bytes: AtomicU64::new(0),
+            evictions: AtomicU64::new(0),
+            corruptions: AtomicU64::new(0),
+            install_failures: AtomicU64::new(0),
+        };
+        cache.make_room(&mut cache.state.lock().unwrap(), 0)?;
+        Ok(cache)
+    }
+    pub fn accepts(&self, object: &ObjectRef) -> bool {
+        self.install_failures.load(Ordering::Relaxed) == 0
+            && object.size > 0
+            && object.size <= MAX_OBJECT_BYTES
+            && object.size <= self.capacity
+    }
+    fn name(&self, object: &ObjectRef) -> String {
+        let mut hash = Sha256::new();
+        for bytes in [
+            self.namespace.as_bytes(),
+            object.key.as_bytes(),
+            &object.size.to_le_bytes(),
+            &object.digest,
+        ] {
+            hash.update((bytes.len() as u64).to_le_bytes());
+            hash.update(bytes);
+        }
+        format!("{}.blob", hex::encode(hash.finalize()))
+    }
+    fn remove(&self, state: &mut State, index: usize) -> Result<(), String> {
+        let entry = &state.entries[index];
+        match fs::remove_file(self.root.join(&entry.name)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        state.bytes -= entry.size;
+        state.entries.remove(index);
+        Ok(())
+    }
+    fn make_room(&self, state: &mut State, size: u64) -> Result<(), String> {
+        while state.bytes > self.capacity - size || state.entries.len() >= MAX_ENTRIES {
+            self.remove(state, 0)?;
+            self.evictions.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+    fn cached(
+        &self,
+        object: &ObjectRef,
+        name: &str,
+        offset: u64,
+        length: u64,
+    ) -> Result<Option<Vec<u8>>, String> {
+        // Read and eviction share this lock, so an actively read file cannot
+        // be unlinked. No network I/O is performed while holding it.
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(index) = state.entries.iter().position(|entry| entry.name == name) else {
+            return Ok(None);
+        };
+        let entry = &state.entries[index];
+        let result = (|| -> std::io::Result<(Vec<u8>, Vec<u32>)> {
+            let path = self.root.join(name);
+            if !fs::symlink_metadata(&path)?.file_type().is_file() {
+                return Err(std::io::Error::other("cache entry is not a regular file"));
+            }
+            let mut file = File::open(path)?;
+            if entry.size != object.size || file.metadata()?.len() != object.size {
+                return Err(std::io::Error::other("cached object size mismatch"));
+            }
+            let checksums = if let Some(checksums) = &entry.checksums {
+                checksums.clone()
+            } else {
+                let mut hash = Fingerprint::new();
+                let mut buffer = [0; 64 * 1024];
+                let mut checksums = Vec::new();
+                let mut remaining = object.size;
+                while remaining > 0 {
+                    let n = remaining.min(buffer.len() as u64) as usize;
+                    file.read_exact(&mut buffer[..n])?;
+                    hash.update(&buffer[..n]);
+                    checksums.push(crc32c::crc32c(&buffer[..n]));
+                    remaining -= n as u64;
+                }
+                if hash.finalize() != object.digest {
+                    return Err(std::io::Error::other("cached object digest mismatch"));
+                }
+                checksums
+            };
+            let first = offset / 65536;
+            let end = (offset + length).div_ceil(65536) * 65536;
+            file.seek(SeekFrom::Start(first * 65536))?;
+            let mut bytes = vec![0; (end.min(object.size) - first * 65536) as usize];
+            file.read_exact(&mut bytes)?;
+            for (i, chunk) in bytes.chunks(65536).enumerate() {
+                if crc32c::crc32c(chunk) != checksums[first as usize + i] {
+                    return Err(std::io::Error::other("cached block checksum mismatch"));
+                }
+            }
+            // Best effort recency across restarts; runtime LRU is authoritative.
+            let _ = file.set_modified(std::time::SystemTime::now());
+            let start = (offset - first * 65536) as usize;
+            Ok((bytes[start..start + length as usize].to_vec(), checksums))
+        })();
+        match result {
+            Ok((bytes, checksums)) => {
+                let mut entry = state.entries.remove(index).unwrap();
+                entry.checksums = Some(checksums);
+                state.entries.push_back(entry);
+                self.hits.fetch_add(1, Ordering::Relaxed);
+                Ok(Some(bytes))
+            }
+            Err(_) => {
+                self.corruptions.fetch_add(1, Ordering::Relaxed);
+                self.remove(&mut state, index)?;
+                Ok(None)
+            }
+        }
+    }
+    pub fn read(
+        &self,
+        store: &dyn ObjectStore,
+        object: &ObjectRef,
+        offset: u64,
+        length: u64,
+    ) -> Result<Vec<u8>, String> {
+        if !self.accepts(object)
+            || length == 0
+            || offset
+                .checked_add(length)
+                .is_none_or(|end| end > object.size)
+        {
+            return Err("invalid object cache range".into());
+        }
+        let name = self.name(object);
+        if let Some(bytes) = self.cached(object, &name, offset, length)? {
+            return Ok(bytes);
+        }
+        let _download = self.download.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.accepts(object) {
+            return Err("object cache disabled after a disk install failure".into());
+        }
+        if let Some(bytes) = self.cached(object, &name, offset, length)? {
+            return Ok(bytes);
+        }
+        self.make_room(&mut self.state.lock().unwrap(), object.size)?;
+        self.downloads.fetch_add(1, Ordering::Relaxed);
+        let bytes = store.read_immutable(object)?;
+        self.download_bytes
+            .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        if bytes.len() as u64 != object.size || digest(&bytes) != object.digest {
+            return Err("downloaded object size/digest mismatch".into());
+        }
+        let temp = self.root.join(name.replace(".blob", ".part"));
+        let result = (|| -> std::io::Result<()> {
+            let mut file = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&temp)?;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            fs::rename(&temp, self.root.join(&name))?;
+            File::open(&self.root)?.sync_all()?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&temp);
+            // No entry was published, including when directory sync failed.
+            let _ = fs::remove_file(self.root.join(&name));
+            // The remote bytes were validated already. A full or failing local
+            // disk must not fail this query or repeatedly download whole files.
+            // Subsequent requests use the existing bounded range-read path.
+            self.install_failures.fetch_add(1, Ordering::Relaxed);
+            return Ok(bytes[offset as usize..(offset + length) as usize].to_vec());
+        }
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.bytes += object.size;
+        let checksums = Some(bytes.chunks(65536).map(crc32c::crc32c).collect());
+        state.entries.push_back(Entry {
+            name,
+            size: object.size,
+            checksums,
+        });
+        Ok(bytes[offset as usize..(offset + length) as usize].to_vec())
+    }
+    pub fn stats(&self) -> CacheStats {
+        CacheStats {
+            hits: self.hits.load(Ordering::Relaxed),
+            downloads: self.downloads.load(Ordering::Relaxed),
+            download_bytes: self.download_bytes.load(Ordering::Relaxed),
+            evictions: self.evictions.load(Ordering::Relaxed),
+            corruptions: self.corruptions.load(Ordering::Relaxed),
+            install_failures: self.install_failures.load(Ordering::Relaxed),
+            resident_bytes: self.state.lock().unwrap().bytes,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

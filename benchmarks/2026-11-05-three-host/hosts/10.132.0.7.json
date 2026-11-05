@@ -1,0 +1,18 @@
+{
+  "hostname": "ncnathbk2pk0r0uov71jg",
+  "os": "Linux-5.10.135-6.ve1.x86_64-x86_64-with-centos-7.9.2009-Core",
+  "cpus": 64,
+  "cpu_model": "Intel(R) Xeon(R) Platinum 8457C",
+  "memory": [
+    "MemTotal:       519642652 kB",
+    "MemFree:        160599296 kB",
+    "MemAvailable:   351174728 kB",
+    "Buffers:         5745588 kB"
+  ],
+  "load": "2.37 2.62 3.24 6/15891 3897680",
+  "filesystem": "Filesystem     Type 1K-blocks     Used Available Use% Mounted on\n/dev/vda2      ext4 102830724 17619896  80929684  18% /\n",
+  "block_devices": "NAME    SIZE ROTA TYPE MOUNTPOINT\nvdf     100G    1 disk /mnt/vdb/kubelet/pods/0fdc6e6f-8d21-42da-a76e-c7499951e612/volumes/kubernetes.io~csi/pvc-a66f4b20-44f7-48e4-9d03-264ce79069ba/mount\nvdd     100G    1 disk /mnt/vdb/kubelet/pods/73e97115-6e78-4976-ad7b-e75806b21175/volumes/kubernetes.io~csi/pvc-0930d4bd-fd99-4661-8c40-5fbfae8c57c2/mount\nvdb    1000G    1 disk /mnt/vdb\nvde     100G    1 disk /mnt/vdb/kubelet/pods/0fdc6e6f-8d21-42da-a76e-c7499951e612/volumes/kubernetes.io~csi/pvc-2ef2d732-d280-4787-878e-7e0fb8ed44d8/mount\nvdc     200G    1 disk /mnt/vdb/kubelet/pods/73e97115-6e78-4976-ad7b-e75806b21175/volumes/kubernetes.io~csi/pvc-18f5b43c-de15-4044-b4a7-774288190eb8/mount\nvda     100G    1 disk \n|-vda2 99.8G    1 part /\n`-vda1  200M    1 part /boot/efi\n",
+  "existing_granatum": "",
+  "captured_utc": "2026-11-05T06:32:01.399141+00:00",
+  "ip": "10.132.0.7"
+}

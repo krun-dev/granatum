@@ -615,7 +615,7 @@ fn archive_publication_and_cold_pages_continue_after_failover() {
     wait_map(&hosts);
     let store = Arc::new(TestStore::default());
     for host in hosts.iter().flatten() {
-        host.bind_archive_store(store.clone());
+        host.bind_archive_store(store.clone()).unwrap();
     }
     let first = leader(&hosts, group());
     let host = hosts[first].as_ref().unwrap();
@@ -649,7 +649,8 @@ fn archive_publication_and_cold_pages_continue_after_failover() {
                 compaction_interval: Duration::ZERO,
                 target_bytes: 1,
             },
-        );
+        )
+        .unwrap();
     }
     let host = hosts[next].as_ref().unwrap();
     let until = Instant::now() + Duration::from_secs(15);

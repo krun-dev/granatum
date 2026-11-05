@@ -1,0 +1,24 @@
+{
+  "verified_utc": "2026-11-05 06:41:16 UTC",
+  "hosts": [
+    {
+      "host": "10.132.0.5",
+      "owned_processes": [],
+      "keeper_listeners": [],
+      "load": "4.36 3.94 3.94 4/20499 4176216"
+    },
+    {
+      "host": "10.132.0.6",
+      "owned_processes": [],
+      "keeper_listeners": [],
+      "load": "0.28 0.33 0.26 1/2313 4115514"
+    },
+    {
+      "host": "10.132.0.7",
+      "owned_processes": [],
+      "keeper_listeners": [],
+      "load": "3.56 3.82 3.54 8/15913 3910683"
+    }
+  ],
+  "verified_stopped": true
+}

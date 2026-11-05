@@ -1,0 +1,10 @@
+{
+  "phase": "smoke-fast4",
+  "status": "complete",
+  "stages": 29,
+  "timed_stages": 20,
+  "operations": 452,
+  "sql_validation": true,
+  "no_foreground_manual_archive": true,
+  "binary_sha256": "029caa4dafc9bf9e29c29eb7228319e6b80bdad8c002f181721feaa36bb6c16b"
+}

@@ -219,7 +219,8 @@ fn cold_recovery_projection_yields_between_archives_and_force_publishes_full_cut
             compaction_interval: Duration::ZERO,
             ..ArchiveConfig::default()
         },
-    );
+    )
+    .unwrap();
     let until = Instant::now() + Duration::from_secs(5);
     loop {
         if region
@@ -332,7 +333,8 @@ fn blocked_recovery_download_does_not_block_writes_or_next_archive() {
             target_bytes: 1,
             compaction_interval: Duration::ZERO,
         },
-    );
+    )
+    .unwrap();
     waiting.recv_timeout(Duration::from_secs(5)).unwrap();
     let host = Arc::new(host);
     let writer_host = host.clone();

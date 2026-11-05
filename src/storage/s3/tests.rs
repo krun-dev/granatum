@@ -1,6 +1,84 @@
 use super::*;
 
 #[test]
+fn range_stream_delivers_first_block_before_http_body_finishes_without_head() {
+    use std::io::{Read, Write};
+    use std::sync::mpsc;
+    opendal::install_default();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let (release, wait) = mpsc::channel();
+    let server = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            socket.read_exact(&mut byte).unwrap();
+            request.push(byte[0]);
+        }
+        let request = String::from_utf8(request).unwrap().to_lowercase();
+        assert!(request.starts_with("get "));
+        assert!(request.contains("range: bytes=65536-196607"));
+        socket.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 131072\r\nContent-Range: bytes 65536-196607/262144\r\nConnection: close\r\n\r\n").unwrap();
+        socket.write_all(&vec![7; 65536]).unwrap();
+        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        socket.write_all(&vec![8; 65536]).unwrap();
+    });
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let op = {
+        let _guard = runtime.enter();
+        BlockingOperator::new(
+            Operator::new(
+                S3::default()
+                    .bucket("test")
+                    .region("test")
+                    .endpoint(&endpoint)
+                    .access_key_id("test")
+                    .secret_access_key("test"),
+            )
+            .unwrap()
+            .layer(opendal::layers::TimeoutLayer::new()),
+        )
+        .unwrap()
+    };
+    let store = S3Store {
+        inner: Arc::new(StoreInner {
+            namespace: "test".into(),
+            op,
+            _runtime: runtime,
+        }),
+    };
+    let (first, received) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        store
+            .stream_range("object", 262144, 65536, 131072, &mut |chunk| {
+                bytes.extend_from_slice(chunk);
+                if bytes.len() == 65536 {
+                    first.send(()).unwrap();
+                }
+                Ok(())
+            })
+            .unwrap();
+        bytes
+    });
+    let early = received.recv_timeout(Duration::from_secs(2));
+    release.send(()).unwrap();
+    server.join().unwrap();
+    let bytes = worker.join().unwrap();
+    assert!(early.is_ok(), "reader buffered the whole HTTP body");
+    assert_eq!(&bytes[..65536], &vec![7; 65536]);
+    assert_eq!(&bytes[65536..], &vec![8; 65536]);
+}
+
+#[test]
 fn bounded_read_size_checks_reject_limit_plus_one_and_wrong_exact_size() {
     validate_content_length("object", 1024, 1024, None).unwrap();
     assert!(validate_content_length("object", 1025, 1024, None)

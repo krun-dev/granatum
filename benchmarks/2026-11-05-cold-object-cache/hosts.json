@@ -1,0 +1,5 @@
+{
+  "root@10.132.0.5": "Filesystem     Type 1024-blocks      Used Available Capacity Mounted on\n/dev/vdb       ext4  1031909528 238136972 741327372      25% /mnt/vdb\n/mnt/vdb /dev/vdb ext4 rw,relatime\na2359bd8a058dd9a68ec349b76290466d2eccba7a291fa7d0baebb9e7d7740b7  /root/granatum-bench-20261105-3host/cache-v1/granatum\n",
+  "root@10.132.0.6": "Filesystem     Type 1024-blocks     Used Available Capacity Mounted on\n/dev/vdb       ext4  1031909528 11961220 967503124       2% /mnt/vdb\n/mnt/vdb /dev/vdb ext4 rw,relatime\na2359bd8a058dd9a68ec349b76290466d2eccba7a291fa7d0baebb9e7d7740b7  /root/granatum-bench-20261105-3host/cache-v1/granatum\n",
+  "root@10.132.0.7": "Filesystem     Type 1024-blocks      Used Available Capacity Mounted on\n/dev/vdb       ext4  1031909528 203230980 776233364      21% /mnt/vdb\n/mnt/vdb /dev/vdb ext4 rw,relatime\na2359bd8a058dd9a68ec349b76290466d2eccba7a291fa7d0baebb9e7d7740b7  /root/granatum-bench-20261105-3host/cache-v1/granatum\n"
+}

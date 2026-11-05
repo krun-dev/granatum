@@ -270,7 +270,7 @@ fn three_layer_rpc_reads_survive_local_record_pruning_truncate_and_restart() {
             KeeperInitialization::New,
         )
         .unwrap();
-        host.bind_archive_store(store.clone());
+        host.bind_archive_store(store.clone()).unwrap();
         initialize_indexed_stream(&host, &id);
         append_indexed(&host, &id, 0, 2, 2, 7);
         host.archive_journal(indexed_namespace(&id), store.as_ref())
@@ -320,7 +320,7 @@ fn three_layer_rpc_reads_survive_local_record_pruning_truncate_and_restart() {
         KeeperInitialization::Existing,
     )
     .unwrap();
-    host.bind_archive_store(store);
+    host.bind_archive_store(store).unwrap();
     wait_empty_records(&host, &id);
     let client = RpcClient::default();
     assert!(
@@ -395,7 +395,7 @@ fn slow_s3_read_does_not_hold_the_region_write_lock_or_drift_its_snapshot() {
         )
         .unwrap(),
     );
-    host.bind_archive_store(store.clone());
+    host.bind_archive_store(store.clone()).unwrap();
     initialize_indexed_stream(&host, &id);
     append_indexed(&host, &id, 0, 1, 1, 7);
     host.archive_journal(indexed_namespace(&id), store.as_ref())
@@ -442,7 +442,7 @@ fn cold_page_in_300_segments_needs_only_one_index_and_one_page_range() {
         KeeperInitialization::New,
     )
     .unwrap();
-    host.bind_archive_store(store.clone());
+    host.bind_archive_store(store.clone()).unwrap();
     initialize_indexed_stream(&host, &id);
     for previous in 0..300 {
         let (page, value) = if previous == 0 { (2, 7) } else { (1, 9) };
@@ -472,7 +472,7 @@ fn cold_page_in_300_segments_needs_only_one_index_and_one_page_range() {
         KeeperInitialization::Existing,
     )
     .unwrap();
-    host.bind_archive_store(store);
+    host.bind_archive_store(store).unwrap();
     assert!(
         matches!(RpcClient::default().read_page(host.endpoint(),&id,2,0,300).unwrap(),
             ReadPageResult::Found {page,source_lsn:1} if page==vec![7;4096])
@@ -534,7 +534,7 @@ fn compaction_resumes_persisted_plan_and_snapshot_preserves_new_page_base() {
         KeeperInitialization::New,
     )
     .unwrap();
-    host.bind_archive_store(store.clone());
+    host.bind_archive_store(store.clone()).unwrap();
     initialize_indexed_stream(&host, &id);
     append_indexed(&host, &id, 0, 2, 2, 7);
     host.archive_journal(indexed_namespace(&id), store.as_ref())
@@ -559,7 +559,7 @@ fn compaction_resumes_persisted_plan_and_snapshot_preserves_new_page_base() {
         KeeperInitialization::Existing,
     )
     .unwrap();
-    host.bind_archive_store(store.clone());
+    host.bind_archive_store(store.clone()).unwrap();
     {
         let region = host.service.region(id.storage_shard_id).unwrap();
         assert_eq!(
@@ -605,6 +605,114 @@ fn compaction_resumes_persisted_plan_and_snapshot_preserves_new_page_base() {
 }
 
 #[test]
+fn disk_resident_base_preserves_snapshot_and_truncate_fence_across_restart() {
+    resident_base_preserves_snapshot_and_truncate_fence_across_restart(false);
+}
+
+#[test]
+fn fast_base_preserves_snapshot_and_truncate_fence_across_restart() {
+    resident_base_preserves_snapshot_and_truncate_fence_across_restart(true);
+}
+
+fn resident_base_preserves_snapshot_and_truncate_fence_across_restart(fast: bool) {
+    let root = test_root();
+    let id = identity();
+    let store = Arc::new(crate::storage::objects::TestStore::default());
+    let host = KeeperHost::start(
+        &root,
+        "keeper-node-test".into(),
+        id.clone(),
+        KeeperInitialization::New,
+    )
+    .unwrap();
+    host.bind_archive_store(store.clone()).unwrap();
+    initialize_indexed_stream(&host, &id);
+    append_indexed(&host, &id, 0, 2, 2, 7);
+    host.archive_journal(indexed_namespace(&id), store.as_ref())
+        .unwrap();
+    host.compact(&id).unwrap().unwrap();
+    let bind = |host: &KeeperHost| {
+        *host.service.archive_reader.write().unwrap() = Some(Arc::new(
+            if fast {
+                crate::storage::reader::ArchiveReader::with_fast_cache(
+                    store.clone(),
+                    &root.join("base-fast-cache-v1"),
+                    "test-store".into(),
+                    1024 * 1024,
+                    65536,
+                    100,
+                )
+            } else {
+                crate::storage::reader::ArchiveReader::with_disk_cache(
+                    store.clone(),
+                    &root.join("object-cache-v1"),
+                    "test-store".into(),
+                    1024 * 1024,
+                )
+            }
+            .unwrap(),
+        ));
+    };
+    bind(&host);
+    assert!(
+        matches!(RpcClient::default().read_page(host.endpoint(), &id, 2, 0, 1).unwrap(),
+        ReadPageResult::Found {page, source_lsn: 1} if page == vec![7; 4096])
+    );
+    assert_eq!(
+        host.archive_read_stats().object_cache_downloads,
+        if fast { 1 } else { 2 }
+    );
+    if fast {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while host.archive_read_stats().fast_cache.active > 0 {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    append_indexed(&host, &id, 1, 1, 1, 8);
+    host.archive_journal(indexed_namespace(&id), store.as_ref())
+        .unwrap();
+    append_indexed(&host, &id, 2, 1, 2, 9);
+    host.archive_journal(indexed_namespace(&id), store.as_ref())
+        .unwrap();
+    assert!(matches!(
+        RpcClient::default()
+            .read_page(host.endpoint(), &id, 2, 0, 3)
+            .unwrap(),
+        ReadPageResult::PageAbsent
+    ));
+    drop(host);
+    let host = KeeperHost::start(
+        &root,
+        "keeper-node-test".into(),
+        id.clone(),
+        KeeperInitialization::Existing,
+    )
+    .unwrap();
+    bind(&host);
+    assert!(
+        matches!(RpcClient::default().read_page(host.endpoint(), &id, 2, 0, 1).unwrap(),
+        ReadPageResult::Found {page, source_lsn: 1} if page == vec![7; 4096])
+    );
+    assert!(matches!(
+        RpcClient::default()
+            .read_page(host.endpoint(), &id, 2, 0, 3)
+            .unwrap(),
+        ReadPageResult::PageAbsent
+    ));
+    assert_eq!(host.archive_read_stats().object_cache_downloads, 0);
+    assert_eq!(
+        host.archive_read_stats().object_cache_hits,
+        if fast { 1 } else { 2 }
+    );
+    if fast {
+        assert_eq!(host.archive_read_stats().fast_cache.gets, 0);
+    }
+    drop(host);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn background_compactor_materializes_archived_pages_in_multiple_regions() {
     let root = test_root();
     let id = identity();
@@ -630,7 +738,8 @@ fn background_compactor_materializes_archived_pages_in_multiple_regions() {
             compaction_interval: Duration::from_millis(20),
             target_bytes: 1,
         },
-    );
+    )
+    .unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     for stream in [&id, &second] {
         loop {
@@ -672,7 +781,7 @@ fn compacted_truncate_and_regrow_never_resurrect_old_page_contents() {
         KeeperInitialization::New,
     )
     .unwrap();
-    host.bind_archive_store(store.clone());
+    host.bind_archive_store(store.clone()).unwrap();
     initialize_indexed_stream(&host, &id);
     append_indexed(&host, &id, 0, 2, 2, 7);
     host.archive_journal(indexed_namespace(&id), store.as_ref())
@@ -774,7 +883,8 @@ fn new_tail_waits_a_fresh_interval_after_the_previous_batch_is_published() {
             interval: Duration::from_secs(1),
             target_bytes: crate::formats::journal::TARGET_SEGMENT_BYTES as u64,
         },
-    );
+    )
+    .unwrap();
     waiting.recv_timeout(Duration::from_secs(5)).unwrap();
     append_indexed(&host, &id, 1, 1, 1, 9);
     *release.0.lock().unwrap() = true;
@@ -858,7 +968,8 @@ fn background_archiver_uses_age_retries_pending_and_does_not_block_other_regions
             interval: Duration::from_millis(50),
             target_bytes: crate::formats::journal::TARGET_SEGMENT_BYTES as u64,
         },
-    );
+    )
+    .unwrap();
     for id in [&first, &second] {
         initialize_indexed_stream(&host, id);
         append_indexed(&host, id, 0, 1, 1, 7);
@@ -950,7 +1061,8 @@ fn background_size_trigger_and_restart_pending_do_not_wait_for_age_limit() {
             interval: Duration::from_secs(60),
             target_bytes: crate::formats::journal::TARGET_SEGMENT_BYTES as u64,
         },
-    );
+    )
+    .unwrap();
     wait_archive(&host, 41, 1); // pending decisions resume even below both thresholds.
     drop(host);
     let mut host = KeeperHost::start(
@@ -967,7 +1079,8 @@ fn background_size_trigger_and_restart_pending_do_not_wait_for_age_limit() {
             interval: Duration::from_secs(60),
             target_bytes: 1,
         },
-    );
+    )
+    .unwrap();
     append_indexed(&host, &id, 1, 1, 1, 8);
     wait_archive(&host, 41, 2); // size threshold triggers within five seconds, not sixty.
     drop(host);
