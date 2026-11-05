@@ -234,11 +234,8 @@ impl RuntimeLease {
         })
     }
 
-    /// Call between requests, or from the connection owner's idle maintenance
-    /// tick. `idle_for` is time with no requests, not time spent executing SQL.
-    /// Above the forced threshold, Busy is backpressure: do not admit another
-    /// write until other connections have released this WAL session.
-    /// On failure `connection` may be None; callers may retry or close the owner.
+    /// Backfill eligible frames without closing connections or invalidating readers.
+    /// A long reader can limit PASSIVE progress; the configured WAL cap bounds growth.
     pub fn maintain_wal(
         &self,
         connection: &mut Option<ManagedDatabase>,
@@ -255,34 +252,24 @@ impl RuntimeLease {
                 return Ok(false);
             }
         }
-        if !self
-            .runtime()
-            .can_release_wal_connection(usize::from(connection.is_some()))
-        {
-            return if forced {
-                Err("WAL maintenance busy: release other database connections before admitting writes".into())
-            } else {
-                Ok(false)
-            };
-        }
         let mut trace = crate::support::rotation::begin(threshold, forced);
-        {
-            let _stage = crate::support::rotation::stage(crate::support::rotation::Stage::Close);
-            drop(connection.take());
-        }
-        let rotated = self.runtime().rotate_wal_session_at(threshold)?;
-        trace.set_rotated(rotated);
-        // A concurrent open may have won the idle transition. Never reset its
-        // handles or manufacture a successful mandatory maintenance result.
-        if !rotated && forced {
-            return Err("WAL maintenance busy: session could not rotate".into());
-        }
-        {
-            let _stage = crate::support::rotation::stage(crate::support::rotation::Stage::Reopen);
+        if connection.is_none() {
             *connection = Some(self.open_database()?);
         }
+        let (log, backfill) = {
+            let _stage =
+                crate::support::rotation::stage(crate::support::rotation::Stage::Checkpoint);
+            connection.as_ref().unwrap().checkpoint()?
+        };
+        let complete = log >= 0 && log == backfill;
+        if complete {
+            connection.as_ref().unwrap().try_reset_wal()?;
+        }
+        trace.set_rotated(complete);
         trace.complete();
-        Ok(rotated)
+        // PASSIVE never disrupts an old reader. The WAL hard limit provides
+        // backpressure if a pinned snapshot prevents further progress.
+        Ok(complete)
     }
 }
 

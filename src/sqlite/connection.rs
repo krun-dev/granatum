@@ -500,7 +500,6 @@ impl Database {
         // independent argument. This makes a mismatched Runtime/VFS pair
         // impossible to construct and keeps both callback owners alive.
         let runtime = vfs.runtime().clone();
-        runtime.prepare_database_session()?;
         let path = CString::new(runtime.anchor_path.as_os_str().as_bytes())
             .map_err(|_| "database path contains NUL".to_string())?;
         let mut raw = ptr::null_mut();
@@ -677,10 +676,85 @@ impl Database {
             );
         }
         database.limits_enabled = true;
+        if runtime
+            .wal_rotation_due(std::time::Duration::ZERO)
+            .is_some()
+        {
+            let (log, done) = database.checkpoint()?;
+            if log == done {
+                database.try_reset_wal()?;
+            }
+        }
         Ok(database)
     }
 
     /// Maintenance must never discard an explicit transaction.
+    /// Internal maintenance bypasses the SQL authorizer, preserving business PRAGMA guards.
+    #[cfg(test)]
+    pub(crate) fn storage_test_sql(&self, sql: &str) -> Result<(), String> {
+        let attached = unsafe { ffi::sqlite3_limit(self.raw, ffi::SQLITE_LIMIT_ATTACHED, 1) };
+        unsafe { ffi::sqlite3_set_authorizer(self.raw, None, ptr::null_mut()) };
+        let result = self.exec(sql);
+        unsafe {
+            ffi::sqlite3_limit(self.raw, ffi::SQLITE_LIMIT_ATTACHED, attached);
+        }
+        unsafe {
+            ffi::sqlite3_set_authorizer(self.raw, Some(storage_pragma_authorizer), ptr::null_mut())
+        };
+        result
+    }
+
+    #[cfg(test)]
+    pub(crate) fn release_pager(&self) {
+        assert_eq!(
+            unsafe { ffi::sqlite3_db_release_memory(self.raw) },
+            ffi::SQLITE_OK
+        );
+    }
+
+    pub fn checkpoint(&self) -> Result<(i32, i32), String> {
+        let salt = self._runtime.lock_state().wal_salt;
+        let mut log = 0;
+        let mut backfill = 0;
+        let rc = unsafe {
+            ffi::sqlite3_wal_checkpoint_v2(
+                self.raw,
+                c"main".as_ptr(),
+                ffi::SQLITE_CHECKPOINT_PASSIVE,
+                &mut log,
+                &mut backfill,
+            )
+        };
+        check(self.raw, rc, "native WAL checkpoint")?;
+        self._runtime.checkpoint_progress(salt, log, backfill);
+        Ok((log, backfill))
+    }
+
+    /// Try native TRUNCATE without waiting for readers or closing connections.
+    /// SQLITE_BUSY is normal: a pinned reader can still need the WAL read marks.
+    pub(crate) fn try_reset_wal(&self) -> Result<bool, String> {
+        unsafe {
+            ffi::sqlite3_busy_timeout(self.raw, 0);
+        }
+        let rc = unsafe {
+            ffi::sqlite3_wal_checkpoint_v2(
+                self.raw,
+                c"main".as_ptr(),
+                3,
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+        unsafe {
+            ffi::sqlite3_busy_timeout(self.raw, 5_000);
+        }
+        if rc == ffi::SQLITE_BUSY {
+            return Ok(false);
+        }
+        check(self.raw, rc, "native WAL reset")?;
+        Ok(true)
+    }
+
     pub fn is_autocommit(&self) -> bool {
         unsafe { ffi::sqlite3_get_autocommit(self.raw) != 0 }
     }

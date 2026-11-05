@@ -30,7 +30,7 @@ pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 // Benchmark diagnostics add an optional status payload; all benchmark peers use
 // the same binary and a separate wire version. Archive admission adds a typed
 // backpressure response; reject old peers before they can misdecode it.
-const RPC_PROTOCOL_VERSION: u16 = if cfg!(feature = "benchmarks") { 20 } else { 19 };
+const RPC_PROTOCOL_VERSION: u16 = if cfg!(feature = "benchmarks") { 22 } else { 21 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RpcRequest<C = AppendCommitRequest> {
@@ -203,7 +203,11 @@ pub struct RegionRecordsPage {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReadPageResult {
-    Found { page: Vec<u8>, source_lsn: u64 },
+    Found {
+        #[serde(with = "serde_bytes")]
+        page: Vec<u8>,
+        source_lsn: u64,
+    },
     PageAbsent,
     NotInTail,
 }
@@ -493,7 +497,7 @@ impl RpcClient {
             },
         )? {
             RpcResponse::Page(ReadPageResult::Found { page, source_lsn })
-                if source_lsn > base_lsn && source_lsn <= at_lsn =>
+                if source_lsn <= at_lsn =>
             {
                 Ok(ReadPageResult::Found { page, source_lsn })
             }
@@ -536,9 +540,7 @@ impl RpcClient {
                         .zip(&expected)
                         .all(|(page, expected)| page.page_no == *expected)
                     && pages.iter().all(|page| match &page.result {
-                        ReadPageResult::Found { source_lsn, .. } => {
-                            *source_lsn > base_lsn && *source_lsn <= at_lsn
-                        }
+                        ReadPageResult::Found { source_lsn, .. } => *source_lsn <= at_lsn,
                         ReadPageResult::PageAbsent | ReadPageResult::NotInTail => true,
                     }) =>
             {

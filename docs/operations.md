@@ -70,7 +70,7 @@
 
 以上新增参数在 Region 初始化时读取；集群各节点应使用一致配置。准入预算可调低，但本轮没有扩大持久状态、快照与 Raft 的安全限制，不能设置超过 128 MiB 来掩盖停顿。归档触发目标应不大于准入预算；benchmark 会检查这一关系。恢复线程随自动归档启停，手动归档本身不等待恢复维护。
 
-所有 `*_BYTES` 使用整数 byte，`*_MS` 使用整数毫秒。轮转阈值按事务完成后的已提交 WAL 检查，允许合法事务越过阈值，下次请求前维护；容量/单命令限制仍独立生效。其他连接未释放时不能强行轮转。
+所有 `*_BYTES` 使用整数 byte，`*_MS` 使用整数毫秒。轮转阈值按事务完成后的已提交 WAL 检查，允许合法事务越过阈值，下次请求前维护；容量/单命令限制仍独立生效。维护使用原生 PASSIVE checkpoint，连接保持打开；SQLite 读锁阻止 reset 时保留 WAL，不能强行截断。
 
 代码来源：[Runtime 配额](../src/runtime/engine/config.rs)、[Manager 字段](../src/app/manager.rs)、[Keeper worker 配置](../src/keeper/node/config.rs)。
 
@@ -96,11 +96,12 @@ fast 模式先获取目标块至窗口尾部的 Range，再在后台补齐窗口
 
 | 直接 Runtime 配置 | 默认 |
 | --- | ---: |
-| `GRANATUM_PAGE_CACHE_BYTES` / `GRANATUM_PAGE_CACHE_PAGES` | 64 MiB / 16384 页；同时受两项约束 |
+| `GRANATUM_PAGE_CACHE_BYTES` / `GRANATUM_PAGE_CACHE_PAGES` | L2 数据文件 64 MiB / 16384 页；同时受两项约束 |
+| `GRANATUM_PAGE_CACHE_RAM_BYTES` | 默认等于每 Runtime L2 数据预算；可为 0，实际上限为 L2 容量 |
 | `GRANATUM_MAX_TEMP_FILE_BYTES` | 256 MiB/文件 |
 | `GRANATUM_MAX_TEMP_BYTES` | 512 MiB/库 |
 
-Manager 默认最多 64 个活跃 Runtime，节点预算为页缓存 4 GiB / 1048576 页、WAL 8 GiB、TEMP 单文件预算总额 16 GiB / 总额 32 GiB；按配置的最大活跃数分摊成每 Runtime 限额，不能把每库默认值重复乘出无限预算。有 live lease 时不淘汰；所有槽位都被使用时返回 ResourceExhausted。节点预算不等于进程 RSS 上限。
+Manager 默认最多 64 个活跃 Runtime，节点预算为页缓存 4 GiB / 1048576 页、WAL 8 GiB、TEMP 单文件预算总额 16 GiB / 总额 32 GiB；按配置的最大活跃数分摊成每 Runtime 限额，不能把每库默认值重复乘出无限预算。有 live lease 时不淘汰；所有槽位都被使用时返回 ResourceExhausted。RAM 页预算与 L2 数据预算分别计算；另有缓存索引、可见区间、MAIN 目录和 OS page cache，不等于进程 RSS 上限。缓存包含 `cache.data`、`cache.index`、`cache.identity`，由单个 Runtime 独占；重启可复用，缺失旧身份时丢弃候选，不迁移旧格式。
 
 以下目前是代码常量，不是可随意调整的环境变量：
 

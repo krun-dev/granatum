@@ -6,6 +6,19 @@ struct Pages {
     changed: bool,
 }
 impl CompactionPageSource for Pages {
+    fn read_versioned_pages(
+        &self,
+        plan: &CompactionPlan,
+        first: u32,
+        count: u32,
+    ) -> Result<(Vec<u8>, Vec<u64>), String> {
+        Ok((
+            self.read_pages(plan, first, count)?,
+            (first..first + count)
+                .map(|p| if self.changed && p == 2 { 2 } else { 1 })
+                .collect(),
+        ))
+    }
     fn dirty(&self, first: u32, _end: u32) -> bool {
         first == 1
     }
@@ -97,6 +110,14 @@ fn canonical_bases_reuse_clean_chunks_and_reject_broken_coverage() {
     let (request, bytes) = finalize(&second, vec![done], store.as_ref()).unwrap();
     verify(&second, &request, &bytes, &reader, Some(&base)).unwrap();
     let next = BaseManifest::decode(&bytes).unwrap();
+    // Rewriting a dirty 16-page block changes only the modified page's identity.
+    for page in 1..=512 {
+        assert_eq!(reader.page_version(&base, page).unwrap(), 1);
+        assert_eq!(
+            reader.page_version(&next, page).unwrap(),
+            if page == 2 { 2 } else { 1 }
+        );
+    }
     assert_eq!(
         reader.chunk(&base, 400).unwrap(),
         reader.chunk(&next, 400).unwrap()

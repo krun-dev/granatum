@@ -120,7 +120,7 @@ Compute 的 `PreparedWalTxn` 从捕获缓冲借用页内容，检查结构并生
 
 持久格式中的指纹槽仍为 32 字节：前 16 字节为 XXH3-128，后 16 字节为算法标识；CRC 槽为前 4 字节 CRC32C，其余为保留位和算法标识。这不提供 256 位碰撞强度或身份认证。请求内容指纹仍覆盖全部页内容，因为幂等冲突检测不能由 32 位 CRC 充当内容身份。
 
-本次升级 WAL/catalog 为 v4、Journal/Segment 为 v5、Base 为 v3、Recovery 为 v2、状态快照为 v15、Raft 日志为 v2，以及 RPC 版本；旧预发布格式拒绝读取，不支持混合版本滚动升级。旧数据须由旧二进制导出逻辑数据后导入新实例。S3 SDK 的签名协议不变；S3 客户端配置缓存仍使用一次性 SHA-256 key，它不扫描数据库内容。对象 PUT 冲突已经取得双方字节时直接比较，不再分别计算摘要。
+本次升级 WAL/catalog 为 v4、Journal/Segment 为 v5、Page Index 为 v4、Recovery 为 v2、状态快照为 v15、Raft 日志为 v2，以及 RPC 版本；旧预发布格式拒绝读取，不支持混合版本滚动升级。旧数据须由旧二进制导出逻辑数据后导入新实例。S3 SDK 的签名协议不变；S3 客户端配置缓存仍使用一次性 SHA-256 key，它不扫描数据库内容。对象 PUT 冲突已经取得双方字节时直接比较，不再分别计算摘要。
 
 Raft 状态机原子检查 identity、epoch、连续 LSN、请求冲突和容量，再发布 head、幂等回执及 `CommitWal` 事件。正常 apply 不访问 S3。已确认回执丢失时，客户端保留原请求身份查询结果；提交后超时不能当作“肯定没写入”来换 key 重做。
 
@@ -134,12 +134,12 @@ Raft 状态机原子检查 identity、epoch、连续 LSN、请求冲突和容量
 
 ## 5. 读取与缓存
 
-SQLite 自己处理连接的 pager、WAL/SHM 和读视图；需要 MAIN 页面时进入 VFS。MAIN 不是完整本地数据库文件，其视图固定在当前 WAL 会话起点。
+SQLite 自己处理连接的 pager、WAL/SHM 和事务读视图；需要 MAIN 页面时进入 VFS。MAIN 是稳定的虚拟文件，由原生 checkpoint 逐页发布已确认 WAL 帧的版本引用。部分 checkpoint 后 MAIN 可包含不同 LSN 的页；事务一致性仍由 SQLite WAL end mark 和读锁保证。
 
 ```mermaid
 flowchart TD
     A["SQLite 需要 MAIN 页面"] --> B{"Compute 逻辑页缓存命中？"}
-    B -->|是| Z["返回固定 LSN 的页面"]
+    B -->|是| Z["返回精确版本的页面"]
     B -->|否| C["Keeper 捕获固定 LSN 读取计划"]
     C --> D["解析 Region live tail"]
     D --> E["对未解析页逆序查归档 extent"]
@@ -151,7 +151,9 @@ flowchart TD
 
 Keeper 在状态锁/读事务中确定本地结果和精确的远端对象引用，释放状态锁后做 S3 I/O。先选不晚于目标 LSN 的已安装基线，再由之后的 live/归档覆盖；截断后重新扩展不能复活旧页。归档推进可以改变读计划，但不改变同一 LSN 的结果。
 
-- 逻辑页缓存键包含 LSN，允许相同版本跨连接复用；不同 LSN 不能直接复用旧逻辑页。
+- Compute 页缓存按 history 身份隔离，键为页号与最后修改 LSN；未修改页可跨 checkpoint 与 Page Base compaction 复用。RAM 命中直接复制已验证字节，L2 固定槽位使用 pread 和 CRC32C，CLOCK 淘汰。缓存候选与已证实的可见区间持久化；重启时只在权威固定切点覆盖该区间时复用，不能把缓存当作最新 head。
+- 显式固定 LSN 的取页请求不逐批执行 quorum barrier；接收端检查本地已应用 head 能覆盖切点。获取最新 RegionView 仍执行线性化检查。该优化不提供新的跨 Compute writer lease。
+- MAIN 目录目前是内存 BTreeMap；数据缓存配额不包含完整目录、缓存索引和 SQLite pager。全节点动态预算与目录分页见[长期设计](compute-read-path-design.md)。
 - extent 目录分批逆序遍历，每批最多 128 项；页号范围/Bloom/truncate 摘要跳过无关段。历史较长不会仅因超过一个固定段数而拒读。
 - 节点共享 Segment 索引 LRU 为 8 MiB/128 项；前台物理 Range 缓存另为 8 MiB/128 项，并计入在途预留。
 - 前台随机 miss 读取精确 Range；连续读取可扩大为至少 256 KiB 窗口，单次 Range 至多 1 MiB，至多 4 个在途请求。邻近页读取合并；并发相同/被覆盖的 miss 合并。
@@ -164,27 +166,27 @@ Keeper 在状态锁/读事务中确定本地结果和精确的远端对象引用
 
 ## 6. 本地 SQLite WAL 轮转
 
-当前实现保留原生 SQLite WAL，使用**无活动事务、可释放连接的会话边界**轮转，没有接管 SQLite 页事务或引入多代原生 WAL。
+当前实现保留原生 SQLite WAL，通过 PASSIVE checkpoint 回写稳定虚拟 MAIN，在 SQLite 允许时执行 TRUNCATE reset；连接保持打开。没有修改 vendored SQLite。
 
 ```mermaid
 flowchart TD
-    A["连接所有者调用 maintain_wal"] --> B{"达到强制阈值，或满足空闲条件？"}
-    B -->|否| N["继续使用当前会话"]
-    B -->|是| C{"autocommit 且无其他活动句柄？"}
-    C -->|否| D["空闲维护跳过；强制维护返回 busy"]
-    C -->|是| E["关闭本次受管 SQLite 连接"]
-    E --> F["Keeper 经 Raft 确认 RotateWalSession"]
-    F --> G["同步 Region 视图，重建当前会话本地状态"]
-    G --> H["重新打开 SQLite 连接"]
+    A["连接所有者调用 maintain_wal"] --> B{"达到阈值且有未回写的提交帧？"}
+    B -->|否| N["继续使用当前连接"]
+    B -->|是| C["SQLite PASSIVE checkpoint"]
+    C --> D["校验 WAL 帧身份，逐页发布 MAIN 引用"]
+    D --> E{"全部回写且 SQLite 允许 reset？"}
+    E -->|否| N
+    E -->|是| F["Keeper 确认会话边界后复用 WAL 帧号"]
+    F --> N
 ```
 
-默认强制阈值 64 MiB，空闲阈值 16 MiB 且空闲至少 1 秒。阈值按已提交 WAL 检查，不在事务中途截断；例如已有 50 MiB 时，一个合法事务把 WAL 增至 100 MiB 可以提交，下次准入前再维护。仍须同时满足单命令 64 MiB、会话/本地 WAL 容量等独立限制。
+默认强制阈值 64 MiB，空闲阈值 16 MiB 且空闲至少 1 秒。阈值按已提交 WAL 检查，不在事务中途截断；单命令 64 MiB、会话与本地 WAL 容量仍独立限制写入。
 
-`RuntimeLease::maintain_wal` 由调用方在事务边界调用；当前没有 HTTP 调度器自动调用它，也没有每库常驻轮转定时器。benchmark 明确在写入前调用。连续写无空闲窗口时走强制阈值；不能把“空闲维护可配置”写成已提供自动空闲调度。
+`RuntimeLease::maintain_wal` 由调用方在事务边界调用；当前没有 HTTP 调度器或每库常驻 checkpoint 定时器。原生读锁允许长读事务阻止部分页回写或 reset；BUSY 时保留 WAL，不关闭其他连接、不强行截断。长读持续阻塞 reset 时仍可能达到 WAL 容量上限。
 
-该路径不运行 SQLite checkpoint，但包含连接关闭/重开、Keeper RPC 和视图同步，**不保证只有指针切换或固定微秒级停顿**。其他连接仍持有 WAL 时不能强行截断；强制阈值不保证在任意长读并发下无限接收写入。
+WAL 帧目录只记录 Keeper 已确认事务中每页的最终帧。VFS 通过公开的 `SQLITE_FCNTL_CKPT_START/DONE` 标记 checkpoint，逐次核对 WAL xRead 与 MAIN xWrite 的帧号、salt、页号和 CRC；成功的 MAIN 写入立即可见，后续写入失败不会撤销它。WAL reset 前同步 Keeper 的会话边界，崩溃后仍从 Keeper 与 S3 重建 Compute 状态。
 
-实现：[连接所有者维护](../src/app/manager.rs)、[轮转命令](../src/runtime/engine/wal.rs)、[会话重建](../src/runtime/engine/recovery.rs)。
+实现：[连接所有者维护](../src/app/manager.rs)、[稳定虚拟 MAIN](../src/runtime/engine/virtual_main.rs)、[会话边界](../src/runtime/engine/wal.rs)、[恢复重建](../src/runtime/engine/recovery.rs)。验证与剩余工作见[实现报告](compute-read-path-implementation.md)。
 
 ## 7. 异步归档与恢复投影
 
@@ -299,7 +301,7 @@ CLI 还保留 frozen-generation/catalog 路径的管理工具；它们不参与�
 | Keeper ACK 丢失、提交后超时 | 可能结果未知；沿用原身份查询/重试 |
 | S3 暂时失败 | 未满积压时可继续写；满后等待，超时返回错误 |
 | leader 失去多数派 | 不能确认新写入；需要线性化的读取也不能返回陈旧成功 |
-| 轮转时其他连接仍活跃 | 不强行截断；空闲维护跳过，强制维护报 busy |
+| checkpoint/reset 时其他连接仍活跃 | SQLite 读锁决定可回写边界；reset BUSY 时保留 WAL 和连接 |
 | 重启发现缺失/冲突的持久身份或格式 | 明确失败，不自动创建空状态替代 |
 
 实现：[请求协议](../src/model/request.rs)、[SQL 请求执行](../src/sqlite/connection/requests.rs)、[客户端未知结果处理](../src/keeper/client.rs)。

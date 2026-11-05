@@ -2,12 +2,11 @@
 #[derive(Clone, Copy)]
 #[repr(usize)]
 pub enum Stage {
-    Close,
+    Checkpoint,
     GetView,
     SwitchRpc,
     InstallView,
     LocalSync,
-    Reopen,
 }
 #[derive(Clone, Copy)]
 #[repr(usize)]
@@ -42,7 +41,7 @@ mod enabled {
     struct Active {
         stage: Option<usize>,
         keeper_switched: bool,
-        spans: [Span; 6],
+        spans: [Span; 5],
         started: Option<Instant>,
     }
     #[derive(serde::Serialize)]
@@ -54,12 +53,11 @@ mod enabled {
         pub completed: bool,
         pub total_ms: f64,
         pub unaccounted_ms: f64,
-        close: Span,
+        checkpoint: Span,
         get_view: Span,
         switch_rpc: Span,
         install_view: Span,
         local_sync: Span,
-        reopen: Span,
     }
     #[derive(Default, serde::Serialize)]
     pub struct History {
@@ -102,7 +100,7 @@ mod enabled {
             let active = ACTIVE.with(|a| a.replace(self.previous.take())).unwrap();
             let total_ms = self.start.elapsed().as_secs_f64() * 1000.0;
             let accounted: f64 = active.spans.iter().map(|s| s.ms).sum();
-            let [close, get_view, switch_rpc, install_view, local_sync, reopen] = active.spans;
+            let [checkpoint, get_view, switch_rpc, install_view, local_sync] = active.spans;
             let sample = Sample {
                 threshold_bytes: self.threshold,
                 forced: self.forced,
@@ -111,12 +109,11 @@ mod enabled {
                 completed: self.completed,
                 total_ms,
                 unaccounted_ms: (total_ms - accounted).max(0.0),
-                close,
+                checkpoint,
                 get_view,
                 switch_rpc,
                 install_view,
                 local_sync,
-                reopen,
             };
             let mut history = HISTORY.lock().unwrap_or_else(|e| e.into_inner());
             if history.samples.len() == LIMIT {

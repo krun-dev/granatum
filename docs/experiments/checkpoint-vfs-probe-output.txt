@@ -1,0 +1,24 @@
+sqlite_sourceid=2026-10-07 23:07:55 eaec2f7f3744d4cdf0cdafce22e1909208f93734bf55263a042938919bd81310
+partial ckpt_start
+partial main_write page=3 source_frame=1 matched=1
+partial main_write page=4 source_frame=2 matched=1
+partial ckpt_done
+partial result rc=0 starts=1 dones=1 main_syncs=0 writes=2 matched=2 log=4 backfill=2
+complete ckpt_start
+complete main_write page=5 source_frame=3 matched=1
+complete main_write page=6 source_frame=4 matched=1
+complete ckpt_done
+complete main_sync
+complete result rc=0 starts=1 dones=1 main_syncs=1 writes=2 matched=2 log=4 backfill=4
+failure ckpt_start
+failure main_write page=7 source_frame=1 matched=1
+failure injected_main_write_error
+failure ckpt_done
+failure result rc=10 starts=1 dones=1 main_syncs=0 writes=1 matched=1 log=-1 backfill=-1
+retry ckpt_start
+retry main_write page=7 source_frame=1 matched=1
+retry main_write page=8 source_frame=2 matched=1
+retry ckpt_done
+retry main_sync
+retry result rc=0 starts=1 dones=1 main_syncs=1 writes=2 matched=2 log=2 backfill=2
+PASS: WAL-to-MAIN attribution, old snapshot, partial checkpoint without MAIN sync, DONE after write error, retry integrity.

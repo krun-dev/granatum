@@ -16,3 +16,5 @@ __pycache__/
 *.py[cod]
 /.compaction-failpoint-state/
 /benchmarks/results/
+
+.native-checkpoint-failpoint-state/

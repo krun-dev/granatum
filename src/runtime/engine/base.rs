@@ -1,4 +1,4 @@
-//! Pinned MAIN images, page-cache reads and connection lifecycle.
+//! Stable MAIN handles, immutable remote baselines and connection lifecycle.
 use super::*;
 #[derive(Debug, Clone)]
 pub(super) enum BaseImage {
@@ -19,13 +19,13 @@ pub(super) enum BaseImage {
 }
 
 #[derive(Debug, Clone)]
-pub struct PinnedBase {
-    image: BaseImage,
-    readahead: Arc<Mutex<ReadAhead>>,
+pub struct MainHandle {
+    pub(super) main: Arc<RwLock<virtual_main::MainDirectory>>,
+    pub(super) readahead: Arc<Mutex<ReadAhead>>,
 }
 
 #[derive(Debug, Default)]
-struct ReadAhead {
+pub(super) struct ReadAhead {
     next: u64,
     window: usize,
 }
@@ -45,7 +45,7 @@ mod tests {
     }
 }
 impl ReadAhead {
-    fn count(&mut self, page: u64, capacity: usize) -> usize {
+    pub(super) fn count(&mut self, page: u64, capacity: usize) -> usize {
         self.window = if self.next == page {
             (self.window * 4).clamp(16, 64)
         } else {
@@ -94,14 +94,6 @@ impl BaseImage {
         }
     }
 
-    pub(super) fn page_size(&self) -> usize {
-        match self {
-            Self::Empty => SQLITE_PAGE_SIZE,
-            Self::Remote(snapshot) => snapshot.manifest().page_size as usize,
-            Self::RegionOverlay { page_size, .. } => *page_size as usize,
-        }
-    }
-
     pub(super) fn logical_size(&self) -> u64 {
         match self {
             Self::Empty => SQLITE_PAGE_SIZE as u64,
@@ -116,13 +108,15 @@ impl BaseImage {
 }
 
 impl Runtime {
-    pub(crate) fn can_release_wal_connection(&self, owned: usize) -> bool {
-        let state = self
-            .main_lifecycle
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        !state.transitioning && state.active == owned
+    #[cfg(feature = "benchmarks")]
+    pub fn page_rpc_calls(&self) -> u64 {
+        self.page_rpc_calls
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[cfg(feature = "benchmarks")]
+    pub fn cache_stats(&self) -> crate::storage::page_cache::CacheStats {
+        self.page_cache.stats()
     }
 
     #[cfg(feature = "benchmarks")]
@@ -130,13 +124,13 @@ impl Runtime {
         self.keeper_rpc.stats()
     }
     pub fn main_logical_size(&self) -> u64 {
-        self.base
+        self.main
             .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .logical_size()
+            .unwrap_or_else(|e| e.into_inner())
+            .logical_size
     }
 
-    pub fn pin_main_base(&self) -> PinnedBase {
+    pub fn open_main_handle(&self) -> MainHandle {
         let mut lifecycle = self
             .main_lifecycle
             .state
@@ -151,17 +145,13 @@ impl Runtime {
         }
         lifecycle.active = lifecycle.active.saturating_add(1);
         drop(lifecycle);
-        PinnedBase {
+        MainHandle {
             readahead: Arc::default(),
-            image: self
-                .base
-                .read()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone(),
+            main: self.main.clone(),
         }
     }
 
-    pub fn release_main_base(&self) {
+    pub fn close_main_handle(&self) {
         let mut lifecycle = self
             .main_lifecycle
             .state
@@ -199,31 +189,11 @@ impl Runtime {
         }
     }
 
-    pub(super) fn try_begin_idle_main_transition(&self) -> Option<MainTransitionGuard<'_>> {
-        let mut lifecycle = self
-            .main_lifecycle
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        while lifecycle.transitioning {
-            lifecycle = self
-                .main_lifecycle
-                .changed
-                .wait(lifecycle)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-        }
-        if lifecycle.active != 0 {
-            return None;
-        }
-        lifecycle.transitioning = true;
-        drop(lifecycle);
-        Some(MainTransitionGuard {
-            lifecycle: &self.main_lifecycle,
-        })
-    }
-
-    pub fn pinned_main_logical_size(base: &PinnedBase) -> u64 {
-        base.image.logical_size()
+    pub fn main_handle_size(base: &MainHandle) -> u64 {
+        base.main
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .logical_size
     }
 
     pub(super) fn read_snapshot_page(
@@ -239,9 +209,10 @@ impl Runtime {
             let page_no = pack.first_page + index as u64;
             let range = index * page_size..(index + 1) * page_size;
             if page_no != key.page_no {
-                let _ = self
-                    .page_cache
-                    .try_put(PageKey::new(key.version, page_no)?, &bytes[range.clone()])?;
+                let _ = self.page_cache.try_put(
+                    PageKey::new(snapshot.manifest().head_lsn, page_no)?,
+                    &bytes[range.clone()],
+                )?;
             }
         }
         let index = usize::try_from(key.page_no - pack.first_page)
@@ -255,101 +226,11 @@ impl Runtime {
 
     pub fn read_main_at(
         &self,
-        pinned: &PinnedBase,
+        pinned: &MainHandle,
         offset: u64,
         output: &mut [u8],
     ) -> Result<ReadOutcome, String> {
-        let base = pinned.image.clone();
-        let version = base.version();
-        let logical_size = base.logical_size();
-        if base.page_size() != self.page_cache.page_size() {
-            return Err("remote base page size disagrees with the local cache".to_string());
-        }
-        let outcome = self
-            .page_cache
-            .read_at(version, logical_size, offset, output, |key| match &base {
-                BaseImage::Empty => {
-                    if key.page_no != 1 {
-                        return Err("empty base only contains SQLite page 1".to_string());
-                    }
-                    Ok(empty_sqlite_page())
-                }
-                BaseImage::Remote(snapshot) => self.read_snapshot_page(snapshot, key),
-                BaseImage::RegionOverlay {
-                    base,
-                    base_lsn,
-                    head_lsn,
-                    page_size,
-                    ..
-                } => {
-                    let page_no = u32::try_from(key.page_no)
-                        .map_err(|_| "SQLite page number does not fit u32".to_string())?;
-                    let count = pinned
-                        .readahead
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .count(key.page_no, self.page_cache.usage()?.max_pages);
-                    let end = key
-                        .page_no
-                        .saturating_add(count as u64)
-                        .min(logical_size / *page_size as u64 + 1);
-                    let pages = (key.page_no..end)
-                        .filter(|page| {
-                            *page == key.page_no
-                                || !self.page_cache.contains(PageKey {
-                                    version,
-                                    page_no: *page,
-                                })
-                        })
-                        .map(|p| p as u32)
-                        .collect();
-                    let entries = crate::support::rotation::measure_read(
-                        crate::support::rotation::Read::KeeperPages,
-                        || {
-                            self.keeper_rpc.read_pages(
-                                &self.keeper_endpoint,
-                                &self.identity,
-                                pages,
-                                *base_lsn,
-                                *head_lsn,
-                            )
-                        },
-                        |entries| {
-                            entries
-                                .iter()
-                                .map(|entry| match &entry.result {
-                                    ReadPageResult::Found { page, .. } => page.len(),
-                                    _ => 0,
-                                })
-                                .sum()
-                        },
-                    )
-                    .map_err(|e| format!("read Region overlay pages: {e}"))?;
-                    let mut requested = None;
-                    for entry in entries {
-                        let page_key = PageKey::new(version, entry.page_no as u64)?;
-                        let result = match entry.result {
-                            ReadPageResult::Found { page, .. } => Ok(page),
-                            ReadPageResult::PageAbsent => Ok(vec![0; *page_size as usize]),
-                            ReadPageResult::NotInTail => match base {
-                                Some(snapshot) => self.read_snapshot_page(snapshot, page_key),
-                                None if entry.page_no == 1 => Ok(empty_sqlite_page()),
-                                None => Err("empty base only contains SQLite page 1".to_string()),
-                            },
-                        };
-                        if entry.page_no == page_no {
-                            requested = Some(result?);
-                        } else if let Ok(bytes) = result {
-                            let _ = self.page_cache.try_put(page_key, &bytes)?;
-                        }
-                    }
-                    requested.ok_or_else(|| "Region batch omitted requested page".to_string())
-                }
-            })?;
-        let mut state = self.lock_state();
-        state.page_cache_hits = state.page_cache_hits.saturating_add(outcome.cache_hits);
-        state.page_cache_misses = state.page_cache_misses.saturating_add(outcome.cache_misses);
-        Ok(outcome)
+        self.read_virtual_main(pinned, offset, output)
     }
 
     pub(super) fn base_snapshot(&self) -> Option<RemoteSnapshot> {
@@ -370,7 +251,16 @@ impl Runtime {
         {
             return Err("cannot install a snapshot for another stream or page size".to_string());
         }
-        // PageKey includes the immutable LSN; transitions retain bounded old views.
+        // The standalone snapshot publisher has drained MAIN handles here.
+        // Native checkpoint overrides from the next WAL generation survive.
+        let mut main = self.main.write().unwrap_or_else(|e| e.into_inner());
+        let cut = snapshot.manifest().head_lsn;
+        for page in main.pages.values_mut() {
+            page.read_lsn = page.read_lsn.max(cut);
+        }
+        main.base = Some(Arc::new(BaseImage::Remote(snapshot.clone())));
+        main.base_limit = snapshot.logical_size();
+        drop(main);
         *self
             .base
             .write()

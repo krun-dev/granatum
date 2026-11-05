@@ -121,6 +121,7 @@ pub const SQLITE_CANTOPEN: c_int = 14;
 pub const SQLITE_ROW: c_int = 100;
 pub const SQLITE_DONE: c_int = 101;
 pub const SQLITE_DENY: c_int = 1;
+pub const SQLITE_BUSY: c_int = 5;
 pub const SQLITE_PRAGMA: c_int = 19;
 
 pub const SQLITE_IOERR_READ: c_int = 266;
@@ -298,4 +299,22 @@ unsafe extern "C" {
     pub fn sqlite3_step(statement: *mut sqlite3_stmt) -> c_int;
     pub fn sqlite3_column_int(statement: *mut sqlite3_stmt, column: c_int) -> c_int;
     pub fn sqlite3_finalize(statement: *mut sqlite3_stmt) -> c_int;
+}
+
+pub const SQLITE_FCNTL_CKPT_DONE: c_int = 37;
+pub const SQLITE_FCNTL_CKPT_START: c_int = 39;
+pub const SQLITE_CHECKPOINT_PASSIVE: c_int = 0;
+unsafe extern "C" {
+    pub fn sqlite3_wal_checkpoint_v2(
+        db: *mut sqlite3,
+        name: *const c_char,
+        mode: c_int,
+        log: *mut c_int,
+        checkpointed: *mut c_int,
+    ) -> c_int;
+}
+
+#[cfg(test)]
+unsafe extern "C" {
+    pub fn sqlite3_db_release_memory(db: *mut sqlite3) -> c_int;
 }

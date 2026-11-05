@@ -1,19 +1,12 @@
 //! Local WAL session rotation and durable transaction admission.
 use super::*;
 impl Runtime {
-    /// Rotate a bounded local WAL at an idle connection boundary once its
-    /// Region command budget reaches the configured threshold. The committed
-    /// prefix becomes a fixed remote MAIN view backed by the installed S3 base
-    /// plus retained Region records. Small WALs remain reusable across
-    /// connections, avoiding needless cold remote reads.
-    pub(crate) fn prepare_database_session(&self) -> Result<(), String> {
-        self.rotate_wal_session_at(self.wal_session_rotation_bytes)
-            .map(|_| ())
-    }
-
     /// The threshold is checked only against committed bytes, never in xWrite.
     pub(crate) fn wal_rotation_due(&self, idle_for: std::time::Duration) -> Option<(u64, bool)> {
         let state = self.lock_state();
+        if state.last_frame <= state.checkpointed_frame {
+            return None;
+        }
         let bytes = if state.last_frame == 0 {
             0
         } else {
@@ -30,52 +23,49 @@ impl Runtime {
         }
     }
 
-    pub(crate) fn rotate_wal_session_at(&self, threshold: u64) -> Result<bool, String> {
-        let frames = self.lock_state().last_frame;
-        if frames == 0 || 32 + u64::from(frames) * (4096 + 24) < threshold {
-            return Ok(false);
+    /// SQLite holds its WAL write/reset locks. Advance the replicated session
+    /// before allowing reuse of local frame numbers; MAIN and connections stay live.
+    pub(crate) fn begin_native_wal_session(&self) -> Result<(), String> {
+        let _commit = self.commit_guard.lock().unwrap_or_else(|e| e.into_inner());
+        if self.lock_state().last_frame == 0 {
+            return Ok(());
         }
-        let Some(_main_transition) = self.try_begin_idle_main_transition() else {
-            // Concurrent connections share the same local WAL/SHM session.
-            // The last one to close makes the next open eligible to rotate.
-            return Ok(false);
-        };
-        let _commit_guard = self
-            .commit_guard
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let view = {
-            let _stage = crate::support::rotation::stage(crate::support::rotation::Stage::GetView);
-            self.region_view()?
-        };
-        if view.frozen_generation.is_some()
-            || view.commit_lsn == view.generation_start_lsn
-            || view.commit_lsn == 0
-        {
-            return Ok(false);
+        let view = self.region_view()?;
+        if view.commit_lsn != self.lock_state().commit_lsn {
+            return Err("WAL reset lost writer ownership".into());
         }
-        {
-            let _stage =
-                crate::support::rotation::stage(crate::support::rotation::Stage::SwitchRpc);
-            if let Err(error) = self.keeper_rpc.rotate_wal_session(
-                &self.keeper_endpoint,
-                &self.identity,
-                view.commit_lsn,
-                view.commit_digest,
-            ) {
-                let observed = self.region_view()?;
-                if observed.wal_generation != view.wal_generation
-                    || observed.generation_start_lsn != view.commit_lsn
-                    || observed.commit_lsn != view.commit_lsn
-                    || observed.commit_digest != view.commit_digest
-                {
-                    return Err(format!("rotate local WAL session: {error}"));
-                }
+        crate::support::failpoint::crash("compute-before-native-wal-reset");
+        let _stage = crate::support::rotation::stage(crate::support::rotation::Stage::SwitchRpc);
+        if let Err(error) = self.keeper_rpc.rotate_wal_session(
+            &self.keeper_endpoint,
+            &self.identity,
+            view.commit_lsn,
+            view.commit_digest,
+        ) {
+            let observed = self.region_view()?;
+            if observed.generation_start_lsn != view.commit_lsn
+                || observed.commit_lsn != view.commit_lsn
+                || observed.commit_digest != view.commit_digest
+                || observed.wal_generation != view.wal_generation
+            {
+                self.lock_state().poisoned = true;
+                return Err(format!("begin native WAL session: {error}"));
             }
         }
         crate::support::rotation::mark_switched();
-        self.synchronize_from_region()?;
-        Ok(true)
+        let mut state = self.lock_state();
+        state.last_frame = 0;
+        state.checkpointed_frame = 0;
+        state.wal_salt = [0; 8];
+        state.checksum_end = [0; 2];
+        state.generation_command_bytes = 0;
+        drop(state);
+        self.frames
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear_frames();
+        crate::support::failpoint::crash("compute-after-native-wal-reset");
+        Ok(())
     }
 
     pub fn append_record(
@@ -194,6 +184,8 @@ impl Runtime {
         state.generation_command_bytes = next_generation_bytes;
         state.durable_log_appends += 1;
         state.committed_frames += u64::from(end_frame - start_frame + 1);
+        drop(state);
+        self.register_committed_frames(&record);
         Ok(())
     }
 

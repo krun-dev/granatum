@@ -1,0 +1,75 @@
+2026-11-05 read-path correctness/build evidence
+Baseline: 943413027f698f143285a4fa889daf61100b2064
+Logs retained locally in /tmp/granatum-read-path-*.log
+
+[unit]
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 11.71s
+test keeper::node::tests::failed_registration_stays_unroutable_and_retries_without_reopening_storage ... ok
+test sqlite::connection::tests::temp_cache_pragma_is_allowed_only_within_the_platform_bound ... ok
+test storage::object_cache::tests::failed_disk_install_serves_validated_bytes_and_disables_whole_object_downloads ... ok
+test storage::prefetch::tests::failed_or_short_fetch_is_not_cached ... ok
+test support::rotation::tests::trace_excludes_other_threads_and_keeps_failed_reads_and_partial_rotations ... ok
+test storage::range_cache::tests::failed_ranges_retry_and_cache_memory_and_descriptors_are_bounded ... ok
+test result: ok. 252 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 28.46s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[sqltest]
+    }
+  ],
+  "summary": {
+    "total": 2051,
+    "passed": 2030,
+    "failed": 0,
+    "skipped": 21,
+    "errors": 0,
+    "duration_ms": 207613
+  }
+}
+
+[upstream]
+1 errors out of 382651 tests on phantooomdeMacBook-Pro Darwin 64-bit
+!Failures on these tests: zipfile-25.0
+SQLite core baseline passed with one allowlisted, out-of-product zipfile extension error
+
+[integration]
+granatum: sparse VFS and Region recovery checks passed
+
+[failpoints]
+granatum: 3 EmptyBase, 4 WAL rebuild and 4 Compute commit crash-boundary checks passed
+
+[native-crash]
+granatum: 8 native checkpoint/reset crash and cache-loss cases passed
+
+[multinode]
+granatum: three-process Raft SQL, SIGKILL failover, whole-cluster restart and minority read gate passed (local)
+
+[chaos]
+granatum: deterministic chaos checks passed (seed=0x5a172026, 30 batches, 137 rows, 70 blobs; plan=/Users/phantooom/work/krun-dev/granatum-read-path-design-20261105/.chaos-state/chaos-plan.json)
+
+[large-transaction]
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 48.92s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 259 filtered out; finished in 10.81s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[cumulative]
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 30s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 253 filtered out; finished in 11.58s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[minio]
+granatum: full Raft-to-S3 chain, frozen-generation recovery, restore, and publication failpoints passed
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 22.25s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 249 filtered out; finished in 12.06s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+granatum: 6 Region journal publication/pruning crash boundaries passed
+granatum: 4 Page Base compaction crash boundaries passed
+granatum: 5 RecoveryRoot, first-root permanent loss and 4 request/file-apply crash boundaries passed
+granatum: three-process Raft SQL, SIGKILL failover, whole-cluster restart and minority read gate passed (S3)
+
+[clippy]
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 56.79s
+
+[release]
+    Finished `release` profile [optimized] target(s) in 2m 00s
+

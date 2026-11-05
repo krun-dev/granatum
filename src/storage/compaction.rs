@@ -5,9 +5,10 @@ use crate::model::protocol::WalIdentityV1;
 use crate::storage::base_reader::BaseReader;
 use crate::storage::objects::ObjectStore;
 use std::sync::Arc;
+type PendingChunk = (u32, u32, u64, [u8; 32], Vec<u64>);
 type PendingUpload<'a> = (
     std::thread::ScopedJoinHandle<'a, Result<ObjectRef, String>>,
-    Vec<(u32, u32, u64, [u8; 32])>,
+    Vec<PendingChunk>,
 );
 fn finish_upload(
     upload: Option<PendingUpload<'_>>,
@@ -17,13 +18,14 @@ fn finish_upload(
         let object = worker
             .join()
             .map_err(|_| "compaction upload worker panicked")??;
-        for (first, count, offset, checksum) in entries {
+        for (first, count, offset, checksum, source_lsns) in entries {
             chunks.push(ChunkRef {
                 first,
                 count,
                 offset,
                 checksum,
                 bundle: object.clone(),
+                source_lsns,
             });
         }
     }
@@ -51,7 +53,7 @@ impl CompactionExecutor for LocalExecutor<'_> {
             let mut bundle = bundle_header(&plan.identity, task.output_id);
             let mut upload = None;
             let mut flush = |bundle: &mut Vec<u8>,
-                             pending: &mut Vec<(u32, u32, u64, [u8; 32])>,
+                             pending: &mut Vec<PendingChunk>,
                              chunks: &mut Vec<ChunkRef>|
              -> Result<(), String> {
                 if pending.is_empty() {
@@ -68,7 +70,7 @@ impl CompactionExecutor for LocalExecutor<'_> {
                 Ok(())
             };
             let mut first = task.pages.first;
-            let mut input: Option<(u32, Vec<u8>)> = None;
+            let mut input: Option<(u32, Vec<u8>, Vec<u64>)> = None;
             while first < task.pages.end_exclusive {
                 let count = CHUNK_PAGES.min(task.pages.end_exclusive - first);
                 let reusable = self
@@ -87,7 +89,7 @@ impl CompactionExecutor for LocalExecutor<'_> {
                     if bundle.len() + count as usize * PAGE_BYTES > BUNDLE_TARGET + HEADER_BYTES {
                         flush(&mut bundle, &mut pending, &mut chunks)?;
                     }
-                    if !input.as_ref().is_some_and(|(start, bytes)| {
+                    if !input.as_ref().is_some_and(|(start, bytes, _)| {
                         first >= *start
                             && (first - start + count) as usize * PAGE_BYTES <= bytes.len()
                     }) {
@@ -104,13 +106,19 @@ impl CompactionExecutor for LocalExecutor<'_> {
                             }
                             read_end = next_end;
                         }
-                        let bytes = source.read_pages(plan, first, read_end - first)?;
+                        let (bytes, versions) =
+                            source.read_versioned_pages(plan, first, read_end - first)?;
+                        if versions.len() != (read_end - first) as usize
+                            || versions.iter().any(|lsn| *lsn > plan.target.lsn)
+                        {
+                            return Err("invalid source page versions".into());
+                        }
                         if bytes.len() != (read_end - first) as usize * PAGE_BYTES {
                             return Err("compactor PageSource returned a short input batch".into());
                         }
-                        input = Some((first, bytes));
+                        input = Some((first, bytes, versions));
                     }
-                    let (start, bytes) = input.as_ref().unwrap();
+                    let (start, bytes, versions) = input.as_ref().unwrap();
                     let offset = (first - start) as usize * PAGE_BYTES;
                     let bytes = &bytes[offset..offset + count as usize * PAGE_BYTES];
                     if bytes.len() != count as usize * PAGE_BYTES {
@@ -121,6 +129,8 @@ impl CompactionExecutor for LocalExecutor<'_> {
                         count,
                         bundle.len() as u64,
                         crate::model::objects::checksum(bytes),
+                        versions[(first - start) as usize..(first - start + count) as usize]
+                            .to_vec(),
                     ));
                     bundle.extend_from_slice(bytes);
                 }
@@ -271,6 +281,9 @@ pub fn verify_cancellable(
         }
         let index = reader.index(&manifest, entry)?;
         for chunk in &index.chunks {
+            if chunk.source_lsns.iter().any(|lsn| *lsn > plan.target.lsn) {
+                return Err("Page Index source version is after compaction cut".into());
+            }
             if chunk
                 .bundle
                 .key

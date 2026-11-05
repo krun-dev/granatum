@@ -1239,7 +1239,9 @@ fn wal_maintenance_obeys_idle_and_forced_transaction_boundaries() {
     assert!(lease
         .maintain_wal(&mut db, std::time::Duration::from_millis(1000))
         .unwrap());
-    assert_eq!(lease.runtime().lock_state().last_frame, 0);
+    // PASSIVE backfills while preserving the live WAL; SQLite resets on the next write.
+    let (log, backfill) = db.as_ref().unwrap().checkpoint().unwrap();
+    assert_eq!(log, backfill);
     db.as_ref()
         .unwrap()
         .exec("BEGIN; INSERT INTO data VALUES(2,zeroblob(200000))")
@@ -1317,10 +1319,11 @@ fn wal_maintenance_never_resets_another_connections_snapshot() {
         .unwrap()
         .exec("UPDATE data SET v=zeroblob(70000)")
         .unwrap();
-    assert!(lease
+    assert!(!lease
         .maintain_wal(&mut writer, std::time::Duration::ZERO)
-        .unwrap_err()
-        .contains("busy"));
+        .unwrap());
+    let (log, backfill) = writer.as_ref().unwrap().checkpoint().unwrap();
+    assert!(backfill < log, "old reader must bound checkpoint progress");
     assert_eq!(
         reader.query_text("SELECT v FROM data").unwrap().as_deref(),
         Some("1")
@@ -1376,7 +1379,9 @@ fn wal_maintenance_allows_50_to_100_mib_before_rotating() {
     assert!(lease
         .maintain_wal(&mut db, std::time::Duration::ZERO)
         .unwrap());
-    assert_eq!(lease.runtime().lock_state().last_frame, 0);
+    // PASSIVE backfills while preserving the live WAL; SQLite resets on the next write.
+    let (log, backfill) = db.as_ref().unwrap().checkpoint().unwrap();
+    assert_eq!(log, backfill);
     assert_eq!(
         db.as_ref()
             .unwrap()

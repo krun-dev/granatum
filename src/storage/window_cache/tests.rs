@@ -82,6 +82,7 @@ impl Fixture {
         }
         self.store.put_immutable(key, &bytes).unwrap();
         ChunkRef {
+            source_lsns: vec![0; 16],
             first: 1 + block as u32 * 16,
             count: 16,
             bundle: ObjectRef {

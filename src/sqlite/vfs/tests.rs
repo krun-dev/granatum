@@ -326,9 +326,11 @@ fn wal_sync_captures_without_parent_fsync_and_temp_still_delegates() {
         real: &mut real,
         context: &*vfs.context,
         flags: ffi::SQLITE_OPEN_WAL,
-        pinned_base: ptr::null_mut(),
+        main_handle: ptr::null_mut(),
         temp_size: 0,
+        wal_header_only: false,
     };
+    *runtime.wal_write_owner.lock().unwrap() = Some(std::thread::current().id());
     // FSTAT is emitted by capture_commits. Delegating xSync would return FSYNC
     // first, and bypassing the commit hook would incorrectly return OK.
     assert_eq!(

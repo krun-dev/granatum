@@ -156,8 +156,8 @@ impl Session {
             std::env::var("BENCH_CLUSTER_ID").map_err(|_| "BENCH_CLUSTER_ID is required")?,
         );
         config.max_active_runtimes = 1;
-        config.node_page_cache_bytes = 4 * 1024 * 1024;
-        config.node_page_cache_pages = 1024;
+        config.node_page_cache_bytes = number("BENCH_CACHE_BYTES", 4 * 1024 * 1024)? as u64;
+        config.node_page_cache_pages = (config.node_page_cache_bytes / 4096) as usize;
         config.node_compute_wal_bytes =
             number("GRANATUM_MAX_COMPUTE_WAL_BYTES", 128 * 1024 * 1024)? as u64;
         config.wal_session_rotation_bytes = number(
@@ -313,7 +313,7 @@ impl Session {
                     "page_cache_hits":status.page_cache_hits,"page_cache_misses":status.page_cache_misses,
                     "page_cache_bytes":status.page_cache_bytes,"page_cache_max_bytes":status.page_cache_max_bytes,
                     "wal_syncs":status.wal_syncs,"wal_write_bytes":status.wal_write_bytes},
-                    "timing":crate::support::timing::snapshot(),"wal_rotation_traces":crate::support::rotation::snapshot(),"rpc":runtime.rpc_stats(),"connection_maintenance":self.maintenance,
+                    "timing":crate::support::timing::snapshot(),"wal_rotation_traces":crate::support::rotation::snapshot(),"rpc":runtime.rpc_stats(),"page_cache":runtime.cache_stats(),"page_rpc_calls":runtime.page_rpc_calls(),"connection_maintenance":self.maintenance,
                     "archive_reads":runtime.archive_read_stats(),
                     "s3_http":crate::storage::s3::S3Store::benchmark_http_stats(),
                     "journal":runtime.journal_state().ok(),"journal_local_bytes":runtime.journal_local_bytes().ok(),
@@ -500,6 +500,20 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
                 .query(&format!("SELECT length(payload) FROM kv WHERE id={id}"))?;
         }
     }
+    // Explicitly separate a resident-working-set gate from restart/cold reads.
+    // Both engines execute the same scan outside the measured interval.
+    let warmup_started = Instant::now();
+    let warm_scan = std::env::var("BENCH_WARM_SCAN").as_deref() == Ok("true");
+    if warm_scan {
+        if let Some(Connection::Granatum(Some(db))) = &session.connection {
+            db.checkpoint()?;
+        }
+        if let Some(Connection::Native(db)) = &session.connection {
+            db.query("PRAGMA wal_checkpoint(PASSIVE)")?;
+        }
+        session.db().query("SELECT sum(length(payload)) FROM kv")?;
+    }
+    let warmup_ms = warmup_started.elapsed().as_secs_f64() * 1000.0;
     let measured_before = session.stats()?;
     let delay = number("BENCH_START_DELAY_MS", 0)?;
     if delay > 30_000 {
@@ -601,7 +615,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         json!({"rows":rows,"batch":batch,"write_pct":write_pct,"startup_ms":startup_ms,"before":before,
         "measured_before":measured_before,"measured_after":measured_after,
         "latency":latency(&durations,wall),"read_samples_ms":read_durations,"write_samples_ms":write_durations,
-        "maintenance_ms":0.0,"preparation_ms":preparation_ms,"validation":validation,"expected_updates":expected_updates}),
+        "maintenance_ms":0.0,"preparation_ms":preparation_ms,"warmup_ms":warmup_ms,"warm_scan":warm_scan,"validation":validation,"expected_updates":expected_updates}),
         &session,
         backend,
         action,

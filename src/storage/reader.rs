@@ -414,7 +414,7 @@ impl ArchiveReader {
                     } else {
                         PageLookup::Found {
                             page: self.bases.read_page(&manifest, page)?,
-                            source_lsn: manifest.position.lsn,
+                            source_lsn: self.bases.page_version(&manifest, page)?,
                         }
                     });
                 }

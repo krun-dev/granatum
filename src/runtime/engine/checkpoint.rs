@@ -136,10 +136,12 @@ impl Runtime {
             page_size: frozen.page_size,
             logical_page_count: frozen.logical_page_count,
         };
+        self.reset_main(self.base.read().unwrap_or_else(|e| e.into_inner()).clone());
         {
             let mut state = self.lock_state();
             state.generation = new_generation;
             state.last_frame = 0;
+            state.checkpointed_frame = 0;
             state.wal_salt = [0; 8];
             state.checksum_end = [0; 2];
             state.generation_command_bytes = 0;

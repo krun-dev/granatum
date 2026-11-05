@@ -3,6 +3,7 @@ mod checkpoint;
 mod config;
 mod connection;
 mod recovery;
+mod virtual_main;
 mod wal;
 use crate::keeper::client::{AppendCommitRequest, KeeperClient, KeeperClientConfig, RpcError};
 use crate::keeper::node::{KeeperHost, KeeperInitialization};
@@ -17,7 +18,7 @@ use crate::storage::checkpoint::{
 use crate::storage::page_cache::{PageCache, PageCacheConfig, PageKey, ReadOutcome};
 use crate::support::failpoint;
 use crate::support::path_safety::reject_symlink_components;
-pub use base::PinnedBase;
+pub use base::MainHandle;
 use base::*;
 pub(crate) use config::RuntimeResourceLimits;
 use config::*;
@@ -124,6 +125,7 @@ pub struct RuntimeState {
     pub commit_lsn: u64,
     pub applied_lsn: u64,
     pub last_frame: u32,
+    pub checkpointed_frame: u32,
     pub wal_salt: [u8; 8],
     pub checksum_end: [u32; 2],
     pub generation_command_bytes: u64,
@@ -199,7 +201,11 @@ pub struct Runtime {
     wal_idle_rotation_ms: u64,
     temp_quota: TempQuota,
     page_cache: PageCache,
+    page_rpc_calls: std::sync::atomic::AtomicU64,
     base: RwLock<BaseImage>,
+    main: Arc<RwLock<virtual_main::MainDirectory>>,
+    frames: Mutex<virtual_main::FrameDirectory>,
+    pub(crate) wal_write_owner: Mutex<Option<std::thread::ThreadId>>,
     main_lifecycle: MainLifecycle,
     state: Mutex<RuntimeState>,
     commit_guard: Mutex<()>,
@@ -588,8 +594,30 @@ impl Runtime {
         }
         let (compute_dir, page_dir, _wal_dir) = prepare_runtime_directories(&root)?;
         let anchor_path = compute_dir.join("main.anchor");
-        let page_cache =
-            PageCache::open(page_dir.join("pages"), resource_limits.page_cache_config())?;
+        let ram_bytes = match std::env::var("GRANATUM_PAGE_CACHE_RAM_BYTES") {
+            Ok(value) => value
+                .parse::<u64>()
+                .map_err(|_| "invalid GRANATUM_PAGE_CACHE_RAM_BYTES")?,
+            Err(std::env::VarError::NotPresent) => resource_limits.page_cache_bytes,
+            Err(error) => return Err(error.to_string()),
+        }
+        .min(resource_limits.page_cache_bytes);
+        let history = crate::model::objects::digest(
+            &serde_json::to_vec(&(
+                &cluster_id,
+                &identity.tenant_id,
+                &identity.db_id,
+                &identity.timeline_id,
+                identity.shard_incarnation,
+            ))
+            .map_err(|e| e.to_string())?,
+        );
+        let page_cache = PageCache::open_scoped(
+            page_dir.join("pages"),
+            resource_limits.page_cache_config(),
+            ram_bytes,
+            history,
+        )?;
         let (connection, initial_base) = if let Some(connection) = shared_connection {
             if restored.is_some() {
                 return Err("managed Runtime restore is not implemented".to_string());
@@ -696,7 +724,11 @@ impl Runtime {
             wal_idle_rotation_ms: resource_limits.wal_idle_rotation_ms,
             temp_quota,
             page_cache,
+            page_rpc_calls: std::sync::atomic::AtomicU64::new(0),
             base: RwLock::new(initial_base),
+            main: Arc::default(),
+            frames: Mutex::default(),
+            wal_write_owner: Mutex::default(),
             main_lifecycle: MainLifecycle::default(),
             state: Mutex::new(state),
             commit_guard: Mutex::new(()),
@@ -781,6 +813,7 @@ impl Runtime {
             commit_lsn: 0,
             applied_lsn: 0,
             last_frame: 0,
+            checkpointed_frame: 0,
             wal_salt: [0; 8],
             checksum_end: [0; 2],
             generation_command_bytes: 0,

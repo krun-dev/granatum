@@ -192,6 +192,12 @@ impl InstallBaseRequest {
 
 /// Implementations hold the plan's read pin for their entire lifetime.
 pub trait CompactionPageSource {
+    fn read_versioned_pages(
+        &self,
+        plan: &CompactionPlan,
+        first: u32,
+        count: u32,
+    ) -> Result<(Vec<u8>, Vec<u64>), String>;
     fn dirty(&self, _first: u32, _end: u32) -> bool {
         true
     }

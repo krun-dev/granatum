@@ -164,6 +164,11 @@ impl Runtime {
             }
         };
 
+        self.reset_main(base.clone());
+        for command in &commands {
+            let RaftCommandV1::CommitWal(record) = RaftCommandV1::decode(command)?;
+            self.register_committed_frames(&record);
+        }
         // PageKey includes the immutable LSN; transitions retain bounded old views.
         *self
             .base
@@ -175,6 +180,7 @@ impl Runtime {
         state.generation_command_bytes = view.wal_session_command_bytes;
         state.commit_lsn = view.commit_lsn;
         state.applied_lsn = view.commit_lsn;
+        state.checkpointed_frame = 0;
         state.bootstrapping = false;
         state.poisoned = false;
         if let Some(record) = last_record {

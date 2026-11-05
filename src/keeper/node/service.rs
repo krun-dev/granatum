@@ -609,8 +609,12 @@ impl RpcHandler for KeeperService {
         let region = self.region(identity.storage_shard_id)?;
         region.rpc_requests.fetch_add(1, Ordering::Relaxed);
         region.page_read_requests.fetch_add(1, Ordering::Relaxed);
+        // ReadPages is an explicit immutable cut, not a latest-state read.
+        // page_read_plan rejects cuts beyond this node's committed/applied head.
+        // The caller obtains its cut through RegionView's quorum barrier or a
+        // durable commit receipt. Repeating a quorum read for every batch adds
+        // latency without strengthening the visibility of that fixed cut.
         let plan = self.handle.block_on(async {
-            region.linearizable_region().await?;
             region
                 .region_state
                 .page_read_plan(&identity, &page_nos, base_lsn, at_lsn)

@@ -175,6 +175,14 @@ impl BaseReader {
             .cloned()
             .ok_or("base page outside chunk".into())
     }
+    pub fn page_version(&self, base: &BaseManifest, page: u32) -> Result<u64, String> {
+        let chunk = self.chunk(base, page)?;
+        let version = chunk.source_lsns[(page - chunk.first) as usize];
+        if version > base.position.lsn {
+            return Err("page source version exceeds Base cut".into());
+        }
+        Ok(version)
+    }
     pub fn read_page(&self, base: &BaseManifest, page: u32) -> Result<Vec<u8>, String> {
         if page == 0 || page > base.logical_page_count {
             return Err("base page outside database".into());

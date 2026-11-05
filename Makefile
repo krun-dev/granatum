@@ -11,6 +11,7 @@ test: check-structure
 	$(CARGO) build --locked --features test-failpoints
 	./scripts/test-integration.sh
 	./scripts/test-failpoints.sh
+	./scripts/test-native-checkpoint-failpoints.sh
 	python3 tests/multinode_process.py target/debug/granatum
 	$(MAKE) test-chaos
 

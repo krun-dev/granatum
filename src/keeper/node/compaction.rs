@@ -35,6 +35,14 @@ impl crate::model::compaction::CompactionPageSource for LocalPageSource {
         first: u32,
         count: u32,
     ) -> Result<Vec<u8>, String> {
+        Ok(self.read_versioned_pages(plan, first, count)?.0)
+    }
+    fn read_versioned_pages(
+        &self,
+        plan: &crate::model::compaction::CompactionPlan,
+        first: u32,
+        count: u32,
+    ) -> Result<(Vec<u8>, Vec<u64>), String> {
         let _timing =
             crate::support::timing::Timer::start(crate::support::timing::Phase::CompactionSource);
         if self
@@ -84,7 +92,12 @@ impl crate::model::compaction::CompactionPageSource for LocalPageSource {
             }
         }
         let mut result = Vec::with_capacity(count as usize * 4096);
+        let mut versions = Vec::with_capacity(count as usize);
         for (page, value) in pages.into_iter().zip(resolved) {
+            versions.push(match &value {
+                PageLookup::Found { source_lsn, .. } => *source_lsn,
+                _ => plan.target.lsn,
+            });
             let bytes = match value {
                 PageLookup::Found { page, .. } => page,
                 PageLookup::PageAbsent => vec![0; 4096],
@@ -98,7 +111,7 @@ impl crate::model::compaction::CompactionPageSource for LocalPageSource {
             }
             result.extend_from_slice(&bytes);
         }
-        Ok(result)
+        Ok((result, versions))
     }
 }
 

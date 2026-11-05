@@ -5,7 +5,7 @@ fn trace_excludes_other_threads_and_keeps_failed_reads_and_partial_rotations() {
     let threshold = 123;
     {
         let mut trace = begin(threshold, true);
-        let _close = stage(Stage::Close);
+        let _close = stage(Stage::Checkpoint);
         measure_read(
             Read::KeeperPages,
             || Ok::<_, ()>(vec![0_u8; 4096]),
@@ -23,7 +23,7 @@ fn trace_excludes_other_threads_and_keeps_failed_reads_and_partial_rotations() {
         .join()
         .unwrap();
         {
-            let _nested = stage(Stage::Reopen);
+            let _nested = stage(Stage::InstallView);
             let failed: Result<Vec<u8>, ()> = measure_read(Read::S3Range, || Err(()), Vec::len);
             assert!(failed.is_err());
             std::thread::sleep(std::time::Duration::from_millis(3));
@@ -50,16 +50,15 @@ fn trace_excludes_other_threads_and_keeps_failed_reads_and_partial_rotations() {
     assert_eq!(sample["rotated"], true);
     assert_eq!(sample["completed"], false);
     assert_eq!(sample["keeper_switched"], true);
-    assert_eq!(sample["close"]["keeper_pages"]["calls"], 1);
-    assert_eq!(sample["close"]["keeper_pages"]["bytes"], 4096);
-    assert_eq!(sample["reopen"]["s3_range"]["errors"], 1);
+    assert_eq!(sample["checkpoint"]["keeper_pages"]["calls"], 1);
+    assert_eq!(sample["checkpoint"]["keeper_pages"]["bytes"], 4096);
+    assert_eq!(sample["install_view"]["s3_range"]["errors"], 1);
     let sum: f64 = [
-        "close",
+        "checkpoint",
         "get_view",
         "switch_rpc",
         "install_view",
         "local_sync",
-        "reopen",
     ]
     .iter()
     .map(|stage| sample[*stage]["ms"].as_f64().unwrap())

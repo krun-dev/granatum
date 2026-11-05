@@ -23,6 +23,8 @@ flowchart LR
 - [运行与配置](docs/operations.md)：CLI、环境变量、资源上限与验证入口。
 - [多节点 Keeper](docs/multi-node-raft.md)：启动、路由、成员变更与故障恢复。
 - [性能与剩余瓶颈](docs/performance.md)：最新实测、计时边界、待验证的优化点。
+- [Compute 读取与缓存长期设计](docs/compute-read-path-design.md)：稳定虚拟 MAIN、页版本缓存与原生 checkpoint 的最终目标。
+- [读取路径实现与验证](docs/compute-read-path-implementation.md)：当前实现、正确性测试、性能数据和剩余边界。
 - [复测方法与历史记录](benchmarks/README.md)：相同负载对照原生 SQLite。
 
 ## 构建与本地验证

@@ -22,6 +22,8 @@ pub struct ChunkRef {
     pub bundle: ObjectRef,
     pub offset: u64,
     pub checksum: [u8; 32],
+    /// Last committed modification of each page, preserved through compaction.
+    pub source_lsns: Vec<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,7 +91,7 @@ fn read_range(r: &mut Reader<'_>) -> Result<PageRange, String> {
 
 impl PageIndex {
     pub fn encode(&self) -> Result<Vec<u8>, String> {
-        let mut w = Writer::versioned(b"GRINDEX1", 3);
+        let mut w = Writer::versioned(b"GRINDEX1", 4);
         w.text(&self.tenant_id)?;
         w.text(&self.db_id)?;
         range(&mut w, self.pages);
@@ -101,6 +103,12 @@ impl PageIndex {
             w.u64(chunk.offset);
             w.u32(0); // codec 0: independently checksummed raw chunk.
             w.raw(&chunk.checksum);
+            if chunk.source_lsns.len() != chunk.count as usize {
+                return Err("page version table length mismatch".into());
+            }
+            for lsn in &chunk.source_lsns {
+                w.u64(*lsn);
+            }
         }
         if w.0.len() > MAX_INDEX_BYTES as usize {
             return Err("Page Index exceeds limit".into());
@@ -112,7 +120,7 @@ impl PageIndex {
         identity: &WalIdentityV1,
         pages: PageRange,
     ) -> Result<Self, String> {
-        let mut r = Reader::versioned(bytes, b"GRINDEX1", MAX_INDEX_BYTES as usize, 3)?;
+        let mut r = Reader::versioned(bytes, b"GRINDEX1", MAX_INDEX_BYTES as usize, 4)?;
         let tenant_id = r.text(128)?;
         let db_id = r.text(128)?;
         let actual = read_range(&mut r)?;
@@ -150,6 +158,7 @@ impl PageIndex {
             {
                 return Err("invalid Page Index chunk geometry".into());
             }
+            let source_lsns = (0..count).map(|_| r.u64()).collect::<Result<Vec<_>, _>>()?;
             next = end;
             chunks.push(ChunkRef {
                 first,
@@ -157,6 +166,7 @@ impl PageIndex {
                 bundle,
                 offset,
                 checksum,
+                source_lsns,
             });
         }
         r.finish()?;

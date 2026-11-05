@@ -54,7 +54,9 @@ fn one_slot_file_never_exceeds_quota_or_creates_main_db() {
         .unwrap()
         .map(|item| item.unwrap().file_name().to_string_lossy().into_owned())
         .collect::<Vec<_>>();
-    assert_eq!(names, vec![CACHE_FILE_NAME.to_string()]);
+    assert_eq!(names.len(), 3);
+    assert!(names.contains(&CACHE_FILE_NAME.to_string()));
+    assert!(names.contains(&INDEX_FILE_NAME.to_string()));
     assert!(!directory.0.join("main.db").exists());
 }
 
@@ -99,7 +101,7 @@ fn cache_file_has_one_live_owner() {
 
     drop(first);
     let reopened = cache(&directory.0, 2);
-    assert_eq!(reopened.usage().unwrap().file_bytes, 0);
+    assert_eq!(reopened.usage().unwrap().file_bytes, 512);
 }
 
 #[test]
@@ -126,7 +128,7 @@ fn non_aligned_byte_quota_is_rounded_down_to_whole_slots() {
 }
 
 #[test]
-fn restart_discards_index_and_stale_slot_bytes() {
+fn restart_recovers_verified_immutable_candidates() {
     let directory = TestDirectory::new("restart");
     {
         let cache = cache(&directory.0, 2);
@@ -136,13 +138,13 @@ fn restart_discards_index_and_stale_slot_bytes() {
         assert_eq!(cache.usage().unwrap().file_bytes, 512);
     }
     let cache = cache(&directory.0, 2);
-    assert!(!cache.contains(PageKey::new(3, 9).unwrap()));
-    assert_eq!(cache.usage().unwrap().file_bytes, 0);
+    assert!(cache.contains(PageKey::new(3, 9).unwrap()));
+    assert_eq!(cache.usage().unwrap().file_bytes, 512);
     let (page, hit) = cache
         .read_through(PageKey::new(3, 9).unwrap(), |_| Ok(vec![8; 512]))
         .unwrap();
-    assert!(!hit);
-    assert_eq!(page, vec![8; 512]);
+    assert!(hit);
+    assert_eq!(page, vec![9; 512]);
 }
 
 #[test]
@@ -153,6 +155,9 @@ fn corrupted_cached_page_is_discarded_and_refetched() {
     cache.put_page(key, &[7; 512]).unwrap();
     let slot = cache.lock_state().entries[&key].slot;
     cache.write_slot(slot, &[9; 512]).unwrap();
+    // Verified RAM is unaffected by a damaged L2. Drop RAM to exercise disk verification.
+    cache.lock_state().entries.get_mut(&key).unwrap().resident = None;
+    cache.lock_state().ram_pages = 0;
 
     let loads = AtomicUsize::new(0);
     let (page, hit) = cache
@@ -266,4 +271,104 @@ fn versions_do_not_alias_and_clear_releases_all_slots() {
     cache.clear().unwrap();
     assert_eq!(cache.usage().unwrap().pages, 0);
     assert_eq!(cache.usage().unwrap().file_bytes, 0);
+}
+
+#[test]
+fn verified_ram_hits_do_not_read_or_rewrite_l2_and_ram_quota_is_independent() {
+    let directory = TestDirectory::new("ram-quota");
+    let cache = PageCache::open_with_ram(
+        &directory.0,
+        PageCacheConfig {
+            page_size: 512,
+            max_bytes: 2048,
+            max_pages: 4,
+        },
+        512,
+    )
+    .unwrap();
+    for page in 1..=4 {
+        cache
+            .put_page(PageKey::new(1, page).unwrap(), &[7; 512])
+            .unwrap();
+    }
+    assert_eq!(cache.stats().ram_pages, 1);
+    let key = PageKey::new(1, 4).unwrap();
+    let before = cache.stats();
+    let mut bytes = [0; 512];
+    for _ in 0..100 {
+        assert!(cache
+            .read_into(key, 0, &mut bytes, |_| panic!("RAM hit fetched remotely"))
+            .unwrap());
+    }
+    assert_eq!(bytes, [7; 512]);
+    let after = cache.stats();
+    assert_eq!(after.ram_hits - before.ram_hits, 100);
+    assert_eq!(after.disk_hits, before.disk_hits);
+    assert_eq!(after.disk_write_bytes, before.disk_write_bytes);
+}
+
+#[test]
+fn torn_persistent_candidate_is_a_miss_after_restart() {
+    let directory = TestDirectory::new("torn-index");
+    let key = PageKey::new(44, 18).unwrap();
+    {
+        let c = cache(&directory.0, 2);
+        c.put_page(key, &[9; 512]).unwrap();
+    }
+    let index = OpenOptions::new()
+        .write(true)
+        .open(directory.0.join(INDEX_FILE_NAME))
+        .unwrap();
+    index.write_all_at(&[255; 4], 4).unwrap();
+    drop(index);
+    let c = cache(&directory.0, 2);
+    let (bytes, hit) = c.read_through(key, |_| Ok(vec![9; 512])).unwrap();
+    assert!(!hit);
+    assert_eq!(bytes, vec![9; 512]);
+}
+
+#[test]
+fn persisted_view_intervals_never_claim_visibility_after_the_verified_cut() {
+    let directory = TestDirectory::new("views");
+    let old = PageKey::new(3, 9).unwrap();
+    let new = PageKey::new(8, 9).unwrap();
+    {
+        let c = cache(&directory.0, 4);
+        c.put_page(old, &[3; 512]).unwrap();
+        c.confirm_visible(old, 7).unwrap();
+        c.put_page(new, &[8; 512]).unwrap();
+        c.confirm_visible(new, 12).unwrap();
+    }
+    let c = cache(&directory.0, 4);
+    for cut in 3..=7 {
+        assert_eq!(c.known_at(cut, 9).unwrap().0, old);
+    }
+    for cut in 8..=12 {
+        assert_eq!(c.known_at(cut, 9).unwrap().0, new);
+    }
+    assert!(c.known_at(2, 9).is_none());
+    assert!(c.known_at(13, 9).is_none());
+    let absent = PageKey::new(0, 10).unwrap();
+    c.put_page(absent, &[0; 512]).unwrap();
+    c.confirm_visible(absent, 15).unwrap();
+    assert!(c.known_at(14, 10).is_none());
+    assert!(c.known_at(16, 10).is_none());
+    assert!(c.known_at(15, 10).is_some());
+}
+
+#[test]
+fn cache_history_identity_fences_equal_page_numbers_and_lsns() {
+    let directory = TestDirectory::new("history");
+    let config = PageCacheConfig {
+        page_size: 512,
+        max_bytes: 1024,
+        max_pages: 2,
+    };
+    {
+        let c = PageCache::open_scoped(&directory.0, config, 512, [1; 32]).unwrap();
+        c.put_page(PageKey::new(1, 1).unwrap(), &[1; 512]).unwrap();
+    }
+    assert!(PageCache::open_scoped(&directory.0, config, 512, [2; 32])
+        .unwrap_err()
+        .contains("another history"));
 }

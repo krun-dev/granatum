@@ -1,0 +1,132 @@
+# Compute 读取路径：实现与验证
+
+日期：2026-11-05。分支：`codex/compute-read-path`。基于 `943413027f698f143285a4fa889daf61100b2064`。
+
+这版落地了长期设计的核心读取路径：稳定虚拟 MAIN、SQLite 原生 checkpoint、按最后修改 LSN 寻址的两级缓存，以及重启后复用已确认的页版本。日常 WAL 维护不再关闭连接、替换全库 MAIN 或重新建立 SQLite 会话。SQLite 内核与数据库文件格式未修改。
+
+这是可以运行并验证的首版实现；下列结果不代表[最终设计](compute-read-path-design.md)中所有节点资源管理、writer lease、读视图保留和启动协议均已完成。
+
+## 实现
+
+### 稳定 MAIN 与原生 WAL 维护
+
+- MAIN 是共享的页引用目录，保留稳定文件身份。SQLite 原生读锁和 WAL end mark 保护旧事务；VFS 不为每个连接冻结 MAIN。
+- 只有 Keeper ACK 后，事务中每页的最终 WAL 帧才进入帧目录。checkpoint 的 WAL 读与 MAIN 写核对 salt、帧号、页号及 CRC；成功的每次 MAIN 写入立即发布，后续失败不撤回已完成的写入。
+- `RuntimeLease::maintain_wal` 执行 PASSIVE checkpoint，允许时执行原生 TRUNCATE reset。连接保持打开，BUSY 不强行截断。WAL 帧号复用前先确认 Keeper 会话边界；header-only sync 与 checkpoint sync 不误认作业务提交。
+- 截断 fence 阻止旧基线的尾页在扩容后复活。Compute 全部本地状态仍可由 Keeper/S3 重建，不增加本地持久性依赖。
+
+实现：[virtual_main.rs](../src/runtime/engine/virtual_main.rs)、[wal.rs](../src/runtime/engine/wal.rs)、[vfs.rs](../src/sqlite/vfs.rs)。
+
+### 缓存有效性与跨切点复用
+
+缓存按 `(cluster, tenant, database, timeline, shard_incarnation)` 隔离；内部键为 `(page_no, source_lsn)`。writer/placement epoch 不改变已提交页的内容身份。Page Base 索引保存每页 source LSN，compaction 重写一个 chunk 时未修改页保留原身份。
+
+缓存能复用的依据是已确认的页版本和可见区间，不是时间 TTL。例如固定 ReadView 120 确认第 7 页最后修改于 90，则该页在 `[90,120]` 内有效；不能据此声称它在 121 仍有效。MAIN 完整 checkpoint 到新切点后，读取时按需扩大已证实区间，不遍历全缓存重新换键。没有真实修改版本的 absent 页仅在精确切点复用。
+
+- RAM 保存已验证的不可变页。命中直接复制到 SQLite buffer，无临时 Vec、文件 I/O 或重复全页 CRC。
+- L2 使用有界固定槽位和 CLOCK 淘汰。禁用 RAM 时完整页直接 pread 到 SQLite buffer 并校验 CRC；槽位 pin 防止读取时被覆盖。
+- `cache.index` 保存带 CRC 的候选身份与可见区间，`cache.identity` 隔离历史。重启时先取得权威切点，再选择区间覆盖该切点的候选；页字节懒校验。损坏缓存退回权威读取。
+- 固定 LSN 取页不再逐批 quorum read；接收端拒绝超过本地已应用 head 的切点。最新 RegionView 仍执行线性化检查。
+
+实现：[page_cache.rs](../src/storage/page_cache.rs)、[Page Index](../src/formats/page_base.rs)、[Keeper 读服务](../src/keeper/node/service.rs)。
+
+### 删除与格式变化
+
+移除了正常维护的 idle MAIN transition、旧连接释放检查、整会话轮转重建路径，以及冻结 MAIN 的连接句柄语义；使用 `MainHandle` 表示稳定文件句柄。Page Index 升为 v4，RPC 为普通 21 / benchmark 22，缓存候选为 GPC3。旧协议和旧持久格式直接拒绝，不提供兼容分支；无身份文件的旧缓存候选丢弃。
+
+独立 frozen-generation/catalog 发布器仍被恢复、归档工具和故障测试使用，本次没有将仍有调用方的工具误删；它不参与正常 SQL 的 WAL 维护。
+
+## 正确性验证
+
+先完成以下正确性门禁，再运行 release 性能测试。测试使用当前分支代码，未修改 SQLite upstream。
+
+| 门禁 | 结果 |
+| --- | --- |
+| Rust all-features | 252 passed，0 failed，8 ignored；需外部环境/大数据的项目另跑 |
+| SQLTest | 74 文件，2051 项：2030 passed，0 failed，21 skipped，0 errors |
+| SQLite upstream veryquick | 382651 项；仅 `zipfile-25.0` 失败，被仓库既有 macOS/Tcl 9 扩展允许清单接受；门禁退出 0 |
+| 稀疏 VFS、重启、存储容量集成 | 通过 |
+| 旧 EmptyBase/WAL rebuild/commit failpoints | 11 个崩溃边界通过 |
+| 新原生 checkpoint/reset failpoints | 4 个边界 × 保留/丢弃本地状态 = 8 个场景通过 |
+| 三进程 Raft | SQL、SIGKILL failover、整集群重启、少数派读门禁通过；本地与 S3 两组 |
+| 确定性混沌 | seed `0x5a172026`，30 batches，137 rows / 70 blobs，通过 |
+| 大事务 | 显式运行 100 MiB 事务边界测试，通过 |
+| 累计归档容量 | 显式运行累计超过 128 MiB 的 backlog 回收测试，通过 |
+| S3 集成全门禁 | 归档/恢复/restore、5 个 region journal roundtrip、6 个 journal publication/pruning、4 个 compaction、5 个 RecoveryRoot、首个 Root 永久丢失、4 个 request/file-apply 场景全部通过 |
+| 静态检查 | fmt、clippy all-targets/all-features `-D warnings`、模块依赖边界、diff 空白检查通过 |
+
+新增真实 SQLite 测试覆盖：旧读事务跨 24 次提交与部分 checkpoint；未修改页身份保持；中途 MAIN 写入失败后重试；rollback/savepoint 与 20 代 WAL 帧复用；auto-vacuum 截断/扩容；缓存清空后的权威重建；重启后预热工作集 **取页 RPC 为 0**。
+
+[测试日志摘录](experiments/read-path-validation-20261105.txt)保留各门禁的原始汇总行。SQLTest 跳过项包含产品明确不支持的 ATTACH 场景及 upstream 自身跳过项。不能把 upstream 的已允许扩展失败写成“全部测试零失败”。
+
+## 性能方法
+
+同一个 release binary 内链接同一 SQLite sourceid：
+
+```text
+2026-10-07 23:07:55 eaec2f7f3744d4cdf0cdafce22e1909208f93734bf55263a042938919bd81310
+```
+
+262144 行，每行 1024 字节 payload；同一确定性 SQL/随机序列。点查每轮 10000 次，范围查询每轮 1000 次、每次 1000 行；逐次校验结果。每组 5 轮，交替后端执行顺序。SQLite pager 为 2000 KiB，mmap 为 0。
+
+测试平台为本机 macOS ARM64，单个嵌入式 Keeper 与本机 MinIO。加载阶段开启归档，以遵守 128 MiB backlog 上限；正式读前归档并 compaction，关闭周期归档。初次尝试因加载时关闭归档触及背压失败，该准备失败不纳入性能结果，也没有放宽容量限制。
+
+- RAM：512 MiB L2 / 512 MiB RAM，每次进程启动后全表扫描预热，扫描不计入查询时间。
+- L2：512 MiB L2 / RAM 0，启动后扫描预热；OS cache 已热。
+- restart-L2：相同 L2，RAM 0；每次新进程，不做全表预扫描，复用先前保存的 L2 候选。启动成本单列。
+- small-cache：4 MiB L2 / 4 MiB RAM，不能容纳约 346 MiB 数据库；单列远程 miss，不套用本地命中目标。
+
+没有设置进程/容器内存上限，也没有可靠的 macOS RSS 采样。Granatum 额外拥有显式 RAM/L2 缓存，原生 SQLite 使用 pager 与 OS cache；本报告不是同资源预算认证，也不是原 Linux 三机 fast8 的直接前后对照。纯热查询计数取 `measured_after - measured_before`，不将启动、预热和测量快照自身的状态 RPC 计作取页 RPC。
+
+## 性能结果
+
+下表为每组 5 轮总耗时的中位数；倍数 = Granatum / SQLite，越小越好。点查列对应 10000 次，范围列对应 1000 次。p99 倍数为各轮 p99 中位数之比。
+
+| 场景 | 查询 | SQLite ms | Granatum ms | 耗时倍数 | p99 倍数 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| RAM 热读 | 点查 | 59.475 | 58.764 | 0.988× | 1.277× |
+| RAM 热读 | 范围 | 314.568 | 195.632 | 0.622× | 0.837× |
+| L2 命中 | 点查 | 60.030 | 67.020 | 1.116× | 1.276× |
+| L2 命中 | 范围 | 314.623 | 457.453 | 1.454× | 1.410× |
+| 重启，无预扫描 | 点查 | 60.851 | 68.656 | 1.128× | 1.425× |
+| 重启，无预扫描 | 范围 | 314.683 | 487.511 | 1.549× | 2.185× |
+| 4 MiB 小缓存 | 点查 | 59.103 | 8863.778 | 149.971× | 276.918× |
+| 4 MiB 小缓存 | 范围 | 319.731 | 16436.520 | 51.407× | 66.482× |
+
+RAM、L2 与重启组全部 30 次 Granatum 测量中，取页 RPC、S3 GET、缓存 miss、缓存写入字节增量均为 **0**。RAM 范围查询比原生文件读取快，主要是该路径用进程内页复制替代文件系统调用；这不证明等内存预算下更快。
+
+RAM 组的总耗时与 p99 中位数满足设计中的热读门槛，但某些单轮点查 p99 仍超过 1.5×。重启组范围总耗时 1.549×，没有满足 1.5× 目标，p99 也较高；不能宣称完整性能验收通过。重启组保留正常恢复的活跃 WAL，读取可来自 WAL 或 L2，并非所有页都走 L2。
+
+4 MiB 小缓存组使用 Keeper 默认 Range 读取，**未启用原 fast8 的 Keeper 磁盘/window 缓存**。每轮点查产生 11313 次取页 RPC、11291 次 S3 GET；范围查询产生 12653 次取页 RPC、约 18594 次 S3 GET，并写入约 1.49 GB 缓存数据。它展示工作集不驻留时的远程和同步缓存写入成本，不能拿该倍数直接判断相对原 fast8 的回归。
+
+Granatum 各组进程启动中位数约 498–560 ms，原生约 1 ms；本次未解决启动重建协议。RAM 全表预热中位数约 239–288 ms，L2 约 141–142 ms；均不包含在表内查询耗时中。
+
+测量二进制 SHA-256：`3795121fbef86eede844ce506d9b34c9156be66cf90b7fdad3a7c6815d067ad2`。
+
+[完整标量与逐轮结果](experiments/read-path-performance-20261105.json)保存运行环境、原始数据哈希、全部轮次、计数与延迟分位数。原始 JSONL/每条延迟及 stderr 位于本机 `/private/tmp/granatum-read-path-perf-20261105-full-v2`。本报告没有计算跨硬件的“相比 fast8 提升 N 倍”。
+
+## 复现
+
+先运行正确性门禁，再停止并发构建/测试。准备独立 S3 测试前缀和全新输出目录，配置 `S3_ENDPOINT`、`S3_BUCKET`、`S3_REGION`、凭证和 `S3_ROOT`；不要配置 `GRANATUM_UNSAFE_LOCAL_NO_S3`。
+
+```sh
+cargo build --locked --release --features benchmarks
+python3 scripts/benchmark-read-path.py \
+  --binary target/release/granatum \
+  --output /private/tmp/granatum-read-path-new-run
+```
+
+原始每条延迟、计数快照和 stderr 保留在输出目录，不删除或覆盖已有数据库。`startup_ms`、`warmup_ms` 与计时查询分开记录。
+
+## 尚未完成的最终设计项
+
+这版没有把以下内容包装成已经实现或验收：
+
+1. MAIN 目录仍为内存 BTreeMap，未实现分页 radix tree 与独立元数据配额；当前数据缓存有界不代表全库目录/RSS 有界。
+2. 每 Runtime 静态预算，未实现节点动态共享预算、跨进程 sealed extent 共享与全局 pin 内存核算。
+3. 未新增可续租 WriterSession、跨 Compute handoff 和严格实时新鲜读契约；仍依赖现有 writer ownership 和 RegionView。
+4. 未新增持久 ReadView retention token 与远程 GC 协议；现有远端历史仍保留。缓存淘汰后可重建不等于已验证任意历史 GC 后可重建。
+5. 启动仍重建活跃 WAL，未实现最终设计的 lazy head ReadView 启动。xFetch/mmap、有界异步 Compute 预取、后台 L2 写入及 Keeper FD/window 热路径优化也未完成。
+6. 真实三机网络、等总内存预算、长期写读混合与长事务压力还需专门验收；当前读测试不能证明提交额外成本小于 10%。
+
+上述是最终方案的待实现工作，不是要长期保留的兼容模式。当前分支适合审查和继续落地，不应仅凭热读比值就宣布整个最终架构达到生产验收。
