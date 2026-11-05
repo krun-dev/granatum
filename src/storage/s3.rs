@@ -218,6 +218,19 @@ impl S3Store {
         offset: u64,
         length: u64,
     ) -> Result<Vec<u8>, String> {
+        crate::support::rotation::measure_read(
+            crate::support::rotation::Read::S3Range,
+            || self.read_range_untraced(key, object_size, offset, length),
+            Vec::len,
+        )
+    }
+    fn read_range_untraced(
+        &self,
+        key: &str,
+        object_size: u64,
+        offset: u64,
+        length: u64,
+    ) -> Result<Vec<u8>, String> {
         use std::io::Read;
         let end = offset.checked_add(length).ok_or("S3 range overflow")?;
         if length == 0
@@ -247,6 +260,19 @@ impl S3Store {
     }
 
     fn read_bounded_inner(
+        &self,
+        key: &str,
+        max_bytes: u64,
+        expected_bytes: Option<u64>,
+        optional: bool,
+    ) -> Result<Option<Vec<u8>>, String> {
+        crate::support::rotation::measure_read(
+            crate::support::rotation::Read::S3Object,
+            || self.read_bounded_untraced(key, max_bytes, expected_bytes, optional),
+            |bytes| bytes.as_ref().map_or(0, Vec::len),
+        )
+    }
+    fn read_bounded_untraced(
         &self,
         key: &str,
         max_bytes: u64,

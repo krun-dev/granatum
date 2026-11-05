@@ -265,14 +265,23 @@ impl RuntimeLease {
                 Ok(false)
             };
         }
-        drop(connection.take());
+        let mut trace = crate::support::rotation::begin(threshold, forced);
+        {
+            let _stage = crate::support::rotation::stage(crate::support::rotation::Stage::Close);
+            drop(connection.take());
+        }
         let rotated = self.runtime().rotate_wal_session_at(threshold)?;
+        trace.set_rotated(rotated);
         // A concurrent open may have won the idle transition. Never reset its
         // handles or manufacture a successful mandatory maintenance result.
         if !rotated && forced {
             return Err("WAL maintenance busy: session could not rotate".into());
         }
-        *connection = Some(self.open_database()?);
+        {
+            let _stage = crate::support::rotation::stage(crate::support::rotation::Stage::Reopen);
+            *connection = Some(self.open_database()?);
+        }
+        trace.complete();
         Ok(rotated)
     }
 }

@@ -303,16 +303,28 @@ impl Runtime {
                         })
                         .map(|p| p as u32)
                         .collect();
-                    let entries = self
-                        .keeper_rpc
-                        .read_pages(
-                            &self.keeper_endpoint,
-                            &self.identity,
-                            pages,
-                            *base_lsn,
-                            *head_lsn,
-                        )
-                        .map_err(|e| format!("read Region overlay pages: {e}"))?;
+                    let entries = crate::support::rotation::measure_read(
+                        crate::support::rotation::Read::KeeperPages,
+                        || {
+                            self.keeper_rpc.read_pages(
+                                &self.keeper_endpoint,
+                                &self.identity,
+                                pages,
+                                *base_lsn,
+                                *head_lsn,
+                            )
+                        },
+                        |entries| {
+                            entries
+                                .iter()
+                                .map(|entry| match &entry.result {
+                                    ReadPageResult::Found { page, .. } => page.len(),
+                                    _ => 0,
+                                })
+                                .sum()
+                        },
+                    )
+                    .map_err(|e| format!("read Region overlay pages: {e}"))?;
                     let mut requested = None;
                     for entry in entries {
                         let page_key = PageKey::new(version, entry.page_no as u64)?;

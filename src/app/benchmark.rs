@@ -313,7 +313,7 @@ impl Session {
                     "page_cache_hits":status.page_cache_hits,"page_cache_misses":status.page_cache_misses,
                     "page_cache_bytes":status.page_cache_bytes,"page_cache_max_bytes":status.page_cache_max_bytes,
                     "wal_syncs":status.wal_syncs,"wal_write_bytes":status.wal_write_bytes},
-                    "timing":crate::support::timing::snapshot(),"rpc":runtime.rpc_stats(),"connection_maintenance":self.maintenance,
+                    "timing":crate::support::timing::snapshot(),"wal_rotation_traces":crate::support::rotation::snapshot(),"rpc":runtime.rpc_stats(),"connection_maintenance":self.maintenance,
                     "archive_reads":runtime.archive_read_stats(),
                     "s3_http":crate::storage::s3::S3Store::benchmark_http_stats(),
                     "journal":runtime.journal_state().ok(),"journal_local_bytes":runtime.journal_local_bytes().ok(),

@@ -1,0 +1,281 @@
+diff --git a/scripts/compare-sqlite.py b/scripts/compare-sqlite.py
+index d0cf498..5dc53e1 100755
+--- a/scripts/compare-sqlite.py
++++ b/scripts/compare-sqlite.py
+@@ -68,6 +68,8 @@ def main():
+     parser.add_argument('--output', type=Path, default=PROJECT / 'benchmarks/results')
+     parser.add_argument('--rows', type=int, default=65536, help='1024-byte payload per row (default: 65536)')
+     parser.add_argument('--repeats', type=int, default=3)
++    parser.add_argument('--write-batches', type=int, nargs='+', choices=[1, 10, 100], default=[1, 10, 100])
++    parser.add_argument('--writes-only', action='store_true', help='stop after writes; retain load and hot-read preparation')
+     parser.add_argument('--native-baseline', type=Path, help='reuse native samples.jsonl[.gz], never run native with this option')
+     parser.add_argument('--rotation-stress', action='store_true', help='extra 100-row write transactions to exercise rotation and background archiving')
+     parser.add_argument('--stress-samples', type=int, default=1000, help='transaction count for --rotation-stress')
+@@ -158,6 +160,7 @@ def main():
+         git_status=subprocess.check_output(['git', 'status', '--short'], cwd=PROJECT, universal_newlines=True),
+         patch=subprocess.check_output(['git', 'diff', '--', 'src', 'build.rs', 'Cargo.toml', 'Cargo.lock'], cwd=PROJECT, universal_newlines=True))
+     metadata = dict(status='running', run_id=run_id, rows=args.rows, repeats=args.repeats, smoke=args.smoke,
++                    write_batches=args.write_batches, writes_only=args.writes_only,
+                     started_utc=datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                     topologies=args.topologies, wal_rotate_mib=args.wal_rotate_mib, wal_idle_mib=args.wal_idle_mib, wal_idle_ms=args.wal_idle_ms, wal_capacity_mib=args.wal_capacity_mib, same_host=True, http_layer=False,
+                     background_archive=True, archive_interval_ms=args.archive_interval_ms, archive_target_mib=args.archive_target_mib,
+@@ -329,8 +332,13 @@ def main():
+                     nodes = nodes_type(str(binary), case.parent / 'keepers', 1 if mode == 'one' else 3, env['BENCH_CLUSTER_ID'], env)
+                 execute(mode, 'load', 'init', case, repeat)
+                 execute(mode, 'hot_point', 'hot', case, repeat, 100 if args.smoke else 10000)
+-                for batch in (1, 10, 100):
++                for batch in args.write_batches:
+                     execute(mode, 'write_' + str(batch), 'writes', case, repeat, 20 if args.smoke else (100 if batch == 100 else 1000), BENCH_BATCH=batch)
++                if args.writes_only:
++                    if nodes:
++                        nodes.close()
++                        nodes = None
++                    continue
+                 execute(mode, 'checkpoint_or_archive', 'archive', case, repeat)
+                 if nodes:
+                     execute(mode, 'compact', 'compact', case, repeat)
+diff --git a/src/app/benchmark.rs b/src/app/benchmark.rs
+index 1a8c2a9..b8e8dba 100644
+--- a/src/app/benchmark.rs
++++ b/src/app/benchmark.rs
+@@ -313,7 +313,7 @@ impl Session {
+                     "page_cache_hits":status.page_cache_hits,"page_cache_misses":status.page_cache_misses,
+                     "page_cache_bytes":status.page_cache_bytes,"page_cache_max_bytes":status.page_cache_max_bytes,
+                     "wal_syncs":status.wal_syncs,"wal_write_bytes":status.wal_write_bytes},
+-                    "timing":crate::support::timing::snapshot(),"rpc":runtime.rpc_stats(),"connection_maintenance":self.maintenance,
++                    "timing":crate::support::timing::snapshot(),"wal_rotation_traces":crate::support::rotation::snapshot(),"rpc":runtime.rpc_stats(),"connection_maintenance":self.maintenance,
+                     "archive_reads":runtime.archive_read_stats(),
+                     "s3_http":crate::storage::s3::S3Store::benchmark_http_stats(),
+                     "journal":runtime.journal_state().ok(),"journal_local_bytes":runtime.journal_local_bytes().ok(),
+diff --git a/src/app/manager.rs b/src/app/manager.rs
+index 184e218..9512c62 100644
+--- a/src/app/manager.rs
++++ b/src/app/manager.rs
+@@ -265,14 +265,23 @@ impl RuntimeLease {
+                 Ok(false)
+             };
+         }
+-        drop(connection.take());
++        let mut trace = crate::support::rotation::begin(threshold, forced);
++        {
++            let _stage = crate::support::rotation::stage(crate::support::rotation::Stage::Close);
++            drop(connection.take());
++        }
+         let rotated = self.runtime().rotate_wal_session_at(threshold)?;
++        trace.set_rotated(rotated);
+         // A concurrent open may have won the idle transition. Never reset its
+         // handles or manufacture a successful mandatory maintenance result.
+         if !rotated && forced {
+             return Err("WAL maintenance busy: session could not rotate".into());
+         }
+-        *connection = Some(self.open_database()?);
++        {
++            let _stage = crate::support::rotation::stage(crate::support::rotation::Stage::Reopen);
++            *connection = Some(self.open_database()?);
++        }
++        trace.complete();
+         Ok(rotated)
+     }
+ }
+diff --git a/src/runtime/engine/base.rs b/src/runtime/engine/base.rs
+index da93120..e2cc26b 100644
+--- a/src/runtime/engine/base.rs
++++ b/src/runtime/engine/base.rs
+@@ -303,16 +303,28 @@ impl Runtime {
+                         })
+                         .map(|p| p as u32)
+                         .collect();
+-                    let entries = self
+-                        .keeper_rpc
+-                        .read_pages(
+-                            &self.keeper_endpoint,
+-                            &self.identity,
+-                            pages,
+-                            *base_lsn,
+-                            *head_lsn,
+-                        )
+-                        .map_err(|e| format!("read Region overlay pages: {e}"))?;
++                    let entries = crate::support::rotation::measure_read(
++                        crate::support::rotation::Read::KeeperPages,
++                        || {
++                            self.keeper_rpc.read_pages(
++                                &self.keeper_endpoint,
++                                &self.identity,
++                                pages,
++                                *base_lsn,
++                                *head_lsn,
++                            )
++                        },
++                        |entries| {
++                            entries
++                                .iter()
++                                .map(|entry| match &entry.result {
++                                    ReadPageResult::Found { page, .. } => page.len(),
++                                    _ => 0,
++                                })
++                                .sum()
++                        },
++                    )
++                    .map_err(|e| format!("read Region overlay pages: {e}"))?;
+                     let mut requested = None;
+                     for entry in entries {
+                         let page_key = PageKey::new(version, entry.page_no as u64)?;
+diff --git a/src/runtime/engine/recovery.rs b/src/runtime/engine/recovery.rs
+index 0a511bd..fd9efd0 100644
+--- a/src/runtime/engine/recovery.rs
++++ b/src/runtime/engine/recovery.rs
+@@ -9,10 +9,18 @@ impl Runtime {
+         let mut after_lsn = start_lsn;
+         let mut commands = Vec::new();
+         while after_lsn < view.commit_lsn {
+-            let page = self
+-                .keeper_rpc
+-                .fetch_region_records_page(&self.keeper_endpoint, &self.identity, after_lsn)
+-                .map_err(|error| format!("fetch committed Region records: {error}"))?;
++            let page = crate::support::rotation::measure_read(
++                crate::support::rotation::Read::RegionTail,
++                || {
++                    self.keeper_rpc.fetch_region_records_page(
++                        &self.keeper_endpoint,
++                        &self.identity,
++                        after_lsn,
++                    )
++                },
++                |page| page.records.iter().map(|r| r.command.len()).sum(),
++            )
++            .map_err(|error| format!("fetch committed Region records: {error}"))?;
+             if page.compacted_lsn > start_lsn || page.records.is_empty() {
+                 return Err(
+                     "Region tail is compacted past its base or has a pagination gap".into(),
+@@ -51,7 +59,12 @@ impl Runtime {
+     }
+ 
+     pub(super) fn synchronize_from_region(&self) -> Result<(), String> {
+-        let view = self.region_view()?;
++        let view = {
++            let _stage = crate::support::rotation::stage(crate::support::rotation::Stage::GetView);
++            self.region_view()?
++        };
++        let install_stage =
++            crate::support::rotation::stage(crate::support::rotation::Stage::InstallView);
+         if view.identity != self.identity {
+             return Err("Keeper returned a Region view for another placement".to_string());
+         }
+@@ -173,6 +186,8 @@ impl Runtime {
+             state.wal_salt = [0; 8];
+             state.checksum_end = [0; 2];
+         }
++        drop(install_stage);
++        let _stage = crate::support::rotation::stage(crate::support::rotation::Stage::LocalSync);
+         Self::rebuild_compute_wal_from_commands(
+             &self.compute_dir,
+             &self.anchor_path,
+diff --git a/src/runtime/engine/wal.rs b/src/runtime/engine/wal.rs
+index 77663be..0a4733e 100644
+--- a/src/runtime/engine/wal.rs
++++ b/src/runtime/engine/wal.rs
+@@ -44,28 +44,36 @@ impl Runtime {
+             .commit_guard
+             .lock()
+             .unwrap_or_else(|poisoned| poisoned.into_inner());
+-        let view = self.region_view()?;
++        let view = {
++            let _stage = crate::support::rotation::stage(crate::support::rotation::Stage::GetView);
++            self.region_view()?
++        };
+         if view.frozen_generation.is_some()
+             || view.commit_lsn == view.generation_start_lsn
+             || view.commit_lsn == 0
+         {
+             return Ok(false);
+         }
+-        if let Err(error) = self.keeper_rpc.rotate_wal_session(
+-            &self.keeper_endpoint,
+-            &self.identity,
+-            view.commit_lsn,
+-            view.commit_digest,
+-        ) {
+-            let observed = self.region_view()?;
+-            if observed.wal_generation != view.wal_generation
+-                || observed.generation_start_lsn != view.commit_lsn
+-                || observed.commit_lsn != view.commit_lsn
+-                || observed.commit_digest != view.commit_digest
+-            {
+-                return Err(format!("rotate local WAL session: {error}"));
++        {
++            let _stage =
++                crate::support::rotation::stage(crate::support::rotation::Stage::SwitchRpc);
++            if let Err(error) = self.keeper_rpc.rotate_wal_session(
++                &self.keeper_endpoint,
++                &self.identity,
++                view.commit_lsn,
++                view.commit_digest,
++            ) {
++                let observed = self.region_view()?;
++                if observed.wal_generation != view.wal_generation
++                    || observed.generation_start_lsn != view.commit_lsn
++                    || observed.commit_lsn != view.commit_lsn
++                    || observed.commit_digest != view.commit_digest
++                {
++                    return Err(format!("rotate local WAL session: {error}"));
++                }
+             }
+         }
++        crate::support::rotation::mark_switched();
+         self.synchronize_from_region()?;
+         Ok(true)
+     }
+diff --git a/src/storage/s3.rs b/src/storage/s3.rs
+index 550781c..c748754 100644
+--- a/src/storage/s3.rs
++++ b/src/storage/s3.rs
+@@ -217,6 +217,19 @@ impl S3Store {
+         object_size: u64,
+         offset: u64,
+         length: u64,
++    ) -> Result<Vec<u8>, String> {
++        crate::support::rotation::measure_read(
++            crate::support::rotation::Read::S3Range,
++            || self.read_range_untraced(key, object_size, offset, length),
++            Vec::len,
++        )
++    }
++    fn read_range_untraced(
++        &self,
++        key: &str,
++        object_size: u64,
++        offset: u64,
++        length: u64,
+     ) -> Result<Vec<u8>, String> {
+         use std::io::Read;
+         let end = offset.checked_add(length).ok_or("S3 range overflow")?;
+@@ -252,6 +265,19 @@ impl S3Store {
+         max_bytes: u64,
+         expected_bytes: Option<u64>,
+         optional: bool,
++    ) -> Result<Option<Vec<u8>>, String> {
++        crate::support::rotation::measure_read(
++            crate::support::rotation::Read::S3Object,
++            || self.read_bounded_untraced(key, max_bytes, expected_bytes, optional),
++            |bytes| bytes.as_ref().map_or(0, Vec::len),
++        )
++    }
++    fn read_bounded_untraced(
++        &self,
++        key: &str,
++        max_bytes: u64,
++        expected_bytes: Option<u64>,
++        optional: bool,
+     ) -> Result<Option<Vec<u8>>, String> {
+         let range_end = checked_range_end(max_bytes)?;
+         for attempt in 0..MAX_READ_RACE_RETRIES {
+diff --git a/src/support/mod.rs b/src/support/mod.rs
+index 18f5ec8..0e2636c 100644
+--- a/src/support/mod.rs
++++ b/src/support/mod.rs
+@@ -2,3 +2,5 @@ pub mod failpoint;
+ pub mod path_safety;
+ 
+ pub mod timing;
++
++pub mod rotation;

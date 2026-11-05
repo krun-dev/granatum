@@ -44,28 +44,36 @@ impl Runtime {
             .commit_guard
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let view = self.region_view()?;
+        let view = {
+            let _stage = crate::support::rotation::stage(crate::support::rotation::Stage::GetView);
+            self.region_view()?
+        };
         if view.frozen_generation.is_some()
             || view.commit_lsn == view.generation_start_lsn
             || view.commit_lsn == 0
         {
             return Ok(false);
         }
-        if let Err(error) = self.keeper_rpc.rotate_wal_session(
-            &self.keeper_endpoint,
-            &self.identity,
-            view.commit_lsn,
-            view.commit_digest,
-        ) {
-            let observed = self.region_view()?;
-            if observed.wal_generation != view.wal_generation
-                || observed.generation_start_lsn != view.commit_lsn
-                || observed.commit_lsn != view.commit_lsn
-                || observed.commit_digest != view.commit_digest
-            {
-                return Err(format!("rotate local WAL session: {error}"));
+        {
+            let _stage =
+                crate::support::rotation::stage(crate::support::rotation::Stage::SwitchRpc);
+            if let Err(error) = self.keeper_rpc.rotate_wal_session(
+                &self.keeper_endpoint,
+                &self.identity,
+                view.commit_lsn,
+                view.commit_digest,
+            ) {
+                let observed = self.region_view()?;
+                if observed.wal_generation != view.wal_generation
+                    || observed.generation_start_lsn != view.commit_lsn
+                    || observed.commit_lsn != view.commit_lsn
+                    || observed.commit_digest != view.commit_digest
+                {
+                    return Err(format!("rotate local WAL session: {error}"));
+                }
             }
         }
+        crate::support::rotation::mark_switched();
         self.synchronize_from_region()?;
         Ok(true)
     }

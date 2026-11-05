@@ -68,6 +68,8 @@ def main():
     parser.add_argument('--output', type=Path, default=PROJECT / 'benchmarks/results')
     parser.add_argument('--rows', type=int, default=65536, help='1024-byte payload per row (default: 65536)')
     parser.add_argument('--repeats', type=int, default=3)
+    parser.add_argument('--write-batches', type=int, nargs='+', choices=[1, 10, 100], default=[1, 10, 100])
+    parser.add_argument('--writes-only', action='store_true', help='stop after writes; retain load and hot-read preparation')
     parser.add_argument('--native-baseline', type=Path, help='reuse native samples.jsonl[.gz], never run native with this option')
     parser.add_argument('--rotation-stress', action='store_true', help='extra 100-row write transactions to exercise rotation and background archiving')
     parser.add_argument('--stress-samples', type=int, default=1000, help='transaction count for --rotation-stress')
@@ -158,6 +160,7 @@ def main():
         git_status=subprocess.check_output(['git', 'status', '--short'], cwd=PROJECT, universal_newlines=True),
         patch=subprocess.check_output(['git', 'diff', '--', 'src', 'build.rs', 'Cargo.toml', 'Cargo.lock'], cwd=PROJECT, universal_newlines=True))
     metadata = dict(status='running', run_id=run_id, rows=args.rows, repeats=args.repeats, smoke=args.smoke,
+                    write_batches=args.write_batches, writes_only=args.writes_only,
                     started_utc=datetime.datetime.now(datetime.timezone.utc).isoformat(),
                     topologies=args.topologies, wal_rotate_mib=args.wal_rotate_mib, wal_idle_mib=args.wal_idle_mib, wal_idle_ms=args.wal_idle_ms, wal_capacity_mib=args.wal_capacity_mib, same_host=True, http_layer=False,
                     background_archive=True, archive_interval_ms=args.archive_interval_ms, archive_target_mib=args.archive_target_mib,
@@ -329,8 +332,13 @@ def main():
                     nodes = nodes_type(str(binary), case.parent / 'keepers', 1 if mode == 'one' else 3, env['BENCH_CLUSTER_ID'], env)
                 execute(mode, 'load', 'init', case, repeat)
                 execute(mode, 'hot_point', 'hot', case, repeat, 100 if args.smoke else 10000)
-                for batch in (1, 10, 100):
+                for batch in args.write_batches:
                     execute(mode, 'write_' + str(batch), 'writes', case, repeat, 20 if args.smoke else (100 if batch == 100 else 1000), BENCH_BATCH=batch)
+                if args.writes_only:
+                    if nodes:
+                        nodes.close()
+                        nodes = None
+                    continue
                 execute(mode, 'checkpoint_or_archive', 'archive', case, repeat)
                 if nodes:
                     execute(mode, 'compact', 'compact', case, repeat)

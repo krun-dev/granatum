@@ -9,10 +9,18 @@ impl Runtime {
         let mut after_lsn = start_lsn;
         let mut commands = Vec::new();
         while after_lsn < view.commit_lsn {
-            let page = self
-                .keeper_rpc
-                .fetch_region_records_page(&self.keeper_endpoint, &self.identity, after_lsn)
-                .map_err(|error| format!("fetch committed Region records: {error}"))?;
+            let page = crate::support::rotation::measure_read(
+                crate::support::rotation::Read::RegionTail,
+                || {
+                    self.keeper_rpc.fetch_region_records_page(
+                        &self.keeper_endpoint,
+                        &self.identity,
+                        after_lsn,
+                    )
+                },
+                |page| page.records.iter().map(|r| r.command.len()).sum(),
+            )
+            .map_err(|error| format!("fetch committed Region records: {error}"))?;
             if page.compacted_lsn > start_lsn || page.records.is_empty() {
                 return Err(
                     "Region tail is compacted past its base or has a pagination gap".into(),
@@ -51,7 +59,12 @@ impl Runtime {
     }
 
     pub(super) fn synchronize_from_region(&self) -> Result<(), String> {
-        let view = self.region_view()?;
+        let view = {
+            let _stage = crate::support::rotation::stage(crate::support::rotation::Stage::GetView);
+            self.region_view()?
+        };
+        let install_stage =
+            crate::support::rotation::stage(crate::support::rotation::Stage::InstallView);
         if view.identity != self.identity {
             return Err("Keeper returned a Region view for another placement".to_string());
         }
@@ -173,6 +186,8 @@ impl Runtime {
             state.wal_salt = [0; 8];
             state.checksum_end = [0; 2];
         }
+        drop(install_stage);
+        let _stage = crate::support::rotation::stage(crate::support::rotation::Stage::LocalSync);
         Self::rebuild_compute_wal_from_commands(
             &self.compute_dir,
             &self.anchor_path,

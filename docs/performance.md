@@ -69,6 +69,25 @@
 
 当前轮转会关闭/重开 SQLite 连接、提交 Keeper 会话切换并同步 MAIN 视图。Compute 页面缓存按 `(view LSN, page_no)` 区分；新视图无法直接命中旧视图键，即使某些页没变。下一步应检查如何在已知页面版本与截断边界下复用页、复用 apply 已解析的帧偏移，并在有界预算内预热热点页；不能简单删除版本隔离。没有逐请求轨迹，不能把所有 miss 都认定发生在轮转之后。
 
+使用 `--features benchmarks` 构建后，benchmark JSON 的 Compute 统计增加 `wal_rotation_traces`。它保存最近 256 次 `maintain_wal` 实际进入关闭连接后的尝试，超出的数量记入 `dropped`；`before` 和最终统计都是累计快照，不能重复相加。每次记录以下六段互斥耗时，单位为毫秒：
+
+| 字段 | 实际边界 |
+| --- | --- |
+| `close.ms` | 关闭现有 SQLite 连接、释放句柄 |
+| `get_view.ms` | 切换前获取 RegionView，以及同步时再次获取 RegionView 的合计 |
+| `switch_rpc.ms` | Keeper WAL 会话切换 RPC；响应失败时包含用于确认切换结果的视图查询 |
+| `install_view.ms` | 解析/加载基线快照、获取并验证当前 WAL 尾部、安装 MAIN 视图及更新内存状态 |
+| `local_sync.ms` | 重建或移除本地 WAL/SHM、目录同步、保存本地状态 |
+| `reopen.ms` | 重开 SQLite 连接，包括初始化及因此触发的 MAIN 读取 |
+
+`total_ms` 覆盖关闭前至重开后的整个尝试；六段之外的锁等待、检查及计时开销记入 `unaccounted_ms`，满足六段之和加未归因时间等于总时间。原有端到端 `wal_rotation_ms` 继续覆盖整个维护调用，包含进入关闭前的阈值和连接状态检查。`keeper_switched` 表示已确认 Keeper 切换，`rotated` 表示运行时轮转方法成功返回，`completed` 表示维护调用完成重开；中途失败的记录也会保留。
+
+每段还记录 `keeper_pages`、`region_tail`、`s3_range`、`s3_object` 的 `calls / bytes / errors / ms`。前两者分别为 Compute→Keeper 批量取页和取 WAL 尾部；字节只计算返回的页/WAL payload。后两者为 Compute 本线程执行的逻辑 S3 范围读/对象读，包含该操作的 HEAD、重试和等待，并非 HTTP 请求次数。读取耗时已经包含在所在阶段中，不能再相加。线程作用域排除后台归档/恢复和其他请求的读取；独立 Keeper 进程内的 S3 读取只能体现为取页 RPC 等待，不能把 Compute 的 S3 零计数解释为 Keeper 没有访问 S3。此处没有引入跨进程 S3 追踪。
+
+分析约 65 ms 的历史轮转，需要在原环境、原阈值下重新采样这些记录；旧数据不能反推出六段分布。先比较慢轮转的阶段与读取等待，再决定是否改动 WAL 层。
+
+已完成[同环境 10/100 行单轮采样](../benchmarks/2026-11-05-wal-rotation-trace/README.md)：分别为 491.50 / 362.89 TPS，对 SQLite 历史中位数耗时为 1.46 / 1.91 倍。百行轮转一次，维护调用耗时 27.297 ms，其中本地同步 10.665 ms、重开 15.123 ms（包含一次取页 RPC 等待 14.836 ms），切换 RPC 为 1.210 ms。本轮未复现约 65 ms；单轮不能代表稳定分布，下一步应继续拆本地同步和重开取页内部等待。
+
 代码还确认两处未清理的线性工作：
 
 - `sqlite/vfs.rs::capture_commits` 在 `append_record` 计时开始前读回新增 WAL；`decode_new_wal_frames` 扫描 checksum，并先 `tail.to_vec()` 再复制到最终 payload。普通完整帧路径可以研究借用/复用缓冲，FULL 填充及旧尾识别仍必须保留。
