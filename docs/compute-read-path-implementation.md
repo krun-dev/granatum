@@ -105,6 +105,16 @@ Granatum 各组进程启动中位数约 498–560 ms，原生约 1 ms；本次�
 
 [完整标量与逐轮结果](experiments/read-path-performance-20261105.json)保存运行环境、原始数据哈希、全部轮次、计数与延迟分位数。原始 JSONL/每条延迟及 stderr 位于本机 `/private/tmp/granatum-read-path-perf-20261105-full-v2`。本报告没有计算跨硬件的“相比 fast8 提升 N 倍”。
 
+### QPS 对照图
+
+QPS 取每轮完成 SQL 数除以查询墙钟时间，再取 5 轮中位数；不是逐条延迟倒数的平均。每次范围查询读取 1000 行，吞吐单位仍为完整 SQL/秒。这是前述已完成测量的可视化，没有另跑或外推并发吞吐。
+
+![Granatum 与 SQLite 的 QPS 对照](experiments/read-path-qps-20261105.png)
+
+细线表示 5 轮的最小–最大 QPS，并非置信区间。各场景中原生 SQLite 使用相同 pager 与 OS cache，图中 L2/RAM 配额仅指 Granatum。RAM 热读点查基本持平，范围吞吐约为 SQLite 的 1.61 倍；L2 命中时点查约为 89.6%、范围约为 68.8%。4 MiB 小缓存场景仍有大量远程缺页。
+
+[QPS 汇总 CSV](experiments/read-path-qps-20261105.csv) · [矢量图](experiments/read-path-qps-20261105.svg)。安装 matplotlib 后，可从仓库根目录运行 `python3 scripts/plot-read-path.py` 重建图表。
+
 ## 复现
 
 先运行正确性门禁，再停止并发构建/测试。准备独立 S3 测试前缀和全新输出目录，配置 `S3_ENDPOINT`、`S3_BUCKET`、`S3_REGION`、凭证和 `S3_ROOT`；不要配置 `GRANATUM_UNSAFE_LOCAL_NO_S3`。
