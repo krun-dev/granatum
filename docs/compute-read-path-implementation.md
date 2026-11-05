@@ -61,6 +61,9 @@
 
 ## 性能方法
 
+最新远程 Linux + 内网 TOS 的冷热读与持久写入结果见[远程对照报告](../benchmarks/2026-11-05-read-path-remote/README.md)。下文保留最初的本机 macOS 测量，两组不混合汇总。
+
+
 同一个 release binary 内链接同一 SQLite sourceid：
 
 ```text
