@@ -1,0 +1,4 @@
+{"label": "sqlite cold random", "files": 3, "bytes": 363241472, "method": "per-file POSIX_FADV_DONTNEED; advisory; no global drop_caches"}
+{"label": "sqlite cold range", "files": 3, "bytes": 362389504, "method": "per-file POSIX_FADV_DONTNEED; advisory; no global drop_caches"}
+{"method": "clear owned Compute candidate files", "directories": ["granatum/compute/scratch/v1/4a/4a8be6a3cb9fd67937328655c072140747522d585848332d3132382d56310000/page-server/pages"]}
+{"method": "clear owned Compute candidate files", "directories": ["granatum/compute/scratch/v1/4a/4a8be6a3cb9fd67937328655c072140747522d585848332d3132382d56310000/page-server/pages"]}

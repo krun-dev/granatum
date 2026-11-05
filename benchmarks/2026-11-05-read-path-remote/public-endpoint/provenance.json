@@ -1,0 +1,20 @@
+{
+  "platform": "Linux-5.10.135-6.ve1.x86_64-x86_64-with-centos-7.9.2009-Core",
+  "cpus": 64,
+  "cpu_model": "Intel(R) Xeon(R) Platinum 8457C",
+  "memory": "MemTotal:       519642652 kB",
+  "load_before": "4.09 4.22 4.08 4/20107 590491",
+  "source": "10a7ada6a22954bf39c54047ae92f1e462c02164",
+  "harness_source": "e8adb5cf72b6572fc39a5a65a60697358e083147",
+  "binary_sha256": "7d34bb86528d47d20f86210db122f81e9d45f79797ae10aafd50e4568841fd0e",
+  "files_sha256": {
+    "harness/storage.py": "60edc316442734985e67f0dd88c94d5e68a645524f4d8c1b8ffb2ddf69d8d633",
+    "harness/keeper_nodes.py": "065d12d3a7d159b259529b82b4a0134373aebfaa812c24a3a6144461b2ad2bc5",
+    "harness/neon.py": "8df26ad8e3d177395ab67ccd4e32daeb1081ccb1a7443066cff6b47887ce1770",
+    "harness/runner.py": "90b8a3cc1b981cea23b5b3e2a9093e5ebfc37d70e3661147d6428f9a4435e05a",
+    "benchmark-remote-read-write.py": "9d121f8cbb439f27b791c08307db7c3af5e930ecc50a00b46b1cd10a708a4b52"
+  },
+  "filesystem": "Filesystem     Type  1K-blocks      Used Available Use% Mounted on\n/dev/vdb       ext4 1031909528 302816668 676647676  31% /mnt/vdb\n",
+  "load_after": "4.73 4.32 4.14 5/20128 600285",
+  "owned_keeper_processes_after": 0
+}

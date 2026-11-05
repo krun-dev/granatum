@@ -1,0 +1,62 @@
+[
+  {
+    "status": "complete",
+    "run_id": "a3d68c3b47c5418ba8e9f6445966e911",
+    "rows": 1024,
+    "payload_bytes": 1048576,
+    "started_utc": "2026-11-05T13:06:37.554198+00:00",
+    "engines": [
+      "sqlite",
+      "granatum"
+    ],
+    "mysql_tls_disabled": true,
+    "workload": "fixed seeded SQL; serial client; two passes per stage",
+    "points": 20,
+    "ranges": 2,
+    "transactions_per_batch": 20,
+    "batch_rows": [
+      1,
+      10,
+      100
+    ],
+    "binary_sha256": "7d34bb86528d47d20f86210db122f81e9d45f79797ae10aafd50e4568841fd0e",
+    "artifact_sha256": {
+      "granatum": "7d34bb86528d47d20f86210db122f81e9d45f79797ae10aafd50e4568841fd0e"
+    },
+    "packages": [
+      "python=3.6.8",
+      "libc=glibc 2.3.4"
+    ],
+    "source": "10a7ada6a22954bf39c54047ae92f1e462c02164",
+    "cache": {
+      "disk_bytes": 1073741824,
+      "window_bytes": 8388608,
+      "gets_per_second": 32
+    },
+    "execution": "native",
+    "storage_profile": "s3",
+    "cohort": "read-path-remote-v1",
+    "hardware": {
+      "logical_cpus": 64,
+      "architecture": "x86_64",
+      "memory_bytes": 532114075648
+    },
+    "wall_seconds": 4.3796160370111465,
+    "protocol": "read-path-remote-v1",
+    "s3_endpoint": "https://tos-s3-cn-beijing.ivolces.com",
+    "compute_l2_bytes": 536870912,
+    "compute_ram_bytes": 536870912,
+    "sqlite_pager_bytes": 2048000,
+    "warm_method": "checkpoint + full scan in same process, outside SQL timer",
+    "cold_method": "clear owned Compute/Keeper caches; SQLite per-file advisory eviction",
+    "total_memory_limit": null,
+    "topology": "same Linux host, one separate Keeper, internal S3",
+    "current_engine": "granatum",
+    "current_stage": "write_100",
+    "current_pass": 2,
+    "sqlite_sourceid": "2026-10-07 23:07:55 eaec2f7f3744d4cdf0cdafce22e1909208f93734bf55263a042938919bd81310",
+    "completed_stages": 25,
+    "finished_utc": "2026-11-05T13:06:41.666075+00:00",
+    "object_cleanup": "complete; independently verified empty"
+  }
+]
