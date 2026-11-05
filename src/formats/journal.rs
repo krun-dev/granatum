@@ -1,7 +1,7 @@
 //! Immutable Region journal. Long-lived bytes use this explicit codec, never bincode.
 use crate::model::codec::{Reader, Writer};
 use crate::model::objects::{digest, ObjectRef};
-use crate::model::protocol::{StreamKeyV1, WalIdentityV1, WalTxnRecordV1};
+use crate::model::protocol::{StreamKeyV1, ValidatedWalTxn, WalIdentityV1, WalTxnRecordV1};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
@@ -95,6 +95,26 @@ pub struct RegionEvent {
     pub committed_at_micros: i64,
     pub previous_digest: [u8; 32],
     pub payload: EventPayload,
+}
+
+/// Binds immutable decoded metadata and WAL to the original event's digest.
+/// WAL borrows the source bytes, so no encoded transaction is rebuilt for replay.
+pub(crate) struct ValidatedRegionEvent<'a> {
+    event: RegionEvent,
+    wal: Option<ValidatedWalTxn<'a>>,
+    digest: [u8; 32],
+}
+
+impl<'a> ValidatedRegionEvent<'a> {
+    pub(crate) fn event(&self) -> &RegionEvent {
+        &self.event
+    }
+    pub(crate) fn wal(&self) -> Option<&ValidatedWalTxn<'a>> {
+        self.wal.as_ref()
+    }
+    pub(crate) fn digest(&self) -> [u8; 32] {
+        self.digest
+    }
 }
 
 impl RegionEvent {
@@ -241,13 +261,17 @@ impl RegionEvent {
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        Self::decode_with_record(bytes).map(|(event, _)| event)
+        ValidatedRegionEvent::decode(bytes).map(|validated| validated.event)
     }
-    fn decode_with_record(bytes: &[u8]) -> Result<(Self, Option<WalTxnRecordV1>), String> {
+}
+
+impl<'a> ValidatedRegionEvent<'a> {
+    pub(crate) fn decode(bytes: &'a [u8]) -> Result<Self, String> {
         let mut r = Reader::versioned(bytes, b"GREVENT1", MAX_SEGMENT_BYTES, VERSION)?;
         let region_seq = r.u64()?;
         let previous_digest = r.array()?;
         let committed_at_micros = r.u64()? as i64;
+        let mut wal_bytes = None;
         let payload = match r.u32()? {
             5 => EventPayload::RequestCompleted {
                 identity: r.identity()?,
@@ -278,9 +302,13 @@ impl RegionEvent {
                 manifest_digest: r.array()?,
                 created_at_micros: r.u64()? as i64,
             },
-            2 => EventPayload::CommitWal {
-                command: r.blob(crate::model::protocol::MAX_RECORD_BYTES)?.to_vec(),
-            },
+            2 => {
+                let command = r.blob(crate::model::protocol::MAX_RECORD_BYTES)?;
+                wal_bytes = Some(command);
+                EventPayload::CommitWal {
+                    command: command.to_vec(),
+                }
+            }
             3 => EventPayload::WalSessionRotated {
                 identity: r.identity()?,
                 head_lsn: r.u64()?,
@@ -289,7 +317,7 @@ impl RegionEvent {
             _ => return Err("unsupported journal event type".into()),
         };
         r.finish()?;
-        let event = Self {
+        let event = RegionEvent {
             region_seq,
             committed_at_micros,
             previous_digest,
@@ -298,16 +326,20 @@ impl RegionEvent {
         if event.region_seq == 0 {
             return Err("journal event sequence must be positive".into());
         }
-        let record = match &event.payload {
-            EventPayload::CommitWal { command } => Some(WalTxnRecordV1::decode(command)?),
-            _ => {
+        let wal = match wal_bytes {
+            Some(command) => Some(ValidatedWalTxn::from_bytes(command)?),
+            None => {
                 if event.encode()? != bytes {
                     return Err("non-canonical journal event".into());
                 }
                 None
             }
         };
-        Ok((event, record))
+        Ok(Self {
+            event,
+            wal,
+            digest: digest(bytes),
+        })
     }
 }
 
@@ -495,7 +527,8 @@ pub fn summarize(
     range.update(b"granatum-event-range-1");
     let mut watermarks = BTreeMap::new();
     for (index, bytes) in events.iter().enumerate() {
-        let event = RegionEvent::decode(bytes)?;
+        let validated = ValidatedRegionEvent::decode(bytes)?;
+        let event = validated.event();
         if event.region_seq
             != first
                 .checked_add(index as u64)
@@ -504,12 +537,16 @@ pub fn summarize(
         {
             return Err("journal sequence or event digest chain has a hole".into());
         }
-        chain = digest(bytes);
+        chain = validated.digest();
         range.update(chain);
-        watermarks.insert(
-            StreamKeyV1::from(&event.payload.identity()?),
-            event.payload.position()?,
-        );
+        let (identity, position) = match validated.wal() {
+            Some(wal) => (
+                wal.record().identity.clone(),
+                (wal.record().commit_lsn, wal.digest()),
+            ),
+            None => (event.payload.identity()?, event.payload.position()?),
+        };
+        watermarks.insert(StreamKeyV1::from(&identity), position);
     }
     Ok((range.finalize().into(), chain, watermarks))
 }
@@ -763,13 +800,13 @@ fn segment_layout(
     if events.is_empty() || events.len() > MAX_EVENTS {
         return Err("invalid Segment event count".into());
     }
-    let first = RegionEvent::decode_with_record(&events[0])?;
-    let mut chain = first.0.previous_digest;
+    let first = ValidatedRegionEvent::decode(&events[0])?;
+    let mut chain = first.event().previous_digest;
     let previous_event_digest = chain;
     let mut range = Sha256::new();
     range.update(b"granatum-event-range-1");
     let mut watermarks = BTreeMap::new();
-    let first_seq = first.0.region_seq;
+    let first_seq = first.event().region_seq;
     let mut first_event = Some(first);
     let mut header = Writer::versioned(b"GRSEG002", VERSION);
     header.u64(namespace.region_id);
@@ -787,10 +824,13 @@ fn segment_layout(
     footer.u32(events.len() as u32);
     let mut streams: BTreeMap<StreamKeyV1, StreamPageIndex> = BTreeMap::new();
     for (position, bytes) in events.iter().enumerate() {
-        let (event, record) = match first_event.take() {
+        let validated = match first_event.take() {
             Some(first) => first,
-            None => RegionEvent::decode_with_record(bytes)?,
+            None => ValidatedRegionEvent::decode(bytes)?,
         };
+        let event = validated.event();
+        let wal = validated.wal();
+        let record = wal.map(|wal| wal.record());
         if event.region_seq
             != first_seq
                 .checked_add(position as u64)
@@ -803,12 +843,12 @@ fn segment_layout(
             .as_ref()
             .map_or_else(|| event.payload.identity(), |r| Ok(r.identity.clone()))?;
         let position = match &event.payload {
-            EventPayload::CommitWal { command } => {
-                (record.as_ref().unwrap().commit_lsn, digest(command))
+            EventPayload::CommitWal { .. } => {
+                (record.as_ref().unwrap().commit_lsn, wal.unwrap().digest())
             }
             _ => event.payload.position()?,
         };
-        chain = digest(bytes);
+        chain = validated.digest();
         range.update(chain);
         watermarks.insert(StreamKeyV1::from(&identity), position);
         if identity.storage_shard_id != namespace.region_id
@@ -842,7 +882,7 @@ fn segment_layout(
                 return Err("Segment stream transaction continuity conflict".into());
             }
             let mut pages = BTreeMap::new();
-            for (frame, page_offset) in record.frames.iter().zip(record.encoded_page_offsets()?) {
+            for (frame, page_offset) in record.frames.iter().zip(wal.unwrap().page_offsets()?) {
                 pages.insert(
                     frame.page_no,
                     IndexedFrame {

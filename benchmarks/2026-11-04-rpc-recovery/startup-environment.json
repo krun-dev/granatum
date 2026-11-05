@@ -1,0 +1,8 @@
+{
+  "failed_attempt": "run-20261104T105947Z-ef30b88fe77c4b38b855db4eb9e4927f",
+  "failure": "Python 3.6 default ASCII locale could not save UTF-8 source.patch",
+  "stage": "before run metadata, object-store preflight or workload",
+  "object_store_requests": 0,
+  "rerun_locale": "en_US.utf8",
+  "binary_and_workload_unchanged": true
+}

@@ -73,6 +73,14 @@ def main():
     parser.add_argument('--stress-samples', type=int, default=1000, help='transaction count for --rotation-stress')
     parser.add_argument('--archive-interval-ms', type=int, default=10000, help='background archive interval; production default 10000')
     parser.add_argument('--archive-target-mib', type=int, default=64, help='background archive target; production default 64')
+    parser.add_argument('--journal-backlog-mib', type=int, default=128)
+    parser.add_argument('--archive-batch-mib', type=int, default=64)
+    parser.add_argument('--recovery-interval-ms', type=int, default=250)
+    parser.add_argument('--recovery-checkpoint-ms', type=int, default=60000)
+    parser.add_argument('--recovery-queue-mib', type=int, default=64)
+    parser.add_argument('--recovery-catchup-batches', type=int, default=2)
+    parser.add_argument('--admission-wait-ms', type=int, default=20000)
+    parser.add_argument('--admission-poll-ms', type=int, default=25)
     parser.add_argument('--topologies', nargs='+', choices=['native', 'one', 'three'], default=['native', 'three'])
     parser.add_argument('--wal-rotate-mib', type=int, default=64)
     parser.add_argument('--wal-idle-mib', type=int, default=16)
@@ -87,6 +95,12 @@ def main():
     args = parser.parse_args()
     if not (1 <= args.archive_interval_ms <= 3600000 and 1 <= args.archive_target_mib <= 64 and args.stress_samples >= 1):
         parser.error('invalid background archive interval/target or stress sample count')
+    if not (1 <= args.archive_batch_mib <= 64 and args.archive_batch_mib <= args.journal_backlog_mib <= 128
+            and args.archive_target_mib <= args.journal_backlog_mib
+            and 10 <= args.recovery_interval_ms <= 3600000 and 1 <= args.recovery_checkpoint_ms <= 3600000
+            and 0 <= args.recovery_queue_mib <= 256 and 1 <= args.recovery_catchup_batches <= 16
+            and 1 <= args.admission_poll_ms <= 1000 and args.admission_poll_ms <= args.admission_wait_ms <= 25000):
+        parser.error('invalid journal admission or independent recovery settings')
     if not (1 <= args.wal_idle_mib <= args.wal_rotate_mib <= 64 and 2 * args.wal_rotate_mib <= args.wal_capacity_mib <= 128 and 0 <= args.wal_idle_ms <= 86400000):
         parser.error('invalid WAL maintenance thresholds/capacity')
     if args.native_baseline and 'native' in args.topologies:
@@ -119,6 +133,14 @@ def main():
                GRANATUM_MAX_COMPUTE_WAL_BYTES=str(args.wal_capacity_mib * 1024 * 1024),
                GRANATUM_ARCHIVE_INTERVAL_MS=str(args.archive_interval_ms),
                GRANATUM_ARCHIVE_TARGET_BYTES=str(args.archive_target_mib * 1024 * 1024),
+               GRANATUM_JOURNAL_BACKLOG_BYTES=str(args.journal_backlog_mib * 1024 * 1024),
+               GRANATUM_ARCHIVE_BATCH_BYTES=str(args.archive_batch_mib * 1024 * 1024),
+               GRANATUM_RECOVERY_INTERVAL_MS=str(args.recovery_interval_ms),
+               GRANATUM_RECOVERY_CHECKPOINT_INTERVAL_MS=str(args.recovery_checkpoint_ms),
+               GRANATUM_RECOVERY_QUEUE_BYTES=str(args.recovery_queue_mib * 1024 * 1024),
+               GRANATUM_RECOVERY_CATCHUP_BATCHES=str(args.recovery_catchup_batches),
+               GRANATUM_ARCHIVE_ADMISSION_WAIT_MS=str(args.admission_wait_ms),
+               GRANATUM_ARCHIVE_ADMISSION_POLL_MS=str(args.admission_poll_ms),
                GRANATUM_COMPACTION_INTERVAL_MS='0')
     env.update(S3_ACCESS_KEY_ID=os.environ['S3_ACCESS_KEY_ID'] if args.endpoint else 'granatum-test',
                S3_SECRET_ACCESS_KEY=os.environ['S3_SECRET_ACCESS_KEY'] if args.endpoint else uuid.uuid4().hex,
@@ -139,6 +161,10 @@ def main():
                     started_utc=datetime.datetime.now(datetime.timezone.utc).isoformat(),
                     topologies=args.topologies, wal_rotate_mib=args.wal_rotate_mib, wal_idle_mib=args.wal_idle_mib, wal_idle_ms=args.wal_idle_ms, wal_capacity_mib=args.wal_capacity_mib, same_host=True, http_layer=False,
                     background_archive=True, archive_interval_ms=args.archive_interval_ms, archive_target_mib=args.archive_target_mib,
+                    journal_backlog_mib=args.journal_backlog_mib, archive_batch_mib=args.archive_batch_mib,
+                    recovery_interval_ms=args.recovery_interval_ms, recovery_checkpoint_ms=args.recovery_checkpoint_ms,
+                    recovery_queue_mib=args.recovery_queue_mib, recovery_catchup_batches=args.recovery_catchup_batches,
+                    admission_wait_ms=args.admission_wait_ms, admission_poll_ms=args.admission_poll_ms,
                     foreground_manual_archive=False, stress_samples=args.stress_samples if args.rotation_stress else 0,
                     background_compaction=False,
                     storage='external S3' if args.endpoint else 'Docker MinIO (local functional comparison)',

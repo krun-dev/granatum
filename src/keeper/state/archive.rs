@@ -4,7 +4,9 @@ impl PersistentStateMachine {
     #[cfg(test)]
     pub(crate) async fn set_journal_backlog_for_test(&self, bytes: u64) {
         let mut state = self.state.write().await;
-        let GroupState::Region(region) = &mut state.group else { panic!("not a Region") };
+        let GroupState::Region(region) = &mut state.group else {
+            panic!("not a Region")
+        };
         region.journal.unarchived_bytes = bytes;
     }
     pub async fn journal_state(&self) -> Result<JournalState, String> {
@@ -16,6 +18,17 @@ impl PersistentStateMachine {
     }
 
     pub async fn journal_batch(&self) -> Result<JournalBatch, RpcError> {
+        self.journal_batch_with_target(journal::TARGET_SEGMENT_BYTES)
+            .await
+    }
+
+    pub(crate) async fn journal_batch_with_target(
+        &self,
+        target: usize,
+    ) -> Result<JournalBatch, RpcError> {
+        if target == 0 || target > journal::TARGET_SEGMENT_BYTES {
+            return Err(RpcError::Protocol("invalid archive batch target".into()));
+        }
         let state = self.state.read().await;
         let GroupState::Region(region) = &state.group else {
             return Err(RpcError::Protocol(
@@ -55,8 +68,7 @@ impl PersistentStateMachine {
                 .map_err(RpcError::Protocol)?
                 .length as usize;
             if !events.is_empty()
-                && (events.len() >= journal::MAX_EVENTS
-                    || bytes.saturating_add(length) > journal::TARGET_SEGMENT_BYTES)
+                && (events.len() >= journal::MAX_EVENTS || bytes.saturating_add(length) > target)
             {
                 break;
             }

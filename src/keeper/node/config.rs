@@ -8,6 +8,11 @@ pub(super) struct JournalMaintenanceConfig {
     pub admission_wait: Duration,
     pub admission_poll: Duration,
     pub recovery_catchup_batches: usize,
+    pub backlog_bytes: u64,
+    pub batch_bytes: usize,
+    pub recovery_interval: Duration,
+    pub recovery_checkpoint_interval: Duration,
+    pub recovery_queue_bytes: usize,
 }
 impl Default for JournalMaintenanceConfig {
     fn default() -> Self {
@@ -15,6 +20,11 @@ impl Default for JournalMaintenanceConfig {
             admission_wait: Duration::from_secs(20),
             admission_poll: Duration::from_millis(25),
             recovery_catchup_batches: 2,
+            backlog_bytes: crate::formats::journal::MAX_UNARCHIVED_JOURNAL_BYTES,
+            batch_bytes: crate::formats::journal::TARGET_SEGMENT_BYTES,
+            recovery_interval: Duration::from_millis(250),
+            recovery_checkpoint_interval: Duration::from_secs(60),
+            recovery_queue_bytes: 64 * 1024 * 1024,
         }
     }
 }
@@ -25,20 +35,47 @@ impl JournalMaintenanceConfig {
             Err(std::env::VarError::NotPresent) => Ok(default),
             Err(_) => Err(format!("invalid {name}")),
         };
+        Self::from_values(parse)
+    }
+    fn from_values(parse: impl Fn(&str, u64) -> Result<u64, String>) -> Result<Self, String> {
         let wait = parse("GRANATUM_ARCHIVE_ADMISSION_WAIT_MS", 20_000)?;
         let poll = parse("GRANATUM_ARCHIVE_ADMISSION_POLL_MS", 25)?;
         let batches = parse("GRANATUM_RECOVERY_CATCHUP_BATCHES", 2)?;
-        if !(1..=25_000).contains(&wait)
+        let backlog = parse(
+            "GRANATUM_JOURNAL_BACKLOG_BYTES",
+            crate::formats::journal::MAX_UNARCHIVED_JOURNAL_BYTES,
+        )?;
+        let batch = parse(
+            "GRANATUM_ARCHIVE_BATCH_BYTES",
+            crate::formats::journal::TARGET_SEGMENT_BYTES as u64,
+        )?;
+        let interval = parse("GRANATUM_RECOVERY_INTERVAL_MS", 250)?;
+        let checkpoint = parse("GRANATUM_RECOVERY_CHECKPOINT_INTERVAL_MS", 60_000)?;
+        let queue = parse("GRANATUM_RECOVERY_QUEUE_BYTES", 64 * 1024 * 1024)?;
+        if !(64 * 1024..=crate::formats::journal::MAX_UNARCHIVED_JOURNAL_BYTES).contains(&backlog)
+            || !(1..=crate::formats::journal::TARGET_SEGMENT_BYTES as u64).contains(&batch)
+            || batch > backlog
+            || !(10..=3_600_000).contains(&interval)
+            || !(1..=3_600_000).contains(&checkpoint)
+            || queue > 256 * 1024 * 1024
+            || !(1..=25_000).contains(&wait)
             || !(1..=1000).contains(&poll)
             || poll > wait
             || !(1..=16).contains(&batches)
         {
-            return Err("invalid journal admission wait/poll or recovery catchup budget".into());
+            return Err(
+                "invalid journal backlog/batch, admission or recovery configuration".into(),
+            );
         }
         Ok(Self {
             admission_wait: Duration::from_millis(wait),
             admission_poll: Duration::from_millis(poll),
             recovery_catchup_batches: batches as usize,
+            backlog_bytes: backlog,
+            batch_bytes: batch as usize,
+            recovery_interval: Duration::from_millis(interval),
+            recovery_checkpoint_interval: Duration::from_millis(checkpoint),
+            recovery_queue_bytes: queue as usize,
         })
     }
 }
@@ -121,4 +158,45 @@ pub struct CompactionStatus {
     pub installed: u64,
     pub failures: u64,
     pub last_error: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn recovery_and_backlog_configuration_rejects_invalid_budgets() {
+        let parse = |key: &str, value: u64| {
+            JournalMaintenanceConfig::from_values(|name, default| {
+                Ok(if name == key { value } else { default })
+            })
+        };
+        for (key, value) in [
+            ("GRANATUM_JOURNAL_BACKLOG_BYTES", 129 * 1024 * 1024),
+            ("GRANATUM_JOURNAL_BACKLOG_BYTES", 32 * 1024 * 1024),
+            ("GRANATUM_ARCHIVE_BATCH_BYTES", 0),
+            ("GRANATUM_RECOVERY_INTERVAL_MS", 0),
+            ("GRANATUM_RECOVERY_CHECKPOINT_INTERVAL_MS", 0),
+            ("GRANATUM_RECOVERY_QUEUE_BYTES", 257 * 1024 * 1024),
+            ("GRANATUM_RECOVERY_CATCHUP_BATCHES", 0),
+            ("GRANATUM_ARCHIVE_ADMISSION_POLL_MS", 1001),
+        ] {
+            assert!(parse(key, value).is_err(), "{key}");
+        }
+        assert_eq!(
+            parse("GRANATUM_RECOVERY_QUEUE_BYTES", 0)
+                .unwrap()
+                .recovery_queue_bytes,
+            0
+        );
+        let config = JournalMaintenanceConfig::from_values(|name, default| {
+            Ok(match name {
+                "GRANATUM_JOURNAL_BACKLOG_BYTES" => 32 * 1024 * 1024,
+                "GRANATUM_ARCHIVE_BATCH_BYTES" => 8 * 1024 * 1024,
+                _ => default,
+            })
+        })
+        .unwrap();
+        assert_eq!(config.backlog_bytes, 32 * 1024 * 1024);
+        assert_eq!(config.batch_bytes, 8 * 1024 * 1024);
+    }
 }

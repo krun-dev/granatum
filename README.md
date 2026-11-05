@@ -1,42 +1,72 @@
 # Granatum
 
-Granatum 是以 SQLite、Raft Keeper 和 S3 兼容对象存储为基础的数据库存储实现，面向大量独立数据库、部分数据库活跃的场景。仓库地址：[krun-dev/granatum](https://github.com/krun-dev/granatum)。
+Granatum 用未修改的 SQLite 执行 SQL，通过 VFS 把 WAL 事务提交到 Raft Keeper，并将日志异步归档到 S3 兼容对象存储。Compute 的 MAIN 页面按固定 LSN 从缓存、Keeper 日志和对象存储读取，不保存完整本地数据库。
 
-Compute 通过 SQLite VFS 读写；写入经 Keeper 多数派持久化确认，日志后台归档到对象存储，页面合并后按需读取。已实现请求幂等、S3-only 恢复、时间点恢复及多节点 Raft。HTTP 服务、自动放置与在线迁移尚未实现。
+当前提供 Rust API 和 CLI，支持多 Region、多节点 Raft、请求幂等、页面 compaction、S3-only 恢复和时间点恢复。HTTP SQL 服务、自动放置/在线迁移、远程对象 GC 尚未实现。
 
-## 最小性能对照
+## 架构入口
 
-准备 Rust stable、C 编译器、Python 3.9+ 和 Docker，执行：
-
-```sh
-./scripts/compare-sqlite.sh
+```mermaid
+flowchart LR
+    A["Rust API / CLI"] --> B["Compute：SQLite + VFS"]
+    B --> C["Keeper：Raft 持久提交 + 内存状态机"]
+    C --> D["异步归档与页面合并"]
+    D --> E["S3：归档日志 / Page Base / 恢复状态"]
+    E --> F["固定 LSN 页面读取"]
+    C --> F
+    F --> B
 ```
 
-一次跑完 **同机三 Keeper Granatum 与单机原生 SQLite**：自动构建、启动临时 MinIO、生成相同数据、测热点读/单行写/冷点查/冷范围读，并生成汇总。默认 64 MiB payload、3 轮；快速验证用 `--smoke`。结果保存在 `benchmarks/results/`。
+正常 SQL 成功返回前等待 Keeper 多数派日志持久化与状态应用；不直接等待 S3。未归档积压达到上限时，Keeper 会等待后台释放容量。单 voter 部署永久丢盘，或多 voter 部署的整个 Region 副本全部丢失，只能恢复已归档的完整事务前缀。
 
-[测试说明](benchmarks/README.md) 包含环境条件、SQLite 编译来源、数据生成、SQL、采样/校验方法和真实 S3/TOS 复测方式。本地 MinIO 结果只代表本机环境。
+- [当前架构与存储协议](docs/sqlite-remote-storage-production-design.md)：提交、读取、WAL 轮转、归档、恢复与能力边界。
+- [运行与配置](docs/operations.md)：CLI、环境变量、资源上限与验证入口。
+- [多节点 Keeper](docs/multi-node-raft.md)：启动、路由、成员变更与故障恢复。
+- [性能与剩余瓶颈](docs/performance.md)：最新实测、计时边界、待验证的优化点。
+- [复测方法与历史记录](benchmarks/README.md)：相同负载对照原生 SQLite。
 
-## 构建和功能验证
+## 构建与本地验证
 
 ```sh
 cargo build --locked
 cargo test --locked
 make check-structure
-make fmt clippy
 ```
 
-仓库自带 SQLite amalgamation，由 `build.rs` 编译链接，详情见 [SQLite 源码说明](vendor/sqlite/README.md)。常用 CLI：
+仓库通过 `build.rs` 编译 [vendored SQLite](vendor/sqlite/README.md)。Rust 工具链和 C 编译器为构建前提。只做无 S3 的本地功能验证，可使用一个新的独立目录：
 
-- `granatum run ROOT SQL_FILE`：执行 SQL。
-- `granatum status ROOT`：查看运行状态。
-- `granatum journal-archive ROOT`：归档 Region 日志。
-- `granatum compact ROOT`：合并页面并安装基线。
+```sh
+# UnsafeLocal 与 S3_BUCKET 不能同时配置。
+cat > /tmp/granatum-demo.sql <<'SQL'
+CREATE TABLE kv(id INTEGER PRIMARY KEY, value TEXT);
+INSERT INTO kv VALUES(1, 'hello');
+SELECT * FROM kv;
+SQL
+env -u S3_BUCKET GRANATUM_UNSAFE_LOCAL_NO_S3=1 \
+  target/debug/granatum run /tmp/granatum-demo /tmp/granatum-demo.sql
+```
 
-`make test-all` 运行 SQL 集成、恢复和混沌测试；`make test-full` 另需 CI 固定的 SQLTest runner 和 SQLite 上游源码。外部测试源码默认放在 `third_party/`，官方 veryquick 会核对 SQLite source ID。`ATTACH` 尚不支持，SQLTest 排除项列于 [清单](tests/sqltest-exclusions.txt)。
+示例目录需首次使用；重复执行同一建表脚本会报表已存在。UnsafeLocal 不提供对象存储归档/灾备，真实 S3 和多节点配置见运行文档。
 
-## 实现文档
+## 性能对照
 
-- [存储设计与当前实现边界](docs/sqlite-remote-storage-production-design.md)
-- [多节点部署与故障验证](docs/multi-node-raft.md)
+```sh
+./scripts/compare-sqlite.sh --smoke
+```
 
-代码依赖方向为 `app → sqlite → runtime → keeper → storage → formats → model`；`support` 提供底层辅助能力。模块内测试位于各模块的 `tests.rs`，进程级验证位于 `tests/` 与 `scripts/`。
+脚本构建 release 二进制、启动临时 MinIO，并运行同机三 Keeper 与原生 SQLite；需要 Python、Docker 及 C/Rust 构建环境。正式默认数据集为 64 MiB payload、三轮。`--topologies one` 测单 Keeper；`--native-baseline` 复用历史 SQLite 样本。
+
+[最新单 Keeper 结果](benchmarks/2026-11-05-independent-recovery/README.md)保留了源码/二进制指纹、原始延迟和 SQL 校验；它不是多机网络性能或生产规模验证。
+
+## 代码导航
+
+| 层 | 主要职责 |
+| --- | --- |
+| `app` | CLI、RuntimeManager、恢复导入、benchmark |
+| `sqlite` | SQLite FFI、连接策略、VFS、请求事务 |
+| `runtime` | Compute 状态、WAL 提交/会话同步、MAIN 视图 |
+| `keeper` | 路由/RPC、Raft、内存状态机、后台维护 |
+| `storage` | 对象接口、读取/缓存、合并与恢复执行 |
+| `formats` / `model` | 对象 codec、身份、WAL/幂等/compaction 协议 |
+
+依赖只能向下层；`support` 提供底层辅助。完整验证入口见[运行与配置](docs/operations.md#验证入口)。

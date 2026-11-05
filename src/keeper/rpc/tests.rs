@@ -431,3 +431,61 @@ fn a_lost_mutation_response_is_not_retried_by_the_connection_pool() {
     assert_eq!(client.stats().connects, 1);
     worker.join().unwrap();
 }
+
+#[test]
+fn borrowed_commit_and_status_requests_preserve_wire_encoding() {
+    let request = request();
+    let identity = request_identity(&request).unwrap();
+    for status in [false, true] {
+        let owned = if status {
+            RpcRequest::GetCommitStatus {
+                identity: identity.clone(),
+                request: request.clone(),
+            }
+        } else {
+            RpcRequest::AppendCommit {
+                identity: identity.clone(),
+                request: request.clone(),
+            }
+        };
+        let borrowed = if status {
+            RpcRequest::GetCommitStatus {
+                identity: identity.clone(),
+                request: &request,
+            }
+        } else {
+            RpcRequest::AppendCommit {
+                identity: identity.clone(),
+                request: &request,
+            }
+        };
+        let expected = encode(&RequestEnvelope {
+            version: RPC_PROTOCOL_VERSION,
+            request: owned.clone(),
+        })
+        .unwrap();
+        let actual = encode(&RequestEnvelope {
+            version: RPC_PROTOCOL_VERSION,
+            request: &borrowed,
+        })
+        .unwrap();
+        assert_eq!(expected, actual);
+        let decoded: RequestEnvelope = decode(&actual).unwrap();
+        assert_eq!(decoded.request, owned);
+        assert_eq!(borrowed.may_have_mutated_remote_state(), !status);
+    }
+}
+
+#[test]
+fn routing_reads_only_prefix_but_commit_validation_rejects_corrupt_wal() {
+    let mut request = request();
+    let identity = request_identity(&request).unwrap();
+    *request.command.last_mut().unwrap() ^= 1;
+    // Even a caller that recomputes the transport digest cannot bypass WAL validation.
+    request.command_digest = crate::model::objects::digest(&request.command);
+    request.validate().unwrap();
+    assert_eq!(request_identity(&request).unwrap(), identity);
+    assert!(request.decode_command().is_err());
+    request.region_id += 1;
+    assert!(request_identity(&request).is_err());
+}

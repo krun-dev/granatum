@@ -157,6 +157,10 @@ fn cold_recovery_projection_yields_between_archives_and_force_publishes_full_cut
         append_indexed(&host, &id, previous, 1, 1, previous as u8);
         host.archive_journal(indexed_namespace(&id), &store)
             .unwrap();
+        if previous == 0 {
+            host.recovery_checkpoint(indexed_namespace(&id), &store)
+                .unwrap();
+        }
     }
     let region = host.service.region(id.storage_shard_id).unwrap();
     let publication = host
@@ -168,9 +172,18 @@ fn cold_recovery_projection_yields_between_archives_and_force_publishes_full_cut
         crate::formats::recovery::RecoveryRoot::decode(&publication.current.unwrap()).unwrap();
     assert!(root_before.cursor.revision < 5);
     *region.recovery_cache.lock().unwrap() = None;
+    *region.recovery_queue.lock().unwrap() = recovery::RecoveryQueue::default();
     append_indexed(&host, &id, 5, 1, 1, 5);
     host.archive_journal(indexed_namespace(&id), &store)
         .unwrap();
+    recovery::update_recovery_root(
+        &region,
+        &host.service.handle,
+        &store,
+        &indexed_namespace(&id),
+        false,
+    )
+    .unwrap();
     let cursor = region
         .recovery_cache
         .lock()
@@ -231,6 +244,243 @@ fn cold_recovery_projection_yields_between_archives_and_force_publishes_full_cut
     assert_eq!(complete.cursor.revision, 6);
     let recovered = crate::storage::recovery::checkpoint(&store, &complete).unwrap();
     assert_eq!(recovered.cursor, complete.cursor);
+    drop(region);
+    drop(host);
+    fs::remove_dir_all(root).unwrap();
+}
+
+struct BlockRecovery {
+    store: crate::storage::objects::TestStore,
+    entered: std::sync::mpsc::SyncSender<()>,
+    release: Arc<(Mutex<bool>, Condvar)>,
+    block: AtomicBool,
+    upload: bool,
+}
+impl BlockRecovery {
+    fn gate(&self, key: &str, upload: bool) {
+        if self.upload == upload
+            && key.contains("/recovery/checkpoints/")
+            && self.block.swap(false, Ordering::SeqCst)
+        {
+            self.entered.send(()).unwrap();
+            let guard = self.release.0.lock().unwrap();
+            let _guard = self.release.1.wait_while(guard, |ready| !*ready).unwrap();
+        }
+    }
+}
+impl crate::storage::objects::ObjectStore for BlockRecovery {
+    fn compare_and_swap(
+        &self,
+        key: &str,
+        expected: Option<&[u8]>,
+        bytes: &[u8],
+    ) -> Result<bool, String> {
+        self.store.compare_and_swap(key, expected, bytes)
+    }
+    fn read_range(
+        &self,
+        key: &str,
+        size: u64,
+        offset: u64,
+        length: u64,
+    ) -> Result<Vec<u8>, String> {
+        self.store.read_range(key, size, offset, length)
+    }
+    fn put_immutable(&self, key: &str, bytes: &[u8]) -> Result<(), String> {
+        self.gate(key, true);
+        self.store.put_immutable(key, bytes)
+    }
+    fn read_optional(&self, key: &str, limit: usize) -> Result<Option<Vec<u8>>, String> {
+        self.gate(key, false);
+        self.store.read_optional(key, limit)
+    }
+}
+
+#[test]
+fn blocked_recovery_download_does_not_block_writes_or_next_archive() {
+    let root = test_root();
+    let id = identity();
+    let plain = crate::storage::objects::TestStore::default();
+    let (entered, waiting) = std::sync::mpsc::sync_channel(1);
+    let release = Arc::new((Mutex::new(false), Condvar::new()));
+    let store = Arc::new(BlockRecovery {
+        store: plain.clone(),
+        entered,
+        release: release.clone(),
+        block: AtomicBool::new(true),
+        upload: false,
+    });
+    let mut host = KeeperHost::start(
+        &root,
+        "keeper-node-test".into(),
+        id.clone(),
+        KeeperInitialization::New,
+    )
+    .unwrap();
+    initialize_indexed_stream(&host, &id);
+    append_indexed(&host, &id, 0, 1, 1, 1);
+    host.archive_journal(indexed_namespace(&id), &plain)
+        .unwrap();
+    host.recovery_checkpoint(indexed_namespace(&id), &plain)
+        .unwrap();
+    let region = host.service.region(id.storage_shard_id).unwrap();
+    *region.recovery_cache.lock().unwrap() = None;
+    host.enable_archive(
+        store.clone(),
+        ArchiveConfig {
+            interval: Duration::from_millis(10),
+            target_bytes: 1,
+            compaction_interval: Duration::ZERO,
+        },
+    );
+    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    let host = Arc::new(host);
+    let writer_host = host.clone();
+    let writer_id = id.clone();
+    let (done, completed) = std::sync::mpsc::sync_channel(1);
+    let writer = std::thread::spawn(move || {
+        append_indexed(&writer_host, &writer_id, 1, 1, 1, 2);
+        append_indexed(&writer_host, &writer_id, 2, 1, 1, 3);
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            let j = writer_host
+                .journal_state(writer_id.storage_shard_id)
+                .unwrap();
+            if j.archive_revision >= 2 && j.unarchived_bytes == 0 {
+                break;
+            }
+            assert!(
+                Instant::now() < until,
+                "archive waited for recovery download"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let page = RpcClient::default()
+            .read_page(writer_host.endpoint(), &writer_id, 1, 0, 3)
+            .unwrap();
+        assert!(matches!(page, ReadPageResult::Found {page, ..} if page == vec![3;4096]));
+        done.send(()).unwrap();
+    });
+    let progress = completed.recv_timeout(Duration::from_secs(6));
+    *release.0.lock().unwrap() = true;
+    release.1.notify_all();
+    writer.join().unwrap();
+    assert!(
+        progress.is_ok(),
+        "recovery blocked the foreground/archive pipeline"
+    );
+    drop(region);
+    drop(host);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn checkpoint_upload_does_not_lock_archive_or_publish_a_stale_cut() {
+    let root = test_root();
+    let id = identity();
+    let plain = crate::storage::objects::TestStore::default();
+    let (entered, waiting) = std::sync::mpsc::sync_channel(1);
+    let release = Arc::new((Mutex::new(false), Condvar::new()));
+    let store = Arc::new(BlockRecovery {
+        store: plain.clone(),
+        entered,
+        release: release.clone(),
+        block: AtomicBool::new(true),
+        upload: true,
+    });
+    let host = Arc::new(
+        KeeperHost::start(
+            &root,
+            "keeper-node-test".into(),
+            id.clone(),
+            KeeperInitialization::New,
+        )
+        .unwrap(),
+    );
+    initialize_indexed_stream(&host, &id);
+    append_indexed(&host, &id, 0, 1, 1, 1);
+    host.archive_journal(indexed_namespace(&id), &plain)
+        .unwrap();
+    let recovery_host = host.clone();
+    let recovery_id = id.clone();
+    let worker = std::thread::spawn(move || {
+        recovery_host.recovery_checkpoint(indexed_namespace(&recovery_id), store.as_ref())
+    });
+    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    let writer_host = host.clone();
+    let writer_id = id.clone();
+    let writer_store = plain.clone();
+    let (done, completed) = std::sync::mpsc::sync_channel(1);
+    let writer = std::thread::spawn(move || {
+        append_indexed(&writer_host, &writer_id, 1, 1, 1, 2);
+        writer_host
+            .archive_journal(indexed_namespace(&writer_id), &writer_store)
+            .unwrap();
+        done.send(()).unwrap();
+    });
+    let progress = completed.recv_timeout(Duration::from_secs(5));
+    *release.0.lock().unwrap() = true;
+    release.1.notify_all();
+    writer.join().unwrap();
+    let result = worker.join().unwrap();
+    assert!(progress.is_ok(), "checkpoint upload held archive lock");
+    assert!(result.unwrap_err().contains("archive advanced"));
+    assert!(
+        crate::storage::recovery::current_root(&plain, &indexed_namespace(&id))
+            .unwrap()
+            .is_none()
+    );
+    let checkpoint = host
+        .recovery_checkpoint(indexed_namespace(&id), &plain)
+        .unwrap()
+        .unwrap();
+    assert_eq!(checkpoint.cursor.revision, 2);
+    assert_eq!(
+        crate::storage::recovery::checkpoint(&plain, &checkpoint)
+            .unwrap()
+            .cursor,
+        checkpoint.cursor
+    );
+    drop(host);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn missing_handoff_batches_replay_from_s3_and_small_batches_keep_whole_events() {
+    let root = test_root();
+    let id = identity();
+    let store = crate::storage::objects::TestStore::default();
+    let host = KeeperHost::start(
+        &root,
+        "keeper-node-test".into(),
+        id.clone(),
+        KeeperInitialization::New,
+    )
+    .unwrap();
+    initialize_indexed_stream(&host, &id);
+    append_indexed(&host, &id, 0, 1, 1, 7);
+    let region = host.service.region(id.storage_shard_id).unwrap();
+    let small = host
+        .service
+        .handle
+        .block_on(region.region_state.journal_batch_with_target(1))
+        .unwrap();
+    assert_eq!(
+        small.events.len(),
+        1,
+        "a large event is not split or dropped by a small target"
+    );
+    host.archive_journal(indexed_namespace(&id), &store)
+        .unwrap();
+    *region.recovery_queue.lock().unwrap() = recovery::RecoveryQueue::default();
+    // Simulate a disabled/full handoff cache; all source bytes are already durable in S3.
+    let completed = host
+        .recovery_checkpoint(indexed_namespace(&id), &store)
+        .unwrap()
+        .unwrap();
+    assert_eq!(completed.cursor.revision, 1);
+    let projection = crate::storage::recovery::checkpoint(&store, &completed).unwrap();
+    assert_eq!(projection.cursor, completed.cursor);
     drop(region);
     drop(host);
     fs::remove_dir_all(root).unwrap();

@@ -130,7 +130,7 @@ impl RegionService {
                         .journal_state()
                         .await
                         .map_err(RpcError::Protocol)?;
-                    let limit = crate::formats::journal::MAX_UNARCHIVED_JOURNAL_BYTES;
+                    let limit = self.journal_maintenance.backlog_bytes;
                     if journal.checkpoint_used
                         || journal.unarchived_bytes.saturating_add(required) <= limit
                     {
@@ -171,7 +171,7 @@ impl RegionService {
                         }
                         checked_status = true;
                     }
-                    if tokio::time::Instant::now() >= deadline {
+                    if required > limit || tokio::time::Instant::now() >= deadline {
                         return Err(RpcError::ArchiveBackpressure {
                             unarchived_bytes: journal.unarchived_bytes,
                             attempted_bytes: required,

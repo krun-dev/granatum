@@ -1,0 +1,4826 @@
+{
+  "previous": {
+    "write_1": {
+      "rounds": [
+        {
+          "e2e": {
+            "count": 1000,
+            "max_ms": 66.764647,
+            "p50_ms": 1.234818,
+            "p95_ms": 1.6506859999999999,
+            "p99_ms": 8.716441,
+            "wall_ops_per_second": 620.2016694635673,
+            "wall_seconds": 1.612378762
+          },
+          "phases": {
+            "admission_wait": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "apply": {
+              "ms": 132.02313800000002,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.132023138,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.132023138
+            },
+            "apply_command": {
+              "ms": 43.56066200000009,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.04356066200000009,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.04356066200000009
+            },
+            "apply_metadata": {
+              "ms": 66.78360399999997,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.06678360399999997,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.06678360399999997
+            },
+            "archive": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_build": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_confirm": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_decide": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_upload": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction_source": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction_upload": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compute_prepare": {
+              "ms": 30.786242,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.030786242000000002,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.030786242000000002
+            },
+            "keeper_validate": {
+              "ms": 17.350236999999993,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.017350236999999994,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.017350236999999994
+            },
+            "object_get": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "object_put": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "payload_sync": {
+              "ms": 934.9448789999997,
+              "calls": 1001,
+              "bytes": 0,
+              "ms_per_tx": 0.9349448789999997,
+              "calls_per_tx": 1.001,
+              "ms_per_call": 0.9340108681318678
+            },
+            "raft_append": {
+              "ms": 969.7010319999999,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.9697010319999999,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.9697010319999999
+            },
+            "raft_wait": {
+              "ms": 1244.7420439999987,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 1.2447420439999988,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 1.2447420439999988
+            },
+            "range_read": {
+              "ms": 350.17082200000004,
+              "calls": 14,
+              "bytes": 1937912,
+              "ms_per_tx": 0.35017082200000005,
+              "calls_per_tx": 0.014,
+              "ms_per_call": 25.012201571428573
+            },
+            "recovery": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_load": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_publish": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_replay": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "rpc": {
+              "ms": 1533.864262,
+              "calls": 1018,
+              "bytes": 0,
+              "ms_per_tx": 1.533864262,
+              "calls_per_tx": 1.018,
+              "ms_per_call": 1.5067428899803537
+            }
+          },
+          "maintenance": {
+            "archive_work_ms": 0.0,
+            "close_ms": 0.0,
+            "gc_wait_ms": 0.0,
+            "open_ms": 0.0,
+            "reopens": 0,
+            "wal_rotation_ms": 0.0,
+            "wal_rotations": 0
+          },
+          "wal_rotation_ms_per_tx": 0.0
+        },
+        {
+          "e2e": {
+            "count": 1000,
+            "max_ms": 173.437735,
+            "p50_ms": 1.2010429999999999,
+            "p95_ms": 1.548538,
+            "p99_ms": 4.353962,
+            "wall_ops_per_second": 611.1724898061012,
+            "wall_seconds": 1.6361993
+          },
+          "phases": {
+            "admission_wait": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "apply": {
+              "ms": 131.91281100000003,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.13191281100000005,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.13191281100000005
+            },
+            "apply_command": {
+              "ms": 44.63639000000012,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.04463639000000012,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.04463639000000012
+            },
+            "apply_metadata": {
+              "ms": 65.96432199999998,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.06596432199999998,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.06596432199999998
+            },
+            "archive": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_build": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_confirm": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_decide": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_upload": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction_source": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction_upload": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compute_prepare": {
+              "ms": 31.11543,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.03111543,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.03111543
+            },
+            "keeper_validate": {
+              "ms": 17.22093899999993,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.01722093899999993,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.01722093899999993
+            },
+            "object_get": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "object_put": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "payload_sync": {
+              "ms": 830.6846909999999,
+              "calls": 1001,
+              "bytes": 0,
+              "ms_per_tx": 0.830684691,
+              "calls_per_tx": 1.001,
+              "ms_per_call": 0.829854836163836
+            },
+            "raft_append": {
+              "ms": 866.2251409999999,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.8662251409999999,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.8662251409999999
+            },
+            "raft_wait": {
+              "ms": 1135.1476899999998,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 1.1351476899999997,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 1.1351476899999997
+            },
+            "range_read": {
+              "ms": 399.3316539999996,
+              "calls": 14,
+              "bytes": 1937912,
+              "ms_per_tx": 0.3993316539999996,
+              "calls_per_tx": 0.014,
+              "ms_per_call": 28.523689571428545
+            },
+            "recovery": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_load": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_publish": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_replay": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "rpc": {
+              "ms": 1554.6465560000001,
+              "calls": 1018,
+              "bytes": 0,
+              "ms_per_tx": 1.5546465560000002,
+              "calls_per_tx": 1.018,
+              "ms_per_call": 1.527157717092338
+            }
+          },
+          "maintenance": {
+            "archive_work_ms": 0.0,
+            "close_ms": 0.0,
+            "gc_wait_ms": 0.0,
+            "open_ms": 0.0,
+            "reopens": 0,
+            "wal_rotation_ms": 0.0,
+            "wal_rotations": 0
+          },
+          "wal_rotation_ms_per_tx": 0.0
+        },
+        {
+          "e2e": {
+            "count": 1000,
+            "max_ms": 57.770053000000004,
+            "p50_ms": 1.202496,
+            "p95_ms": 1.687751,
+            "p99_ms": 8.773277,
+            "wall_ops_per_second": 639.1291485963312,
+            "wall_seconds": 1.564628999
+          },
+          "phases": {
+            "admission_wait": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "apply": {
+              "ms": 131.34753899999998,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.13134753899999999,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.13134753899999999
+            },
+            "apply_command": {
+              "ms": 43.60281000000009,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.04360281000000009,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.04360281000000009
+            },
+            "apply_metadata": {
+              "ms": 66.15751800000001,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.06615751800000001,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.06615751800000001
+            },
+            "archive": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_build": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_confirm": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_decide": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_upload": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction_source": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction_upload": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compute_prepare": {
+              "ms": 30.684766,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.030684766,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.030684766
+            },
+            "keeper_validate": {
+              "ms": 16.5084599999999,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.0165084599999999,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.0165084599999999
+            },
+            "object_get": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "object_put": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "payload_sync": {
+              "ms": 930.3244599999998,
+              "calls": 1001,
+              "bytes": 0,
+              "ms_per_tx": 0.9303244599999998,
+              "calls_per_tx": 1.001,
+              "ms_per_call": 0.9293950649350647
+            },
+            "raft_append": {
+              "ms": 965.7065759999996,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.9657065759999995,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.9657065759999995
+            },
+            "raft_wait": {
+              "ms": 1230.704283000001,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 1.230704283000001,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 1.230704283000001
+            },
+            "range_read": {
+              "ms": 322.60950500000035,
+              "calls": 14,
+              "bytes": 1937912,
+              "ms_per_tx": 0.32260950500000035,
+              "calls_per_tx": 0.014,
+              "ms_per_call": 23.043536071428598
+            },
+            "recovery": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_load": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_publish": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_replay": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "rpc": {
+              "ms": 1489.117981,
+              "calls": 1018,
+              "bytes": 0,
+              "ms_per_tx": 1.4891179810000001,
+              "calls_per_tx": 1.018,
+              "ms_per_call": 1.462787800589391
+            }
+          },
+          "maintenance": {
+            "archive_work_ms": 0.0,
+            "close_ms": 0.0,
+            "gc_wait_ms": 0.0,
+            "open_ms": 0.0,
+            "reopens": 0,
+            "wal_rotation_ms": 0.0,
+            "wal_rotations": 0
+          },
+          "wal_rotation_ms_per_tx": 0.0
+        }
+      ],
+      "e2e_ms_per_tx": 1.612378762,
+      "phase_ms_per_tx": {
+        "admission_wait": 0.0,
+        "apply": 0.13191281100000005,
+        "apply_command": 0.04360281000000009,
+        "apply_metadata": 0.06615751800000001,
+        "archive": 0.0,
+        "archive_build": 0.0,
+        "archive_confirm": 0.0,
+        "archive_decide": 0.0,
+        "archive_upload": 0.0,
+        "compaction": 0.0,
+        "compaction_source": 0.0,
+        "compaction_upload": 0.0,
+        "compute_prepare": 0.030786242000000002,
+        "keeper_validate": 0.01722093899999993,
+        "object_get": 0.0,
+        "object_put": 0.0,
+        "payload_sync": 0.9303244599999998,
+        "raft_append": 0.9657065759999995,
+        "raft_wait": 1.230704283000001,
+        "range_read": 0.35017082200000005,
+        "recovery": 0.0,
+        "recovery_load": 0.0,
+        "recovery_publish": 0.0,
+        "recovery_replay": 0.0,
+        "rpc": 1.533864262
+      },
+      "phase_calls_per_tx": {
+        "admission_wait": 0.0,
+        "apply": 1.0,
+        "apply_command": 1.0,
+        "apply_metadata": 1.0,
+        "archive": 0.0,
+        "archive_build": 0.0,
+        "archive_confirm": 0.0,
+        "archive_decide": 0.0,
+        "archive_upload": 0.0,
+        "compaction": 0.0,
+        "compaction_source": 0.0,
+        "compaction_upload": 0.0,
+        "compute_prepare": 1.0,
+        "keeper_validate": 1.0,
+        "object_get": 0.0,
+        "object_put": 0.0,
+        "payload_sync": 1.001,
+        "raft_append": 1.0,
+        "raft_wait": 1.0,
+        "range_read": 0.014,
+        "recovery": 0.0,
+        "recovery_load": 0.0,
+        "recovery_publish": 0.0,
+        "recovery_replay": 0.0,
+        "rpc": 1.018
+      },
+      "wal_rotation_ms_per_tx": 0.0
+    },
+    "write_10": {
+      "rounds": [
+        {
+          "e2e": {
+            "count": 1000,
+            "max_ms": 55.041331,
+            "p50_ms": 1.540214,
+            "p95_ms": 1.905866,
+            "p99_ms": 3.460928,
+            "wall_ops_per_second": 569.1100301738724,
+            "wall_seconds": 1.75712946
+          },
+          "phases": {
+            "admission_wait": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "apply": {
+              "ms": 156.04877699999997,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.15604877699999997,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.15604877699999997
+            },
+            "apply_command": {
+              "ms": 77.58183200000008,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.07758183200000007,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.07758183200000007
+            },
+            "apply_metadata": {
+              "ms": 78.13081800000003,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.07813081800000003,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.07813081800000003
+            },
+            "archive": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_build": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_confirm": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_decide": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_upload": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction_source": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction_upload": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compute_prepare": {
+              "ms": 71.105636,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.071105636,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.071105636
+            },
+            "keeper_validate": {
+              "ms": 36.449452000000065,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.03644945200000006,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.03644945200000006
+            },
+            "object_get": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "object_put": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "payload_sync": {
+              "ms": 963.2960150000008,
+              "calls": 1001,
+              "bytes": 0,
+              "ms_per_tx": 0.9632960150000008,
+              "calls_per_tx": 1.001,
+              "ms_per_call": 0.9623336813186821
+            },
+            "raft_append": {
+              "ms": 1032.7798389999998,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 1.0327798389999998,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 1.0327798389999998
+            },
+            "raft_wait": {
+              "ms": 1433.4769489999999,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 1.433476949,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 1.433476949
+            },
+            "range_read": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_load": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_publish": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_replay": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "rpc": {
+              "ms": 1588.941011,
+              "calls": 1007,
+              "bytes": 0,
+              "ms_per_tx": 1.588941011,
+              "calls_per_tx": 1.007,
+              "ms_per_call": 1.5778957408142997
+            }
+          },
+          "maintenance": {
+            "archive_work_ms": 0.0,
+            "close_ms": 0.0,
+            "gc_wait_ms": 0.0,
+            "open_ms": 0.0,
+            "reopens": 0,
+            "wal_rotation_ms": 0.0,
+            "wal_rotations": 0
+          },
+          "wal_rotation_ms_per_tx": 0.0
+        },
+        {
+          "e2e": {
+            "count": 1000,
+            "max_ms": 54.531009999999995,
+            "p50_ms": 1.531999,
+            "p95_ms": 1.840862,
+            "p99_ms": 3.902813,
+            "wall_ops_per_second": 569.7091618321223,
+            "wall_seconds": 1.755281584
+          },
+          "phases": {
+            "admission_wait": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "apply": {
+              "ms": 145.33489199999997,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.14533489199999997,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.14533489199999997
+            },
+            "apply_command": {
+              "ms": 81.27505700000006,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.08127505700000007,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.08127505700000007
+            },
+            "apply_metadata": {
+              "ms": 75.74918000000002,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.07574918000000003,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.07574918000000003
+            },
+            "archive": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_build": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_confirm": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_decide": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_upload": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction_source": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction_upload": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compute_prepare": {
+              "ms": 71.09087,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.07109087,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.07109087
+            },
+            "keeper_validate": {
+              "ms": 36.63677500000006,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.03663677500000006,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.03663677500000006
+            },
+            "object_get": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "object_put": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "payload_sync": {
+              "ms": 971.847084,
+              "calls": 1001,
+              "bytes": 0,
+              "ms_per_tx": 0.971847084,
+              "calls_per_tx": 1.001,
+              "ms_per_call": 0.9708762077922077
+            },
+            "raft_append": {
+              "ms": 1042.458584,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 1.042458584,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 1.042458584
+            },
+            "raft_wait": {
+              "ms": 1435.180398999999,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 1.435180398999999,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 1.435180398999999
+            },
+            "range_read": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_load": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_publish": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_replay": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "rpc": {
+              "ms": 1588.951007,
+              "calls": 1007,
+              "bytes": 0,
+              "ms_per_tx": 1.588951007,
+              "calls_per_tx": 1.007,
+              "ms_per_call": 1.577905667328699
+            }
+          },
+          "maintenance": {
+            "archive_work_ms": 0.0,
+            "close_ms": 0.0,
+            "gc_wait_ms": 0.0,
+            "open_ms": 0.0,
+            "reopens": 0,
+            "wal_rotation_ms": 0.0,
+            "wal_rotations": 0
+          },
+          "wal_rotation_ms_per_tx": 0.0
+        },
+        {
+          "e2e": {
+            "count": 1000,
+            "max_ms": 57.978111,
+            "p50_ms": 1.578515,
+            "p95_ms": 2.0163450000000003,
+            "p99_ms": 3.1334039999999996,
+            "wall_ops_per_second": 550.875033287519,
+            "wall_seconds": 1.815293741
+          },
+          "phases": {
+            "admission_wait": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "apply": {
+              "ms": 151.368971,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.151368971,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.151368971
+            },
+            "apply_command": {
+              "ms": 84.23710800000003,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.08423710800000003,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.08423710800000003
+            },
+            "apply_metadata": {
+              "ms": 79.76344,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.07976344,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.07976344
+            },
+            "archive": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_build": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_confirm": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_decide": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_upload": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction_source": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction_upload": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compute_prepare": {
+              "ms": 71.641795,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.07164179500000001,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.07164179500000001
+            },
+            "keeper_validate": {
+              "ms": 36.93576500000006,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.03693576500000006,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.03693576500000006
+            },
+            "object_get": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "object_put": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "payload_sync": {
+              "ms": 1009.17173,
+              "calls": 1001,
+              "bytes": 0,
+              "ms_per_tx": 1.00917173,
+              "calls_per_tx": 1.001,
+              "ms_per_call": 1.0081635664335664
+            },
+            "raft_append": {
+              "ms": 1079.6131839999998,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 1.0796131839999998,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 1.0796131839999998
+            },
+            "raft_wait": {
+              "ms": 1484.3817,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 1.4843817,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 1.4843817
+            },
+            "range_read": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_load": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_publish": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_replay": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "rpc": {
+              "ms": 1642.699761,
+              "calls": 1007,
+              "bytes": 0,
+              "ms_per_tx": 1.642699761,
+              "calls_per_tx": 1.007,
+              "ms_per_call": 1.6312807954319763
+            }
+          },
+          "maintenance": {
+            "archive_work_ms": 0.0,
+            "close_ms": 0.0,
+            "gc_wait_ms": 0.0,
+            "open_ms": 0.0,
+            "reopens": 0,
+            "wal_rotation_ms": 0.0,
+            "wal_rotations": 0
+          },
+          "wal_rotation_ms_per_tx": 0.0
+        }
+      ],
+      "e2e_ms_per_tx": 1.75712946,
+      "phase_ms_per_tx": {
+        "admission_wait": 0.0,
+        "apply": 0.151368971,
+        "apply_command": 0.08127505700000007,
+        "apply_metadata": 0.07813081800000003,
+        "archive": 0.0,
+        "archive_build": 0.0,
+        "archive_confirm": 0.0,
+        "archive_decide": 0.0,
+        "archive_upload": 0.0,
+        "compaction": 0.0,
+        "compaction_source": 0.0,
+        "compaction_upload": 0.0,
+        "compute_prepare": 0.071105636,
+        "keeper_validate": 0.03663677500000006,
+        "object_get": 0.0,
+        "object_put": 0.0,
+        "payload_sync": 0.971847084,
+        "raft_append": 1.042458584,
+        "raft_wait": 1.435180398999999,
+        "range_read": 0.0,
+        "recovery": 0.0,
+        "recovery_load": 0.0,
+        "recovery_publish": 0.0,
+        "recovery_replay": 0.0,
+        "rpc": 1.588951007
+      },
+      "phase_calls_per_tx": {
+        "admission_wait": 0.0,
+        "apply": 1.0,
+        "apply_command": 1.0,
+        "apply_metadata": 1.0,
+        "archive": 0.0,
+        "archive_build": 0.0,
+        "archive_confirm": 0.0,
+        "archive_decide": 0.0,
+        "archive_upload": 0.0,
+        "compaction": 0.0,
+        "compaction_source": 0.0,
+        "compaction_upload": 0.0,
+        "compute_prepare": 1.0,
+        "keeper_validate": 1.0,
+        "object_get": 0.0,
+        "object_put": 0.0,
+        "payload_sync": 1.001,
+        "raft_append": 1.0,
+        "raft_wait": 1.0,
+        "range_read": 0.0,
+        "recovery": 0.0,
+        "recovery_load": 0.0,
+        "recovery_publish": 0.0,
+        "recovery_replay": 0.0,
+        "rpc": 1.007
+      },
+      "wal_rotation_ms_per_tx": 0.0
+    },
+    "write_100": {
+      "rounds": [
+        {
+          "e2e": {
+            "count": 100,
+            "max_ms": 147.45166400000002,
+            "p50_ms": 4.531303,
+            "p95_ms": 5.669440000000001,
+            "p99_ms": 6.166991,
+            "wall_ops_per_second": 165.197196852026,
+            "wall_seconds": 0.605337148
+          },
+          "phases": {
+            "admission_wait": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "apply": {
+              "ms": 27.19186200000013,
+              "calls": 101,
+              "bytes": 0,
+              "ms_per_tx": 0.2719186200000013,
+              "calls_per_tx": 1.01,
+              "ms_per_call": 0.26922635643564485
+            },
+            "apply_command": {
+              "ms": 38.038651999999956,
+              "calls": 100,
+              "bytes": 0,
+              "ms_per_tx": 0.38038651999999956,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.38038651999999956
+            },
+            "apply_metadata": {
+              "ms": 9.84179499999999,
+              "calls": 101,
+              "bytes": 0,
+              "ms_per_tx": 0.0984179499999999,
+              "calls_per_tx": 1.01,
+              "ms_per_call": 0.09744351485148506
+            },
+            "archive": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_build": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_confirm": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_decide": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_upload": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction_source": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction_upload": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compute_prepare": {
+              "ms": 47.520522,
+              "calls": 100,
+              "bytes": 0,
+              "ms_per_tx": 0.47520522,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.47520522
+            },
+            "keeper_validate": {
+              "ms": 23.55123900000001,
+              "calls": 100,
+              "bytes": 0,
+              "ms_per_tx": 0.2355123900000001,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.2355123900000001
+            },
+            "object_get": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "object_put": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "payload_sync": {
+              "ms": 123.509274,
+              "calls": 101,
+              "bytes": 0,
+              "ms_per_tx": 1.23509274,
+              "calls_per_tx": 1.01,
+              "ms_per_call": 1.2228640990099011
+            },
+            "raft_append": {
+              "ms": 159.69580899999983,
+              "calls": 101,
+              "bytes": 0,
+              "ms_per_tx": 1.5969580899999982,
+              "calls_per_tx": 1.01,
+              "ms_per_call": 1.5811466237623746
+            },
+            "raft_wait": {
+              "ms": 270.8167540000013,
+              "calls": 101,
+              "bytes": 0,
+              "ms_per_tx": 2.708167540000013,
+              "calls_per_tx": 1.01,
+              "ms_per_call": 2.681354000000013
+            },
+            "range_read": {
+              "ms": 54.512776000000486,
+              "calls": 3,
+              "bytes": 270336,
+              "ms_per_tx": 0.5451277600000048,
+              "calls_per_tx": 0.03,
+              "ms_per_call": 18.170925333333496
+            },
+            "recovery": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_load": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_publish": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_replay": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "rpc": {
+              "ms": 480.226995,
+              "calls": 125,
+              "bytes": 0,
+              "ms_per_tx": 4.8022699499999995,
+              "calls_per_tx": 1.25,
+              "ms_per_call": 3.84181596
+            }
+          },
+          "maintenance": {
+            "archive_work_ms": 0.0,
+            "close_ms": 0.0,
+            "gc_wait_ms": 0.0,
+            "open_ms": 0.0,
+            "reopens": 0,
+            "wal_rotation_ms": 94.171159,
+            "wal_rotations": 1
+          },
+          "wal_rotation_ms_per_tx": 0.94171159
+        },
+        {
+          "e2e": {
+            "count": 100,
+            "max_ms": 123.872376,
+            "p50_ms": 4.513121,
+            "p95_ms": 5.700885,
+            "p99_ms": 6.382565,
+            "wall_ops_per_second": 171.47582124816472,
+            "wall_seconds": 0.583172597
+          },
+          "phases": {
+            "admission_wait": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "apply": {
+              "ms": 27.265204999999924,
+              "calls": 101,
+              "bytes": 0,
+              "ms_per_tx": 0.27265204999999926,
+              "calls_per_tx": 1.01,
+              "ms_per_call": 0.2699525247524745
+            },
+            "apply_command": {
+              "ms": 38.33250999999996,
+              "calls": 100,
+              "bytes": 0,
+              "ms_per_tx": 0.3833250999999996,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.3833250999999996
+            },
+            "apply_metadata": {
+              "ms": 9.849676999999986,
+              "calls": 101,
+              "bytes": 0,
+              "ms_per_tx": 0.09849676999999986,
+              "calls_per_tx": 1.01,
+              "ms_per_call": 0.0975215544554454
+            },
+            "archive": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_build": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_confirm": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_decide": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_upload": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction_source": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction_upload": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compute_prepare": {
+              "ms": 47.592581,
+              "calls": 100,
+              "bytes": 0,
+              "ms_per_tx": 0.47592581,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.47592581
+            },
+            "keeper_validate": {
+              "ms": 23.825737000000004,
+              "calls": 100,
+              "bytes": 0,
+              "ms_per_tx": 0.23825737000000002,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.23825737000000002
+            },
+            "object_get": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "object_put": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "payload_sync": {
+              "ms": 120.43703199999982,
+              "calls": 101,
+              "bytes": 0,
+              "ms_per_tx": 1.2043703199999982,
+              "calls_per_tx": 1.01,
+              "ms_per_call": 1.1924458613861368
+            },
+            "raft_append": {
+              "ms": 157.13282900000013,
+              "calls": 101,
+              "bytes": 0,
+              "ms_per_tx": 1.5713282900000012,
+              "calls_per_tx": 1.01,
+              "ms_per_call": 1.555770584158417
+            },
+            "raft_wait": {
+              "ms": 268.70464100000027,
+              "calls": 101,
+              "bytes": 0,
+              "ms_per_tx": 2.6870464100000024,
+              "calls_per_tx": 1.01,
+              "ms_per_call": 2.6604419900990126
+            },
+            "range_read": {
+              "ms": 35.60391600000003,
+              "calls": 3,
+              "bytes": 270336,
+              "ms_per_tx": 0.35603916000000024,
+              "calls_per_tx": 0.03,
+              "ms_per_call": 11.867972000000009
+            },
+            "recovery": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_load": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_publish": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_replay": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "rpc": {
+              "ms": 460.319672,
+              "calls": 125,
+              "bytes": 0,
+              "ms_per_tx": 4.603196720000001,
+              "calls_per_tx": 1.25,
+              "ms_per_call": 3.682557376
+            }
+          },
+          "maintenance": {
+            "archive_work_ms": 0.0,
+            "close_ms": 0.0,
+            "gc_wait_ms": 0.0,
+            "open_ms": 0.0,
+            "reopens": 0,
+            "wal_rotation_ms": 81.897654,
+            "wal_rotations": 1
+          },
+          "wal_rotation_ms_per_tx": 0.81897654
+        },
+        {
+          "e2e": {
+            "count": 100,
+            "max_ms": 123.069417,
+            "p50_ms": 4.515465,
+            "p95_ms": 5.5602339999999995,
+            "p99_ms": 5.860936,
+            "wall_ops_per_second": 172.44784293003482,
+            "wall_seconds": 0.579885479
+          },
+          "phases": {
+            "admission_wait": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "apply": {
+              "ms": 26.806060000000002,
+              "calls": 101,
+              "bytes": 0,
+              "ms_per_tx": 0.26806060000000004,
+              "calls_per_tx": 1.01,
+              "ms_per_call": 0.26540653465346536
+            },
+            "apply_command": {
+              "ms": 38.72546699999998,
+              "calls": 100,
+              "bytes": 0,
+              "ms_per_tx": 0.3872546699999998,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.3872546699999998
+            },
+            "apply_metadata": {
+              "ms": 9.637542999999994,
+              "calls": 101,
+              "bytes": 0,
+              "ms_per_tx": 0.09637542999999994,
+              "calls_per_tx": 1.01,
+              "ms_per_call": 0.09542121782178212
+            },
+            "archive": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_build": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_confirm": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_decide": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_upload": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction_source": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction_upload": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compute_prepare": {
+              "ms": 47.37368,
+              "calls": 100,
+              "bytes": 0,
+              "ms_per_tx": 0.4737368,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.4737368
+            },
+            "keeper_validate": {
+              "ms": 23.33283199999994,
+              "calls": 100,
+              "bytes": 0,
+              "ms_per_tx": 0.2333283199999994,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.2333283199999994
+            },
+            "object_get": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "object_put": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "payload_sync": {
+              "ms": 119.22283700000025,
+              "calls": 101,
+              "bytes": 0,
+              "ms_per_tx": 1.1922283700000025,
+              "calls_per_tx": 1.01,
+              "ms_per_call": 1.1804241287128738
+            },
+            "raft_append": {
+              "ms": 155.24143000000004,
+              "calls": 101,
+              "bytes": 0,
+              "ms_per_tx": 1.5524143000000004,
+              "calls_per_tx": 1.01,
+              "ms_per_call": 1.537043861386139
+            },
+            "raft_wait": {
+              "ms": 266.1271219999999,
+              "calls": 101,
+              "bytes": 0,
+              "ms_per_tx": 2.661271219999999,
+              "calls_per_tx": 1.01,
+              "ms_per_call": 2.6349219999999987
+            },
+            "range_read": {
+              "ms": 36.285595000000285,
+              "calls": 3,
+              "bytes": 270336,
+              "ms_per_tx": 0.36285595000000287,
+              "calls_per_tx": 0.03,
+              "ms_per_call": 12.095198333333428
+            },
+            "recovery": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_load": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_publish": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_replay": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "rpc": {
+              "ms": 455.4161659999999,
+              "calls": 125,
+              "bytes": 0,
+              "ms_per_tx": 4.554161659999999,
+              "calls_per_tx": 1.25,
+              "ms_per_call": 3.643329327999999
+            }
+          },
+          "maintenance": {
+            "archive_work_ms": 0.0,
+            "close_ms": 0.0,
+            "gc_wait_ms": 0.0,
+            "open_ms": 0.0,
+            "reopens": 0,
+            "wal_rotation_ms": 85.096906,
+            "wal_rotations": 1
+          },
+          "wal_rotation_ms_per_tx": 0.85096906
+        }
+      ],
+      "e2e_ms_per_tx": 5.83172597,
+      "phase_ms_per_tx": {
+        "admission_wait": 0.0,
+        "apply": 0.2719186200000013,
+        "apply_command": 0.3833250999999996,
+        "apply_metadata": 0.0984179499999999,
+        "archive": 0.0,
+        "archive_build": 0.0,
+        "archive_confirm": 0.0,
+        "archive_decide": 0.0,
+        "archive_upload": 0.0,
+        "compaction": 0.0,
+        "compaction_source": 0.0,
+        "compaction_upload": 0.0,
+        "compute_prepare": 0.47520522,
+        "keeper_validate": 0.2355123900000001,
+        "object_get": 0.0,
+        "object_put": 0.0,
+        "payload_sync": 1.2043703199999982,
+        "raft_append": 1.5713282900000012,
+        "raft_wait": 2.6870464100000024,
+        "range_read": 0.36285595000000287,
+        "recovery": 0.0,
+        "recovery_load": 0.0,
+        "recovery_publish": 0.0,
+        "recovery_replay": 0.0,
+        "rpc": 4.603196720000001
+      },
+      "phase_calls_per_tx": {
+        "admission_wait": 0.0,
+        "apply": 1.01,
+        "apply_command": 1.0,
+        "apply_metadata": 1.01,
+        "archive": 0.0,
+        "archive_build": 0.0,
+        "archive_confirm": 0.0,
+        "archive_decide": 0.0,
+        "archive_upload": 0.0,
+        "compaction": 0.0,
+        "compaction_source": 0.0,
+        "compaction_upload": 0.0,
+        "compute_prepare": 1.0,
+        "keeper_validate": 1.0,
+        "object_get": 0.0,
+        "object_put": 0.0,
+        "payload_sync": 1.01,
+        "raft_append": 1.01,
+        "raft_wait": 1.01,
+        "range_read": 0.03,
+        "recovery": 0.0,
+        "recovery_load": 0.0,
+        "recovery_publish": 0.0,
+        "recovery_replay": 0.0,
+        "rpc": 1.25
+      },
+      "wal_rotation_ms_per_tx": 0.85096906
+    },
+    "stress": {
+      "e2e": {
+        "count": 10000,
+        "max_ms": 1589.6661029999998,
+        "p50_ms": 4.6717770000000005,
+        "p95_ms": 6.122923,
+        "p99_ms": 27.962786,
+        "wall_ops_per_second": 151.2582094239821,
+        "wall_seconds": 66.1121141
+      },
+      "phases": {
+        "admission_wait": {
+          "ms": 1610.356194,
+          "calls": 2,
+          "bytes": 0,
+          "ms_per_tx": 0.1610356194,
+          "calls_per_tx": 0.0002,
+          "ms_per_call": 805.178097
+        },
+        "apply": {
+          "ms": 2796.328295,
+          "calls": 10067,
+          "bytes": 0,
+          "ms_per_tx": 0.27963282949999996,
+          "calls_per_tx": 1.0067,
+          "ms_per_call": 0.27777175871659876
+        },
+        "apply_command": {
+          "ms": 3908.1092409999997,
+          "calls": 10000,
+          "bytes": 0,
+          "ms_per_tx": 0.39081092409999996,
+          "calls_per_tx": 1.0,
+          "ms_per_call": 0.39081092409999996
+        },
+        "apply_metadata": {
+          "ms": 938.564602,
+          "calls": 10067,
+          "bytes": 0,
+          "ms_per_tx": 0.0938564602,
+          "calls_per_tx": 1.0067,
+          "ms_per_call": 0.09323180709248038
+        },
+        "archive": {
+          "ms": 41041.465732,
+          "calls": 22,
+          "bytes": 0,
+          "ms_per_tx": 4.1041465731999995,
+          "calls_per_tx": 0.0022,
+          "ms_per_call": 1865.5211696363635
+        },
+        "archive_build": {
+          "ms": 6238.431106,
+          "calls": 23,
+          "bytes": 0,
+          "ms_per_tx": 0.6238431106,
+          "calls_per_tx": 0.0023,
+          "ms_per_call": 271.23613504347827
+        },
+        "archive_confirm": {
+          "ms": 432.64259,
+          "calls": 22,
+          "bytes": 0,
+          "ms_per_tx": 0.043264259,
+          "calls_per_tx": 0.0022,
+          "ms_per_call": 19.66557227272727
+        },
+        "archive_decide": {
+          "ms": 5348.31454,
+          "calls": 22,
+          "bytes": 0,
+          "ms_per_tx": 0.534831454,
+          "calls_per_tx": 0.0022,
+          "ms_per_call": 243.10520636363637
+        },
+        "archive_upload": {
+          "ms": 14727.668373,
+          "calls": 22,
+          "bytes": 0,
+          "ms_per_tx": 1.4727668373,
+          "calls_per_tx": 0.0022,
+          "ms_per_call": 669.4394715
+        },
+        "compaction": {
+          "ms": 0.0,
+          "calls": 0,
+          "bytes": 0,
+          "ms_per_tx": 0.0,
+          "calls_per_tx": 0.0,
+          "ms_per_call": null
+        },
+        "compaction_source": {
+          "ms": 0.0,
+          "calls": 0,
+          "bytes": 0,
+          "ms_per_tx": 0.0,
+          "calls_per_tx": 0.0,
+          "ms_per_call": null
+        },
+        "compaction_upload": {
+          "ms": 0.0,
+          "calls": 0,
+          "bytes": 0,
+          "ms_per_tx": 0.0,
+          "calls_per_tx": 0.0,
+          "ms_per_call": null
+        },
+        "compute_prepare": {
+          "ms": 5150.386338,
+          "calls": 10000,
+          "bytes": 0,
+          "ms_per_tx": 0.5150386338,
+          "calls_per_tx": 1.0,
+          "ms_per_call": 0.5150386338
+        },
+        "keeper_validate": {
+          "ms": 2370.259388,
+          "calls": 10000,
+          "bytes": 0,
+          "ms_per_tx": 0.2370259388,
+          "calls_per_tx": 1.0,
+          "ms_per_call": 0.2370259388
+        },
+        "object_get": {
+          "ms": 3407.608923,
+          "calls": 35,
+          "bytes": 291910237,
+          "ms_per_tx": 0.34076089229999995,
+          "calls_per_tx": 0.0035,
+          "ms_per_call": 97.36025494285714
+        },
+        "object_put": {
+          "ms": 15130.058393,
+          "calls": 46,
+          "bytes": 1477190241,
+          "ms_per_tx": 1.5130058392999999,
+          "calls_per_tx": 0.0046,
+          "ms_per_call": 328.91431289130435
+        },
+        "payload_sync": {
+          "ms": 16642.346123,
+          "calls": 10077,
+          "bytes": 0,
+          "ms_per_tx": 1.6642346123,
+          "calls_per_tx": 1.0077,
+          "ms_per_call": 1.6515179242830207
+        },
+        "raft_append": {
+          "ms": 20339.673752,
+          "calls": 10067,
+          "bytes": 0,
+          "ms_per_tx": 2.0339673752,
+          "calls_per_tx": 1.0067,
+          "ms_per_call": 2.020430490910897
+        },
+        "raft_wait": {
+          "ms": 42376.884047,
+          "calls": 10067,
+          "bytes": 0,
+          "ms_per_tx": 4.2376884047,
+          "calls_per_tx": 1.0067,
+          "ms_per_call": 4.209484856163703
+        },
+        "range_read": {
+          "ms": 2212.052862,
+          "calls": 143,
+          "bytes": 94719436,
+          "ms_per_tx": 0.2212052862,
+          "calls_per_tx": 0.0143,
+          "ms_per_call": 15.468901132867133
+        },
+        "recovery": {
+          "ms": 13276.364378,
+          "calls": 22,
+          "bytes": 0,
+          "ms_per_tx": 1.3276364378,
+          "calls_per_tx": 0.0022,
+          "ms_per_call": 603.4711080909091
+        },
+        "recovery_load": {
+          "ms": 5414.807525,
+          "calls": 7,
+          "bytes": 0,
+          "ms_per_tx": 0.5414807525,
+          "calls_per_tx": 0.0007,
+          "ms_per_call": 773.5439321428572
+        },
+        "recovery_publish": {
+          "ms": 62.540397,
+          "calls": 2,
+          "bytes": 0,
+          "ms_per_tx": 0.0062540397,
+          "calls_per_tx": 0.0002,
+          "ms_per_call": 31.2701985
+        },
+        "recovery_replay": {
+          "ms": 7791.532748,
+          "calls": 25,
+          "bytes": 0,
+          "ms_per_tx": 0.7791532748,
+          "calls_per_tx": 0.0025,
+          "ms_per_call": 311.66130992
+        },
+        "rpc": {
+          "ms": 53500.007205,
+          "calls": 10555,
+          "bytes": 0,
+          "ms_per_tx": 5.3500007205,
+          "calls_per_tx": 1.0555,
+          "ms_per_call": 5.0686885082899105
+        }
+      },
+      "maintenance": {
+        "archive_work_ms": 0.0,
+        "close_ms": 0.0,
+        "gc_wait_ms": 0.0,
+        "open_ms": 0.0,
+        "reopens": 0,
+        "wal_rotation_ms": 3251.058271000001,
+        "wal_rotations": 21
+      },
+      "wal_rotation_ms_per_tx": 0.3251058271000001
+    }
+  },
+  "current": {
+    "write_1": {
+      "rounds": [
+        {
+          "e2e": {
+            "count": 1000,
+            "max_ms": 80.96436299999999,
+            "p50_ms": 1.197722,
+            "p95_ms": 1.574932,
+            "p99_ms": 9.691689,
+            "wall_ops_per_second": 627.0787720080702,
+            "wall_seconds": 1.594695985
+          },
+          "phases": {
+            "admission_wait": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "apply": {
+              "ms": 133.55595499999993,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.13355595499999992,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.13355595499999992
+            },
+            "apply_command": {
+              "ms": 45.21870100000001,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.04521870100000001,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.04521870100000001
+            },
+            "apply_metadata": {
+              "ms": 67.243168,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.06724316799999999,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.06724316799999999
+            },
+            "archive": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_build": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_confirm": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_decide": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_upload": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction_source": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction_upload": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compute_prepare": {
+              "ms": 30.589442,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.030589441999999998,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.030589441999999998
+            },
+            "keeper_validate": {
+              "ms": 17.042262999999934,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.017042262999999936,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.017042262999999936
+            },
+            "object_get": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "object_put": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "payload_sync": {
+              "ms": 906.4181280000003,
+              "calls": 1001,
+              "bytes": 0,
+              "ms_per_tx": 0.9064181280000002,
+              "calls_per_tx": 1.001,
+              "ms_per_call": 0.9055126153846156
+            },
+            "raft_append": {
+              "ms": 943.2328719999996,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.9432328719999996,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.9432328719999996
+            },
+            "raft_wait": {
+              "ms": 1220.7207209999997,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 1.2207207209999997,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 1.2207207209999997
+            },
+            "range_read": {
+              "ms": 334.88137499999993,
+              "calls": 14,
+              "bytes": 2167092,
+              "ms_per_tx": 0.3348813749999999,
+              "calls_per_tx": 0.014,
+              "ms_per_call": 23.92009821428571
+            },
+            "recovery": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_load": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_publish": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_replay": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "rpc": {
+              "ms": 1518.343302,
+              "calls": 1018,
+              "bytes": 0,
+              "ms_per_tx": 1.518343302,
+              "calls_per_tx": 1.018,
+              "ms_per_call": 1.4914963673870334
+            }
+          },
+          "maintenance": {
+            "archive_work_ms": 0.0,
+            "close_ms": 0.0,
+            "gc_wait_ms": 0.0,
+            "open_ms": 0.0,
+            "reopens": 0,
+            "wal_rotation_ms": 0.0,
+            "wal_rotations": 0
+          },
+          "wal_rotation_ms_per_tx": 0.0
+        },
+        {
+          "e2e": {
+            "count": 1000,
+            "max_ms": 93.882144,
+            "p50_ms": 1.210679,
+            "p95_ms": 1.685496,
+            "p99_ms": 6.1547789999999996,
+            "wall_ops_per_second": 626.2475649960367,
+            "wall_seconds": 1.596812596
+          },
+          "phases": {
+            "admission_wait": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "apply": {
+              "ms": 131.20584199999996,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.13120584199999996,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.13120584199999996
+            },
+            "apply_command": {
+              "ms": 45.51716499999998,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.04551716499999998,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.04551716499999998
+            },
+            "apply_metadata": {
+              "ms": 66.86516100000003,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.06686516100000003,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.06686516100000003
+            },
+            "archive": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_build": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_confirm": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_decide": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_upload": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction_source": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction_upload": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compute_prepare": {
+              "ms": 31.033833,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.031033833,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.031033833
+            },
+            "keeper_validate": {
+              "ms": 17.59721300000001,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.01759721300000001,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.01759721300000001
+            },
+            "object_get": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "object_put": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "payload_sync": {
+              "ms": 907.1111309999997,
+              "calls": 1001,
+              "bytes": 0,
+              "ms_per_tx": 0.9071111309999996,
+              "calls_per_tx": 1.001,
+              "ms_per_call": 0.9062049260739258
+            },
+            "raft_append": {
+              "ms": 942.7735419999999,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.9427735419999999,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.9427735419999999
+            },
+            "raft_wait": {
+              "ms": 1216.7031510000015,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 1.2167031510000015,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 1.2167031510000015
+            },
+            "range_read": {
+              "ms": 350.98105399999986,
+              "calls": 15,
+              "bytes": 1962628,
+              "ms_per_tx": 0.35098105399999985,
+              "calls_per_tx": 0.015,
+              "ms_per_call": 23.398736933333325
+            },
+            "recovery": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_load": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_publish": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_replay": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "rpc": {
+              "ms": 1518.283785,
+              "calls": 1018,
+              "bytes": 0,
+              "ms_per_tx": 1.5182837850000002,
+              "calls_per_tx": 1.018,
+              "ms_per_call": 1.4914379027504912
+            }
+          },
+          "maintenance": {
+            "archive_work_ms": 0.0,
+            "close_ms": 0.0,
+            "gc_wait_ms": 0.0,
+            "open_ms": 0.0,
+            "reopens": 0,
+            "wal_rotation_ms": 0.0,
+            "wal_rotations": 0
+          },
+          "wal_rotation_ms_per_tx": 0.0
+        },
+        {
+          "e2e": {
+            "count": 1000,
+            "max_ms": 62.25005,
+            "p50_ms": 1.156617,
+            "p95_ms": 1.472985,
+            "p99_ms": 8.578716,
+            "wall_ops_per_second": 677.5835807274556,
+            "wall_seconds": 1.475832692
+          },
+          "phases": {
+            "admission_wait": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "apply": {
+              "ms": 127.22026500000004,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.12722026500000003,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.12722026500000003
+            },
+            "apply_command": {
+              "ms": 42.34317400000009,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.04234317400000009,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.04234317400000009
+            },
+            "apply_metadata": {
+              "ms": 61.748513,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.061748513000000005,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.061748513000000005
+            },
+            "archive": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_build": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_confirm": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_decide": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_upload": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction_source": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction_upload": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compute_prepare": {
+              "ms": 30.794425,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.030794425,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.030794425
+            },
+            "keeper_validate": {
+              "ms": 16.873983000000067,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.016873983000000068,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.016873983000000068
+            },
+            "object_get": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "object_put": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "payload_sync": {
+              "ms": 844.1162909999994,
+              "calls": 1001,
+              "bytes": 0,
+              "ms_per_tx": 0.8441162909999994,
+              "calls_per_tx": 1.001,
+              "ms_per_call": 0.8432730179820174
+            },
+            "raft_append": {
+              "ms": 879.015641,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.879015641,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.879015641
+            },
+            "raft_wait": {
+              "ms": 1143.3569320000006,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 1.1433569320000005,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 1.1433569320000005
+            },
+            "range_read": {
+              "ms": 292.34340500000053,
+              "calls": 14,
+              "bytes": 1937912,
+              "ms_per_tx": 0.29234340500000056,
+              "calls_per_tx": 0.014,
+              "ms_per_call": 20.881671785714325
+            },
+            "recovery": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_load": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_publish": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_replay": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "rpc": {
+              "ms": 1399.346569,
+              "calls": 1018,
+              "bytes": 0,
+              "ms_per_tx": 1.399346569,
+              "calls_per_tx": 1.018,
+              "ms_per_call": 1.374603702357564
+            }
+          },
+          "maintenance": {
+            "archive_work_ms": 0.0,
+            "close_ms": 0.0,
+            "gc_wait_ms": 0.0,
+            "open_ms": 0.0,
+            "reopens": 0,
+            "wal_rotation_ms": 0.0,
+            "wal_rotations": 0
+          },
+          "wal_rotation_ms_per_tx": 0.0
+        }
+      ],
+      "e2e_ms_per_tx": 1.594695985,
+      "phase_ms_per_tx": {
+        "admission_wait": 0.0,
+        "apply": 0.13120584199999996,
+        "apply_command": 0.04521870100000001,
+        "apply_metadata": 0.06686516100000003,
+        "archive": 0.0,
+        "archive_build": 0.0,
+        "archive_confirm": 0.0,
+        "archive_decide": 0.0,
+        "archive_upload": 0.0,
+        "compaction": 0.0,
+        "compaction_source": 0.0,
+        "compaction_upload": 0.0,
+        "compute_prepare": 0.030794425,
+        "keeper_validate": 0.017042262999999936,
+        "object_get": 0.0,
+        "object_put": 0.0,
+        "payload_sync": 0.9064181280000002,
+        "raft_append": 0.9427735419999999,
+        "raft_wait": 1.2167031510000015,
+        "range_read": 0.3348813749999999,
+        "recovery": 0.0,
+        "recovery_load": 0.0,
+        "recovery_publish": 0.0,
+        "recovery_replay": 0.0,
+        "rpc": 1.5182837850000002
+      },
+      "phase_calls_per_tx": {
+        "admission_wait": 0.0,
+        "apply": 1.0,
+        "apply_command": 1.0,
+        "apply_metadata": 1.0,
+        "archive": 0.0,
+        "archive_build": 0.0,
+        "archive_confirm": 0.0,
+        "archive_decide": 0.0,
+        "archive_upload": 0.0,
+        "compaction": 0.0,
+        "compaction_source": 0.0,
+        "compaction_upload": 0.0,
+        "compute_prepare": 1.0,
+        "keeper_validate": 1.0,
+        "object_get": 0.0,
+        "object_put": 0.0,
+        "payload_sync": 1.001,
+        "raft_append": 1.0,
+        "raft_wait": 1.0,
+        "range_read": 0.014,
+        "recovery": 0.0,
+        "recovery_load": 0.0,
+        "recovery_publish": 0.0,
+        "recovery_replay": 0.0,
+        "rpc": 1.018
+      },
+      "wal_rotation_ms_per_tx": 0.0
+    },
+    "write_10": {
+      "rounds": [
+        {
+          "e2e": {
+            "count": 1000,
+            "max_ms": 56.948541,
+            "p50_ms": 1.545278,
+            "p95_ms": 1.964543,
+            "p99_ms": 3.535949,
+            "wall_ops_per_second": 568.4692507697325,
+            "wall_seconds": 1.759110099
+          },
+          "phases": {
+            "admission_wait": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "apply": {
+              "ms": 145.52420100000006,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.14552420100000008,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.14552420100000008
+            },
+            "apply_command": {
+              "ms": 80.09093599999983,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.08009093599999983,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.08009093599999983
+            },
+            "apply_metadata": {
+              "ms": 75.60222299999998,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.07560222299999998,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.07560222299999998
+            },
+            "archive": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_build": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_confirm": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_decide": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_upload": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction_source": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction_upload": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compute_prepare": {
+              "ms": 71.40167,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.07140167,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.07140167
+            },
+            "keeper_validate": {
+              "ms": 36.61520800000005,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.03661520800000005,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.03661520800000005
+            },
+            "object_get": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "object_put": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "payload_sync": {
+              "ms": 967.9384019999998,
+              "calls": 1001,
+              "bytes": 0,
+              "ms_per_tx": 0.9679384019999998,
+              "calls_per_tx": 1.001,
+              "ms_per_call": 0.9669714305694304
+            },
+            "raft_append": {
+              "ms": 1039.2658230000006,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 1.0392658230000007,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 1.0392658230000007
+            },
+            "raft_wait": {
+              "ms": 1432.9494050000012,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 1.4329494050000011,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 1.4329494050000011
+            },
+            "range_read": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_load": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_publish": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_replay": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "rpc": {
+              "ms": 1589.311128,
+              "calls": 1007,
+              "bytes": 0,
+              "ms_per_tx": 1.589311128,
+              "calls_per_tx": 1.007,
+              "ms_per_call": 1.5782632850049654
+            }
+          },
+          "maintenance": {
+            "archive_work_ms": 0.0,
+            "close_ms": 0.0,
+            "gc_wait_ms": 0.0,
+            "open_ms": 0.0,
+            "reopens": 0,
+            "wal_rotation_ms": 0.0,
+            "wal_rotations": 0
+          },
+          "wal_rotation_ms_per_tx": 0.0
+        },
+        {
+          "e2e": {
+            "count": 1000,
+            "max_ms": 54.417421,
+            "p50_ms": 1.5543200000000001,
+            "p95_ms": 1.881147,
+            "p99_ms": 3.5405409999999997,
+            "wall_ops_per_second": 562.887710863478,
+            "wall_seconds": 1.776553264
+          },
+          "phases": {
+            "admission_wait": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "apply": {
+              "ms": 144.182592,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.144182592,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.144182592
+            },
+            "apply_command": {
+              "ms": 80.09673100000009,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.08009673100000009,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.08009673100000009
+            },
+            "apply_metadata": {
+              "ms": 74.35941599999995,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.07435941599999996,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.07435941599999996
+            },
+            "archive": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_build": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_confirm": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_decide": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_upload": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction_source": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction_upload": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compute_prepare": {
+              "ms": 70.893568,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.070893568,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.070893568
+            },
+            "keeper_validate": {
+              "ms": 37.18765500000006,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.03718765500000006,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.03718765500000006
+            },
+            "object_get": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "object_put": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "payload_sync": {
+              "ms": 991.7932710000005,
+              "calls": 1001,
+              "bytes": 0,
+              "ms_per_tx": 0.9917932710000005,
+              "calls_per_tx": 1.001,
+              "ms_per_call": 0.990802468531469
+            },
+            "raft_append": {
+              "ms": 1062.9522660000002,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 1.0629522660000001,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 1.0629522660000001
+            },
+            "raft_wait": {
+              "ms": 1452.0284149999989,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 1.452028414999999,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 1.452028414999999
+            },
+            "range_read": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_load": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_publish": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_replay": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "rpc": {
+              "ms": 1608.5664629999999,
+              "calls": 1007,
+              "bytes": 0,
+              "ms_per_tx": 1.6085664629999998,
+              "calls_per_tx": 1.007,
+              "ms_per_call": 1.5973847696127108
+            }
+          },
+          "maintenance": {
+            "archive_work_ms": 0.0,
+            "close_ms": 0.0,
+            "gc_wait_ms": 0.0,
+            "open_ms": 0.0,
+            "reopens": 0,
+            "wal_rotation_ms": 0.0,
+            "wal_rotations": 0
+          },
+          "wal_rotation_ms_per_tx": 0.0
+        },
+        {
+          "e2e": {
+            "count": 1000,
+            "max_ms": 58.383649000000005,
+            "p50_ms": 1.522067,
+            "p95_ms": 1.8808449999999999,
+            "p99_ms": 2.898826,
+            "wall_ops_per_second": 573.8044283373971,
+            "wall_seconds": 1.742754065
+          },
+          "phases": {
+            "admission_wait": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "apply": {
+              "ms": 143.213395,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.143213395,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.143213395
+            },
+            "apply_command": {
+              "ms": 79.32552499999997,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.07932552499999997,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.07932552499999997
+            },
+            "apply_metadata": {
+              "ms": 74.27263099999999,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.07427263099999999,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.07427263099999999
+            },
+            "archive": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_build": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_confirm": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_decide": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_upload": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction_source": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction_upload": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compute_prepare": {
+              "ms": 71.227765,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.071227765,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.071227765
+            },
+            "keeper_validate": {
+              "ms": 36.659415999999965,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 0.036659415999999966,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.036659415999999966
+            },
+            "object_get": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "object_put": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "payload_sync": {
+              "ms": 959.5781430000006,
+              "calls": 1001,
+              "bytes": 0,
+              "ms_per_tx": 0.9595781430000007,
+              "calls_per_tx": 1.001,
+              "ms_per_call": 0.9586195234765241
+            },
+            "raft_append": {
+              "ms": 1030.0834919999998,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 1.0300834919999997,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 1.0300834919999997
+            },
+            "raft_wait": {
+              "ms": 1419.5352770000009,
+              "calls": 1000,
+              "bytes": 0,
+              "ms_per_tx": 1.419535277000001,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 1.419535277000001
+            },
+            "range_read": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_load": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_publish": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_replay": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "rpc": {
+              "ms": 1575.156181,
+              "calls": 1007,
+              "bytes": 0,
+              "ms_per_tx": 1.575156181,
+              "calls_per_tx": 1.007,
+              "ms_per_call": 1.5642067338629593
+            }
+          },
+          "maintenance": {
+            "archive_work_ms": 0.0,
+            "close_ms": 0.0,
+            "gc_wait_ms": 0.0,
+            "open_ms": 0.0,
+            "reopens": 0,
+            "wal_rotation_ms": 0.0,
+            "wal_rotations": 0
+          },
+          "wal_rotation_ms_per_tx": 0.0
+        }
+      ],
+      "e2e_ms_per_tx": 1.759110099,
+      "phase_ms_per_tx": {
+        "admission_wait": 0.0,
+        "apply": 0.144182592,
+        "apply_command": 0.08009093599999983,
+        "apply_metadata": 0.07435941599999996,
+        "archive": 0.0,
+        "archive_build": 0.0,
+        "archive_confirm": 0.0,
+        "archive_decide": 0.0,
+        "archive_upload": 0.0,
+        "compaction": 0.0,
+        "compaction_source": 0.0,
+        "compaction_upload": 0.0,
+        "compute_prepare": 0.071227765,
+        "keeper_validate": 0.036659415999999966,
+        "object_get": 0.0,
+        "object_put": 0.0,
+        "payload_sync": 0.9679384019999998,
+        "raft_append": 1.0392658230000007,
+        "raft_wait": 1.4329494050000011,
+        "range_read": 0.0,
+        "recovery": 0.0,
+        "recovery_load": 0.0,
+        "recovery_publish": 0.0,
+        "recovery_replay": 0.0,
+        "rpc": 1.589311128
+      },
+      "phase_calls_per_tx": {
+        "admission_wait": 0.0,
+        "apply": 1.0,
+        "apply_command": 1.0,
+        "apply_metadata": 1.0,
+        "archive": 0.0,
+        "archive_build": 0.0,
+        "archive_confirm": 0.0,
+        "archive_decide": 0.0,
+        "archive_upload": 0.0,
+        "compaction": 0.0,
+        "compaction_source": 0.0,
+        "compaction_upload": 0.0,
+        "compute_prepare": 1.0,
+        "keeper_validate": 1.0,
+        "object_get": 0.0,
+        "object_put": 0.0,
+        "payload_sync": 1.001,
+        "raft_append": 1.0,
+        "raft_wait": 1.0,
+        "range_read": 0.0,
+        "recovery": 0.0,
+        "recovery_load": 0.0,
+        "recovery_publish": 0.0,
+        "recovery_replay": 0.0,
+        "rpc": 1.007
+      },
+      "wal_rotation_ms_per_tx": 0.0
+    },
+    "write_100": {
+      "rounds": [
+        {
+          "e2e": {
+            "count": 100,
+            "max_ms": 132.84939300000002,
+            "p50_ms": 4.5978140000000005,
+            "p95_ms": 7.0433889999999995,
+            "p99_ms": 9.482924,
+            "wall_ops_per_second": 160.4444575887675,
+            "wall_seconds": 0.623268647
+          },
+          "phases": {
+            "admission_wait": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "apply": {
+              "ms": 26.642476999999985,
+              "calls": 101,
+              "bytes": 0,
+              "ms_per_tx": 0.26642476999999987,
+              "calls_per_tx": 1.01,
+              "ms_per_call": 0.2637869009900989
+            },
+            "apply_command": {
+              "ms": 38.19690700000001,
+              "calls": 100,
+              "bytes": 0,
+              "ms_per_tx": 0.3819690700000001,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.3819690700000001
+            },
+            "apply_metadata": {
+              "ms": 9.438827000000003,
+              "calls": 101,
+              "bytes": 0,
+              "ms_per_tx": 0.09438827000000004,
+              "calls_per_tx": 1.01,
+              "ms_per_call": 0.09345373267326736
+            },
+            "archive": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_build": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_confirm": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_decide": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_upload": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction_source": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction_upload": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compute_prepare": {
+              "ms": 47.293887,
+              "calls": 100,
+              "bytes": 0,
+              "ms_per_tx": 0.47293886999999996,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.47293886999999996
+            },
+            "keeper_validate": {
+              "ms": 23.91796499999998,
+              "calls": 100,
+              "bytes": 0,
+              "ms_per_tx": 0.2391796499999998,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.2391796499999998
+            },
+            "object_get": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "object_put": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "payload_sync": {
+              "ms": 153.41318200000023,
+              "calls": 101,
+              "bytes": 0,
+              "ms_per_tx": 1.5341318200000023,
+              "calls_per_tx": 1.01,
+              "ms_per_call": 1.5189423960396062
+            },
+            "raft_append": {
+              "ms": 189.45942599999944,
+              "calls": 101,
+              "bytes": 0,
+              "ms_per_tx": 1.8945942599999943,
+              "calls_per_tx": 1.01,
+              "ms_per_call": 1.8758359009900936
+            },
+            "raft_wait": {
+              "ms": 298.8752009999989,
+              "calls": 101,
+              "bytes": 0,
+              "ms_per_tx": 2.988752009999989,
+              "calls_per_tx": 1.01,
+              "ms_per_call": 2.9591604059405836
+            },
+            "range_read": {
+              "ms": 44.88210499999968,
+              "calls": 3,
+              "bytes": 270336,
+              "ms_per_tx": 0.44882104999999684,
+              "calls_per_tx": 0.03,
+              "ms_per_call": 14.96070166666656
+            },
+            "recovery": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_load": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_publish": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_replay": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "rpc": {
+              "ms": 499.000072,
+              "calls": 125,
+              "bytes": 0,
+              "ms_per_tx": 4.99000072,
+              "calls_per_tx": 1.25,
+              "ms_per_call": 3.9920005759999997
+            }
+          },
+          "maintenance": {
+            "archive_work_ms": 0.0,
+            "close_ms": 0.0,
+            "gc_wait_ms": 0.0,
+            "open_ms": 0.0,
+            "reopens": 0,
+            "wal_rotation_ms": 84.970512,
+            "wal_rotations": 1
+          },
+          "wal_rotation_ms_per_tx": 0.84970512
+        },
+        {
+          "e2e": {
+            "count": 100,
+            "max_ms": 138.99709399999998,
+            "p50_ms": 4.4958350000000005,
+            "p95_ms": 5.717927,
+            "p99_ms": 6.186622,
+            "wall_ops_per_second": 168.31055331624816,
+            "wall_seconds": 0.594139809
+          },
+          "phases": {
+            "admission_wait": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "apply": {
+              "ms": 27.17369000000008,
+              "calls": 101,
+              "bytes": 0,
+              "ms_per_tx": 0.2717369000000008,
+              "calls_per_tx": 1.01,
+              "ms_per_call": 0.2690464356435651
+            },
+            "apply_command": {
+              "ms": 38.75214299999993,
+              "calls": 100,
+              "bytes": 0,
+              "ms_per_tx": 0.38752142999999933,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.38752142999999933
+            },
+            "apply_metadata": {
+              "ms": 9.821908000000008,
+              "calls": 101,
+              "bytes": 0,
+              "ms_per_tx": 0.09821908000000007,
+              "calls_per_tx": 1.01,
+              "ms_per_call": 0.09724661386138621
+            },
+            "archive": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_build": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_confirm": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_decide": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_upload": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction_source": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction_upload": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compute_prepare": {
+              "ms": 47.403724,
+              "calls": 100,
+              "bytes": 0,
+              "ms_per_tx": 0.47403723999999997,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.47403723999999997
+            },
+            "keeper_validate": {
+              "ms": 23.695821000000024,
+              "calls": 100,
+              "bytes": 0,
+              "ms_per_tx": 0.23695821000000022,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.23695821000000022
+            },
+            "object_get": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "object_put": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "payload_sync": {
+              "ms": 115.5804849999995,
+              "calls": 101,
+              "bytes": 0,
+              "ms_per_tx": 1.1558048499999949,
+              "calls_per_tx": 1.01,
+              "ms_per_call": 1.1443612376237575
+            },
+            "raft_append": {
+              "ms": 152.0556579999993,
+              "calls": 101,
+              "bytes": 0,
+              "ms_per_tx": 1.5205565799999932,
+              "calls_per_tx": 1.01,
+              "ms_per_call": 1.505501564356429
+            },
+            "raft_wait": {
+              "ms": 263.9236570000012,
+              "calls": 101,
+              "bytes": 0,
+              "ms_per_tx": 2.639236570000012,
+              "calls_per_tx": 1.01,
+              "ms_per_call": 2.613105514851497
+            },
+            "range_read": {
+              "ms": 43.84909699999935,
+              "calls": 3,
+              "bytes": 270336,
+              "ms_per_tx": 0.4384909699999935,
+              "calls_per_tx": 0.03,
+              "ms_per_call": 14.616365666666448
+            },
+            "recovery": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_load": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_publish": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_replay": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "rpc": {
+              "ms": 462.209924,
+              "calls": 125,
+              "bytes": 0,
+              "ms_per_tx": 4.62209924,
+              "calls_per_tx": 1.25,
+              "ms_per_call": 3.697679392
+            }
+          },
+          "maintenance": {
+            "archive_work_ms": 0.0,
+            "close_ms": 0.0,
+            "gc_wait_ms": 0.0,
+            "open_ms": 0.0,
+            "reopens": 0,
+            "wal_rotation_ms": 100.56025000000001,
+            "wal_rotations": 1
+          },
+          "wal_rotation_ms_per_tx": 1.0056025000000002
+        },
+        {
+          "e2e": {
+            "count": 100,
+            "max_ms": 127.467959,
+            "p50_ms": 4.551692,
+            "p95_ms": 5.872101,
+            "p99_ms": 8.318137,
+            "wall_ops_per_second": 169.18954187805005,
+            "wall_seconds": 0.591053081
+          },
+          "phases": {
+            "admission_wait": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "apply": {
+              "ms": 27.83001999999999,
+              "calls": 101,
+              "bytes": 0,
+              "ms_per_tx": 0.2783001999999999,
+              "calls_per_tx": 1.01,
+              "ms_per_call": 0.27554475247524746
+            },
+            "apply_command": {
+              "ms": 38.78545600000007,
+              "calls": 100,
+              "bytes": 0,
+              "ms_per_tx": 0.3878545600000007,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.3878545600000007
+            },
+            "apply_metadata": {
+              "ms": 10.136690999999985,
+              "calls": 101,
+              "bytes": 0,
+              "ms_per_tx": 0.10136690999999985,
+              "calls_per_tx": 1.01,
+              "ms_per_call": 0.10036327722772262
+            },
+            "archive": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_build": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_confirm": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_decide": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "archive_upload": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction_source": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compaction_upload": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "compute_prepare": {
+              "ms": 48.021876,
+              "calls": 100,
+              "bytes": 0,
+              "ms_per_tx": 0.48021875999999997,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.48021875999999997
+            },
+            "keeper_validate": {
+              "ms": 23.415282000000047,
+              "calls": 100,
+              "bytes": 0,
+              "ms_per_tx": 0.23415282000000048,
+              "calls_per_tx": 1.0,
+              "ms_per_call": 0.23415282000000048
+            },
+            "object_get": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "object_put": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "payload_sync": {
+              "ms": 117.84943799999928,
+              "calls": 101,
+              "bytes": 0,
+              "ms_per_tx": 1.1784943799999927,
+              "calls_per_tx": 1.01,
+              "ms_per_call": 1.166826118811874
+            },
+            "raft_append": {
+              "ms": 154.67437599999994,
+              "calls": 101,
+              "bytes": 0,
+              "ms_per_tx": 1.5467437599999994,
+              "calls_per_tx": 1.01,
+              "ms_per_call": 1.5314294653465341
+            },
+            "raft_wait": {
+              "ms": 272.5907879999995,
+              "calls": 101,
+              "bytes": 0,
+              "ms_per_tx": 2.7259078799999954,
+              "calls_per_tx": 1.01,
+              "ms_per_call": 2.6989186930693023
+            },
+            "range_read": {
+              "ms": 39.12993899999947,
+              "calls": 3,
+              "bytes": 270336,
+              "ms_per_tx": 0.3912993899999947,
+              "calls_per_tx": 0.03,
+              "ms_per_call": 13.043312999999822
+            },
+            "recovery": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_load": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_publish": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "recovery_replay": {
+              "ms": 0.0,
+              "calls": 0,
+              "bytes": 0,
+              "ms_per_tx": 0.0,
+              "calls_per_tx": 0.0,
+              "ms_per_call": null
+            },
+            "rpc": {
+              "ms": 465.433229,
+              "calls": 125,
+              "bytes": 0,
+              "ms_per_tx": 4.65433229,
+              "calls_per_tx": 1.25,
+              "ms_per_call": 3.723465832
+            }
+          },
+          "maintenance": {
+            "archive_work_ms": 0.0,
+            "close_ms": 0.0,
+            "gc_wait_ms": 0.0,
+            "open_ms": 0.0,
+            "reopens": 0,
+            "wal_rotation_ms": 84.883803,
+            "wal_rotations": 1
+          },
+          "wal_rotation_ms_per_tx": 0.84883803
+        }
+      ],
+      "e2e_ms_per_tx": 5.94139809,
+      "phase_ms_per_tx": {
+        "admission_wait": 0.0,
+        "apply": 0.2717369000000008,
+        "apply_command": 0.38752142999999933,
+        "apply_metadata": 0.09821908000000007,
+        "archive": 0.0,
+        "archive_build": 0.0,
+        "archive_confirm": 0.0,
+        "archive_decide": 0.0,
+        "archive_upload": 0.0,
+        "compaction": 0.0,
+        "compaction_source": 0.0,
+        "compaction_upload": 0.0,
+        "compute_prepare": 0.47403723999999997,
+        "keeper_validate": 0.23695821000000022,
+        "object_get": 0.0,
+        "object_put": 0.0,
+        "payload_sync": 1.1784943799999927,
+        "raft_append": 1.5467437599999994,
+        "raft_wait": 2.7259078799999954,
+        "range_read": 0.4384909699999935,
+        "recovery": 0.0,
+        "recovery_load": 0.0,
+        "recovery_publish": 0.0,
+        "recovery_replay": 0.0,
+        "rpc": 4.65433229
+      },
+      "phase_calls_per_tx": {
+        "admission_wait": 0.0,
+        "apply": 1.01,
+        "apply_command": 1.0,
+        "apply_metadata": 1.01,
+        "archive": 0.0,
+        "archive_build": 0.0,
+        "archive_confirm": 0.0,
+        "archive_decide": 0.0,
+        "archive_upload": 0.0,
+        "compaction": 0.0,
+        "compaction_source": 0.0,
+        "compaction_upload": 0.0,
+        "compute_prepare": 1.0,
+        "keeper_validate": 1.0,
+        "object_get": 0.0,
+        "object_put": 0.0,
+        "payload_sync": 1.01,
+        "raft_append": 1.01,
+        "raft_wait": 1.01,
+        "range_read": 0.03,
+        "recovery": 0.0,
+        "recovery_load": 0.0,
+        "recovery_publish": 0.0,
+        "recovery_replay": 0.0,
+        "rpc": 1.25
+      },
+      "wal_rotation_ms_per_tx": 0.84970512
+    },
+    "stress": {
+      "e2e": {
+        "count": 10000,
+        "max_ms": 562.9668330000001,
+        "p50_ms": 4.660794,
+        "p95_ms": 5.741385,
+        "p99_ms": 26.842927,
+        "wall_ops_per_second": 158.29637941041184,
+        "wall_seconds": 63.172638801
+      },
+      "phases": {
+        "admission_wait": {
+          "ms": 0.0,
+          "calls": 0,
+          "bytes": 0,
+          "ms_per_tx": 0.0,
+          "calls_per_tx": 0.0,
+          "ms_per_call": null
+        },
+        "apply": {
+          "ms": 2734.550593,
+          "calls": 10071,
+          "bytes": 0,
+          "ms_per_tx": 0.27345505929999997,
+          "calls_per_tx": 1.0071,
+          "ms_per_call": 0.2715272160659319
+        },
+        "apply_command": {
+          "ms": 3902.62495,
+          "calls": 10000,
+          "bytes": 0,
+          "ms_per_tx": 0.390262495,
+          "calls_per_tx": 1.0,
+          "ms_per_call": 0.390262495
+        },
+        "apply_metadata": {
+          "ms": 930.381614,
+          "calls": 10071,
+          "bytes": 0,
+          "ms_per_tx": 0.0930381614,
+          "calls_per_tx": 1.0071,
+          "ms_per_call": 0.09238224744315361
+        },
+        "archive": {
+          "ms": 27969.246111,
+          "calls": 24,
+          "bytes": 0,
+          "ms_per_tx": 2.7969246111,
+          "calls_per_tx": 0.0024,
+          "ms_per_call": 1165.385254625
+        },
+        "archive_build": {
+          "ms": 6059.277996,
+          "calls": 24,
+          "bytes": 0,
+          "ms_per_tx": 0.6059277996,
+          "calls_per_tx": 0.0024,
+          "ms_per_call": 252.46991649999998
+        },
+        "archive_confirm": {
+          "ms": 57.184419,
+          "calls": 24,
+          "bytes": 0,
+          "ms_per_tx": 0.0057184419,
+          "calls_per_tx": 0.0024,
+          "ms_per_call": 2.382684125
+        },
+        "archive_decide": {
+          "ms": 5401.235767,
+          "calls": 24,
+          "bytes": 0,
+          "ms_per_tx": 0.5401235767,
+          "calls_per_tx": 0.0024,
+          "ms_per_call": 225.05149029166668
+        },
+        "archive_upload": {
+          "ms": 15162.989612,
+          "calls": 24,
+          "bytes": 0,
+          "ms_per_tx": 1.5162989612,
+          "calls_per_tx": 0.0024,
+          "ms_per_call": 631.7912338333333
+        },
+        "compaction": {
+          "ms": 0.0,
+          "calls": 0,
+          "bytes": 0,
+          "ms_per_tx": 0.0,
+          "calls_per_tx": 0.0,
+          "ms_per_call": null
+        },
+        "compaction_source": {
+          "ms": 0.0,
+          "calls": 0,
+          "bytes": 0,
+          "ms_per_tx": 0.0,
+          "calls_per_tx": 0.0,
+          "ms_per_call": null
+        },
+        "compaction_upload": {
+          "ms": 0.0,
+          "calls": 0,
+          "bytes": 0,
+          "ms_per_tx": 0.0,
+          "calls_per_tx": 0.0,
+          "ms_per_call": null
+        },
+        "compute_prepare": {
+          "ms": 5162.046251,
+          "calls": 10000,
+          "bytes": 0,
+          "ms_per_tx": 0.5162046251,
+          "calls_per_tx": 1.0,
+          "ms_per_call": 0.5162046251
+        },
+        "keeper_validate": {
+          "ms": 2381.53376,
+          "calls": 10000,
+          "bytes": 0,
+          "ms_per_tx": 0.23815337599999997,
+          "calls_per_tx": 1.0,
+          "ms_per_call": 0.23815337599999997
+        },
+        "object_get": {
+          "ms": 1322.4896820000001,
+          "calls": 31,
+          "bytes": 88564647,
+          "ms_per_tx": 0.1322489682,
+          "calls_per_tx": 0.0031,
+          "ms_per_call": 42.66095748387097
+        },
+        "object_put": {
+          "ms": 15617.007189,
+          "calls": 50,
+          "bytes": 1441138489,
+          "ms_per_tx": 1.5617007189,
+          "calls_per_tx": 0.005,
+          "ms_per_call": 312.34014378
+        },
+        "payload_sync": {
+          "ms": 15195.446293,
+          "calls": 10081,
+          "bytes": 0,
+          "ms_per_tx": 1.5195446293000001,
+          "calls_per_tx": 1.0081,
+          "ms_per_call": 1.507335214066065
+        },
+        "raft_append": {
+          "ms": 18864.21392,
+          "calls": 10071,
+          "bytes": 0,
+          "ms_per_tx": 1.886421392,
+          "calls_per_tx": 1.0071,
+          "ms_per_call": 1.8731222242081222
+        },
+        "raft_wait": {
+          "ms": 40689.565029,
+          "calls": 10071,
+          "bytes": 0,
+          "ms_per_tx": 4.0689565029,
+          "calls_per_tx": 1.0071,
+          "ms_per_call": 4.040270581769437
+        },
+        "range_read": {
+          "ms": 2227.612639,
+          "calls": 152,
+          "bytes": 95297620,
+          "ms_per_tx": 0.2227612639,
+          "calls_per_tx": 0.0152,
+          "ms_per_call": 14.655346309210525
+        },
+        "recovery": {
+          "ms": 10039.801787,
+          "calls": 31,
+          "bytes": 0,
+          "ms_per_tx": 1.0039801787,
+          "calls_per_tx": 0.0031,
+          "ms_per_call": 323.86457377419356
+        },
+        "recovery_load": {
+          "ms": 1683.090706,
+          "calls": 4,
+          "bytes": 0,
+          "ms_per_tx": 0.1683090706,
+          "calls_per_tx": 0.0004,
+          "ms_per_call": 420.7726765
+        },
+        "recovery_publish": {
+          "ms": 64.798463,
+          "calls": 2,
+          "bytes": 0,
+          "ms_per_tx": 0.0064798463,
+          "calls_per_tx": 0.0002,
+          "ms_per_call": 32.3992315
+        },
+        "recovery_replay": {
+          "ms": 7628.63528,
+          "calls": 27,
+          "bytes": 0,
+          "ms_per_tx": 0.762863528,
+          "calls_per_tx": 0.0027,
+          "ms_per_call": 282.54204740740744
+        },
+        "rpc": {
+          "ms": 50613.506047,
+          "calls": 10555,
+          "bytes": 0,
+          "ms_per_tx": 5.0613506047,
+          "calls_per_tx": 1.0555,
+          "ms_per_call": 4.7952161105637146
+        }
+      },
+      "maintenance": {
+        "archive_work_ms": 0.0,
+        "close_ms": 0.0,
+        "gc_wait_ms": 0.0,
+        "open_ms": 0.0,
+        "reopens": 0,
+        "wal_rotation_ms": 2917.4166119999995,
+        "wal_rotations": 21
+      },
+      "wal_rotation_ms_per_tx": 0.29174166119999995
+    }
+  }
+}

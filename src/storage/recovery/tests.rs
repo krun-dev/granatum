@@ -274,3 +274,85 @@ fn unpublished_first_recovery_root_can_be_rebuilt_from_adopted_g0_commits() {
     assert_eq!(recovered.cursor.seq, 1);
     assert_eq!(recovered.streams.len(), 1);
 }
+
+#[test]
+fn replay_reuses_wire_digests_and_preserves_heads_receipts_and_corruption_checks() {
+    use crate::model::protocol::{RaftCommandV1, ShardStateV1};
+    let store = TestStore::default();
+    let mut record = crate::model::protocol::tests::record_with_page_size(0, 1, 1, 4096);
+    let now = 2_000_000_000_000_000;
+    record.client_request = Some(RequestToken {
+        id: new_key(now).unwrap(),
+        digest: request_digest(b"replay"),
+    });
+    record.assign_request_identity().unwrap();
+    let identity = record.identity.clone();
+    let namespace = Namespace {
+        cluster_id: "validated-replay".into(),
+        region_id: identity.storage_shard_id,
+        incarnation: identity.shard_incarnation,
+    };
+    let initial = RecoveryState::empty(namespace.clone());
+    let mut events = Vec::new();
+    append_event(
+        &initial,
+        &mut events,
+        now,
+        EventPayload::StreamCreated {
+            created_at_micros: now,
+            identity: identity.clone(),
+            manifest_digest: [7; 32],
+        },
+    );
+    append_event(
+        &initial,
+        &mut events,
+        now + 1,
+        EventPayload::CommitWal {
+            command: record.encode().unwrap(),
+        },
+    );
+    let mut state = initial.clone();
+    archive(&store, &mut state, &events);
+    let mut expected_head = ShardStateV1::new(identity.clone()).unwrap();
+    expected_head.initialize_base([7; 32], 4096, 1).unwrap();
+    expected_head
+        .apply(&RaftCommandV1::CommitWal(Box::new(record.clone())))
+        .unwrap();
+    expected_head.archived_lsn = expected_head.commit_lsn;
+    expected_head.archived_commit_digest = expected_head.commit_digest;
+    assert_eq!(
+        state.streams[&StreamKeyV1::from(&identity)].head,
+        expected_head
+    );
+    assert_eq!(state.cursor.event_digest, digest(events.last().unwrap()));
+    let receipt = state.receipts.values().next().unwrap();
+    assert_eq!(receipt.commit_digest, record.digest().unwrap());
+    assert_eq!(receipt.token, record.client_request.unwrap());
+    // Per-event/public and archive replay reach the same event cut.
+    let mut single = initial.clone();
+    for bytes in &events {
+        single
+            .apply_event(&RegionEvent::decode(bytes).unwrap())
+            .unwrap();
+    }
+    assert_eq!(
+        single.streams[&StreamKeyV1::from(&identity)].head,
+        expected_head
+    );
+    assert_eq!(single.receipts, state.receipts);
+    let commit_bytes = store
+        .read_optional(&namespace.commit_key(1).unwrap(), journal::MAX_COMMIT_BYTES)
+        .unwrap()
+        .unwrap();
+    let commit = ArchiveCommit::decode(&commit_bytes).unwrap();
+    let mut corrupt = events.clone();
+    *corrupt.last_mut().unwrap().last_mut().unwrap() ^= 1;
+    let mut rejected = initial.clone();
+    assert!(rejected.apply_archive(&commit, &corrupt).is_err());
+    assert_eq!(rejected.encode().unwrap(), initial.encode().unwrap());
+    let mut broken_chain = events.clone();
+    broken_chain[1][20] ^= 1;
+    assert!(rejected.apply_archive(&commit, &broken_chain).is_err());
+    assert_eq!(rejected.encode().unwrap(), initial.encode().unwrap());
+}

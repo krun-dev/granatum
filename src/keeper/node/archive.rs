@@ -23,7 +23,10 @@ pub(super) fn archive_region(
     let batch = runtime
         .block_on(async {
             region.linearizable_region().await?;
-            region.region_state.journal_batch().await
+            region
+                .region_state
+                .journal_batch_with_target(region.journal_maintenance.batch_bytes)
+                .await
         })
         .map_err(|error| error.to_string())?;
     let (commit_bytes, archived_events) = if let Some(pending) = batch.state.pending {
@@ -38,7 +41,6 @@ pub(super) fn archive_region(
         (pending.bytes, events)
     } else {
         if batch.events.is_empty() {
-            super::recovery::update_recovery_root(&region, handle, store, &namespace, false, None)?;
             return Ok(None);
         }
         let first_seq = batch
@@ -129,7 +131,6 @@ pub(super) fn archive_region(
         _ => return Err("unexpected Region archive confirmation response".into()),
     }
     drop(confirm_timer);
-    let _recovery = crate::support::timing::Timer::start(crate::support::timing::Phase::Recovery);
     if crate::support::failpoint::active("journal-after-local-prune-batch") {
         // Keep the test process alive until the owned asynchronous worker reaches the crash boundary.
         let until = Instant::now() + Duration::from_secs(10);
@@ -139,14 +140,16 @@ pub(super) fn archive_region(
         return Err("local journal prune crash boundary was not reached".into());
     }
     crate::support::failpoint::crash("journal-after-confirm");
-    super::recovery::update_recovery_root(
-        &region,
-        handle,
-        store,
-        &namespace,
-        false,
-        Some((&commit, &archived_events)),
-    )?;
+    // Ownership handoff only: no recovery I/O, replay or publication on the archiver.
+    region
+        .recovery_queue
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .offer(
+            commit.clone(),
+            archived_events,
+            region.journal_maintenance.recovery_queue_bytes,
+        );
     Ok(Some(ArchiveResult {
         revision: commit.revision,
         archived_region_seq: commit.last_seq,

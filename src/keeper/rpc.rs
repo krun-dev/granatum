@@ -7,6 +7,7 @@ use crate::keeper::state::CatalogStateV1;
 use crate::model::protocol::{FrozenGenerationV1, WalIdentityV1};
 use bincode::Options;
 use serde::{Deserialize, Serialize};
+use std::borrow::Borrow;
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
@@ -32,7 +33,7 @@ pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const RPC_PROTOCOL_VERSION: u16 = if cfg!(feature = "benchmarks") { 18 } else { 17 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum RpcRequest {
+pub enum RpcRequest<C = AppendCommitRequest> {
     RaftPeer {
         cluster_id: String,
         target: NodeId,
@@ -61,11 +62,11 @@ pub enum RpcRequest {
     },
     AppendCommit {
         identity: WalIdentityV1,
-        request: AppendCommitRequest,
+        request: C,
     },
     GetCommitStatus {
         identity: WalIdentityV1,
-        request: AppendCommitRequest,
+        request: C,
     },
     FetchRegionRecords {
         identity: WalIdentityV1,
@@ -125,7 +126,7 @@ pub enum RpcRequest {
     },
 }
 
-impl RpcRequest {
+impl<C> RpcRequest<C> {
     fn may_have_mutated_remote_state(&self) -> bool {
         #[cfg(feature = "benchmarks")]
         if let Self::RaftAdmin {
@@ -275,9 +276,9 @@ pub enum RpcResponse {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-struct RequestEnvelope {
+struct RequestEnvelope<R = RpcRequest> {
     version: u16,
-    request: RpcRequest,
+    request: R,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -337,13 +338,23 @@ impl RpcClient {
     }
 
     pub fn call(&self, endpoint: &str, request: RpcRequest) -> Result<RpcResponse, RpcError> {
+        self.call_ref(endpoint, &request)
+    }
+
+    // References serialize identically to owned requests. Keep the caller's WAL
+    // allocation alive across routing/retries without cloning the payload.
+    fn call_ref<C: Serialize + Borrow<AppendCommitRequest>>(
+        &self,
+        endpoint: &str,
+        request: &RpcRequest<C>,
+    ) -> Result<RpcResponse, RpcError> {
         if let Some(router) = &self.router {
             let region = match &request {
                 RpcRequest::RaftPeer { .. }
                 | RpcRequest::RaftAdmin { .. }
                 | RpcRequest::GetClusterMap { .. } => None,
                 RpcRequest::AppendCommit { request, .. }
-                | RpcRequest::GetCommitStatus { request, .. } => Some(request.region_id),
+                | RpcRequest::GetCommitStatus { request, .. } => Some(request.borrow().region_id),
                 RpcRequest::CheckRequest { identity, .. }
                 | RpcRequest::CompleteRequest { identity, .. }
                 | RpcRequest::ExpireRequests { identity }
@@ -380,7 +391,7 @@ impl RpcClient {
                         }
                     };
                     for (_, target) in endpoints {
-                        match plain.call(&target, request.clone()) {
+                        match plain.call_ref(&target, request) {
                             Ok(response) => return Ok(response),
                             Err(RpcError::NotLeader { leader_hint, .. }) => {
                                 if let Some(id) =
@@ -780,13 +791,10 @@ impl KeeperTransport for TcpKeeperTransport {
         request: &AppendCommitRequest,
     ) -> Result<CommitReceipt, RpcError> {
         let identity = request_identity(request)?;
-        match self.client.call(
-            endpoint,
-            RpcRequest::AppendCommit {
-                identity,
-                request: request.clone(),
-            },
-        )? {
+        match self
+            .client
+            .call_ref(endpoint, &RpcRequest::AppendCommit { identity, request })?
+        {
             RpcResponse::CommitReceipt(receipt) => Ok(receipt),
             other => Err(RpcError::OutcomeUnknown(format!(
                 "unexpected AppendCommit response: {other:?}"
@@ -800,13 +808,10 @@ impl KeeperTransport for TcpKeeperTransport {
         request: &AppendCommitRequest,
     ) -> Result<CommitStatus, RpcError> {
         let identity = request_identity(request)?;
-        match self.client.call(
-            endpoint,
-            RpcRequest::GetCommitStatus {
-                identity,
-                request: request.clone(),
-            },
-        )? {
+        match self
+            .client
+            .call_ref(endpoint, &RpcRequest::GetCommitStatus { identity, request })?
+        {
             RpcResponse::CommitStatus(status) => Ok(status),
             other => Err(unexpected_response("CommitStatus", &other)),
         }
@@ -814,8 +819,18 @@ impl KeeperTransport for TcpKeeperTransport {
 }
 
 pub(crate) fn request_identity(request: &AppendCommitRequest) -> Result<WalIdentityV1, RpcError> {
-    let record = request.decode_command().map_err(RpcError::Protocol)?;
-    Ok(record.identity)
+    // Routing only needs the bounded prefix. Keeper validates the entire WAL
+    // and all envelope bindings at its trust boundary, including direct calls.
+    let identity = crate::model::protocol::WalTxnRecordV1::encoded_identity(&request.command)
+        .map_err(RpcError::Protocol)?;
+    if identity.storage_shard_id != request.region_id
+        || identity.placement_epoch != request.placement_epoch
+    {
+        return Err(RpcError::Protocol(
+            "commit routing identity mismatch".into(),
+        ));
+    }
+    Ok(identity)
 }
 
 pub use transport::{RpcServer, RpcStats};

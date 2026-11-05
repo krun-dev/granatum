@@ -1,9 +1,11 @@
 //! S3 灾备的显式、可独立解码格式；不依赖 Raft/redb 的内存布局。
-use super::journal::{self, ArchiveCommit, ArchiveExtent, EventPayload, Namespace, RegionEvent};
+use super::journal::{
+    self, ArchiveCommit, ArchiveExtent, EventPayload, Namespace, RegionEvent, ValidatedRegionEvent,
+};
 use super::page_base::InstalledBase;
 use crate::model::codec::{Reader, Writer};
 use crate::model::objects::{digest, ObjectRef};
-use crate::model::protocol::{RaftCommandV1, ShardStateV1, StreamKeyV1, WalTxnRecordV1};
+use crate::model::protocol::{ShardStateV1, StreamKeyV1};
 use crate::model::request::{receipt_for, RequestReceipt, MAX_RECEIPTS, MAX_RECEIPT_BYTES};
 use std::collections::BTreeMap;
 
@@ -109,6 +111,15 @@ impl RecoveryState {
         Ok(())
     }
     pub fn apply_event(&mut self, event: &RegionEvent) -> Result<(), String> {
+        let bytes = event.encode()?;
+        self.apply_validated_event(&ValidatedRegionEvent::decode(&bytes)?)
+    }
+
+    fn apply_validated_event(
+        &mut self,
+        validated: &ValidatedRegionEvent<'_>,
+    ) -> Result<(), String> {
+        let event = validated.event();
         if event.region_seq != self.cursor.seq + 1
             || event.previous_digest != self.cursor.event_digest
             || event.committed_at_micros < self.cursor.time
@@ -141,15 +152,14 @@ impl RecoveryState {
                     },
                 );
             }
-            EventPayload::CommitWal { command } => {
-                let record = WalTxnRecordV1::decode(command)?;
+            EventPayload::CommitWal { .. } => {
+                let wal = validated.wal().ok_or("validated WAL event has no record")?;
+                let record = wal.record();
                 let state = self
                     .streams
                     .get_mut(&stream)
                     .ok_or("WAL precedes StreamCreated")?;
-                state
-                    .head
-                    .apply(&RaftCommandV1::CommitWal(Box::new(record.clone())))?;
+                state.head.apply_validated_commit(wal)?;
                 state.head.archived_lsn = state.head.commit_lsn;
                 state.head.archived_commit_digest = state.head.commit_digest;
                 if let Some(token) = &record.client_request {
@@ -158,7 +168,7 @@ impl RecoveryState {
                         token.clone(),
                         event.region_seq,
                         record.commit_lsn,
-                        record.digest()?,
+                        wal.digest(),
                         record.writer_epoch,
                         true,
                     ))?;
@@ -221,7 +231,7 @@ impl RecoveryState {
             }
         }
         self.cursor.seq = event.region_seq;
-        self.cursor.event_digest = digest(&event.encode()?);
+        self.cursor.event_digest = validated.digest();
         self.cursor.time = event.committed_at_micros;
         Ok(())
     }
@@ -242,12 +252,13 @@ impl RecoveryState {
         commit: &ArchiveCommit,
         events: &[Vec<u8>],
     ) -> Result<(), String> {
-        let _timing = crate::support::timing::Timer::start(crate::support::timing::Phase::RecoveryReplay);
+        let _timing =
+            crate::support::timing::Timer::start(crate::support::timing::Phase::RecoveryReplay);
         self.check_next(commit)?;
         // Derive the directory from exactly the same event prefix as heads/receipts.
         let extents = journal::segment_extents(commit, events)?;
         for bytes in events {
-            self.apply_event(&RegionEvent::decode(bytes)?)?;
+            self.apply_validated_event(&ValidatedRegionEvent::decode(bytes)?)?;
         }
         if self.cursor.seq != commit.last_seq
             || self.cursor.event_digest != commit.last_event_digest

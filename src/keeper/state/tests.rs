@@ -2441,9 +2441,10 @@ fn journal_backlog_rejection_does_not_publish_any_part_of_a_commit() {
             },
         )]))
         .unwrap();
-    assert!(
-        matches!(decode_response(&response[0]).unwrap(),RaftAppResponse::Commit(Err(RpcError::ArchiveBackpressure { .. })))
-    );
+    assert!(matches!(
+        decode_response(&response[0]).unwrap(),
+        RaftAppResponse::Commit(Err(RpcError::ArchiveBackpressure { .. }))
+    ));
     let after = runtime.block_on(state.region_view(&identity)).unwrap();
     assert_eq!(after.commit_lsn, before.commit_lsn);
     assert_eq!(after.commit_digest, before.commit_digest);

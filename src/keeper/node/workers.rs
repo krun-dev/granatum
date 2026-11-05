@@ -131,25 +131,7 @@ pub(super) fn start_archiver(
                     Ok(state) if !state.checkpoint_used => state,
                     _ => continue,
                 };
-                // Finish bounded recovery work even if no new transaction
-                // advances the checkpoint's time threshold. try_lock avoids
-                // blocking scheduling behind an explicit recovery checkpoint.
-                let idle_catchup = state.unarchived_bytes == 0
-                    && state.archive_revision > 0
-                    && region.recovery_cache.try_lock().is_ok_and(|cache| {
-                        cache.as_ref().is_none_or(|projection| {
-                            projection.cursor.revision < state.archive_revision
-                        })
-                    });
-                if state.unarchived_bytes == 0
-                    && state.pending.is_none()
-                    && !idle_catchup
-                    && !handle.block_on(
-                        region
-                            .region_state
-                            .recovery_needs_work(state.archived_seq, state.committed_at_micros),
-                    )
-                {
+                if state.unarchived_bytes == 0 && state.pending.is_none() {
                     pending.remove(&region.region_id);
                     continue;
                 }
@@ -157,7 +139,6 @@ pub(super) fn start_archiver(
                 let entry = pending.entry(region.region_id).or_insert((now, now, 0));
                 if now < entry.1
                     || (state.pending.is_none()
-                        && !idle_catchup
                         && state.unarchived_bytes < config.target_bytes
                         && now.duration_since(entry.0) < config.interval)
                 {
@@ -216,6 +197,103 @@ pub(super) fn start_archiver(
         }
     });
 
+    BackgroundWorker {
+        stop,
+        worker: Some(worker),
+    }
+}
+
+/// Recovery never holds the archive lock during object I/O or replay.
+pub(super) fn start_recovery(
+    service: Arc<KeeperService>,
+    handle: Handle,
+    store: Arc<dyn crate::storage::objects::ObjectStore>,
+) -> BackgroundWorker {
+    let stop: WorkerSignal = Arc::new((Mutex::new(false), Condvar::new()));
+    let signal = stop.clone();
+    let worker = std::thread::spawn(move || {
+        let mut due = BTreeMap::<u64, Instant>::new();
+        loop {
+            let regions = service
+                .regions
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .values()
+                .cloned()
+                .collect::<Vec<_>>();
+            for region in regions {
+                if *signal.0.lock().unwrap_or_else(|e| e.into_inner()) {
+                    return;
+                }
+                if !region.ready.load(Ordering::Acquire)
+                    || region.region_raft.metrics().borrow().current_leader != Some(service.node_id)
+                    || due
+                        .get(&region.region_id)
+                        .is_some_and(|t| *t > Instant::now())
+                {
+                    continue;
+                }
+                due.insert(
+                    region.region_id,
+                    Instant::now() + region.journal_maintenance.recovery_interval,
+                );
+                let journal = match handle.block_on(region.region_state.journal_state()) {
+                    Ok(j) if !j.checkpoint_used && j.archive_revision > 0 => j,
+                    _ => continue,
+                };
+                let behind = match region.recovery_cache.try_lock() {
+                    Ok(cache) => cache
+                        .as_ref()
+                        .is_none_or(|s| s.cursor.revision < journal.archive_revision),
+                    Err(_) => continue,
+                };
+                if !behind
+                    && !handle.block_on(
+                        region.region_state.recovery_needs_work(
+                            journal.archived_seq,
+                            journal.committed_at_micros,
+                            region
+                                .journal_maintenance
+                                .recovery_checkpoint_interval
+                                .as_micros() as i64,
+                        ),
+                    )
+                {
+                    continue;
+                }
+                let namespace = crate::formats::journal::Namespace {
+                    cluster_id: service.cluster_id.clone(),
+                    region_id: region.region_id,
+                    incarnation: region.incarnation,
+                };
+                if let Err(error) = recovery::update_recovery_root(
+                    &region,
+                    &handle,
+                    store.as_ref(),
+                    &namespace,
+                    false,
+                ) {
+                    eprintln!("granatum: Region {} recovery: {error}", region.region_id);
+                    due.insert(
+                        region.region_id,
+                        Instant::now()
+                            + region
+                                .journal_maintenance
+                                .recovery_interval
+                                .max(Duration::from_secs(1)),
+                    );
+                }
+            }
+            let lock = signal.0.lock().unwrap_or_else(|e| e.into_inner());
+            if *lock {
+                return;
+            }
+            let _ = signal
+                .1
+                .wait_timeout(lock, Duration::from_millis(10))
+                .unwrap_or_else(|e| e.into_inner());
+        }
+    });
     BackgroundWorker {
         stop,
         worker: Some(worker),

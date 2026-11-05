@@ -90,6 +90,8 @@ struct RegionService {
     ready: AtomicBool,
     archive_lock: Mutex<()>,
     recovery_cache: Mutex<Option<crate::formats::recovery::RecoveryState>>,
+    recovery_lock: Mutex<()>,
+    recovery_queue: Mutex<recovery::RecoveryQueue>,
     compaction_lock: Mutex<()>,
     archive_status: Mutex<ArchiveStatus>,
     compaction_status: Mutex<CompactionStatus>,
@@ -114,6 +116,7 @@ pub struct KeeperHost {
     service: Arc<KeeperService>,
     runtime: Option<Runtime>,
     archiver: Option<BackgroundWorker>,
+    recovery_worker: Option<BackgroundWorker>,
     compactor: Option<BackgroundWorker>,
     control: Option<BackgroundWorker>,
     _cluster_lock: Option<std::fs::File>,
@@ -191,17 +194,12 @@ impl KeeperHost {
         {
             return Err("recovery namespace mismatch".into());
         }
-        let _archive = region
-            .archive_lock
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
         recovery::update_recovery_root(
             &region,
             self.runtime.as_ref().ok_or("Keeper is stopping")?.handle(),
             store,
             &namespace,
             true,
-            None,
         )
     }
     pub(crate) fn compact(
@@ -378,9 +376,16 @@ impl KeeperHost {
             self.archiver = Some(workers::start_archiver(
                 self.service.clone(),
                 self.service.handle.clone(),
-                store,
+                store.clone(),
                 config,
             ));
+            if self.recovery_worker.is_none() {
+                self.recovery_worker = Some(workers::start_recovery(
+                    self.service.clone(),
+                    self.service.handle.clone(),
+                    store,
+                ));
+            }
         }
     }
     pub(crate) fn compaction_status(&self, region_id: u64) -> Result<CompactionStatus, String> {
@@ -571,6 +576,7 @@ impl KeeperHost {
             service,
             runtime: Some(runtime),
             archiver: None,
+            recovery_worker: None,
             compactor: None,
             control: None,
             _cluster_lock: None,
@@ -739,6 +745,7 @@ impl Drop for KeeperHost {
         // Join the archive worker while RPC/Raft/storage are still alive.
         self.compactor.take();
         self.archiver.take();
+        self.recovery_worker.take();
         if let Some(runtime) = self.runtime.take() {
             let meta = self.service.meta_raft.clone();
             let regions = self
@@ -891,6 +898,8 @@ async fn open_region(
         ready: AtomicBool::new(false),
         archive_lock: Mutex::new(()),
         recovery_cache: Mutex::new(None),
+        recovery_lock: Mutex::new(()),
+        recovery_queue: Mutex::new(recovery::RecoveryQueue::default()),
         compaction_lock: Mutex::new(()),
         archive_status: Mutex::new(ArchiveStatus::default()),
         compaction_status: Mutex::new(CompactionStatus::default()),

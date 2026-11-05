@@ -1,0 +1,630 @@
+diff --git a/src/formats/journal.rs b/src/formats/journal.rs
+index d2bcc5b..d6ebd4c 100644
+--- a/src/formats/journal.rs
++++ b/src/formats/journal.rs
+@@ -1,7 +1,7 @@
+ //! Immutable Region journal. Long-lived bytes use this explicit codec, never bincode.
+ use crate::model::codec::{Reader, Writer};
+ use crate::model::objects::{digest, ObjectRef};
+-use crate::model::protocol::{StreamKeyV1, WalIdentityV1, WalTxnRecordV1};
++use crate::model::protocol::{StreamKeyV1, ValidatedWalTxn, WalIdentityV1, WalTxnRecordV1};
+ use sha2::{Digest, Sha256};
+ use std::collections::BTreeMap;
+ 
+@@ -97,6 +97,26 @@ pub struct RegionEvent {
+     pub payload: EventPayload,
+ }
+ 
++/// Binds immutable decoded metadata and WAL to the original event's digest.
++/// WAL borrows the source bytes, so no encoded transaction is rebuilt for replay.
++pub(crate) struct ValidatedRegionEvent<'a> {
++    event: RegionEvent,
++    wal: Option<ValidatedWalTxn<'a>>,
++    digest: [u8; 32],
++}
++
++impl<'a> ValidatedRegionEvent<'a> {
++    pub(crate) fn event(&self) -> &RegionEvent {
++        &self.event
++    }
++    pub(crate) fn wal(&self) -> Option<&ValidatedWalTxn<'a>> {
++        self.wal.as_ref()
++    }
++    pub(crate) fn digest(&self) -> [u8; 32] {
++        self.digest
++    }
++}
++
+ impl RegionEvent {
+     /// The command is a byte range of the immutable event, so local indexes
+     /// can share one durable payload instead of copying its WAL again.
+@@ -241,13 +261,17 @@ impl RegionEvent {
+     }
+ 
+     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+-        Self::decode_with_record(bytes).map(|(event, _)| event)
++        ValidatedRegionEvent::decode(bytes).map(|validated| validated.event)
+     }
+-    fn decode_with_record(bytes: &[u8]) -> Result<(Self, Option<WalTxnRecordV1>), String> {
++}
++
++impl<'a> ValidatedRegionEvent<'a> {
++    pub(crate) fn decode(bytes: &'a [u8]) -> Result<Self, String> {
+         let mut r = Reader::versioned(bytes, b"GREVENT1", MAX_SEGMENT_BYTES, VERSION)?;
+         let region_seq = r.u64()?;
+         let previous_digest = r.array()?;
+         let committed_at_micros = r.u64()? as i64;
++        let mut wal_bytes = None;
+         let payload = match r.u32()? {
+             5 => EventPayload::RequestCompleted {
+                 identity: r.identity()?,
+@@ -278,9 +302,13 @@ impl RegionEvent {
+                 manifest_digest: r.array()?,
+                 created_at_micros: r.u64()? as i64,
+             },
+-            2 => EventPayload::CommitWal {
+-                command: r.blob(crate::model::protocol::MAX_RECORD_BYTES)?.to_vec(),
+-            },
++            2 => {
++                let command = r.blob(crate::model::protocol::MAX_RECORD_BYTES)?;
++                wal_bytes = Some(command);
++                EventPayload::CommitWal {
++                    command: command.to_vec(),
++                }
++            }
+             3 => EventPayload::WalSessionRotated {
+                 identity: r.identity()?,
+                 head_lsn: r.u64()?,
+@@ -289,7 +317,7 @@ impl RegionEvent {
+             _ => return Err("unsupported journal event type".into()),
+         };
+         r.finish()?;
+-        let event = Self {
++        let event = RegionEvent {
+             region_seq,
+             committed_at_micros,
+             previous_digest,
+@@ -298,16 +326,20 @@ impl RegionEvent {
+         if event.region_seq == 0 {
+             return Err("journal event sequence must be positive".into());
+         }
+-        let record = match &event.payload {
+-            EventPayload::CommitWal { command } => Some(WalTxnRecordV1::decode(command)?),
+-            _ => {
++        let wal = match wal_bytes {
++            Some(command) => Some(ValidatedWalTxn::from_bytes(command)?),
++            None => {
+                 if event.encode()? != bytes {
+                     return Err("non-canonical journal event".into());
+                 }
+                 None
+             }
+         };
+-        Ok((event, record))
++        Ok(Self {
++            event,
++            wal,
++            digest: digest(bytes),
++        })
+     }
+ }
+ 
+@@ -495,7 +527,8 @@ pub fn summarize(
+     range.update(b"granatum-event-range-1");
+     let mut watermarks = BTreeMap::new();
+     for (index, bytes) in events.iter().enumerate() {
+-        let event = RegionEvent::decode(bytes)?;
++        let validated = ValidatedRegionEvent::decode(bytes)?;
++        let event = validated.event();
+         if event.region_seq
+             != first
+                 .checked_add(index as u64)
+@@ -504,12 +537,16 @@ pub fn summarize(
+         {
+             return Err("journal sequence or event digest chain has a hole".into());
+         }
+-        chain = digest(bytes);
++        chain = validated.digest();
+         range.update(chain);
+-        watermarks.insert(
+-            StreamKeyV1::from(&event.payload.identity()?),
+-            event.payload.position()?,
+-        );
++        let (identity, position) = match validated.wal() {
++            Some(wal) => (
++                wal.record().identity.clone(),
++                (wal.record().commit_lsn, wal.digest()),
++            ),
++            None => (event.payload.identity()?, event.payload.position()?),
++        };
++        watermarks.insert(StreamKeyV1::from(&identity), position);
+     }
+     Ok((range.finalize().into(), chain, watermarks))
+ }
+@@ -763,13 +800,13 @@ fn segment_layout(
+     if events.is_empty() || events.len() > MAX_EVENTS {
+         return Err("invalid Segment event count".into());
+     }
+-    let first = RegionEvent::decode_with_record(&events[0])?;
+-    let mut chain = first.0.previous_digest;
++    let first = ValidatedRegionEvent::decode(&events[0])?;
++    let mut chain = first.event().previous_digest;
+     let previous_event_digest = chain;
+     let mut range = Sha256::new();
+     range.update(b"granatum-event-range-1");
+     let mut watermarks = BTreeMap::new();
+-    let first_seq = first.0.region_seq;
++    let first_seq = first.event().region_seq;
+     let mut first_event = Some(first);
+     let mut header = Writer::versioned(b"GRSEG002", VERSION);
+     header.u64(namespace.region_id);
+@@ -787,10 +824,13 @@ fn segment_layout(
+     footer.u32(events.len() as u32);
+     let mut streams: BTreeMap<StreamKeyV1, StreamPageIndex> = BTreeMap::new();
+     for (position, bytes) in events.iter().enumerate() {
+-        let (event, record) = match first_event.take() {
++        let validated = match first_event.take() {
+             Some(first) => first,
+-            None => RegionEvent::decode_with_record(bytes)?,
++            None => ValidatedRegionEvent::decode(bytes)?,
+         };
++        let event = validated.event();
++        let wal = validated.wal();
++        let record = wal.map(|wal| wal.record());
+         if event.region_seq
+             != first_seq
+                 .checked_add(position as u64)
+@@ -803,12 +843,12 @@ fn segment_layout(
+             .as_ref()
+             .map_or_else(|| event.payload.identity(), |r| Ok(r.identity.clone()))?;
+         let position = match &event.payload {
+-            EventPayload::CommitWal { command } => {
+-                (record.as_ref().unwrap().commit_lsn, digest(command))
++            EventPayload::CommitWal { .. } => {
++                (record.as_ref().unwrap().commit_lsn, wal.unwrap().digest())
+             }
+             _ => event.payload.position()?,
+         };
+-        chain = digest(bytes);
++        chain = validated.digest();
+         range.update(chain);
+         watermarks.insert(StreamKeyV1::from(&identity), position);
+         if identity.storage_shard_id != namespace.region_id
+@@ -842,7 +882,7 @@ fn segment_layout(
+                 return Err("Segment stream transaction continuity conflict".into());
+             }
+             let mut pages = BTreeMap::new();
+-            for (frame, page_offset) in record.frames.iter().zip(record.encoded_page_offsets()?) {
++            for (frame, page_offset) in record.frames.iter().zip(wal.unwrap().page_offsets()?) {
+                 pages.insert(
+                     frame.page_no,
+                     IndexedFrame {
+diff --git a/src/formats/recovery.rs b/src/formats/recovery.rs
+index 40a3ee5..733e229 100644
+--- a/src/formats/recovery.rs
++++ b/src/formats/recovery.rs
+@@ -1,9 +1,11 @@
+ //! S3 灾备的显式、可独立解码格式；不依赖 Raft/redb 的内存布局。
+-use super::journal::{self, ArchiveCommit, ArchiveExtent, EventPayload, Namespace, RegionEvent};
++use super::journal::{
++    self, ArchiveCommit, ArchiveExtent, EventPayload, Namespace, RegionEvent, ValidatedRegionEvent,
++};
+ use super::page_base::InstalledBase;
+ use crate::model::codec::{Reader, Writer};
+ use crate::model::objects::{digest, ObjectRef};
+-use crate::model::protocol::{RaftCommandV1, ShardStateV1, StreamKeyV1, WalTxnRecordV1};
++use crate::model::protocol::{ShardStateV1, StreamKeyV1};
+ use crate::model::request::{receipt_for, RequestReceipt, MAX_RECEIPTS, MAX_RECEIPT_BYTES};
+ use std::collections::BTreeMap;
+ 
+@@ -109,6 +111,15 @@ impl RecoveryState {
+         Ok(())
+     }
+     pub fn apply_event(&mut self, event: &RegionEvent) -> Result<(), String> {
++        let bytes = event.encode()?;
++        self.apply_validated_event(&ValidatedRegionEvent::decode(&bytes)?)
++    }
++
++    fn apply_validated_event(
++        &mut self,
++        validated: &ValidatedRegionEvent<'_>,
++    ) -> Result<(), String> {
++        let event = validated.event();
+         if event.region_seq != self.cursor.seq + 1
+             || event.previous_digest != self.cursor.event_digest
+             || event.committed_at_micros < self.cursor.time
+@@ -141,15 +152,14 @@ impl RecoveryState {
+                     },
+                 );
+             }
+-            EventPayload::CommitWal { command } => {
+-                let record = WalTxnRecordV1::decode(command)?;
++            EventPayload::CommitWal { .. } => {
++                let wal = validated.wal().ok_or("validated WAL event has no record")?;
++                let record = wal.record();
+                 let state = self
+                     .streams
+                     .get_mut(&stream)
+                     .ok_or("WAL precedes StreamCreated")?;
+-                state
+-                    .head
+-                    .apply(&RaftCommandV1::CommitWal(Box::new(record.clone())))?;
++                state.head.apply_validated_commit(wal)?;
+                 state.head.archived_lsn = state.head.commit_lsn;
+                 state.head.archived_commit_digest = state.head.commit_digest;
+                 if let Some(token) = &record.client_request {
+@@ -158,7 +168,7 @@ impl RecoveryState {
+                         token.clone(),
+                         event.region_seq,
+                         record.commit_lsn,
+-                        record.digest()?,
++                        wal.digest(),
+                         record.writer_epoch,
+                         true,
+                     ))?;
+@@ -221,7 +231,7 @@ impl RecoveryState {
+             }
+         }
+         self.cursor.seq = event.region_seq;
+-        self.cursor.event_digest = digest(&event.encode()?);
++        self.cursor.event_digest = validated.digest();
+         self.cursor.time = event.committed_at_micros;
+         Ok(())
+     }
+@@ -242,12 +252,13 @@ impl RecoveryState {
+         commit: &ArchiveCommit,
+         events: &[Vec<u8>],
+     ) -> Result<(), String> {
+-        let _timing = crate::support::timing::Timer::start(crate::support::timing::Phase::RecoveryReplay);
++        let _timing =
++            crate::support::timing::Timer::start(crate::support::timing::Phase::RecoveryReplay);
+         self.check_next(commit)?;
+         // Derive the directory from exactly the same event prefix as heads/receipts.
+         let extents = journal::segment_extents(commit, events)?;
+         for bytes in events {
+-            self.apply_event(&RegionEvent::decode(bytes)?)?;
++            self.apply_validated_event(&ValidatedRegionEvent::decode(bytes)?)?;
+         }
+         if self.cursor.seq != commit.last_seq
+             || self.cursor.event_digest != commit.last_event_digest
+diff --git a/src/keeper/rpc.rs b/src/keeper/rpc.rs
+index 8691cdb..6f4a7e1 100644
+--- a/src/keeper/rpc.rs
++++ b/src/keeper/rpc.rs
+@@ -7,6 +7,7 @@ use crate::keeper::state::CatalogStateV1;
+ use crate::model::protocol::{FrozenGenerationV1, WalIdentityV1};
+ use bincode::Options;
+ use serde::{Deserialize, Serialize};
++use std::borrow::Borrow;
+ use std::fmt;
+ use std::io::{self, Read, Write};
+ use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+@@ -32,7 +33,7 @@ pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
+ const RPC_PROTOCOL_VERSION: u16 = if cfg!(feature = "benchmarks") { 18 } else { 17 };
+ 
+ #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+-pub enum RpcRequest {
++pub enum RpcRequest<C = AppendCommitRequest> {
+     RaftPeer {
+         cluster_id: String,
+         target: NodeId,
+@@ -61,11 +62,11 @@ pub enum RpcRequest {
+     },
+     AppendCommit {
+         identity: WalIdentityV1,
+-        request: AppendCommitRequest,
++        request: C,
+     },
+     GetCommitStatus {
+         identity: WalIdentityV1,
+-        request: AppendCommitRequest,
++        request: C,
+     },
+     FetchRegionRecords {
+         identity: WalIdentityV1,
+@@ -125,7 +126,7 @@ pub enum RpcRequest {
+     },
+ }
+ 
+-impl RpcRequest {
++impl<C> RpcRequest<C> {
+     fn may_have_mutated_remote_state(&self) -> bool {
+         #[cfg(feature = "benchmarks")]
+         if let Self::RaftAdmin {
+@@ -275,9 +276,9 @@ pub enum RpcResponse {
+ }
+ 
+ #[derive(Debug, Serialize, Deserialize)]
+-struct RequestEnvelope {
++struct RequestEnvelope<R = RpcRequest> {
+     version: u16,
+-    request: RpcRequest,
++    request: R,
+ }
+ 
+ #[derive(Debug, Serialize, Deserialize)]
+@@ -337,13 +338,23 @@ impl RpcClient {
+     }
+ 
+     pub fn call(&self, endpoint: &str, request: RpcRequest) -> Result<RpcResponse, RpcError> {
++        self.call_ref(endpoint, &request)
++    }
++
++    // References serialize identically to owned requests. Keep the caller's WAL
++    // allocation alive across routing/retries without cloning the payload.
++    fn call_ref<C: Serialize + Borrow<AppendCommitRequest>>(
++        &self,
++        endpoint: &str,
++        request: &RpcRequest<C>,
++    ) -> Result<RpcResponse, RpcError> {
+         if let Some(router) = &self.router {
+             let region = match &request {
+                 RpcRequest::RaftPeer { .. }
+                 | RpcRequest::RaftAdmin { .. }
+                 | RpcRequest::GetClusterMap { .. } => None,
+                 RpcRequest::AppendCommit { request, .. }
+-                | RpcRequest::GetCommitStatus { request, .. } => Some(request.region_id),
++                | RpcRequest::GetCommitStatus { request, .. } => Some(request.borrow().region_id),
+                 RpcRequest::CheckRequest { identity, .. }
+                 | RpcRequest::CompleteRequest { identity, .. }
+                 | RpcRequest::ExpireRequests { identity }
+@@ -380,7 +391,7 @@ impl RpcClient {
+                         }
+                     };
+                     for (_, target) in endpoints {
+-                        match plain.call(&target, request.clone()) {
++                        match plain.call_ref(&target, request) {
+                             Ok(response) => return Ok(response),
+                             Err(RpcError::NotLeader { leader_hint, .. }) => {
+                                 if let Some(id) =
+@@ -780,13 +791,10 @@ impl KeeperTransport for TcpKeeperTransport {
+         request: &AppendCommitRequest,
+     ) -> Result<CommitReceipt, RpcError> {
+         let identity = request_identity(request)?;
+-        match self.client.call(
+-            endpoint,
+-            RpcRequest::AppendCommit {
+-                identity,
+-                request: request.clone(),
+-            },
+-        )? {
++        match self
++            .client
++            .call_ref(endpoint, &RpcRequest::AppendCommit { identity, request })?
++        {
+             RpcResponse::CommitReceipt(receipt) => Ok(receipt),
+             other => Err(RpcError::OutcomeUnknown(format!(
+                 "unexpected AppendCommit response: {other:?}"
+@@ -800,13 +808,10 @@ impl KeeperTransport for TcpKeeperTransport {
+         request: &AppendCommitRequest,
+     ) -> Result<CommitStatus, RpcError> {
+         let identity = request_identity(request)?;
+-        match self.client.call(
+-            endpoint,
+-            RpcRequest::GetCommitStatus {
+-                identity,
+-                request: request.clone(),
+-            },
+-        )? {
++        match self
++            .client
++            .call_ref(endpoint, &RpcRequest::GetCommitStatus { identity, request })?
++        {
+             RpcResponse::CommitStatus(status) => Ok(status),
+             other => Err(unexpected_response("CommitStatus", &other)),
+         }
+@@ -814,8 +819,18 @@ impl KeeperTransport for TcpKeeperTransport {
+ }
+ 
+ pub(crate) fn request_identity(request: &AppendCommitRequest) -> Result<WalIdentityV1, RpcError> {
+-    let record = request.decode_command().map_err(RpcError::Protocol)?;
+-    Ok(record.identity)
++    // Routing only needs the bounded prefix. Keeper validates the entire WAL
++    // and all envelope bindings at its trust boundary, including direct calls.
++    let identity = crate::model::protocol::WalTxnRecordV1::encoded_identity(&request.command)
++        .map_err(RpcError::Protocol)?;
++    if identity.storage_shard_id != request.region_id
++        || identity.placement_epoch != request.placement_epoch
++    {
++        return Err(RpcError::Protocol(
++            "commit routing identity mismatch".into(),
++        ));
++    }
++    Ok(identity)
+ }
+ 
+ pub use transport::{RpcServer, RpcStats};
+diff --git a/src/keeper/rpc/tests.rs b/src/keeper/rpc/tests.rs
+index cc9507a..ed6be8a 100644
+--- a/src/keeper/rpc/tests.rs
++++ b/src/keeper/rpc/tests.rs
+@@ -431,3 +431,61 @@ fn a_lost_mutation_response_is_not_retried_by_the_connection_pool() {
+     assert_eq!(client.stats().connects, 1);
+     worker.join().unwrap();
+ }
++
++#[test]
++fn borrowed_commit_and_status_requests_preserve_wire_encoding() {
++    let request = request();
++    let identity = request_identity(&request).unwrap();
++    for status in [false, true] {
++        let owned = if status {
++            RpcRequest::GetCommitStatus {
++                identity: identity.clone(),
++                request: request.clone(),
++            }
++        } else {
++            RpcRequest::AppendCommit {
++                identity: identity.clone(),
++                request: request.clone(),
++            }
++        };
++        let borrowed = if status {
++            RpcRequest::GetCommitStatus {
++                identity: identity.clone(),
++                request: &request,
++            }
++        } else {
++            RpcRequest::AppendCommit {
++                identity: identity.clone(),
++                request: &request,
++            }
++        };
++        let expected = encode(&RequestEnvelope {
++            version: RPC_PROTOCOL_VERSION,
++            request: owned.clone(),
++        })
++        .unwrap();
++        let actual = encode(&RequestEnvelope {
++            version: RPC_PROTOCOL_VERSION,
++            request: &borrowed,
++        })
++        .unwrap();
++        assert_eq!(expected, actual);
++        let decoded: RequestEnvelope = decode(&actual).unwrap();
++        assert_eq!(decoded.request, owned);
++        assert_eq!(borrowed.may_have_mutated_remote_state(), !status);
++    }
++}
++
++#[test]
++fn routing_reads_only_prefix_but_commit_validation_rejects_corrupt_wal() {
++    let mut request = request();
++    let identity = request_identity(&request).unwrap();
++    *request.command.last_mut().unwrap() ^= 1;
++    // Even a caller that recomputes the transport digest cannot bypass WAL validation.
++    request.command_digest = crate::model::objects::digest(&request.command);
++    request.validate().unwrap();
++    assert_eq!(request_identity(&request).unwrap(), identity);
++    assert!(request.decode_command().is_err());
++    request.region_id += 1;
++    assert!(request_identity(&request).is_err());
++}
+diff --git a/src/model/protocol.rs b/src/model/protocol.rs
+index 56a93b1..294cea0 100644
+--- a/src/model/protocol.rs
++++ b/src/model/protocol.rs
+@@ -208,6 +208,22 @@ impl<'a> ValidatedWalTxn<'a> {
+             digest,
+         })
+     }
++    /// For bytes already bound by a journal/segment digest chain. Validate the
++    /// WAL itself and cache its exact wire digest for head/receipt reuse.
++    pub(crate) fn from_bytes(encoded: &'a [u8]) -> Result<Self, String> {
++        let record = Box::new(WalTxnRecordV1::decode(encoded)?);
++        Ok(Self {
++            record,
++            encoded,
++            digest: Sha256::digest(encoded).into(),
++        })
++    }
++    pub(crate) fn digest(&self) -> [u8; 32] {
++        self.digest
++    }
++    pub(crate) fn page_offsets(&self) -> Result<Vec<u64>, String> {
++        self.record.page_offsets()
++    }
+     pub(crate) fn record(&self) -> &WalTxnRecordV1 {
+         &self.record
+     }
+@@ -535,6 +551,10 @@ impl WalTxnRecordV1 {
+     /// Offsets point directly into encode() output; the prefix has one source of truth.
+     pub fn encoded_page_offsets(&self) -> Result<Vec<u64>, String> {
+         self.validate()?;
++        self.page_offsets()
++    }
++
++    fn page_offsets(&self) -> Result<Vec<u64>, String> {
+         let prefix = ENVELOPE_SIZE + self.encoded_prefix(false)?.len();
+         let stride = 4 + WAL_FRAME_HEADER_SIZE + self.page_size as usize;
+         Ok((0..self.frames.len())
+diff --git a/src/storage/recovery/tests.rs b/src/storage/recovery/tests.rs
+index eaa3a74..85fe96b 100644
+--- a/src/storage/recovery/tests.rs
++++ b/src/storage/recovery/tests.rs
+@@ -274,3 +274,85 @@ fn unpublished_first_recovery_root_can_be_rebuilt_from_adopted_g0_commits() {
+     assert_eq!(recovered.cursor.seq, 1);
+     assert_eq!(recovered.streams.len(), 1);
+ }
++
++#[test]
++fn replay_reuses_wire_digests_and_preserves_heads_receipts_and_corruption_checks() {
++    use crate::model::protocol::{RaftCommandV1, ShardStateV1};
++    let store = TestStore::default();
++    let mut record = crate::model::protocol::tests::record_with_page_size(0, 1, 1, 4096);
++    let now = 2_000_000_000_000_000;
++    record.client_request = Some(RequestToken {
++        id: new_key(now).unwrap(),
++        digest: request_digest(b"replay"),
++    });
++    record.assign_request_identity().unwrap();
++    let identity = record.identity.clone();
++    let namespace = Namespace {
++        cluster_id: "validated-replay".into(),
++        region_id: identity.storage_shard_id,
++        incarnation: identity.shard_incarnation,
++    };
++    let initial = RecoveryState::empty(namespace.clone());
++    let mut events = Vec::new();
++    append_event(
++        &initial,
++        &mut events,
++        now,
++        EventPayload::StreamCreated {
++            created_at_micros: now,
++            identity: identity.clone(),
++            manifest_digest: [7; 32],
++        },
++    );
++    append_event(
++        &initial,
++        &mut events,
++        now + 1,
++        EventPayload::CommitWal {
++            command: record.encode().unwrap(),
++        },
++    );
++    let mut state = initial.clone();
++    archive(&store, &mut state, &events);
++    let mut expected_head = ShardStateV1::new(identity.clone()).unwrap();
++    expected_head.initialize_base([7; 32], 4096, 1).unwrap();
++    expected_head
++        .apply(&RaftCommandV1::CommitWal(Box::new(record.clone())))
++        .unwrap();
++    expected_head.archived_lsn = expected_head.commit_lsn;
++    expected_head.archived_commit_digest = expected_head.commit_digest;
++    assert_eq!(
++        state.streams[&StreamKeyV1::from(&identity)].head,
++        expected_head
++    );
++    assert_eq!(state.cursor.event_digest, digest(events.last().unwrap()));
++    let receipt = state.receipts.values().next().unwrap();
++    assert_eq!(receipt.commit_digest, record.digest().unwrap());
++    assert_eq!(receipt.token, record.client_request.unwrap());
++    // Per-event/public and archive replay reach the same event cut.
++    let mut single = initial.clone();
++    for bytes in &events {
++        single
++            .apply_event(&RegionEvent::decode(bytes).unwrap())
++            .unwrap();
++    }
++    assert_eq!(
++        single.streams[&StreamKeyV1::from(&identity)].head,
++        expected_head
++    );
++    assert_eq!(single.receipts, state.receipts);
++    let commit_bytes = store
++        .read_optional(&namespace.commit_key(1).unwrap(), journal::MAX_COMMIT_BYTES)
++        .unwrap()
++        .unwrap();
++    let commit = ArchiveCommit::decode(&commit_bytes).unwrap();
++    let mut corrupt = events.clone();
++    *corrupt.last_mut().unwrap().last_mut().unwrap() ^= 1;
++    let mut rejected = initial.clone();
++    assert!(rejected.apply_archive(&commit, &corrupt).is_err());
++    assert_eq!(rejected.encode().unwrap(), initial.encode().unwrap());
++    let mut broken_chain = events.clone();
++    broken_chain[1][20] ^= 1;
++    assert!(rejected.apply_archive(&commit, &broken_chain).is_err());
++    assert_eq!(rejected.encode().unwrap(), initial.encode().unwrap());
++}

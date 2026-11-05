@@ -1,0 +1,160 @@
+{
+  "write_1": {
+    "previous": {
+      "wall_ops_per_second": 620.2016694635673,
+      "wall_seconds": 1.612378762,
+      "p50_ms": 1.202496,
+      "p99_ms": 8.716441,
+      "max_ms": 66.764647
+    },
+    "current": {
+      "wall_ops_per_second": 627.0787720080702,
+      "wall_seconds": 1.594695985,
+      "p50_ms": 1.197722,
+      "p99_ms": 8.578716,
+      "max_ms": 80.96436299999999
+    },
+    "sqlite_historical": {
+      "wall_ops_per_second": 1210.1645418129713,
+      "wall_seconds": 0.826333912,
+      "p50_ms": 0.784229,
+      "p99_ms": 1.459176,
+      "max_ms": 3.015752
+    }
+  },
+  "write_10": {
+    "previous": {
+      "wall_ops_per_second": 569.1100301738724,
+      "wall_seconds": 1.75712946,
+      "p50_ms": 1.540214,
+      "p99_ms": 3.460928,
+      "max_ms": 55.041331
+    },
+    "current": {
+      "wall_ops_per_second": 568.4692507697325,
+      "wall_seconds": 1.759110099,
+      "p50_ms": 1.545278,
+      "p99_ms": 3.535949,
+      "max_ms": 56.948541
+    },
+    "sqlite_historical": {
+      "wall_ops_per_second": 718.4428060247689,
+      "wall_seconds": 1.391899246,
+      "p50_ms": 1.6604160000000001,
+      "p99_ms": 2.07805,
+      "max_ms": 4.185786
+    }
+  },
+  "write_100": {
+    "previous": {
+      "wall_ops_per_second": 171.47582124816472,
+      "wall_seconds": 0.583172597,
+      "p50_ms": 4.515465,
+      "p99_ms": 6.166991,
+      "max_ms": 123.872376
+    },
+    "current": {
+      "wall_ops_per_second": 168.31055331624816,
+      "wall_seconds": 0.594139809,
+      "p50_ms": 4.551692,
+      "p99_ms": 8.318137,
+      "max_ms": 132.84939300000002
+    },
+    "sqlite_historical": {
+      "wall_ops_per_second": 694.7920141495227,
+      "wall_seconds": 0.143927964,
+      "p50_ms": 1.394152,
+      "p99_ms": 2.022772,
+      "max_ms": 2.389663
+    }
+  },
+  "hot_point": {
+    "previous": {
+      "wall_ops_per_second": 209722.06478503332,
+      "wall_seconds": 0.047682155,
+      "p50_ms": 0.00424,
+      "p99_ms": 0.006491,
+      "max_ms": 0.031000999999999997
+    },
+    "current": {
+      "wall_ops_per_second": 210646.60608821354,
+      "wall_seconds": 0.047472875,
+      "p50_ms": 0.0042,
+      "p99_ms": 0.005366,
+      "max_ms": 0.037456
+    },
+    "sqlite_historical": {
+      "wall_ops_per_second": 217025.4701742873,
+      "wall_seconds": 0.046077541,
+      "p50_ms": 0.004067,
+      "p99_ms": 0.0066370000000000005,
+      "max_ms": 0.031846
+    }
+  },
+  "cold_point": {
+    "previous": {
+      "wall_ops_per_second": 84.23808449123307,
+      "wall_seconds": 5.935557569,
+      "p50_ms": 8.646783,
+      "p99_ms": 63.166287000000004,
+      "max_ms": 99.953025
+    },
+    "current": {
+      "wall_ops_per_second": 79.85362278994361,
+      "wall_seconds": 6.261456682,
+      "p50_ms": 9.633593,
+      "p99_ms": 78.579996,
+      "max_ms": 113.907153
+    },
+    "sqlite_historical": {
+      "wall_ops_per_second": 111838.35867814218,
+      "wall_seconds": 0.004470738,
+      "p50_ms": 0.007652999999999999,
+      "p99_ms": 0.017872000000000002,
+      "max_ms": 0.069146
+    }
+  },
+  "cold_range_1000": {
+    "previous": {
+      "wall_ops_per_second": 16.003719456446312,
+      "wall_seconds": 1.249709485,
+      "p50_ms": 56.40813,
+      "p99_ms": 131.77645299999998,
+      "max_ms": 131.77645299999998
+    },
+    "current": {
+      "wall_ops_per_second": 16.826873478095532,
+      "wall_seconds": 1.188574932,
+      "p50_ms": 51.878685,
+      "p99_ms": 175.183941,
+      "max_ms": 175.183941
+    },
+    "sqlite_historical": {
+      "wall_ops_per_second": 2630.3464915978184,
+      "wall_seconds": 0.007603561,
+      "p50_ms": 0.339941,
+      "p99_ms": 0.844963,
+      "max_ms": 0.844963
+    }
+  },
+  "rotation_stress": {
+    "previous": {
+      "count": 10000,
+      "max_ms": 1589.6661029999998,
+      "p50_ms": 4.6717770000000005,
+      "p95_ms": 6.122923,
+      "p99_ms": 27.962786,
+      "wall_ops_per_second": 151.2582094239821,
+      "wall_seconds": 66.1121141
+    },
+    "current": {
+      "count": 10000,
+      "max_ms": 562.9668330000001,
+      "p50_ms": 4.660794,
+      "p95_ms": 5.741385,
+      "p99_ms": 26.842927,
+      "wall_ops_per_second": 158.29637941041184,
+      "wall_seconds": 63.172638801
+    }
+  }
+}

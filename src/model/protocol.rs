@@ -208,6 +208,22 @@ impl<'a> ValidatedWalTxn<'a> {
             digest,
         })
     }
+    /// For bytes already bound by a journal/segment digest chain. Validate the
+    /// WAL itself and cache its exact wire digest for head/receipt reuse.
+    pub(crate) fn from_bytes(encoded: &'a [u8]) -> Result<Self, String> {
+        let record = Box::new(WalTxnRecordV1::decode(encoded)?);
+        Ok(Self {
+            record,
+            encoded,
+            digest: Sha256::digest(encoded).into(),
+        })
+    }
+    pub(crate) fn digest(&self) -> [u8; 32] {
+        self.digest
+    }
+    pub(crate) fn page_offsets(&self) -> Result<Vec<u64>, String> {
+        self.record.page_offsets()
+    }
     pub(crate) fn record(&self) -> &WalTxnRecordV1 {
         &self.record
     }
@@ -535,6 +551,10 @@ impl WalTxnRecordV1 {
     /// Offsets point directly into encode() output; the prefix has one source of truth.
     pub fn encoded_page_offsets(&self) -> Result<Vec<u64>, String> {
         self.validate()?;
+        self.page_offsets()
+    }
+
+    fn page_offsets(&self) -> Result<Vec<u64>, String> {
         let prefix = ENVELOPE_SIZE + self.encoded_prefix(false)?.len();
         let stride = 4 + WAL_FRAME_HEADER_SIZE + self.page_size as usize;
         Ok((0..self.frames.len())

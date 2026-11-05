@@ -8,7 +8,7 @@ pub struct RecoveryPublication {
     pub pending: Option<Vec<u8>>,
 }
 impl PersistentStateMachine {
-    pub async fn recovery_needs_work(&self, seq: u64, time: i64) -> bool {
+    pub async fn recovery_needs_work(&self, seq: u64, time: i64, interval_micros: i64) -> bool {
         let state = self.state.read().await;
         let GroupState::Region(r) = &state.group else {
             return false;
@@ -17,7 +17,7 @@ impl PersistentStateMachine {
             || (seq > 0
                 && r.recovery.current.as_ref().is_none_or(|b| {
                     RecoveryRoot::decode(b)
-                        .is_ok_and(|root| time.saturating_sub(root.cursor.time) >= 60_000_000)
+                        .is_ok_and(|root| time.saturating_sub(root.cursor.time) >= interval_micros)
                 }))
     }
     pub async fn recovery_publication(&self) -> Result<RecoveryPublication, String> {
