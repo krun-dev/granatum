@@ -12,12 +12,9 @@ fn oversized_catchup_batch_splits_before_serialization_or_network_io() {
         let entries = (1..=2)
             .map(|index| openraft::Entry {
                 log_id: openraft::LogId::new(openraft::CommittedLeaderId::new(1, 1), index),
-                payload: openraft::EntryPayload::Normal(vec![
-                    0;
-                    crate::model::protocol::MAX_RECORD_BYTES
-                        / 2
-                        + 1024 * 1024
-                ]),
+                payload: openraft::EntryPayload::Normal(
+                    vec![0; crate::model::protocol::MAX_RECORD_BYTES / 2 + 1024 * 1024].into(),
+                ),
             })
             .collect();
         let result = peer

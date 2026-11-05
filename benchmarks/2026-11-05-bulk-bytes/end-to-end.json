@@ -1,0 +1,203 @@
+{
+  "write_1": {
+    "previous": {
+      "count": 1000,
+      "wall_ops_per_second": 627.0787720080702,
+      "wall_seconds": 1.594695985,
+      "p50_ms": 1.197722,
+      "p99_ms": 8.578716,
+      "max_ms": 80.96436299999999
+    },
+    "current": {
+      "count": 1000,
+      "wall_ops_per_second": 640.7795381428461,
+      "wall_seconds": 1.560599146,
+      "p50_ms": 1.218875,
+      "p99_ms": 8.100226000000001,
+      "max_ms": 67.897116
+    },
+    "sqlite_historical": {
+      "count": 1000,
+      "wall_ops_per_second": 1210.1645418129713,
+      "wall_seconds": 0.826333912,
+      "p50_ms": 0.784229,
+      "p99_ms": 1.459176,
+      "max_ms": 3.015752
+    },
+    "tps_change_percent": 2.1848556746551173,
+    "sqlite_time_ratio": 1.888581750472804,
+    "current_rounds": [
+      645.1716080734328,
+      640.7795381428461,
+      639.4104557845354
+    ]
+  },
+  "write_10": {
+    "previous": {
+      "count": 1000,
+      "wall_ops_per_second": 568.4692507697325,
+      "wall_seconds": 1.759110099,
+      "p50_ms": 1.545278,
+      "p99_ms": 3.535949,
+      "max_ms": 56.948541
+    },
+    "current": {
+      "count": 1000,
+      "wall_ops_per_second": 596.5710142102471,
+      "wall_seconds": 1.6762463749999998,
+      "p50_ms": 1.507539,
+      "p99_ms": 2.999529,
+      "max_ms": 38.747231
+    },
+    "sqlite_historical": {
+      "count": 1000,
+      "wall_ops_per_second": 718.4428060247689,
+      "wall_seconds": 1.391899246,
+      "p50_ms": 1.6604160000000001,
+      "p99_ms": 2.07805,
+      "max_ms": 4.185786
+    },
+    "tps_change_percent": 4.943409586791825,
+    "sqlite_time_ratio": 1.2042871492438467,
+    "current_rounds": [
+      599.5182620166063,
+      596.5710142102471,
+      579.5743609023235
+    ]
+  },
+  "write_100": {
+    "previous": {
+      "count": 100,
+      "wall_ops_per_second": 168.31055331624816,
+      "wall_seconds": 0.594139809,
+      "p50_ms": 4.551692,
+      "p99_ms": 8.318137,
+      "max_ms": 132.84939300000002
+    },
+    "current": {
+      "count": 100,
+      "wall_ops_per_second": 196.7735749240052,
+      "wall_seconds": 0.508198319,
+      "p50_ms": 3.636717,
+      "p99_ms": 6.0693079999999995,
+      "max_ms": 132.213556
+    },
+    "sqlite_historical": {
+      "count": 100,
+      "wall_ops_per_second": 694.7920141495227,
+      "wall_seconds": 0.143927964,
+      "p50_ms": 1.394152,
+      "p99_ms": 2.022772,
+      "max_ms": 2.389663
+    },
+    "tps_change_percent": 16.911014221595643,
+    "sqlite_time_ratio": 3.5309213364541168,
+    "current_rounds": [
+      200.5931567728816,
+      196.7735749240052,
+      191.79867043934138
+    ]
+  },
+  "hot_point": {
+    "previous": {
+      "count": 10000,
+      "wall_ops_per_second": 210646.60608821354,
+      "wall_seconds": 0.047472875,
+      "p50_ms": 0.0042,
+      "p99_ms": 0.005366,
+      "max_ms": 0.037456
+    },
+    "current": {
+      "count": 10000,
+      "wall_ops_per_second": 199202.53250163622,
+      "wall_seconds": 0.050200165,
+      "p50_ms": 0.00435,
+      "p99_ms": 0.007823,
+      "max_ms": 0.032929
+    },
+    "sqlite_historical": {
+      "count": 10000,
+      "wall_ops_per_second": 217025.4701742873,
+      "wall_seconds": 0.046077541,
+      "p50_ms": 0.004067,
+      "p99_ms": 0.0066370000000000005,
+      "max_ms": 0.031846
+    },
+    "tps_change_percent": -5.432830748663864,
+    "sqlite_time_ratio": 1.08947144119518
+  },
+  "cold_point": {
+    "previous": {
+      "count": 500,
+      "wall_ops_per_second": 79.85362278994361,
+      "wall_seconds": 6.261456682,
+      "p50_ms": 9.633593,
+      "p99_ms": 78.579996,
+      "max_ms": 113.907153
+    },
+    "current": {
+      "count": 500,
+      "wall_ops_per_second": 78.49905355873398,
+      "wall_seconds": 6.369503546,
+      "p50_ms": 9.813457,
+      "p99_ms": 57.751822000000004,
+      "max_ms": 204.016993
+    },
+    "sqlite_historical": {
+      "count": 500,
+      "wall_ops_per_second": 111838.35867814218,
+      "wall_seconds": 0.004470738,
+      "p50_ms": 0.007652999999999999,
+      "p99_ms": 0.017872000000000002,
+      "max_ms": 0.069146
+    },
+    "tps_change_percent": -1.6963153127978359,
+    "sqlite_time_ratio": 1424.709644358493
+  },
+  "cold_range_1000": {
+    "previous": {
+      "count": 20,
+      "wall_ops_per_second": 16.826873478095532,
+      "wall_seconds": 1.188574932,
+      "p50_ms": 51.878685,
+      "p99_ms": 175.183941,
+      "max_ms": 175.183941
+    },
+    "current": {
+      "count": 20,
+      "wall_ops_per_second": 14.456148894309019,
+      "wall_seconds": 1.383494328,
+      "p50_ms": 60.739749,
+      "p99_ms": 171.978432,
+      "max_ms": 171.978432
+    },
+    "sqlite_historical": {
+      "count": 20,
+      "wall_ops_per_second": 2630.3464915978184,
+      "wall_seconds": 0.007603561,
+      "p50_ms": 0.339941,
+      "p99_ms": 0.844963,
+      "max_ms": 0.844963
+    },
+    "tps_change_percent": -14.088919054823911,
+    "sqlite_time_ratio": 181.9534725900141
+  },
+  "rotation_stress": {
+    "previous": {
+      "count": 10000,
+      "wall_ops_per_second": 158.29637941041184,
+      "wall_seconds": 63.172638801,
+      "p50_ms": 4.660794,
+      "p99_ms": 26.842927,
+      "max_ms": 562.9668330000001
+    },
+    "current": {
+      "count": 10000,
+      "wall_ops_per_second": 179.32838086581677,
+      "wall_seconds": 55.763621752,
+      "p50_ms": 3.855683,
+      "p99_ms": 20.862356,
+      "max_ms": 694.959105
+    }
+  }
+}

@@ -38,6 +38,7 @@ pub enum RpcRequest<C = AppendCommitRequest> {
         cluster_id: String,
         target: NodeId,
         group: crate::keeper::node::RaftGroup,
+        #[serde(with = "serde_bytes")]
         payload: Vec<u8>,
     },
     RaftAdmin {
@@ -164,6 +165,7 @@ pub struct CommittedRegionRecord {
     pub commit_lsn: u64,
     pub request_id: RequestId,
     pub request_digest: RequestDigest,
+    #[serde(with = "serde_bytes")]
     pub command: Vec<u8>,
 }
 
@@ -239,7 +241,7 @@ pub struct KeeperMetrics {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RpcResponse {
-    RaftPeer(Vec<u8>),
+    RaftPeer(#[serde(with = "serde_bytes")] Vec<u8>),
     RaftStatus(crate::keeper::node::RaftGroupStatus),
     ClientRequest(Option<crate::model::request::RequestReceipt>),
     ClusterMap(ClusterMap),

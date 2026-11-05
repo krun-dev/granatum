@@ -177,6 +177,9 @@ pub struct AppendCommitRequest {
     pub request_id: RequestId,
     pub request_digest: RequestDigest,
     pub command_digest: RequestDigest,
+    // The command is already encoded; preserve its bincode wire representation
+    // while serializing/deserializing the payload as one byte block.
+    #[serde(with = "serde_bytes")]
     pub command: Vec<u8>,
 }
 

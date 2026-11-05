@@ -14,12 +14,14 @@ benchmarks = []
 
 [dependencies]
 bincode = "1.3.3"
+bytes = { version = "1.12.1", features = ["serde"] }
 hex = "0.4.3"
 http = "1.5"
 openraft = { version = "=0.9.25", features = ["serde", "storage-v2"] }
 opendal = { version = "=0.59.1", default-features = false, features = ["blocking", "executors-tokio", "http-transport-reqwest", "services-s3", "layers-timeout"] }
 redb = "=4.3.0"
 serde = { version = "1.0.228", features = ["derive"] }
+serde_bytes = "0.11.19"
 serde_json = "1.0.145"
 sha2 = "0.10.9"
 tokio = { version = "1.48.0", features = ["net", "rt-multi-thread", "sync", "time"] }

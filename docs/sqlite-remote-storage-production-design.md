@@ -102,7 +102,9 @@ sequenceDiagram
 
 VFS 捕获 WAL header、salt、frame checksum 链、提交帧及完整事务边界，处理 FULL 模式下末尾提交帧重复/对齐。WAL 的 `xSync` 保留为远端提交屏障，**不再调用父 VFS 刷 Compute 本地 WAL**；TEMP 的同步仍委托父 VFS。`wal_syncs` 是提交回调次数，不是 Compute fsync 次数。
 
-RPC 路由只读取 WAL 前缀 identity；编码及路由重试借用请求，避免整笔深拷贝。Keeper 入口与 Raft apply 分别验证信任边界。内部 `ValidatedWalTxn` 绑定不可变记录、原始编码与摘要，apply/Journal 复用它们。规范请求摘要流式计算；持久字节和幂等语义未因此改变。
+RPC 路由只读取 WAL 前缀 identity；编码及路由重试借用请求，避免整笔深拷贝。已编码的 WAL command 和 Raft peer payload 使用 Serde 整块字节接口；Raft 应用数据使用共享不可变的 `bytes::Bytes`，entry 克隆共享 payload，日志与 peer 编码也走整块字节路径。各层仍有外层编码及缓冲复制，不是端到端零复制；bincode 请求和日志字节保持兼容。
+
+Keeper 入口与 Raft apply 分别验证信任边界。内部 `ValidatedWalTxn` 绑定不可变记录、原始编码与摘要，apply/Journal 复用它们。规范请求摘要流式计算；持久字节和幂等语义未因此改变。
 
 Raft 状态机原子检查 identity、epoch、连续 LSN、请求冲突和容量，再发布 head、幂等回执及 `CommitWal` 事件。正常 apply 不访问 S3。已确认回执丢失时，客户端保留原请求身份查询结果；提交后超时不能当作“肯定没写入”来换 key 重做。
 

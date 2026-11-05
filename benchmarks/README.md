@@ -1,6 +1,6 @@
 # Granatum 与单机 SQLite 性能对照
 
-最新结果：[独立恢复维护的端到端复测](2026-11-05-independent-recovery/README.md)。架构说明见[当前实现](../docs/sqlite-remote-storage-production-design.md)，计时解释与待验证瓶颈见[性能分析](../docs/performance.md)。
+最新结果：[WAL 整块字节编解码的端到端复测](2026-11-05-bulk-bytes/README.md)。架构说明见[当前实现](../docs/sqlite-remote-storage-production-design.md)，计时解释与待验证瓶颈见[性能分析](../docs/performance.md)。
 
 ## 默认运行与单 Keeper 复测
 
@@ -99,7 +99,8 @@ SQLite 冷读没有清 OS page cache；Granatum 的对象存储冷读与其条�
 
 | 记录 | 用途 |
 | --- | --- |
-| [独立恢复维护](2026-11-05-independent-recovery/README.md) | 最新：恢复线程与归档解耦，端到端对照 |
+| [WAL 整块字节编解码](2026-11-05-bulk-bytes/README.md) | 最新：RPC/日志整块字节处理与 Raft 共享缓冲，端到端对照 |
+| [独立恢复维护](2026-11-05-independent-recovery/README.md) | 恢复线程与归档解耦，端到端对照 |
 | [RPC 与恢复回放](2026-11-04-rpc-recovery/README.md) | 借用 RPC 请求、恢复回放复用；恢复仍与归档串行 |
 | [WAL 编码与验证复用](2026-11-04-wal-reuse/README.md) | 前一轮：Compute 大缓冲/clone 与 Keeper apply 去重 |
 | [归档准入与有界追赶](2026-11-04-archive-admission/README.md) | 修复积压上限直接报错，验证重启长写 |

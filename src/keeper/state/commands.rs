@@ -121,8 +121,12 @@ impl RaftAppResponse {
     }
 }
 
-pub fn encode_request(request: &RaftAppRequest) -> Result<Vec<u8>, String> {
-    bincode::serialize(request).map_err(|error| format!("encode Raft application request: {error}"))
+pub fn encode_request(request: &RaftAppRequest) -> Result<bytes::Bytes, String> {
+    // Share the immutable encoding across Raft entry clones. Bytes also uses
+    // Serde's bulk byte path when an entry is persisted or sent to a peer.
+    bincode::serialize(request)
+        .map(bytes::Bytes::from)
+        .map_err(|error| format!("encode Raft application request: {error}"))
 }
 
 pub fn decode_response(bytes: &[u8]) -> Result<RaftAppResponse, String> {

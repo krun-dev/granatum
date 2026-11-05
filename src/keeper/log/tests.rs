@@ -19,7 +19,7 @@ fn log_id(index: u64) -> LogId<NodeId> {
 fn entry(index: u64) -> Entry<RaftTypeConfig> {
     Entry {
         log_id: log_id(index),
-        payload: EntryPayload::Normal(vec![index as u8]),
+        payload: EntryPayload::Normal(vec![index as u8].into()),
     }
 }
 

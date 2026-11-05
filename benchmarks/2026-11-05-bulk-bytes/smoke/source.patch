@@ -1,0 +1,400 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 30fc691..b7b77f3 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -215,6 +215,9 @@ name = "bytes"
+ version = "1.12.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
++dependencies = [
++ "serde",
++]
+ 
+ [[package]]
+ name = "cc"
+@@ -714,6 +717,7 @@ name = "granatum"
+ version = "0.1.0"
+ dependencies = [
+  "bincode",
++ "bytes",
+  "cc",
+  "futures",
+  "hex",
+@@ -722,6 +726,7 @@ dependencies = [
+  "openraft",
+  "redb",
+  "serde",
++ "serde_bytes",
+  "serde_json",
+  "sha2 0.10.9",
+  "tokio",
+@@ -1970,6 +1975,16 @@ dependencies = [
+  "serde_derive",
+ ]
+ 
++[[package]]
++name = "serde_bytes"
++version = "0.11.19"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "a5d440709e79d88e51ac01c4b72fc6cb7314017bb7da9eeff678aa94c10e3ea8"
++dependencies = [
++ "serde",
++ "serde_core",
++]
++
+ [[package]]
+ name = "serde_core"
+ version = "1.0.229"
+diff --git a/Cargo.toml b/Cargo.toml
+index f834d7f..205aef2 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -14,12 +14,14 @@ benchmarks = []
+ 
+ [dependencies]
+ bincode = "1.3.3"
++bytes = { version = "1.12.1", features = ["serde"] }
+ hex = "0.4.3"
+ http = "1.5"
+ openraft = { version = "=0.9.25", features = ["serde", "storage-v2"] }
+ opendal = { version = "=0.59.1", default-features = false, features = ["blocking", "executors-tokio", "http-transport-reqwest", "services-s3", "layers-timeout"] }
+ redb = "=4.3.0"
+ serde = { version = "1.0.228", features = ["derive"] }
++serde_bytes = "0.11.19"
+ serde_json = "1.0.145"
+ sha2 = "0.10.9"
+ tokio = { version = "1.48.0", features = ["net", "rt-multi-thread", "sync", "time"] }
+diff --git a/src/keeper/client.rs b/src/keeper/client.rs
+index 44a3b83..4cba549 100644
+--- a/src/keeper/client.rs
++++ b/src/keeper/client.rs
+@@ -177,6 +177,9 @@ pub struct AppendCommitRequest {
+     pub request_id: RequestId,
+     pub request_digest: RequestDigest,
+     pub command_digest: RequestDigest,
++    // The command is already encoded; preserve its bincode wire representation
++    // while serializing/deserializing the payload as one byte block.
++    #[serde(with = "serde_bytes")]
+     pub command: Vec<u8>,
+ }
+ 
+diff --git a/src/keeper/log.rs b/src/keeper/log.rs
+index e27d0c8..bad3e6f 100644
+--- a/src/keeper/log.rs
++++ b/src/keeper/log.rs
+@@ -14,7 +14,7 @@ pub type NodeId = u64;
+ 
+ openraft::declare_raft_types!(
+     pub RaftTypeConfig:
+-        D = Vec<u8>,
++        D = bytes::Bytes,
+         R = Vec<u8>,
+         NodeId = NodeId,
+         Node = BasicNode,
+diff --git a/src/keeper/log/durable/tests.rs b/src/keeper/log/durable/tests.rs
+index faa916d..b1c5297 100644
+--- a/src/keeper/log/durable/tests.rs
++++ b/src/keeper/log/durable/tests.rs
+@@ -25,7 +25,7 @@ impl Drop for Root {
+ fn entry(index: u64) -> Entry<RaftTypeConfig> {
+     Entry {
+         log_id: LogId::new(CommittedLeaderId::new(3, 1), index),
+-        payload: EntryPayload::Normal(vec![index as u8; 1024]),
++        payload: EntryPayload::Normal(vec![index as u8; 1024].into()),
+     }
+ }
+ 
+@@ -88,7 +88,7 @@ fn truncation_and_replacement_do_not_resurrect_the_old_suffix() {
+     log.truncate(entry(2).log_id).unwrap();
+     let replacement = Entry {
+         log_id: LogId::new(CommittedLeaderId::new(4, 2), 2),
+-        payload: EntryPayload::Normal(vec![99]),
++        payload: EntryPayload::Normal(vec![99].into()),
+     };
+     log.append_entries(std::slice::from_ref(&replacement))
+         .unwrap();
+@@ -109,7 +109,7 @@ fn purge_rewrites_a_bounded_log_and_preserves_vote_and_tail() {
+     log.save_vote(vote).unwrap();
+     let entries = (1..=40)
+         .map(|i| Entry {
+-            payload: EntryPayload::Normal(vec![0x42; 64 * 1024]),
++            payload: EntryPayload::Normal(vec![0x42; 64 * 1024].into()),
+             ..entry(i)
+         })
+         .collect::<Vec<_>>();
+@@ -182,7 +182,7 @@ fn process_crashes_at_append_and_replacement_boundaries_preserve_durable_state()
+         log.save_vote(vote).unwrap();
+         let entries = (1..=40)
+             .map(|i| Entry {
+-                payload: EntryPayload::Normal(vec![0x42; 64 * 1024]),
++                payload: EntryPayload::Normal(vec![0x42; 64 * 1024].into()),
+                 ..entry(i)
+             })
+             .collect::<Vec<_>>();
+@@ -217,3 +217,84 @@ fn process_crashes_at_append_and_replacement_boundaries_preserve_durable_state()
+         log.append_entries(&[entry(42)]).unwrap();
+     }
+ }
++
++openraft::declare_raft_types!(
++    LegacyRaftConfig:
++        D = Vec<u8>,
++        R = Vec<u8>,
++        NodeId = NodeId,
++        Node = BasicNode,
++);
++
++#[derive(Debug, PartialEq, Serialize, Deserialize)]
++enum LegacyMutation {
++    Entry(Entry<LegacyRaftConfig>),
++    Vote(Vote<NodeId>),
++    Truncate(u64),
++    Purge(LogId<NodeId>),
++}
++
++#[test]
++fn bulk_entries_reopen_old_log_and_preserve_frame_bytes() {
++    let root = Root::new();
++    let mut file = File::create(root.path()).unwrap();
++    file.write_all(MAGIC).unwrap();
++    let mut expected = Vec::new();
++    for (i, size) in [0, 1, 20 * 1024, 143 * 1024, 1024 * 1024]
++        .into_iter()
++        .enumerate()
++    {
++        let payload: Vec<u8> = (0..size).map(|i| i as u8).collect();
++        let current = Entry::<RaftTypeConfig> {
++            log_id: entry(i as u64 + 1).log_id,
++            payload: EntryPayload::Normal(payload.clone().into()),
++        };
++        let old = LegacyMutation::Entry(Entry::<LegacyRaftConfig> {
++            log_id: current.log_id,
++            payload: EntryPayload::Normal(payload),
++        });
++        let old_bytes = bincode::serialize(&old).unwrap();
++        let new_bytes = bincode::serialize(&Mutation::Entry(current.clone())).unwrap();
++        assert_eq!(new_bytes, old_bytes);
++        assert_eq!(
++            bincode::deserialize::<LegacyMutation>(&new_bytes).unwrap(),
++            old
++        );
++        // Produce a real on-disk frame using only the legacy serializer.
++        file.write_all(FRAME_MAGIC).unwrap();
++        file.write_all(&(old_bytes.len() as u64).to_le_bytes())
++            .unwrap();
++        file.write_all(&Sha256::digest(&old_bytes)).unwrap();
++        file.write_all(&old_bytes).unwrap();
++        expected.push(current);
++    }
++    file.sync_all().unwrap();
++    drop(file);
++    let mut log = DurableLog::open(root.path(), true).unwrap();
++    assert_eq!(log.read(..).unwrap(), expected);
++    let next = entry(6);
++    log.append_entries(std::slice::from_ref(&next)).unwrap();
++    expected.push(next);
++    drop(log);
++    assert_eq!(
++        DurableLog::open(root.path(), true)
++            .unwrap()
++            .read(..)
++            .unwrap(),
++        expected
++    );
++}
++
++#[test]
++fn raft_entry_clones_share_the_encoded_payload() {
++    let entry = entry(1);
++    let cloned = entry.clone();
++    let (EntryPayload::Normal(original), EntryPayload::Normal(copy)) =
++        (entry.payload, cloned.payload)
++    else {
++        panic!("expected application entries");
++    };
++    assert_eq!(original.as_ptr(), copy.as_ptr());
++    drop(original);
++    assert_eq!(&copy[..], &[1; 1024]);
++}
+diff --git a/src/keeper/log/tests.rs b/src/keeper/log/tests.rs
+index a36e37b..b33a15d 100644
+--- a/src/keeper/log/tests.rs
++++ b/src/keeper/log/tests.rs
+@@ -19,7 +19,7 @@ fn log_id(index: u64) -> LogId<NodeId> {
+ fn entry(index: u64) -> Entry<RaftTypeConfig> {
+     Entry {
+         log_id: log_id(index),
+-        payload: EntryPayload::Normal(vec![index as u8]),
++        payload: EntryPayload::Normal(vec![index as u8].into()),
+     }
+ }
+ 
+diff --git a/src/keeper/node/network/tests.rs b/src/keeper/node/network/tests.rs
+index 57fbc84..b38da91 100644
+--- a/src/keeper/node/network/tests.rs
++++ b/src/keeper/node/network/tests.rs
+@@ -12,12 +12,9 @@ fn oversized_catchup_batch_splits_before_serialization_or_network_io() {
+         let entries = (1..=2)
+             .map(|index| openraft::Entry {
+                 log_id: openraft::LogId::new(openraft::CommittedLeaderId::new(1, 1), index),
+-                payload: openraft::EntryPayload::Normal(vec![
+-                    0;
+-                    crate::model::protocol::MAX_RECORD_BYTES
+-                        / 2
+-                        + 1024 * 1024
+-                ]),
++                payload: openraft::EntryPayload::Normal(
++                    vec![0; crate::model::protocol::MAX_RECORD_BYTES / 2 + 1024 * 1024].into(),
++                ),
+             })
+             .collect();
+         let result = peer
+diff --git a/src/keeper/rpc.rs b/src/keeper/rpc.rs
+index 6f4a7e1..2dcc9bd 100644
+--- a/src/keeper/rpc.rs
++++ b/src/keeper/rpc.rs
+@@ -38,6 +38,7 @@ pub enum RpcRequest<C = AppendCommitRequest> {
+         cluster_id: String,
+         target: NodeId,
+         group: crate::keeper::node::RaftGroup,
++        #[serde(with = "serde_bytes")]
+         payload: Vec<u8>,
+     },
+     RaftAdmin {
+@@ -164,6 +165,7 @@ pub struct CommittedRegionRecord {
+     pub commit_lsn: u64,
+     pub request_id: RequestId,
+     pub request_digest: RequestDigest,
++    #[serde(with = "serde_bytes")]
+     pub command: Vec<u8>,
+ }
+ 
+@@ -239,7 +241,7 @@ pub struct KeeperMetrics {
+ 
+ #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+ pub enum RpcResponse {
+-    RaftPeer(Vec<u8>),
++    RaftPeer(#[serde(with = "serde_bytes")] Vec<u8>),
+     RaftStatus(crate::keeper::node::RaftGroupStatus),
+     ClientRequest(Option<crate::model::request::RequestReceipt>),
+     ClusterMap(ClusterMap),
+diff --git a/src/keeper/rpc/tests.rs b/src/keeper/rpc/tests.rs
+index ed6be8a..78d50c2 100644
+--- a/src/keeper/rpc/tests.rs
++++ b/src/keeper/rpc/tests.rs
+@@ -489,3 +489,96 @@ fn routing_reads_only_prefix_but_commit_validation_rejects_corrupt_wal() {
+     request.region_id += 1;
+     assert!(request_identity(&request).is_err());
+ }
++
++// Deliberately retain the pre-bulk representation as a compatibility oracle.
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++struct LegacyAppendCommitRequest {
++    region_id: u64,
++    placement_epoch: u64,
++    writer_epoch: u64,
++    previous_lsn: u64,
++    commit_lsn: u64,
++    request_id: RequestId,
++    request_digest: RequestDigest,
++    command_digest: RequestDigest,
++    command: Vec<u8>,
++}
++
++#[test]
++fn bulk_commit_payload_preserves_old_rpc_and_application_bytes() {
++    for size in [0, 1, 20 * 1024, 143 * 1024, 1024 * 1024] {
++        let mut current = request();
++        current.command = (0..size).map(|i| i as u8).collect();
++        let legacy = LegacyAppendCommitRequest {
++            region_id: current.region_id,
++            placement_epoch: current.placement_epoch,
++            writer_epoch: current.writer_epoch,
++            previous_lsn: current.previous_lsn,
++            commit_lsn: current.commit_lsn,
++            request_id: current.request_id,
++            request_digest: current.request_digest,
++            command_digest: current.command_digest,
++            command: current.command.clone(),
++        };
++        // The same nested type is embedded in the Raft application command.
++        let old_app = bincode::serialize(&legacy).unwrap();
++        let new_app = bincode::serialize(&current).unwrap();
++        assert_eq!(new_app, old_app);
++        assert_eq!(
++            bincode::deserialize::<AppendCommitRequest>(&old_app).unwrap(),
++            current
++        );
++        assert_eq!(
++            bincode::deserialize::<LegacyAppendCommitRequest>(&new_app).unwrap(),
++            legacy
++        );
++        for status in [false, true] {
++            let old = if status {
++                RpcRequest::GetCommitStatus {
++                    identity: rpc_identity(),
++                    request: legacy.clone(),
++                }
++            } else {
++                RpcRequest::AppendCommit {
++                    identity: rpc_identity(),
++                    request: legacy.clone(),
++                }
++            };
++            let new = if status {
++                RpcRequest::GetCommitStatus {
++                    identity: rpc_identity(),
++                    request: &current,
++                }
++            } else {
++                RpcRequest::AppendCommit {
++                    identity: rpc_identity(),
++                    request: &current,
++                }
++            };
++            let old_bytes = encode(&RequestEnvelope {
++                version: RPC_PROTOCOL_VERSION,
++                request: &old,
++            })
++            .unwrap();
++            let new_bytes = encode(&RequestEnvelope {
++                version: RPC_PROTOCOL_VERSION,
++                request: &new,
++            })
++            .unwrap();
++            assert_eq!(new_bytes, old_bytes);
++            let decoded: RequestEnvelope = decode(&old_bytes).unwrap();
++            let backwards: RequestEnvelope<RpcRequest<LegacyAppendCommitRequest>> =
++                decode(&new_bytes).unwrap();
++            assert_eq!(backwards.request, old);
++            match decoded.request {
++                RpcRequest::AppendCommit { request, .. }
++                | RpcRequest::GetCommitStatus { request, .. } => assert_eq!(request, current),
++                _ => panic!("unexpected request variant"),
++            }
++            assert!(decode::<RequestEnvelope>(&old_bytes[..old_bytes.len() - 1]).is_err());
++            let mut trailing = old_bytes;
++            trailing.push(0);
++            assert!(decode::<RequestEnvelope>(&trailing).is_err());
++        }
++    }
++}
+diff --git a/src/keeper/state/commands.rs b/src/keeper/state/commands.rs
+index 04cb09b..984c54d 100644
+--- a/src/keeper/state/commands.rs
++++ b/src/keeper/state/commands.rs
+@@ -121,8 +121,12 @@ impl RaftAppResponse {
+     }
+ }
+ 
+-pub fn encode_request(request: &RaftAppRequest) -> Result<Vec<u8>, String> {
+-    bincode::serialize(request).map_err(|error| format!("encode Raft application request: {error}"))
++pub fn encode_request(request: &RaftAppRequest) -> Result<bytes::Bytes, String> {
++    // Share the immutable encoding across Raft entry clones. Bytes also uses
++    // Serde's bulk byte path when an entry is persisted or sent to a peer.
++    bincode::serialize(request)
++        .map(bytes::Bytes::from)
++        .map_err(|error| format!("encode Raft application request: {error}"))
+ }
+ 
+ pub fn decode_response(bytes: &[u8]) -> Result<RaftAppResponse, String> {

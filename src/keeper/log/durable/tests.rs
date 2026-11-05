@@ -25,7 +25,7 @@ impl Drop for Root {
 fn entry(index: u64) -> Entry<RaftTypeConfig> {
     Entry {
         log_id: LogId::new(CommittedLeaderId::new(3, 1), index),
-        payload: EntryPayload::Normal(vec![index as u8; 1024]),
+        payload: EntryPayload::Normal(vec![index as u8; 1024].into()),
     }
 }
 
@@ -88,7 +88,7 @@ fn truncation_and_replacement_do_not_resurrect_the_old_suffix() {
     log.truncate(entry(2).log_id).unwrap();
     let replacement = Entry {
         log_id: LogId::new(CommittedLeaderId::new(4, 2), 2),
-        payload: EntryPayload::Normal(vec![99]),
+        payload: EntryPayload::Normal(vec![99].into()),
     };
     log.append_entries(std::slice::from_ref(&replacement))
         .unwrap();
@@ -109,7 +109,7 @@ fn purge_rewrites_a_bounded_log_and_preserves_vote_and_tail() {
     log.save_vote(vote).unwrap();
     let entries = (1..=40)
         .map(|i| Entry {
-            payload: EntryPayload::Normal(vec![0x42; 64 * 1024]),
+            payload: EntryPayload::Normal(vec![0x42; 64 * 1024].into()),
             ..entry(i)
         })
         .collect::<Vec<_>>();
@@ -182,7 +182,7 @@ fn process_crashes_at_append_and_replacement_boundaries_preserve_durable_state()
         log.save_vote(vote).unwrap();
         let entries = (1..=40)
             .map(|i| Entry {
-                payload: EntryPayload::Normal(vec![0x42; 64 * 1024]),
+                payload: EntryPayload::Normal(vec![0x42; 64 * 1024].into()),
                 ..entry(i)
             })
             .collect::<Vec<_>>();
@@ -216,4 +216,85 @@ fn process_crashes_at_append_and_replacement_boundaries_preserve_durable_state()
         }
         log.append_entries(&[entry(42)]).unwrap();
     }
+}
+
+openraft::declare_raft_types!(
+    LegacyRaftConfig:
+        D = Vec<u8>,
+        R = Vec<u8>,
+        NodeId = NodeId,
+        Node = BasicNode,
+);
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+enum LegacyMutation {
+    Entry(Entry<LegacyRaftConfig>),
+    Vote(Vote<NodeId>),
+    Truncate(u64),
+    Purge(LogId<NodeId>),
+}
+
+#[test]
+fn bulk_entries_reopen_old_log_and_preserve_frame_bytes() {
+    let root = Root::new();
+    let mut file = File::create(root.path()).unwrap();
+    file.write_all(MAGIC).unwrap();
+    let mut expected = Vec::new();
+    for (i, size) in [0, 1, 20 * 1024, 143 * 1024, 1024 * 1024]
+        .into_iter()
+        .enumerate()
+    {
+        let payload: Vec<u8> = (0..size).map(|i| i as u8).collect();
+        let current = Entry::<RaftTypeConfig> {
+            log_id: entry(i as u64 + 1).log_id,
+            payload: EntryPayload::Normal(payload.clone().into()),
+        };
+        let old = LegacyMutation::Entry(Entry::<LegacyRaftConfig> {
+            log_id: current.log_id,
+            payload: EntryPayload::Normal(payload),
+        });
+        let old_bytes = bincode::serialize(&old).unwrap();
+        let new_bytes = bincode::serialize(&Mutation::Entry(current.clone())).unwrap();
+        assert_eq!(new_bytes, old_bytes);
+        assert_eq!(
+            bincode::deserialize::<LegacyMutation>(&new_bytes).unwrap(),
+            old
+        );
+        // Produce a real on-disk frame using only the legacy serializer.
+        file.write_all(FRAME_MAGIC).unwrap();
+        file.write_all(&(old_bytes.len() as u64).to_le_bytes())
+            .unwrap();
+        file.write_all(&Sha256::digest(&old_bytes)).unwrap();
+        file.write_all(&old_bytes).unwrap();
+        expected.push(current);
+    }
+    file.sync_all().unwrap();
+    drop(file);
+    let mut log = DurableLog::open(root.path(), true).unwrap();
+    assert_eq!(log.read(..).unwrap(), expected);
+    let next = entry(6);
+    log.append_entries(std::slice::from_ref(&next)).unwrap();
+    expected.push(next);
+    drop(log);
+    assert_eq!(
+        DurableLog::open(root.path(), true)
+            .unwrap()
+            .read(..)
+            .unwrap(),
+        expected
+    );
+}
+
+#[test]
+fn raft_entry_clones_share_the_encoded_payload() {
+    let entry = entry(1);
+    let cloned = entry.clone();
+    let (EntryPayload::Normal(original), EntryPayload::Normal(copy)) =
+        (entry.payload, cloned.payload)
+    else {
+        panic!("expected application entries");
+    };
+    assert_eq!(original.as_ptr(), copy.as_ptr());
+    drop(original);
+    assert_eq!(&copy[..], &[1; 1024]);
 }

@@ -14,7 +14,7 @@ pub type NodeId = u64;
 
 openraft::declare_raft_types!(
     pub RaftTypeConfig:
-        D = Vec<u8>,
+        D = bytes::Bytes,
         R = Vec<u8>,
         NodeId = NodeId,
         Node = BasicNode,
