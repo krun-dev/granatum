@@ -319,7 +319,7 @@ impl ArchiveReader {
                         for (position, frame, source_lsn) in &frames[first..last] {
                             let offset = (frame.offset - start) as usize;
                             let page = &bytes[offset..offset + index.page_size as usize];
-                            if crate::model::objects::digest(page) != frame.digest {
+                            if crate::model::objects::checksum(page) != frame.digest {
                                 return Err("indexed page digest disagrees with range bytes".into());
                             }
                             plan.local[*position] = Some(PageLookup::Found {

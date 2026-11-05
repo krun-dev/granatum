@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const RESTORE_MARKER: &str = ".granatum-restore.json";
-const RESTORE_MARKER_FORMAT: u32 = 1;
+const RESTORE_MARKER_FORMAT: u32 = 2;
 static RESTORE_STAGING_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -21,10 +21,10 @@ struct RestoreMarker {
     cluster_id: String,
     current_hint_revision: u64,
     resolved_revision: u64,
-    decision_sha256: String,
+    decision_digest: String,
     head_lsn: u64,
     generation: u64,
-    manifest_sha256: String,
+    manifest_digest: String,
 }
 
 struct RestoreStaging {
@@ -310,7 +310,7 @@ pub fn archive(
             "decision_id": hex::encode(result.decision_id),
             "archived_lsn": result.archived_lsn,
             "checkpoint_generation": result.checkpoint_generation,
-            "manifest_sha256": hex::encode(result.manifest_digest),
+            "manifest_digest": hex::encode(result.manifest_digest),
             "published": result.published,
         })
     );
@@ -367,10 +367,10 @@ pub fn restore(root: &Path, config: RuntimeConfig) -> Result<(), String> {
         cluster_id: config.cluster_id.clone(),
         current_hint_revision: hint_revision,
         resolved_revision,
-        decision_sha256: hex::encode(decision_id),
+        decision_digest: hex::encode(decision_id),
         head_lsn,
         generation,
-        manifest_sha256: hex::encode(manifest_digest),
+        manifest_digest: hex::encode(manifest_digest),
     };
     let runtime = Runtime::open_restored(&staging.path, config, resolved_catalog, snapshot)?;
     let view = runtime.region_view()?;
@@ -398,20 +398,20 @@ fn reopen_completed_restore(
     if marker.identity != config.identity || marker.cluster_id != config.cluster_id {
         return Err("restore completion marker belongs to another database or cluster".into());
     }
-    let manifest_digest: [u8; 32] = hex::decode(&marker.manifest_sha256)
+    let manifest_digest: [u8; 32] = hex::decode(&marker.manifest_digest)
         .ok()
         .filter(|bytes| bytes.len() == 32)
         .and_then(|bytes| bytes.try_into().ok())
         .ok_or_else(|| "restore completion marker has an invalid manifest digest".to_string())?;
-    if marker.manifest_sha256 != hex::encode(manifest_digest) {
+    if marker.manifest_digest != hex::encode(manifest_digest) {
         return Err("restore completion marker manifest digest is not canonical".into());
     }
-    let decision_id: [u8; 32] = hex::decode(&marker.decision_sha256)
+    let decision_id: [u8; 32] = hex::decode(&marker.decision_digest)
         .ok()
         .filter(|bytes| bytes.len() == 32)
         .and_then(|bytes| bytes.try_into().ok())
         .ok_or_else(|| "restore completion marker has an invalid decision digest".to_string())?;
-    if marker.decision_sha256 != hex::encode(decision_id) {
+    if marker.decision_digest != hex::encode(decision_id) {
         return Err("restore completion marker decision digest is not canonical".into());
     }
     if marker.resolved_revision == 0 || marker.generation == 0 {
@@ -442,7 +442,7 @@ fn print_restore_result(marker: &RestoreMarker) {
             "resolved_revision": marker.resolved_revision,
             "head_lsn": marker.head_lsn,
             "generation": marker.generation,
-            "manifest_sha256": marker.manifest_sha256,
+            "manifest_digest": marker.manifest_digest,
             "downloaded_database_bytes": 0,
         })
     );

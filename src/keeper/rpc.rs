@@ -30,7 +30,7 @@ pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 // Benchmark diagnostics add an optional status payload; all benchmark peers use
 // the same binary and a separate wire version. Archive admission adds a typed
 // backpressure response; reject old peers before they can misdecode it.
-const RPC_PROTOCOL_VERSION: u16 = if cfg!(feature = "benchmarks") { 18 } else { 17 };
+const RPC_PROTOCOL_VERSION: u16 = if cfg!(feature = "benchmarks") { 20 } else { 19 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RpcRequest<C = AppendCommitRequest> {

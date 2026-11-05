@@ -139,7 +139,18 @@ fn config() -> KeeperClientConfig {
 }
 
 fn request(epoch: u64) -> AppendCommitRequest {
-    AppendCommitRequest::new(17, epoch, 3, 8, 9, [7; 16], [8; 32], b"command".to_vec()).unwrap()
+    // Routing tests use an opaque mock command; protocol tests below use WAL.
+    AppendCommitRequest {
+        region_id: 17,
+        placement_epoch: epoch,
+        writer_epoch: 3,
+        previous_lsn: 8,
+        commit_lsn: 9,
+        request_id: [7; 16],
+        request_digest: [8; 32],
+        command_digest: [9; 32],
+        command: b"command".to_vec(),
+    }
 }
 
 fn valid_request() -> AppendCommitRequest {
@@ -166,7 +177,10 @@ fn valid_request() -> AppendCommitRequest {
 #[test]
 fn decoded_commit_checks_transport_digest_and_all_wal_identity_fields() {
     let valid = valid_request();
-    assert_eq!(valid.decode_command().unwrap().request_id, valid.request_id);
+    assert_eq!(
+        valid.validated_command().unwrap().record().request_id,
+        valid.request_id
+    );
     for field in 0..8 {
         let mut wrong = valid.clone();
         match field {
@@ -182,11 +196,14 @@ fn decoded_commit_checks_transport_digest_and_all_wal_identity_fields() {
             6 => wrong.command_digest[0] ^= 1,
             _ => {
                 *wrong.command.last_mut().unwrap() ^= 1;
-                wrong.command_digest = Sha256::digest(&wrong.command).into();
+                wrong.command_digest =
+                    crate::model::protocol::WalTxnRecordV1::encoded_position(&wrong.command)
+                        .unwrap()
+                        .1;
             }
         }
         assert!(
-            wrong.decode_command().is_err(),
+            wrong.validated_command().is_err(),
             "accepted invalid field {field}"
         );
     }

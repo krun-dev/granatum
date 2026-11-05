@@ -8,11 +8,11 @@ use granatum::keeper::state::{
     decode_response, encode_request, GroupState, PersistentStateMachine, RaftAppRequest,
     RaftAppResponse,
 };
+use granatum::model::objects::Fingerprint;
 use granatum::model::protocol::*;
 use granatum::model::request::RequestToken;
 use openraft::storage::RaftStateMachine;
 use openraft::{CommittedLeaderId, Entry, EntryPayload, LogId, RaftSnapshotBuilder};
-use sha2::{Digest, Sha256};
 use std::sync::Arc;
 // Requested Rust heap bytes are independent of macOS page compression and
 // include the backend's Vec capacity, caches, and temporary snapshot buffers.
@@ -109,14 +109,14 @@ fn catalog_commit_bytes(
         previous_revision: previous_decision_id.map(|_| revision - 1),
         previous_commit_key: previous_decision_id
             .map(|_| catalog_commit_object_key(identity, revision - 1)),
-        previous_commit_sha256: previous_decision_id.map(hex::encode),
+        previous_commit_digest: previous_decision_id.map(hex::encode),
         manifest_key: manifest_object_key(identity, manifest_digest),
-        manifest_sha256: hex::encode(manifest_digest),
+        manifest_digest: hex::encode(manifest_digest),
         archived_lsn: head_lsn,
         archived_commit_digest: hex::encode(head_commit_digest),
     };
     let bytes = serde_json::to_vec(&commit).unwrap();
-    (Sha256::digest(&bytes).into(), bytes)
+    (Fingerprint::digest(&bytes), bytes)
 }
 
 fn initialize_base_request(

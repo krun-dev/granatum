@@ -34,11 +34,11 @@ impl PersistentStateMachine {
             let mut journal = w!(transaction.open_table(JOURNAL_TABLE));
             for (seq, event) in &changes.events {
                 let key = seq.to_be_bytes();
-                let reference = w!(files.append(event));
+                let reference = w!(files.append_shared(event.clone()));
                 if let Some(range) = w!(RegionEvent::encoded_wal_range(event)) {
                     let command = &event[range.clone()];
                     let identity = w!(WalTxnRecordV1::encoded_identity(command));
-                    let lsn = w!(WalTxnRecordV1::encoded_position(command)).0;
+                    let lsn = w!(WalTxnRecordV1::encoded_lsn(command));
                     let record_key = w!(stream_record_key(&StreamKeyV1::from(&identity), lsn));
                     let shared = w!(w!(FileRef::decode(&reference))
                         .slice(range.start as u64, range.len() as u64));
@@ -793,7 +793,7 @@ impl PersistentStateMachine {
                         decision_id,
                         catalog_commit_bytes,
                         revision: 1,
-                        previous_catalog_commit_sha: [0; 32],
+                        previous_catalog_commit_digest: [0; 32],
                         base_lsn: 0,
                         base_manifest_digest: manifest_digest,
                         head_lsn: 0,
@@ -934,7 +934,7 @@ impl PersistentStateMachine {
                         decision_id,
                         catalog_commit_bytes,
                         revision,
-                        previous_catalog_commit_sha: catalog.sealed.decision_id,
+                        previous_catalog_commit_digest: catalog.sealed.decision_id,
                         base_lsn: head.base_lsn,
                         base_manifest_digest: head.base_manifest_digest,
                         head_lsn,

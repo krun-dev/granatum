@@ -193,7 +193,7 @@ impl S3Store {
         self.read_bounded_inner(key, max_bytes, None, true)
     }
 
-    /// Read an immutable object whose exact content length is authenticated by
+    /// Read an immutable object whose exact content length is specified by
     /// its parent metadata. `max_bytes` is a schema limit, not merely a hint.
     pub fn read_exact(
         &self,
@@ -331,7 +331,7 @@ impl S3Store {
                 let expected_size = u64::try_from(bytes.len())
                     .map_err(|_| format!("immutable object at {key} is too large"))?;
                 let existing = self.read_exact(key, expected_size, expected_size)?;
-                if Sha256::digest(&existing) == Sha256::digest(bytes) {
+                if existing.as_slice() == bytes {
                     Ok(())
                 } else {
                     Err(format!("immutable object collision at {key}"))

@@ -171,8 +171,8 @@ fn wal_record_and_command_round_trip_are_stable() {
     let record = record(0, 1, 1);
     let encoded = record.encode().unwrap();
     assert_eq!(
-        hex::encode(Sha256::digest(&encoded)),
-        "d6eb75cbc4dfd0085f68960f958054009791636c8668387511e86e05fc0ef295"
+        hex::encode(Fingerprint::digest(&encoded)),
+        "b8773a474533a07cb6f01c24eac0f72f47522d585848332d3132382d56310000"
     );
     assert_eq!(WalTxnRecordV1::decode(&encoded).unwrap(), record);
     assert_eq!(
@@ -240,7 +240,7 @@ fn canonical_digest_matches_encoding_with_and_without_client_request() {
             canonical.commit_timestamp_micros = 0;
             canonical.request_id = [0; 16];
             canonical.request_digest = [0; 32];
-            let expected: [u8; 32] = Sha256::digest(canonical.encode().unwrap()).into();
+            let expected: [u8; 32] = Fingerprint::digest(canonical.encode().unwrap());
             assert_eq!(record.request_digest, expected);
             assert_eq!(
                 WalTxnRecordV1::decode(&record.encode().unwrap()).unwrap(),
@@ -446,9 +446,9 @@ fn validated_wal_reuses_exact_wire_bytes_and_rejects_corruption() {
             }
             let bytes = record.encode().unwrap();
             assert_eq!(bytes, encode_envelope(WAL_RECORD_MAGIC, &body).unwrap());
-            let digest = Sha256::digest(&bytes).into();
+            let digest = WalTxnRecordV1::encoded_position(&bytes).unwrap().1;
             let checked = ValidatedWalTxn::decode(&bytes, digest).unwrap();
-            assert_eq!(checked.record(), &record);
+            assert_eq!(checked.record().encode().unwrap(), record.encode().unwrap());
             assert_eq!(checked.encoded().as_ptr(), bytes.as_ptr());
             let event = RegionEvent {
                 region_seq: 7,
@@ -474,7 +474,146 @@ fn validated_wal_reuses_exact_wire_bytes_and_rejects_corruption() {
             *corrupt.last_mut().unwrap() ^= 1;
             assert!(ValidatedWalTxn::decode(&corrupt, digest).is_err());
             // Matching outer digest must not bypass the SQLite checksum checks.
-            assert!(ValidatedWalTxn::decode(&corrupt, Sha256::digest(&corrupt).into()).is_err());
+            assert!(ValidatedWalTxn::decode(&corrupt, Fingerprint::digest(&corrupt)).is_err());
         }
     }
+}
+
+fn capture_bytes(record: &WalTxnRecordV1) -> Vec<u8> {
+    let mut bytes = record.wal_header.to_vec();
+    for frame in &record.frames {
+        bytes.extend_from_slice(&frame.frame_header);
+        bytes.extend_from_slice(&frame.page_bytes);
+    }
+    bytes
+}
+
+fn prepare_record<'a>(
+    record: &WalTxnRecordV1,
+    capture: &'a [u8],
+) -> Result<PreparedWalTxn<'a>, String> {
+    WalTxnRecordV1::prepare_capture(
+        record.identity.clone(),
+        record.writer_epoch,
+        record.wal_generation,
+        record.previous_lsn,
+        record.commit_lsn,
+        record.commit_timestamp_micros,
+        record.start_frame,
+        record.end_frame,
+        record.page_size,
+        record.db_size_after_commit,
+        record.checksum_start,
+        capture,
+        record.client_request.clone(),
+    )
+}
+
+#[test]
+fn prepared_capture_matches_owned_wire_identity_and_borrows_pages() {
+    let mut cases = vec![page_batch_record(identity(), 16)];
+    for page_size in [512, 4096, 65536] {
+        for start in [1, 3] {
+            cases.push(record_with_page_size(start as u64 - 1, 2, start, page_size));
+        }
+    }
+    for mut expected in cases {
+        for with_client in [false, true] {
+            expected.identity.placement_epoch = 7;
+            expected.client_request = with_client.then_some(crate::model::request::RequestToken {
+                id: [1; 16],
+                digest: [2; 32],
+            });
+            expected.assign_request_identity().unwrap();
+            let capture = capture_bytes(&expected);
+            let (prepared, encoded) = prepare_record(&expected, &capture).unwrap().into_parts();
+            assert_eq!(encoded, expected.encode().unwrap());
+            assert_eq!(prepared.request_id, expected.request_id);
+            assert_eq!(prepared.request_digest, expected.request_digest);
+            assert_eq!(WalTxnRecordV1::decode(&encoded).unwrap(), expected);
+            for (i, frame) in prepared.frames.iter().enumerate() {
+                let offset = 32 + i * (24 + expected.page_size as usize) + 24;
+                assert_eq!(frame.page_bytes.as_ptr(), capture[offset..].as_ptr());
+            }
+            let view = ValidatedWalTxn::decode(&encoded, expected.digest().unwrap()).unwrap();
+            for (frame, offset) in view
+                .record()
+                .frames
+                .iter()
+                .zip(view.page_offsets().unwrap())
+            {
+                assert_eq!(
+                    frame.page_bytes.as_ptr(),
+                    encoded[offset as usize..].as_ptr()
+                );
+            }
+            assert_eq!(
+                WalTxnRecordV1::encoded_lsn(&encoded).unwrap(),
+                expected.commit_lsn
+            );
+            assert_eq!(
+                WalTxnRecordV1::encoded_position(&encoded).unwrap(),
+                (expected.commit_lsn, expected.digest().unwrap())
+            );
+        }
+    }
+}
+
+#[test]
+fn prepared_and_borrowed_paths_reject_corruption_without_trusting_outer_digest() {
+    let expected = page_batch_record(identity(), 16);
+    let capture = capture_bytes(&expected);
+    // Header checksum, frame checksum, page body, and final commit-size metadata.
+    for offset in [
+        24,
+        32 + 16,
+        32 + 24,
+        capture.len() - (4096 + 24) + 4,
+        capture.len() - 1,
+    ] {
+        let mut corrupt = capture.clone();
+        corrupt[offset] ^= 1;
+        // Compute checks structure only. Page corruption must be rejected by
+        // the receiver even if Compute produced a new content fingerprint.
+        if let Ok(prepared) = prepare_record(&expected, &corrupt) {
+            let (_, bytes) = prepared.into_parts();
+            assert!(
+                ValidatedWalTxn::from_bytes(&bytes).is_err(),
+                "offset {offset}"
+            );
+        }
+    }
+    assert!(prepare_record(&expected, &capture[..capture.len() - 1]).is_err());
+    let mut invalid_token = expected.clone();
+    invalid_token.client_request = Some(crate::model::request::RequestToken {
+        id: [0; 16],
+        digest: [2; 32],
+    });
+    assert!(prepare_record(&invalid_token, &capture).is_err());
+    let (_, encoded) = prepare_record(&expected, &capture).unwrap().into_parts();
+    let first_page = expected.encoded_page_offsets().unwrap()[0] as usize;
+    for offset in (first_page..encoded.len()).step_by(137) {
+        let mut corrupt = encoded.clone();
+        corrupt[offset] ^= 1;
+        assert!(
+            WalTxnRecordV1::decode(&corrupt).is_err(),
+            "owned offset {offset}"
+        );
+        assert!(
+            ValidatedWalTxn::decode(&corrupt, Fingerprint::digest(&corrupt)).is_err(),
+            "borrowed offset {offset}"
+        );
+    }
+    for cut in [0, 8, 24, encoded.len() - 1] {
+        assert!(ValidatedWalTxn::from_bytes(&encoded[..cut]).is_err());
+    }
+    let mut trailing = encoded.clone();
+    trailing.push(0);
+    assert!(ValidatedWalTxn::from_bytes(&trailing).is_err());
+    assert!(WalTxnRecordV1::encoded_lsn(&trailing).is_err());
+    assert!(WalTxnRecordV1::encoded_lsn(&encoded[..24]).is_err());
+    // Public mutable records must still validate on encode.
+    let mut mutated = WalTxnRecordV1::decode(&encoded).unwrap();
+    mutated.frames[0].page_bytes[0] ^= 1;
+    assert!(mutated.encode().is_err());
 }

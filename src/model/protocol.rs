@@ -1,4 +1,4 @@
-use sha2::{Digest, Sha256};
+use crate::model::objects::Fingerprint;
 
 pub const ENVELOPE_SIZE: usize = 24;
 const WAL_FRAME_HEADER_SIZE: usize = 24;
@@ -10,10 +10,10 @@ pub const MAX_CHECKPOINT_GENERATION_BYTES: u64 = 128 * 1024 * 1024;
 /// the committed SQLite page size and page count, not from local sparse-file
 /// allocation, so every protocol entry point enforces the same 100 GiB limit.
 pub const MAX_LOGICAL_DATABASE_BYTES: u64 = 100 * 1024 * 1024 * 1024;
-pub const CATALOG_FORMAT_VERSION: u32 = 3;
+pub const CATALOG_FORMAT_VERSION: u32 = 4;
 const WAL_RECORD_MAGIC: [u8; 8] = *b"WALTXN1\0";
 const SNAPSHOT_MAGIC: [u8; 8] = *b"SHARDSN2";
-const FORMAT_VERSION: u32 = 3;
+const FORMAT_VERSION: u32 = 4;
 
 pub fn validate_logical_database_size(page_size: u32, page_count: u32) -> Result<(), String> {
     if !(512..=65_536).contains(&page_size) || !page_size.is_power_of_two() {
@@ -65,9 +65,9 @@ pub struct CatalogCommitV1 {
     pub revision: u64,
     pub previous_revision: Option<u64>,
     pub previous_commit_key: Option<String>,
-    pub previous_commit_sha256: Option<String>,
+    pub previous_commit_digest: Option<String>,
     pub manifest_key: String,
-    pub manifest_sha256: String,
+    pub manifest_digest: String,
     pub archived_lsn: u64,
     pub archived_commit_digest: String,
 }
@@ -77,11 +77,11 @@ pub fn stream_object_namespace(identity: &WalIdentityV1) -> String {
 }
 
 pub fn stream_key_object_namespace(stream: &StreamKeyV1) -> String {
-    let mut tenant_hasher = Sha256::new();
+    let mut tenant_hasher = Fingerprint::new();
     tenant_hasher.update(b"granatum-tenant-namespace-v1\0");
     tenant_hasher.update((stream.tenant_id.len() as u64).to_be_bytes());
     tenant_hasher.update(stream.tenant_id.as_bytes());
-    let tenant_digest: [u8; 32] = tenant_hasher.finalize().into();
+    let tenant_digest: [u8; 32] = tenant_hasher.finalize();
     let stream_digest = stream.digest();
     format!(
         "tenants/{}/streams/{}",
@@ -125,13 +125,13 @@ impl StreamKeyV1 {
     }
 
     pub fn digest(&self) -> [u8; 32] {
-        let mut hasher = Sha256::new();
+        let mut hasher = Fingerprint::new();
         hasher.update(b"granatum-stream-key-v1\0");
         for value in [&self.tenant_id, &self.db_id, &self.timeline_id] {
             hasher.update((value.len() as u64).to_be_bytes());
             hasher.update(value.as_bytes());
         }
-        hasher.finalize().into()
+        hasher.finalize()
     }
 }
 
@@ -156,15 +156,15 @@ impl WalIdentityV1 {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct WalFrameV1 {
+pub struct WalFrameV1<P = Vec<u8>> {
     pub frame_no: u32,
     pub page_no: u32,
     pub frame_header: [u8; 24],
-    pub page_bytes: Vec<u8>,
+    pub page_bytes: P,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct WalTxnRecordV1 {
+pub struct WalTxnRecordV1<P = Vec<u8>> {
     pub identity: WalIdentityV1,
     pub writer_epoch: u64,
     pub wal_generation: u64,
@@ -181,7 +181,7 @@ pub struct WalTxnRecordV1 {
     pub checksum_start: [u32; 2],
     pub checksum_end: [u32; 2],
     pub wal_header: [u8; 32],
-    pub frames: Vec<WalFrameV1>,
+    pub frames: Vec<WalFrameV1<P>>,
     pub request_id: [u8; 16],
     pub request_digest: [u8; 32],
     pub client_request: Option<crate::model::request::RequestToken>,
@@ -190,18 +190,18 @@ pub struct WalTxnRecordV1 {
 /// Immutable proof tying a fully checked record to its exact wire bytes.
 /// Constructed independently at each trust boundary; never serialized.
 pub(crate) struct ValidatedWalTxn<'a> {
-    record: Box<WalTxnRecordV1>,
+    record: WalTxnRecordV1<&'a [u8]>,
     encoded: &'a [u8],
     digest: [u8; 32],
 }
 
 impl<'a> ValidatedWalTxn<'a> {
     pub(crate) fn decode(encoded: &'a [u8], expected_digest: [u8; 32]) -> Result<Self, String> {
-        let digest: [u8; 32] = Sha256::digest(encoded).into();
+        let record = WalTxnRecordV1::decode_with(encoded, |page| page)?;
+        let digest = record.wire_digest()?;
         if digest != expected_digest {
             return Err("commit command digest mismatch".into());
         }
-        let record = Box::new(WalTxnRecordV1::decode(encoded)?);
         Ok(Self {
             record,
             encoded,
@@ -211,11 +211,12 @@ impl<'a> ValidatedWalTxn<'a> {
     /// For bytes already bound by a journal/segment digest chain. Validate the
     /// WAL itself and cache its exact wire digest for head/receipt reuse.
     pub(crate) fn from_bytes(encoded: &'a [u8]) -> Result<Self, String> {
-        let record = Box::new(WalTxnRecordV1::decode(encoded)?);
+        let record = WalTxnRecordV1::decode_with(encoded, |page| page)?;
+        let digest = record.wire_digest()?;
         Ok(Self {
             record,
             encoded,
-            digest: Sha256::digest(encoded).into(),
+            digest,
         })
     }
     pub(crate) fn digest(&self) -> [u8; 32] {
@@ -224,14 +225,23 @@ impl<'a> ValidatedWalTxn<'a> {
     pub(crate) fn page_offsets(&self) -> Result<Vec<u64>, String> {
         self.record.page_offsets()
     }
-    pub(crate) fn record(&self) -> &WalTxnRecordV1 {
+    pub(crate) fn record(&self) -> &WalTxnRecordV1<&'a [u8]> {
         &self.record
     }
     pub(crate) fn encoded(&self) -> &[u8] {
         self.encoded
     }
-    pub(crate) fn into_record(self) -> Box<WalTxnRecordV1> {
-        self.record
+}
+
+/// A capture whose page bodies stay borrowed through preparation. Its fields
+/// are private: encoding reuse cannot outlive or mutate the validated capture.
+pub(crate) struct PreparedWalTxn<'a> {
+    record: WalTxnRecordV1<&'a [u8]>,
+    encoded: Vec<u8>,
+}
+impl<'a> PreparedWalTxn<'a> {
+    pub(crate) fn into_parts(self) -> (WalTxnRecordV1<&'a [u8]>, Vec<u8>) {
+        (self.record, self.encoded)
     }
 }
 
@@ -250,6 +260,106 @@ impl WalTxnRecordV1 {
         db_size_after_commit: u32,
         checksum_start: [u32; 2],
         payload: &[u8],
+    ) -> Result<Self, String> {
+        let record = Self::capture_with(
+            identity,
+            writer_epoch,
+            wal_generation,
+            previous_lsn,
+            commit_lsn,
+            commit_timestamp_micros,
+            start_frame,
+            end_frame,
+            page_size,
+            db_size_after_commit,
+            checksum_start,
+            payload,
+            |page| page.to_vec(),
+        )?;
+        record.validate()?;
+        Ok(record)
+    }
+    /// Build and validate once, then freeze the record before assigning its
+    /// canonical identity and encoding. No unchecked operation is public.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_capture(
+        identity: WalIdentityV1,
+        writer_epoch: u64,
+        wal_generation: u64,
+        previous_lsn: u64,
+        commit_lsn: u64,
+        commit_timestamp_micros: i64,
+        start_frame: u32,
+        end_frame: u32,
+        page_size: u32,
+        db_size_after_commit: u32,
+        checksum_start: [u32; 2],
+        payload: &[u8],
+        client_request: Option<crate::model::request::RequestToken>,
+    ) -> Result<PreparedWalTxn<'_>, String> {
+        let mut record = WalTxnRecordV1::capture_with(
+            identity,
+            writer_epoch,
+            wal_generation,
+            previous_lsn,
+            commit_lsn,
+            commit_timestamp_micros,
+            start_frame,
+            end_frame,
+            page_size,
+            db_size_after_commit,
+            checksum_start,
+            payload,
+            |page| page,
+        )?;
+        record.client_request = client_request;
+        // SQLite already computed frame checksums while producing this capture.
+        record.validate_with_pages(false)?;
+        record.request_id = record.expected_request_id();
+        record.request_digest = record.content_digest()?;
+        let encoded = record.encode_validated()?;
+        Ok(PreparedWalTxn { record, encoded })
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+        Self::decode_with(bytes, |page| page.to_vec())
+    }
+    /// Read metadata without allocating/copying frame bodies. The caller validates
+    /// a record at its trust boundary; metadata access must not revalidate all pages.
+    pub fn encoded_identity(bytes: &[u8]) -> Result<WalIdentityV1, String> {
+        read_identity(&mut Cursor::new(decode_envelope(bytes, WAL_RECORD_MAGIC)?))
+    }
+    pub fn encoded_lsn(bytes: &[u8]) -> Result<u64, String> {
+        let mut cursor = Cursor::new(decode_envelope(bytes, WAL_RECORD_MAGIC)?);
+        read_identity(&mut cursor)?;
+        for _ in 0..3 {
+            cursor.u64()?;
+        }
+        cursor.u64()
+    }
+
+    pub fn encoded_position(bytes: &[u8]) -> Result<(u64, [u8; 32]), String> {
+        let record = WalTxnRecordV1::inspect(bytes)?;
+        Ok((record.commit_lsn, record.wire_digest()?))
+    }
+}
+
+impl<P: AsRef<[u8]>> WalTxnRecordV1<P> {
+    #[allow(clippy::too_many_arguments)]
+    fn capture_with<'a>(
+        identity: WalIdentityV1,
+        writer_epoch: u64,
+        wal_generation: u64,
+        previous_lsn: u64,
+        commit_lsn: u64,
+        commit_timestamp_micros: i64,
+        start_frame: u32,
+        end_frame: u32,
+        page_size: u32,
+        db_size_after_commit: u32,
+        checksum_start: [u32; 2],
+        payload: &'a [u8],
+        page: impl Fn(&'a [u8]) -> P,
     ) -> Result<Self, String> {
         if payload.len() < 32 {
             return Err("captured WAL is missing its header".to_string());
@@ -286,7 +396,7 @@ impl WalTxnRecordV1 {
                 frame_no: start_frame + index as u32,
                 page_no: u32::from_be_bytes(frame_header[0..4].try_into().unwrap()),
                 frame_header,
-                page_bytes: payload[offset + 24..offset + frame_size].to_vec(),
+                page_bytes: page(&payload[offset + 24..offset + frame_size]),
             });
         }
         let last = frames
@@ -325,11 +435,14 @@ impl WalTxnRecordV1 {
             request_digest: [0; 32],
             client_request: None,
         };
-        record.validate()?;
         Ok(record)
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_with_pages(true)
+    }
+
+    fn validate_with_pages(&self, verify_pages: bool) -> Result<(), String> {
         self.identity.validate()?;
         if self.writer_epoch == 0 || self.wal_generation == 0 {
             return Err("writer and WAL generation must be positive".to_string());
@@ -380,7 +493,7 @@ impl WalTxnRecordV1 {
         for (index, frame) in self.frames.iter().enumerate() {
             if frame.frame_no != self.start_frame + index as u32
                 || frame.page_no == 0
-                || frame.page_bytes.len() != self.page_size as usize
+                || frame.page_bytes.as_ref().len() != self.page_size as usize
                 || frame.frame_header[8..16] != self.wal_salt
             {
                 return Err("invalid WAL frame metadata".to_string());
@@ -388,22 +501,24 @@ impl WalTxnRecordV1 {
             if u32::from_be_bytes(frame.frame_header[0..4].try_into().unwrap()) != frame.page_no {
                 return Err("WAL frame page number mismatch".to_string());
             }
-            wal_checksum_update(
-                &frame.frame_header[..8],
-                checksum_big_endian,
-                &mut rolling_checksum,
-            )?;
-            wal_checksum_update(
-                &frame.page_bytes,
-                checksum_big_endian,
-                &mut rolling_checksum,
-            )?;
-            let declared_frame_checksum = (
-                u32::from_be_bytes(frame.frame_header[16..20].try_into().unwrap()),
-                u32::from_be_bytes(frame.frame_header[20..24].try_into().unwrap()),
-            );
-            if rolling_checksum != declared_frame_checksum {
-                return Err("invalid SQLite WAL frame checksum chain".to_string());
+            if verify_pages {
+                wal_checksum_update(
+                    &frame.frame_header[..8],
+                    checksum_big_endian,
+                    &mut rolling_checksum,
+                )?;
+                wal_checksum_update(
+                    frame.page_bytes.as_ref(),
+                    checksum_big_endian,
+                    &mut rolling_checksum,
+                )?;
+                let declared_frame_checksum = (
+                    u32::from_be_bytes(frame.frame_header[16..20].try_into().unwrap()),
+                    u32::from_be_bytes(frame.frame_header[20..24].try_into().unwrap()),
+                );
+                if rolling_checksum != declared_frame_checksum {
+                    return Err("invalid SQLite WAL frame checksum chain".to_string());
+                }
             }
         }
         let last = self.frames.last().unwrap();
@@ -439,7 +554,7 @@ impl WalTxnRecordV1 {
             }
             (false, false) => {
                 if self.request_id != self.expected_request_id()
-                    || self.request_digest != self.content_digest()?
+                    || (verify_pages && self.request_digest != self.content_digest()?)
                 {
                     return Err("invalid WAL request identity or digest".to_string());
                 }
@@ -457,7 +572,7 @@ impl WalTxnRecordV1 {
     }
 
     fn expected_request_id(&self) -> [u8; 16] {
-        let mut hasher = Sha256::new();
+        let mut hasher = Fingerprint::new();
         hasher.update(b"granatum-commit-request-v1\0");
         for value in [
             self.identity.tenant_id.as_str(),
@@ -483,15 +598,31 @@ impl WalTxnRecordV1 {
         // Hash the canonical layout directly, without a transaction-sized buffer.
         let prefix = self.encoded_prefix(true)?;
         let body_len = self.encoded_body_len(prefix.len())?;
-        let mut hasher = Sha256::new();
+        let mut hasher = Fingerprint::new();
         hasher.update(envelope_header_for_len(WAL_RECORD_MAGIC, body_len)?);
         hasher.update(&prefix);
         for frame in &self.frames {
             hasher.update(frame.frame_no.to_le_bytes());
             hasher.update(frame.frame_header);
-            hasher.update(&frame.page_bytes);
+            hasher.update(frame.page_bytes.as_ref());
         }
-        Ok(hasher.finalize().into())
+        Ok(hasher.finalize())
+    }
+
+    fn wire_digest(&self) -> Result<[u8; 32], String> {
+        let mut hash = Fingerprint::new();
+        hash.update(b"granatum-wal-wire-v4\0");
+        hash.update(self.encoded_prefix(false)?);
+        for frame in &self.frames {
+            hash.update(frame.frame_no.to_le_bytes());
+            hash.update(frame.frame_header);
+        }
+        // Anonymous records are supported by format tests/tools. They have no
+        // request fingerprint to bind page contents, so include it explicitly.
+        if self.request_digest == [0; 32] {
+            hash.update(self.content_digest()?);
+        }
+        Ok(hash.finalize())
     }
 
     fn encoded_prefix(&self, canonical: bool) -> Result<Vec<u8>, String> {
@@ -564,6 +695,10 @@ impl WalTxnRecordV1 {
 
     pub fn encode(&self) -> Result<Vec<u8>, String> {
         self.validate()?;
+        self.encode_validated()
+    }
+
+    fn encode_validated(&self) -> Result<Vec<u8>, String> {
         let prefix = self.encoded_prefix(false)?;
         let body_len = self.encoded_body_len(prefix.len())?;
         let header = envelope_header_for_len(WAL_RECORD_MAGIC, body_len)?;
@@ -573,7 +708,7 @@ impl WalTxnRecordV1 {
         for frame in &self.frames {
             put_u32(&mut bytes, frame.frame_no);
             bytes.extend_from_slice(&frame.frame_header);
-            bytes.extend_from_slice(&frame.page_bytes);
+            bytes.extend_from_slice(frame.page_bytes.as_ref());
         }
         Ok(bytes)
     }
@@ -581,12 +716,23 @@ impl WalTxnRecordV1 {
     fn encoded_body_len(&self, prefix_len: usize) -> Result<usize, String> {
         self.frames.iter().try_fold(prefix_len, |len, frame| {
             len.checked_add(4 + WAL_FRAME_HEADER_SIZE)
-                .and_then(|n| n.checked_add(frame.page_bytes.len()))
+                .and_then(|n| n.checked_add(frame.page_bytes.as_ref().len()))
                 .ok_or_else(|| "persistent record length overflow".into())
         })
     }
 
-    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+    pub fn digest(&self) -> Result<[u8; 32], String> {
+        self.validate()?;
+        self.wire_digest()
+    }
+    fn decode_with<'a>(bytes: &'a [u8], page: impl Fn(&'a [u8]) -> P) -> Result<Self, String> {
+        Self::decode_with_checks(bytes, page, true)
+    }
+    fn decode_with_checks<'a>(
+        bytes: &'a [u8],
+        page: impl Fn(&'a [u8]) -> P,
+        verify_pages: bool,
+    ) -> Result<Self, String> {
         let body = decode_envelope(bytes, WAL_RECORD_MAGIC)?;
         let mut cursor = Cursor::new(body);
         let identity = read_identity(&mut cursor)?;
@@ -621,7 +767,7 @@ impl WalTxnRecordV1 {
             let frame_no = cursor.u32()?;
             let frame_header: [u8; 24] = cursor.array()?;
             let page_no = u32::from_be_bytes(frame_header[0..4].try_into().unwrap());
-            let page_bytes = cursor.bytes(page_size as usize)?.to_vec();
+            let page_bytes = page(cursor.bytes(page_size as usize)?);
             frames.push(WalFrameV1 {
                 frame_no,
                 page_no,
@@ -652,26 +798,15 @@ impl WalTxnRecordV1 {
             request_digest,
             client_request,
         };
-        record.validate()?;
+        record.validate_with_pages(verify_pages)?;
         Ok(record)
     }
+}
 
-    /// Read metadata without allocating/copying frame bodies. The caller validates
-    /// a record at its trust boundary; metadata access must not revalidate all pages.
-    pub fn encoded_identity(bytes: &[u8]) -> Result<WalIdentityV1, String> {
-        read_identity(&mut Cursor::new(decode_envelope(bytes, WAL_RECORD_MAGIC)?))
-    }
-    pub fn encoded_position(bytes: &[u8]) -> Result<(u64, [u8; 32]), String> {
-        let mut cursor = Cursor::new(decode_envelope(bytes, WAL_RECORD_MAGIC)?);
-        read_identity(&mut cursor)?;
-        for _ in 0..3 {
-            cursor.u64()?;
-        }
-        Ok((cursor.u64()?, Sha256::digest(bytes).into()))
-    }
-
-    pub fn digest(&self) -> Result<[u8; 32], String> {
-        Ok(Sha256::digest(self.encode()?).into())
+impl<'a> WalTxnRecordV1<&'a [u8]> {
+    /// Routing/admission view only, never a proof that page contents are valid.
+    pub(crate) fn inspect(bytes: &'a [u8]) -> Result<Self, String> {
+        Self::decode_with_checks(bytes, |page| page, false)
     }
 }
 
@@ -945,9 +1080,9 @@ impl ShardStateV1 {
         self.commit_wal_validated(record, command_bytes, record.digest()?)
     }
 
-    fn commit_wal_validated(
+    fn commit_wal_validated<P: AsRef<[u8]>>(
         &mut self,
-        record: &WalTxnRecordV1,
+        record: &WalTxnRecordV1<P>,
         command_bytes: usize,
         digest: [u8; 32],
     ) -> Result<(), String> {

@@ -155,7 +155,7 @@ impl PersistentStateMachine {
         let mut events = Vec::new();
         for seq in commit.first_seq..=commit.last_seq {
             if let Some(event) = changes.events.get(&seq) {
-                events.push(event.clone());
+                events.push(event.to_vec());
             } else {
                 let key = seq.to_be_bytes();
                 let row = table

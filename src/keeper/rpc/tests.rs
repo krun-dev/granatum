@@ -9,7 +9,7 @@ fn catalog_state() -> CatalogStateV1 {
             decision_id: [11; 32],
             catalog_commit_bytes: vec![1],
             revision: 1,
-            previous_catalog_commit_sha: [0; 32],
+            previous_catalog_commit_digest: [0; 32],
             base_lsn: 0,
             base_manifest_digest: [6; 32],
             head_lsn: 3,
@@ -482,10 +482,14 @@ fn routing_reads_only_prefix_but_commit_validation_rejects_corrupt_wal() {
     let identity = request_identity(&request).unwrap();
     *request.command.last_mut().unwrap() ^= 1;
     // Even a caller that recomputes the transport digest cannot bypass WAL validation.
-    request.command_digest = crate::model::objects::digest(&request.command);
-    request.validate().unwrap();
+    request.command_digest =
+        crate::model::protocol::WalTxnRecordV1::encoded_position(&request.command)
+            .unwrap()
+            .1;
+    request.inspect_command().unwrap();
+    assert!(request.validate().is_err());
     assert_eq!(request_identity(&request).unwrap(), identity);
-    assert!(request.decode_command().is_err());
+    assert!(request.validated_command().is_err());
     request.region_id += 1;
     assert!(request_identity(&request).is_err());
 }

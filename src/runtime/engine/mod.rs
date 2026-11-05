@@ -636,13 +636,13 @@ impl Runtime {
                         identity: identity.clone(),
                         decision_id: catalog.decision_id,
                         catalog_commit_bytes: catalog.catalog_commit_bytes,
-                        previous_catalog_commit_sha: catalog.previous_catalog_commit_sha,
+                        previous_catalog_commit_digest: catalog.previous_catalog_commit_digest,
                         head_lsn: snapshot.manifest().head_lsn,
                         writer_epoch,
                         wal_generation: snapshot.manifest().restore_generation,
                         page_size: snapshot.manifest().page_size,
                         logical_page_count: snapshot.manifest().logical_page_count,
-                        commit_digest: snapshot::parse_sha256(
+                        commit_digest: snapshot::parse_digest(
                             &snapshot.manifest().head_commit_digest,
                             "restored commit",
                         )?,

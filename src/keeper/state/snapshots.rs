@@ -5,7 +5,7 @@ pub(super) fn snapshot_meta_digest(
 ) -> Result<[u8; 32], String> {
     let bytes =
         bincode::serialize(meta).map_err(|error| format!("encode snapshot meta: {error}"))?;
-    Ok(Sha256::digest(bytes).into())
+    Ok(Fingerprint::digest(bytes))
 }
 
 pub(super) fn snapshot_data_payload(bytes: &[u8]) -> Result<(&[u8], [u8; 32]), String> {
@@ -24,7 +24,7 @@ pub(super) fn snapshot_data_payload(bytes: &[u8]) -> Result<(&[u8], [u8; 32]), S
     let meta_digest: [u8; 32] = bytes[20..52].try_into().unwrap();
     let expected_payload_digest: [u8; 32] = bytes[52..84].try_into().unwrap();
     let payload = &bytes[SNAPSHOT_DATA_HEADER_BYTES..];
-    let observed_payload_digest: [u8; 32] = Sha256::digest(payload).into();
+    let observed_payload_digest: [u8; 32] = crate::model::objects::checksum(payload);
     if observed_payload_digest != expected_payload_digest {
         return Err("Raft snapshot payload digest mismatch".to_string());
     }
@@ -66,13 +66,17 @@ pub(super) fn encode_snapshot_data(
     if bytes.len() != total_len {
         return Err("Raft snapshot measured size changed during serialization".into());
     }
-    let digest = Sha256::digest(&bytes[SNAPSHOT_DATA_HEADER_BYTES..]);
+    let digest = crate::model::objects::checksum(&bytes[SNAPSHOT_DATA_HEADER_BYTES..]);
     bytes[52..84].copy_from_slice(&digest);
     Ok(bytes)
 }
 
 pub(super) fn decode_snapshot_payload(bytes: &[u8]) -> Result<StateMachineSnapshot, String> {
     let (payload_bytes, _) = snapshot_data_payload(bytes)?;
+    decode_checked_snapshot_payload(payload_bytes)
+}
+
+fn decode_checked_snapshot_payload(payload_bytes: &[u8]) -> Result<StateMachineSnapshot, String> {
     let payload: StateMachineSnapshot = bincode::deserialize(payload_bytes).map_err(|error| {
         format!("incompatible Raft snapshot format; clear the pre-release store: {error}")
     })?;
@@ -836,7 +840,7 @@ impl PersistentStateMachine {
                             if let Some(range) = w!(RegionEvent::encoded_wal_range(value)) {
                                 let command = &value[range.clone()];
                                 let identity = w!(WalTxnRecordV1::encoded_identity(command));
-                                let lsn = w!(WalTxnRecordV1::encoded_position(command)).0;
+                                let lsn = w!(WalTxnRecordV1::encoded_lsn(command));
                                 let record_key =
                                     w!(stream_record_key(&StreamKeyV1::from(&identity), lsn));
                                 let shared = w!(w!(FileRef::decode(&reference))
@@ -1087,9 +1091,19 @@ impl RaftStateMachine<RaftTypeConfig> for PersistentStateMachine {
         let mut current = self.state.write().await;
         let subject = ErrorSubject::Snapshot(Some(meta.signature()));
         let data = (*snapshot).into_inner();
-        validate_snapshot_data_for_meta(&data, meta)
+        let (payload_bytes, meta_digest) = snapshot_data_payload(&data)
             .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?;
-        let payload = decode_snapshot_payload(&data)
+        if snapshot_meta_digest(meta)
+            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?
+            != meta_digest
+        {
+            return Err(storage_error(
+                subject,
+                ErrorVerb::Read,
+                "Raft snapshot meta digest mismatch",
+            ));
+        }
+        let payload = decode_checked_snapshot_payload(payload_bytes)
             .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?;
         if payload.state.last_applied_log != meta.last_log_id
             || payload.state.last_membership != meta.last_membership
@@ -1097,7 +1111,7 @@ impl RaftStateMachine<RaftTypeConfig> for PersistentStateMachine {
             return Err(storage_error(
                 subject,
                 ErrorVerb::Read,
-                "Raft snapshot payload metadata disagrees with its authenticated header",
+                "Raft snapshot payload metadata disagrees with its checked header",
             ));
         }
         let stored = StoredSnapshot {

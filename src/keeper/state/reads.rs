@@ -484,7 +484,8 @@ impl PersistentStateMachine {
         expected_identity: &WalIdentityV1,
         term: u64,
     ) -> Result<CommitStatus, RpcError> {
-        let record = request.decode_command().map_err(RpcError::Protocol)?;
+        let validated = request.validated_command().map_err(RpcError::Protocol)?;
+        let record = validated.record();
         if &record.identity != expected_identity {
             return Err(RpcError::Protocol(
                 "GetCommitStatus stream identity disagrees with its command".into(),

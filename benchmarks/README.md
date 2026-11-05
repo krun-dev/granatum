@@ -1,6 +1,6 @@
 # Granatum 与单机 SQLite 性能对照
 
-最新结果：[WAL 整块字节编解码的端到端复测](2026-11-05-bulk-bytes/README.md)。架构说明见[当前实现](../docs/sqlite-remote-storage-production-design.md)，计时解释与待验证瓶颈见[性能分析](../docs/performance.md)。
+最新结果：[轻量校验与验证复用的端到端复测](2026-11-05-lightweight-checksums/README.md)。架构说明见[当前实现](../docs/sqlite-remote-storage-production-design.md)，计时解释与待验证瓶颈见[性能分析](../docs/performance.md)。
 
 ## 默认运行与单 Keeper 复测
 

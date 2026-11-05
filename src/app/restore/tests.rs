@@ -52,10 +52,10 @@ fn restore_marker_is_strict_and_bounded() {
         cluster_id: "cluster".into(),
         current_hint_revision: 4,
         resolved_revision: 5,
-        decision_sha256: hex::encode([9; 32]),
+        decision_digest: hex::encode([9; 32]),
         head_lsn: 6,
         generation: 7,
-        manifest_sha256: hex::encode([8; 32]),
+        manifest_digest: hex::encode([8; 32]),
     };
     write_restore_marker(&parent, &marker).unwrap();
     assert_eq!(read_restore_marker(&parent).unwrap(), marker);

@@ -1,8 +1,8 @@
 //! Immutable Region journal. Long-lived bytes use this explicit codec, never bincode.
 use crate::model::codec::{Reader, Writer};
+use crate::model::objects::Fingerprint;
 use crate::model::objects::{digest, ObjectRef};
 use crate::model::protocol::{StreamKeyV1, ValidatedWalTxn, WalIdentityV1, WalTxnRecordV1};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 pub const MAX_SEGMENT_BYTES: usize = 128 * 1024 * 1024;
@@ -12,7 +12,7 @@ pub const MAX_EVENTS: usize = 32_768;
 pub const MAX_COMMIT_BYTES: usize = 1024 * 1024;
 /// Durable, not-yet-archived backlog budget; confirmation releases this admission capacity.
 pub const MAX_UNARCHIVED_JOURNAL_BYTES: u64 = 128 * 1024 * 1024;
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 const TRAILER_BYTES: usize = 8 + 8 + 8;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -523,7 +523,7 @@ pub fn summarize(
         return Err("invalid journal batch event count".into());
     }
     let mut chain = previous;
-    let mut range = Sha256::new();
+    let mut range = Fingerprint::new();
     range.update(b"granatum-event-range-1");
     let mut watermarks = BTreeMap::new();
     for (index, bytes) in events.iter().enumerate() {
@@ -548,18 +548,18 @@ pub fn summarize(
         };
         watermarks.insert(StreamKeyV1::from(&identity), position);
     }
-    Ok((range.finalize().into(), chain, watermarks))
+    Ok((range.finalize(), chain, watermarks))
 }
 
 pub fn summary_digest(watermarks: &StreamWatermarks) -> [u8; 32] {
-    let mut hash = Sha256::new();
+    let mut hash = Fingerprint::new();
     hash.update(b"granatum-stream-summary-1");
     for (stream, (lsn, commit_digest)) in watermarks {
         hash.update(stream.digest());
         hash.update(lsn.to_be_bytes());
         hash.update(commit_digest);
     }
-    hash.finalize().into()
+    hash.finalize()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -803,7 +803,7 @@ fn segment_layout(
     let first = ValidatedRegionEvent::decode(&events[0])?;
     let mut chain = first.event().previous_digest;
     let previous_event_digest = chain;
-    let mut range = Sha256::new();
+    let mut range = Fingerprint::new();
     range.update(b"granatum-event-range-1");
     let mut watermarks = BTreeMap::new();
     let first_seq = first.event().region_seq;
@@ -888,7 +888,7 @@ fn segment_layout(
                     IndexedFrame {
                         page_no: frame.page_no,
                         offset: command_offset + page_offset,
-                        digest: digest(&frame.page_bytes),
+                        digest: crate::model::objects::checksum(frame.page_bytes),
                     },
                 );
             }
@@ -940,7 +940,7 @@ fn segment_layout(
         return Err("Segment or footer exceeds limit".into());
     }
     Ok(SegmentLayout {
-        summary: (range.finalize().into(), chain, watermarks),
+        summary: (range.finalize(), chain, watermarks),
         first_seq,
         previous_event_digest,
         header: header.0,

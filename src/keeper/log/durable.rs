@@ -3,16 +3,19 @@
 //! It is checked during recovery, not repeatedly on normal log reads.
 use super::*;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 
-const MAGIC: &[u8] = b"granatum-raft-append-v1\n";
-const FRAME_MAGIC: &[u8; 8] = b"GRRAFT01";
-const HEADER_BYTES: usize = 48;
+const MAGIC: &[u8] = b"granatum-raft-append-v2\n";
+const FRAME_MAGIC: &[u8; 8] = b"GRRAFT02";
+const HEADER_BYTES: usize = 20;
 const MAX_FRAME: u64 = crate::model::protocol::MAX_RECORD_BYTES as u64 + 1024 * 1024;
+
+fn frame_checksum(data: &[u8]) -> u32 {
+    crc32c::crc32c_append(crc32c::crc32c(&(data.len() as u64).to_le_bytes()), data)
+}
 
 #[derive(Serialize, Deserialize)]
 enum Mutation {
@@ -131,7 +134,7 @@ impl DurableLog {
         }
         let mut data = vec![0; size as usize];
         self.file.read_exact(&mut data).map_err(|e| e.to_string())?;
-        if Sha256::digest(&data).as_slice() != &header[16..] {
+        if frame_checksum(&data).to_le_bytes() != header[16..] {
             return Ok(None);
         }
         let mutation =
@@ -160,7 +163,7 @@ impl DurableLog {
         let offset = file.stream_position().map_err(|e| e.to_string())?;
         file.write_all(FRAME_MAGIC)
             .and_then(|_| file.write_all(&(data.len() as u64).to_le_bytes()))
-            .and_then(|_| file.write_all(&Sha256::digest(&data)))
+            .and_then(|_| file.write_all(&frame_checksum(&data).to_le_bytes()))
             .and_then(|_| file.write_all(&data))
             .map_err(|e| e.to_string())?;
         Ok((offset, data.len() as u64))

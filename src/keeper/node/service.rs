@@ -284,7 +284,7 @@ impl RegionService {
                     crate::support::timing::Phase::KeeperValidate,
                 );
                 self.check_region(request.region_id)?;
-                let record = request.decode_command().map_err(RpcError::Protocol)?;
+                let record = request.inspect_command().map_err(RpcError::Protocol)?;
                 if record.identity != identity {
                     return Err(RpcError::Protocol(
                         "AppendCommit stream identity disagrees with its command".to_string(),

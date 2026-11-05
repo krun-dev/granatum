@@ -85,7 +85,7 @@ impl FileRef {
 #[derive(Debug, Default)]
 struct Writer {
     next_id: u64,
-    blobs: BTreeMap<u64, Vec<u8>>,
+    blobs: BTreeMap<u64, Arc<Vec<u8>>>,
 }
 #[derive(Debug, Default)]
 pub(crate) struct FileStore {
@@ -109,6 +109,14 @@ impl FileBatch<'_> {
         if bytes.len() as u64 > MAX_BLOB_BYTES {
             return Err("payload exceeds size limit".into());
         }
+        self.append_shared(Arc::new(bytes.to_vec()))
+    }
+    /// Retain the immutable event buffer without copying its payload. The arena
+    /// owns a reference independently of the originating apply transaction.
+    pub fn append_shared(&mut self, bytes: Arc<Vec<u8>>) -> Result<[u8; 48], String> {
+        if bytes.len() as u64 > MAX_BLOB_BYTES {
+            return Err("payload exceeds size limit".into());
+        }
         let id = self
             .writer
             .next_id
@@ -116,12 +124,13 @@ impl FileBatch<'_> {
             .filter(|id| *id < OBJECT_BIT)
             .ok_or("payload sequence exhausted")?;
         self.writer.next_id = id;
-        self.writer.blobs.insert(id, bytes.to_vec());
+        let length = bytes.len() as u64;
+        self.writer.blobs.insert(id, bytes);
         Ok(FileRef {
             id,
             offset: 16,
-            length: bytes.len() as u64,
-            record_length: bytes.len() as u64,
+            length,
+            record_length: length,
             slice_offset: 0,
         }
         .encode())
@@ -178,7 +187,7 @@ impl FileStore {
             .unwrap_or_else(|e| e.into_inner())
             .blobs
             .values()
-            .map(Vec::capacity)
+            .map(|bytes| bytes.capacity())
             .sum()
     }
 }

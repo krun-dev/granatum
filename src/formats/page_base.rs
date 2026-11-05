@@ -89,7 +89,7 @@ fn read_range(r: &mut Reader<'_>) -> Result<PageRange, String> {
 
 impl PageIndex {
     pub fn encode(&self) -> Result<Vec<u8>, String> {
-        let mut w = Writer::versioned(b"GRINDEX1", 2);
+        let mut w = Writer::versioned(b"GRINDEX1", 3);
         w.text(&self.tenant_id)?;
         w.text(&self.db_id)?;
         range(&mut w, self.pages);
@@ -112,7 +112,7 @@ impl PageIndex {
         identity: &WalIdentityV1,
         pages: PageRange,
     ) -> Result<Self, String> {
-        let mut r = Reader::versioned(bytes, b"GRINDEX1", MAX_INDEX_BYTES as usize, 2)?;
+        let mut r = Reader::versioned(bytes, b"GRINDEX1", MAX_INDEX_BYTES as usize, 3)?;
         let tenant_id = r.text(128)?;
         let db_id = r.text(128)?;
         let actual = read_range(&mut r)?;
@@ -174,7 +174,7 @@ impl PageIndex {
 
 impl BaseManifest {
     pub fn encode(&self) -> Result<Vec<u8>, String> {
-        let mut w = Writer::versioned(b"GRBASE01", 2);
+        let mut w = Writer::versioned(b"GRBASE01", 3);
         w.identity(&self.identity)?;
         w.u64(self.timeline_epoch);
         w.raw(&self.plan_id);
@@ -193,7 +193,7 @@ impl BaseManifest {
         Ok(w.0)
     }
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        let mut r = Reader::versioned(bytes, b"GRBASE01", MAX_MANIFEST_BYTES as usize, 2)?;
+        let mut r = Reader::versioned(bytes, b"GRBASE01", MAX_MANIFEST_BYTES as usize, 3)?;
         let identity = r.identity()?;
         let timeline_epoch = r.u64()?;
         let plan_id = r.array()?;
@@ -267,7 +267,7 @@ pub fn output_prefix(identity: &WalIdentityV1, output_id: [u8; 16]) -> String {
     )
 }
 pub(crate) fn bundle_header(identity: &WalIdentityV1, output_id: [u8; 16]) -> Vec<u8> {
-    let mut w = Writer::versioned(b"GRBUND01", 2);
+    let mut w = Writer::versioned(b"GRBUND01", 3);
     w.raw(&output_id);
     let mut db = Writer(Vec::new());
     db.text(&identity.tenant_id).unwrap();

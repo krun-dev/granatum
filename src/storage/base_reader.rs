@@ -128,7 +128,9 @@ impl BaseReader {
             drop(cache);
             let length = chunk.count as u64 * PAGE_BYTES as u64;
             let bytes = self.read(&chunk.bundle, chunk.offset, length)?;
-            if bytes.len() as u64 != length || digest(&bytes) != chunk.checksum {
+            if bytes.len() as u64 != length
+                || crate::model::objects::checksum(&bytes) != chunk.checksum
+            {
                 return Err("Page Bundle chunk size/digest mismatch".into());
             }
             let bytes = Arc::new(bytes);
@@ -206,7 +208,7 @@ impl BaseReader {
             for chunk in &chunks[first..last] {
                 let offset = (chunk.offset - start) as usize;
                 let data = &bytes[offset..offset + chunk.count as usize * PAGE_BYTES];
-                if digest(data) != chunk.checksum {
+                if crate::model::objects::checksum(data) != chunk.checksum {
                     return Err("Page Bundle block digest mismatch".into());
                 }
                 let mut cache = self.chunks.lock().unwrap_or_else(|e| e.into_inner());

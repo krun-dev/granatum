@@ -20,11 +20,11 @@ fn catalog_commit_bytes(
 ) -> (String, Vec<u8>) {
     let revision_byte = u8::try_from(revision).unwrap();
     let manifest_digest = [revision_byte; 32];
-    let (previous_revision, previous_commit_key, previous_commit_sha256) = match previous {
+    let (previous_revision, previous_commit_key, previous_commit_digest) = match previous {
         Some((key, bytes)) => (
             Some(revision - 1),
             Some(key.to_string()),
-            Some(sha256_hex(bytes)),
+            Some(digest_hex(bytes)),
         ),
         None => (None, None, None),
     };
@@ -33,12 +33,12 @@ fn catalog_commit_bytes(
         revision,
         previous_revision,
         previous_commit_key,
-        previous_commit_sha256,
+        previous_commit_digest,
         manifest_key: format!(
             "{namespace}/manifests/{}.json",
             hex::encode(manifest_digest)
         ),
-        manifest_sha256: hex::encode(manifest_digest),
+        manifest_digest: hex::encode(manifest_digest),
         archived_lsn: revision - 1,
         archived_commit_digest: hex::encode([revision_byte.checked_add(31).unwrap(); 32]),
     };
@@ -128,10 +128,7 @@ fn canonical_empty_manifest_digest_is_pure_and_stream_scoped() {
     assert_eq!(first.manifest_digest, second.manifest_digest);
     assert_eq!(first.commit_bytes, second.commit_bytes);
     assert_eq!(first.decision_id, second.decision_id);
-    assert_eq!(
-        first.decision_id,
-        <[u8; 32]>::from(Sha256::digest(&first.commit_bytes))
-    );
+    assert_eq!(first.decision_id, Fingerprint::digest(&first.commit_bytes));
     assert_eq!(
         canonical_empty_base_metadata(&identity, &page).unwrap(),
         EmptyBaseMetadata {
@@ -318,7 +315,7 @@ fn orphan_current_hint_falls_back_to_authoritative_root_chain() {
         format_version: SNAPSHOT_FORMAT_VERSION,
         revision: 9,
         commit_key: orphan_key.clone(),
-        commit_sha256: sha256_hex(&orphan_bytes),
+        commit_digest: digest_hex(&orphan_bytes),
     };
     let mut objects = BTreeMap::from([
         (key_one, bytes_one),
@@ -349,7 +346,7 @@ fn current_hint_in_the_middle_finds_the_latest_successor() {
         format_version: SNAPSHOT_FORMAT_VERSION,
         revision: 2,
         commit_key: key_two.clone(),
-        commit_sha256: sha256_hex(&bytes_two),
+        commit_digest: digest_hex(&bytes_two),
     };
     let objects = BTreeMap::from([
         (key_one, bytes_one),
@@ -375,7 +372,7 @@ fn corrupted_predecessor_digest_fails_closed() {
         format_version: SNAPSHOT_FORMAT_VERSION,
         revision: 3,
         commit_key: key_three.clone(),
-        commit_sha256: sha256_hex(&bytes_three),
+        commit_digest: digest_hex(&bytes_three),
     };
     let objects = BTreeMap::from([
         (key_one, bytes_one),

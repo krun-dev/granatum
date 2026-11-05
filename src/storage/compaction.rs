@@ -116,7 +116,12 @@ impl CompactionExecutor for LocalExecutor<'_> {
                     if bytes.len() != count as usize * PAGE_BYTES {
                         return Err("compactor PageSource returned a short chunk".into());
                     }
-                    pending.push((first, count, bundle.len() as u64, digest(bytes)));
+                    pending.push((
+                        first,
+                        count,
+                        bundle.len() as u64,
+                        crate::model::objects::checksum(bytes),
+                    ));
                     bundle.extend_from_slice(bytes);
                 }
                 first += count;

@@ -1,0 +1,2672 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index b7b77f3..8ca9cff 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -408,6 +408,15 @@ dependencies = [
+  "spin",
+ ]
+ 
++[[package]]
++name = "crc32c"
++version = "0.6.9"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "7f132a176423ee852e8f0a35d43088d1850966b50745be818a88b76f64b1c6cb"
++dependencies = [
++ "rustc_version",
++]
++
+ [[package]]
+ name = "crunchy"
+ version = "0.2.4"
+@@ -719,6 +728,7 @@ dependencies = [
+  "bincode",
+  "bytes",
+  "cc",
++ "crc32c",
+  "futures",
+  "hex",
+  "http",
+@@ -730,6 +740,7 @@ dependencies = [
+  "serde_json",
+  "sha2 0.10.9",
+  "tokio",
++ "xxhash-rust",
+ ]
+ 
+ [[package]]
+@@ -2793,6 +2804,12 @@ version = "0.6.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
+ 
++[[package]]
++name = "xxhash-rust"
++version = "0.8.19"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "550a2b930b62486a393c52d5c3b84bff264b28aa437ed64694d31e93b1757af7"
++
+ [[package]]
+ name = "yoke"
+ version = "0.8.4"
+diff --git a/Cargo.toml b/Cargo.toml
+index 205aef2..ea860c8 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -25,6 +25,8 @@ serde_bytes = "0.11.19"
+ serde_json = "1.0.145"
+ sha2 = "0.10.9"
+ tokio = { version = "1.48.0", features = ["net", "rt-multi-thread", "sync", "time"] }
++xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
++crc32c = "0.6.8"
+ 
+ [build-dependencies]
+ cc = "1.2.44"
+diff --git a/src/app/restore.rs b/src/app/restore.rs
+index a2a73b6..3b64878 100644
+--- a/src/app/restore.rs
++++ b/src/app/restore.rs
+@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
+ use std::sync::atomic::{AtomicU64, Ordering};
+ 
+ const RESTORE_MARKER: &str = ".granatum-restore.json";
+-const RESTORE_MARKER_FORMAT: u32 = 1;
++const RESTORE_MARKER_FORMAT: u32 = 2;
+ static RESTORE_STAGING_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+ 
+ #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+@@ -21,10 +21,10 @@ struct RestoreMarker {
+     cluster_id: String,
+     current_hint_revision: u64,
+     resolved_revision: u64,
+-    decision_sha256: String,
++    decision_digest: String,
+     head_lsn: u64,
+     generation: u64,
+-    manifest_sha256: String,
++    manifest_digest: String,
+ }
+ 
+ struct RestoreStaging {
+@@ -310,7 +310,7 @@ pub fn archive(
+             "decision_id": hex::encode(result.decision_id),
+             "archived_lsn": result.archived_lsn,
+             "checkpoint_generation": result.checkpoint_generation,
+-            "manifest_sha256": hex::encode(result.manifest_digest),
++            "manifest_digest": hex::encode(result.manifest_digest),
+             "published": result.published,
+         })
+     );
+@@ -367,10 +367,10 @@ pub fn restore(root: &Path, config: RuntimeConfig) -> Result<(), String> {
+         cluster_id: config.cluster_id.clone(),
+         current_hint_revision: hint_revision,
+         resolved_revision,
+-        decision_sha256: hex::encode(decision_id),
++        decision_digest: hex::encode(decision_id),
+         head_lsn,
+         generation,
+-        manifest_sha256: hex::encode(manifest_digest),
++        manifest_digest: hex::encode(manifest_digest),
+     };
+     let runtime = Runtime::open_restored(&staging.path, config, resolved_catalog, snapshot)?;
+     let view = runtime.region_view()?;
+@@ -398,20 +398,20 @@ fn reopen_completed_restore(
+     if marker.identity != config.identity || marker.cluster_id != config.cluster_id {
+         return Err("restore completion marker belongs to another database or cluster".into());
+     }
+-    let manifest_digest: [u8; 32] = hex::decode(&marker.manifest_sha256)
++    let manifest_digest: [u8; 32] = hex::decode(&marker.manifest_digest)
+         .ok()
+         .filter(|bytes| bytes.len() == 32)
+         .and_then(|bytes| bytes.try_into().ok())
+         .ok_or_else(|| "restore completion marker has an invalid manifest digest".to_string())?;
+-    if marker.manifest_sha256 != hex::encode(manifest_digest) {
++    if marker.manifest_digest != hex::encode(manifest_digest) {
+         return Err("restore completion marker manifest digest is not canonical".into());
+     }
+-    let decision_id: [u8; 32] = hex::decode(&marker.decision_sha256)
++    let decision_id: [u8; 32] = hex::decode(&marker.decision_digest)
+         .ok()
+         .filter(|bytes| bytes.len() == 32)
+         .and_then(|bytes| bytes.try_into().ok())
+         .ok_or_else(|| "restore completion marker has an invalid decision digest".to_string())?;
+-    if marker.decision_sha256 != hex::encode(decision_id) {
++    if marker.decision_digest != hex::encode(decision_id) {
+         return Err("restore completion marker decision digest is not canonical".into());
+     }
+     if marker.resolved_revision == 0 || marker.generation == 0 {
+@@ -442,7 +442,7 @@ fn print_restore_result(marker: &RestoreMarker) {
+             "resolved_revision": marker.resolved_revision,
+             "head_lsn": marker.head_lsn,
+             "generation": marker.generation,
+-            "manifest_sha256": marker.manifest_sha256,
++            "manifest_digest": marker.manifest_digest,
+             "downloaded_database_bytes": 0,
+         })
+     );
+diff --git a/src/app/restore/tests.rs b/src/app/restore/tests.rs
+index 3743f6c..9eb6217 100644
+--- a/src/app/restore/tests.rs
++++ b/src/app/restore/tests.rs
+@@ -52,10 +52,10 @@ fn restore_marker_is_strict_and_bounded() {
+         cluster_id: "cluster".into(),
+         current_hint_revision: 4,
+         resolved_revision: 5,
+-        decision_sha256: hex::encode([9; 32]),
++        decision_digest: hex::encode([9; 32]),
+         head_lsn: 6,
+         generation: 7,
+-        manifest_sha256: hex::encode([8; 32]),
++        manifest_digest: hex::encode([8; 32]),
+     };
+     write_restore_marker(&parent, &marker).unwrap();
+     assert_eq!(read_restore_marker(&parent).unwrap(), marker);
+diff --git a/src/formats/journal.rs b/src/formats/journal.rs
+index d6ebd4c..3cc496a 100644
+--- a/src/formats/journal.rs
++++ b/src/formats/journal.rs
+@@ -1,8 +1,8 @@
+ //! Immutable Region journal. Long-lived bytes use this explicit codec, never bincode.
+ use crate::model::codec::{Reader, Writer};
++use crate::model::objects::Fingerprint;
+ use crate::model::objects::{digest, ObjectRef};
+ use crate::model::protocol::{StreamKeyV1, ValidatedWalTxn, WalIdentityV1, WalTxnRecordV1};
+-use sha2::{Digest, Sha256};
+ use std::collections::BTreeMap;
+ 
+ pub const MAX_SEGMENT_BYTES: usize = 128 * 1024 * 1024;
+@@ -12,7 +12,7 @@ pub const MAX_EVENTS: usize = 32_768;
+ pub const MAX_COMMIT_BYTES: usize = 1024 * 1024;
+ /// Durable, not-yet-archived backlog budget; confirmation releases this admission capacity.
+ pub const MAX_UNARCHIVED_JOURNAL_BYTES: u64 = 128 * 1024 * 1024;
+-const VERSION: u32 = 4;
++const VERSION: u32 = 5;
+ const TRAILER_BYTES: usize = 8 + 8 + 8;
+ 
+ #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+@@ -523,7 +523,7 @@ pub fn summarize(
+         return Err("invalid journal batch event count".into());
+     }
+     let mut chain = previous;
+-    let mut range = Sha256::new();
++    let mut range = Fingerprint::new();
+     range.update(b"granatum-event-range-1");
+     let mut watermarks = BTreeMap::new();
+     for (index, bytes) in events.iter().enumerate() {
+@@ -548,18 +548,18 @@ pub fn summarize(
+         };
+         watermarks.insert(StreamKeyV1::from(&identity), position);
+     }
+-    Ok((range.finalize().into(), chain, watermarks))
++    Ok((range.finalize(), chain, watermarks))
+ }
+ 
+ pub fn summary_digest(watermarks: &StreamWatermarks) -> [u8; 32] {
+-    let mut hash = Sha256::new();
++    let mut hash = Fingerprint::new();
+     hash.update(b"granatum-stream-summary-1");
+     for (stream, (lsn, commit_digest)) in watermarks {
+         hash.update(stream.digest());
+         hash.update(lsn.to_be_bytes());
+         hash.update(commit_digest);
+     }
+-    hash.finalize().into()
++    hash.finalize()
+ }
+ 
+ #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+@@ -803,7 +803,7 @@ fn segment_layout(
+     let first = ValidatedRegionEvent::decode(&events[0])?;
+     let mut chain = first.event().previous_digest;
+     let previous_event_digest = chain;
+-    let mut range = Sha256::new();
++    let mut range = Fingerprint::new();
+     range.update(b"granatum-event-range-1");
+     let mut watermarks = BTreeMap::new();
+     let first_seq = first.event().region_seq;
+@@ -888,7 +888,7 @@ fn segment_layout(
+                     IndexedFrame {
+                         page_no: frame.page_no,
+                         offset: command_offset + page_offset,
+-                        digest: digest(&frame.page_bytes),
++                        digest: crate::model::objects::checksum(frame.page_bytes),
+                     },
+                 );
+             }
+@@ -940,7 +940,7 @@ fn segment_layout(
+         return Err("Segment or footer exceeds limit".into());
+     }
+     Ok(SegmentLayout {
+-        summary: (range.finalize().into(), chain, watermarks),
++        summary: (range.finalize(), chain, watermarks),
+         first_seq,
+         previous_event_digest,
+         header: header.0,
+diff --git a/src/formats/journal/tests.rs b/src/formats/journal/tests.rs
+index e92ffeb..4c27093 100644
+--- a/src/formats/journal/tests.rs
++++ b/src/formats/journal/tests.rs
+@@ -115,7 +115,7 @@ fn immutable_formats_round_trip_and_reject_invalid_extents_and_versions() {
+     let (events, commit, segment) = fixture();
+     assert_eq!(
+         hex::encode(digest(&events[0])),
+-        "c899cb49fe7fae4ae423d0f70adc4d45f413eefce4948eefdc4138d4d292a423"
++        "a3041957ed57e43b84a87da129747cfb47522d585848332d3132382d56310000"
+     );
+     assert_eq!(decode_segment(&segment, &commit).unwrap(), events);
+     assert_eq!(
+diff --git a/src/formats/page_base.rs b/src/formats/page_base.rs
+index a65b931..092b7f3 100644
+--- a/src/formats/page_base.rs
++++ b/src/formats/page_base.rs
+@@ -89,7 +89,7 @@ fn read_range(r: &mut Reader<'_>) -> Result<PageRange, String> {
+ 
+ impl PageIndex {
+     pub fn encode(&self) -> Result<Vec<u8>, String> {
+-        let mut w = Writer::versioned(b"GRINDEX1", 2);
++        let mut w = Writer::versioned(b"GRINDEX1", 3);
+         w.text(&self.tenant_id)?;
+         w.text(&self.db_id)?;
+         range(&mut w, self.pages);
+@@ -112,7 +112,7 @@ impl PageIndex {
+         identity: &WalIdentityV1,
+         pages: PageRange,
+     ) -> Result<Self, String> {
+-        let mut r = Reader::versioned(bytes, b"GRINDEX1", MAX_INDEX_BYTES as usize, 2)?;
++        let mut r = Reader::versioned(bytes, b"GRINDEX1", MAX_INDEX_BYTES as usize, 3)?;
+         let tenant_id = r.text(128)?;
+         let db_id = r.text(128)?;
+         let actual = read_range(&mut r)?;
+@@ -174,7 +174,7 @@ impl PageIndex {
+ 
+ impl BaseManifest {
+     pub fn encode(&self) -> Result<Vec<u8>, String> {
+-        let mut w = Writer::versioned(b"GRBASE01", 2);
++        let mut w = Writer::versioned(b"GRBASE01", 3);
+         w.identity(&self.identity)?;
+         w.u64(self.timeline_epoch);
+         w.raw(&self.plan_id);
+@@ -193,7 +193,7 @@ impl BaseManifest {
+         Ok(w.0)
+     }
+     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+-        let mut r = Reader::versioned(bytes, b"GRBASE01", MAX_MANIFEST_BYTES as usize, 2)?;
++        let mut r = Reader::versioned(bytes, b"GRBASE01", MAX_MANIFEST_BYTES as usize, 3)?;
+         let identity = r.identity()?;
+         let timeline_epoch = r.u64()?;
+         let plan_id = r.array()?;
+@@ -267,7 +267,7 @@ pub fn output_prefix(identity: &WalIdentityV1, output_id: [u8; 16]) -> String {
+     )
+ }
+ pub(crate) fn bundle_header(identity: &WalIdentityV1, output_id: [u8; 16]) -> Vec<u8> {
+-    let mut w = Writer::versioned(b"GRBUND01", 2);
++    let mut w = Writer::versioned(b"GRBUND01", 3);
+     w.raw(&output_id);
+     let mut db = Writer(Vec::new());
+     db.text(&identity.tenant_id).unwrap();
+diff --git a/src/formats/recovery.rs b/src/formats/recovery.rs
+index 733e229..6899634 100644
+--- a/src/formats/recovery.rs
++++ b/src/formats/recovery.rs
+@@ -355,7 +355,7 @@ impl RecoveryState {
+     }
+     pub fn encode(&self) -> Result<Vec<u8>, String> {
+         self.validate()?;
+-        let mut w = Writer::versioned(b"GRREC001", 1);
++        let mut w = Writer::versioned(b"GRREC001", 2);
+         namespace(&mut w, &self.namespace)?;
+         self.cursor.encode(&mut w);
+         w.u64(self.expiry_cutoff as u64);
+@@ -406,7 +406,7 @@ impl RecoveryState {
+         Ok(w.0)
+     }
+     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+-        let mut r = Reader::versioned(bytes, b"GRREC001", MAX_CHECKPOINT, 1)?;
++        let mut r = Reader::versioned(bytes, b"GRREC001", MAX_CHECKPOINT, 2)?;
+         let namespace = read_namespace(&mut r)?;
+         let cursor = ArchiveCursor::decode(&mut r)?;
+         let expiry_cutoff = r.u64()? as i64;
+@@ -481,7 +481,7 @@ impl RecoveryRoot {
+         if self.generation == 0 || self.cursor.seq == 0 {
+             return Err("invalid RecoveryRoot cut".into());
+         }
+-        let mut w = Writer::versioned(b"GRROOT01", 1);
++        let mut w = Writer::versioned(b"GRROOT01", 2);
+         namespace(&mut w, &self.namespace)?;
+         w.u64(self.generation);
+         reference(&mut w, &self.checkpoint)?;
+@@ -499,7 +499,7 @@ impl RecoveryRoot {
+         Ok(w.0)
+     }
+     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+-        let mut r = Reader::versioned(bytes, b"GRROOT01", MAX_ROOT, 1)?;
++        let mut r = Reader::versioned(bytes, b"GRROOT01", MAX_ROOT, 2)?;
+         let namespace = read_namespace(&mut r)?;
+         let generation = r.u64()?;
+         let checkpoint = read_reference(&mut r)?;
+@@ -524,14 +524,15 @@ impl RecoveryRoot {
+     }
+     pub fn reference(&self) -> Result<ObjectRef, String> {
+         let bytes = self.encode()?;
++        let fingerprint = digest(&bytes);
+         Ok(ObjectRef {
+             key: format!(
+                 "{}/recovery/roots/{}",
+                 self.namespace.prefix()?,
+-                hex::encode(digest(&bytes))
++                hex::encode(fingerprint)
+             ),
+             size: bytes.len() as u64,
+-            digest: digest(&bytes),
++            digest: fingerprint,
+         })
+     }
+ }
+@@ -539,24 +540,25 @@ pub fn pointer_key(namespace: &Namespace) -> Result<String, String> {
+     Ok(format!("{}/refs/RECOVERY_ROOT", namespace.prefix()?))
+ }
+ pub fn encode_pointer(reference_: &ObjectRef) -> Result<Vec<u8>, String> {
+-    let mut w = Writer::versioned(b"GRRPTR01", 1);
++    let mut w = Writer::versioned(b"GRRPTR01", 2);
+     reference(&mut w, reference_)?;
+     Ok(w.0)
+ }
+ pub fn decode_pointer(bytes: &[u8]) -> Result<ObjectRef, String> {
+-    let mut r = Reader::versioned(bytes, b"GRRPTR01", MAX_ROOT, 1)?;
++    let mut r = Reader::versioned(bytes, b"GRRPTR01", MAX_ROOT, 2)?;
+     let v = read_reference(&mut r)?;
+     r.finish()?;
+     Ok(v)
+ }
+ pub fn checkpoint_reference(state: &RecoveryState, bytes: &[u8]) -> Result<ObjectRef, String> {
++    let fingerprint = digest(bytes);
+     Ok(ObjectRef {
+         key: format!(
+             "{}/recovery/checkpoints/{}",
+             state.namespace.prefix()?,
+-            hex::encode(digest(bytes))
++            hex::encode(fingerprint)
+         ),
+         size: bytes.len() as u64,
+-        digest: digest(bytes),
++        digest: fingerprint,
+     })
+ }
+diff --git a/src/keeper/client.rs b/src/keeper/client.rs
+index 4cba549..f81e8b8 100644
+--- a/src/keeper/client.rs
++++ b/src/keeper/client.rs
+@@ -1,5 +1,4 @@
+-use crate::model::protocol::{ValidatedWalTxn, WalTxnRecordV1};
+-use sha2::{Digest, Sha256};
++use crate::model::protocol::ValidatedWalTxn;
+ use std::collections::{HashMap, HashSet};
+ use std::fmt;
+ use std::sync::{Arc, Mutex, MutexGuard};
+@@ -195,7 +194,7 @@ impl AppendCommitRequest {
+         request_digest: RequestDigest,
+         command: Vec<u8>,
+     ) -> Result<Self, String> {
+-        let command_digest = Sha256::digest(&command).into();
++        let command_digest = crate::model::protocol::WalTxnRecordV1::encoded_position(&command)?.1;
+         let request = Self {
+             region_id,
+             placement_epoch,
+@@ -231,22 +230,28 @@ impl AppendCommitRequest {
+     }
+ 
+     pub fn validate(&self) -> Result<(), String> {
+-        self.validate_metadata()?;
+-        if Sha256::digest(&self.command[..]).as_slice() != self.command_digest {
+-            return Err("commit command digest mismatch".to_string());
+-        }
+-        Ok(())
+-    }
+-
+-    /// Validate the transport envelope and return the decoded WAL for reuse.
+-    pub(crate) fn decode_command(&self) -> Result<Box<WalTxnRecordV1>, String> {
+-        self.validated_command().map(ValidatedWalTxn::into_record)
++        self.validated_command().map(|_| ())
+     }
+ 
+     pub(crate) fn validated_command(&self) -> Result<ValidatedWalTxn<'_>, String> {
+         self.validate_metadata()?;
+         let validated = ValidatedWalTxn::decode(&self.command, self.command_digest)?;
+         let record = validated.record();
++        self.check_command_envelope(record)?;
++        Ok(validated)
++    }
++    pub(crate) fn inspect_command(
++        &self,
++    ) -> Result<crate::model::protocol::WalTxnRecordV1<&[u8]>, String> {
++        self.validate_metadata()?;
++        let record = crate::model::protocol::WalTxnRecordV1::inspect(&self.command)?;
++        self.check_command_envelope(&record)?;
++        Ok(record)
++    }
++    fn check_command_envelope(
++        &self,
++        record: &crate::model::protocol::WalTxnRecordV1<&[u8]>,
++    ) -> Result<(), String> {
+         if record.identity.storage_shard_id != self.region_id
+             || record.identity.placement_epoch != self.placement_epoch
+             || record.writer_epoch != self.writer_epoch
+@@ -257,7 +262,7 @@ impl AppendCommitRequest {
+         {
+             return Err("AppendCommit envelope disagrees with CommitWal".to_string());
+         }
+-        Ok(validated)
++        Ok(())
+     }
+ }
+ 
+@@ -581,7 +586,7 @@ impl KeeperClient {
+         &self,
+         request: &AppendCommitRequest,
+     ) -> Result<CommitReceipt, ClientError> {
+-        request.validate().map_err(ClientError::Invalid)?;
++        request.validate_metadata().map_err(ClientError::Invalid)?;
+         if self.cached_meta_revision().is_none() {
+             self.refresh_cluster_map()?;
+         }
+@@ -995,7 +1000,7 @@ impl KeeperTransport for EmbeddedKeeperTransport {
+         endpoint: &str,
+         request: &AppendCommitRequest,
+     ) -> Result<CommitReceipt, RpcError> {
+-        request.decode_command().map_err(RpcError::Protocol)?;
++        request.validated_command().map_err(RpcError::Protocol)?;
+         let route = self.route(request.region_id)?;
+         let node_id = self
+             .endpoint_node(endpoint)
+@@ -1038,7 +1043,7 @@ impl KeeperTransport for EmbeddedKeeperTransport {
+         endpoint: &str,
+         request: &AppendCommitRequest,
+     ) -> Result<CommitStatus, RpcError> {
+-        request.decode_command().map_err(RpcError::Protocol)?;
++        request.validated_command().map_err(RpcError::Protocol)?;
+         let route = self.route(request.region_id)?;
+         let node_id = self
+             .endpoint_node(endpoint)
+diff --git a/src/keeper/client/tests.rs b/src/keeper/client/tests.rs
+index ef3f0b1..964e220 100644
+--- a/src/keeper/client/tests.rs
++++ b/src/keeper/client/tests.rs
+@@ -139,7 +139,18 @@ fn config() -> KeeperClientConfig {
+ }
+ 
+ fn request(epoch: u64) -> AppendCommitRequest {
+-    AppendCommitRequest::new(17, epoch, 3, 8, 9, [7; 16], [8; 32], b"command".to_vec()).unwrap()
++    // Routing tests use an opaque mock command; protocol tests below use WAL.
++    AppendCommitRequest {
++        region_id: 17,
++        placement_epoch: epoch,
++        writer_epoch: 3,
++        previous_lsn: 8,
++        commit_lsn: 9,
++        request_id: [7; 16],
++        request_digest: [8; 32],
++        command_digest: [9; 32],
++        command: b"command".to_vec(),
++    }
+ }
+ 
+ fn valid_request() -> AppendCommitRequest {
+@@ -166,7 +177,10 @@ fn valid_request() -> AppendCommitRequest {
+ #[test]
+ fn decoded_commit_checks_transport_digest_and_all_wal_identity_fields() {
+     let valid = valid_request();
+-    assert_eq!(valid.decode_command().unwrap().request_id, valid.request_id);
++    assert_eq!(
++        valid.validated_command().unwrap().record().request_id,
++        valid.request_id
++    );
+     for field in 0..8 {
+         let mut wrong = valid.clone();
+         match field {
+@@ -182,11 +196,14 @@ fn decoded_commit_checks_transport_digest_and_all_wal_identity_fields() {
+             6 => wrong.command_digest[0] ^= 1,
+             _ => {
+                 *wrong.command.last_mut().unwrap() ^= 1;
+-                wrong.command_digest = Sha256::digest(&wrong.command).into();
++                wrong.command_digest =
++                    crate::model::protocol::WalTxnRecordV1::encoded_position(&wrong.command)
++                        .unwrap()
++                        .1;
+             }
+         }
+         assert!(
+-            wrong.decode_command().is_err(),
++            wrong.validated_command().is_err(),
+             "accepted invalid field {field}"
+         );
+     }
+diff --git a/src/keeper/files.rs b/src/keeper/files.rs
+index 18d6b95..442ccb4 100644
+--- a/src/keeper/files.rs
++++ b/src/keeper/files.rs
+@@ -85,7 +85,7 @@ impl FileRef {
+ #[derive(Debug, Default)]
+ struct Writer {
+     next_id: u64,
+-    blobs: BTreeMap<u64, Vec<u8>>,
++    blobs: BTreeMap<u64, Arc<Vec<u8>>>,
+ }
+ #[derive(Debug, Default)]
+ pub(crate) struct FileStore {
+@@ -106,6 +106,14 @@ pub(crate) struct FileBatch<'a> {
+ }
+ impl FileBatch<'_> {
+     pub fn append(&mut self, bytes: &[u8]) -> Result<[u8; 48], String> {
++        if bytes.len() as u64 > MAX_BLOB_BYTES {
++            return Err("payload exceeds size limit".into());
++        }
++        self.append_shared(Arc::new(bytes.to_vec()))
++    }
++    /// Retain the immutable event buffer without copying its payload. The arena
++    /// owns a reference independently of the originating apply transaction.
++    pub fn append_shared(&mut self, bytes: Arc<Vec<u8>>) -> Result<[u8; 48], String> {
+         if bytes.len() as u64 > MAX_BLOB_BYTES {
+             return Err("payload exceeds size limit".into());
+         }
+@@ -116,12 +124,13 @@ impl FileBatch<'_> {
+             .filter(|id| *id < OBJECT_BIT)
+             .ok_or("payload sequence exhausted")?;
+         self.writer.next_id = id;
+-        self.writer.blobs.insert(id, bytes.to_vec());
++        let length = bytes.len() as u64;
++        self.writer.blobs.insert(id, bytes);
+         Ok(FileRef {
+             id,
+             offset: 16,
+-            length: bytes.len() as u64,
+-            record_length: bytes.len() as u64,
++            length,
++            record_length: length,
+             slice_offset: 0,
+         }
+         .encode())
+@@ -178,7 +187,7 @@ impl FileStore {
+             .unwrap_or_else(|e| e.into_inner())
+             .blobs
+             .values()
+-            .map(Vec::capacity)
++            .map(|bytes| bytes.capacity())
+             .sum()
+     }
+ }
+diff --git a/src/keeper/files/tests.rs b/src/keeper/files/tests.rs
+index 494a404..4b0fce5 100644
+--- a/src/keeper/files/tests.rs
++++ b/src/keeper/files/tests.rs
+@@ -187,3 +187,33 @@ fn crashes_publish_either_the_previous_or_the_complete_new_snapshot() {
+         }
+     }
+ }
++
++#[test]
++fn shared_event_buffer_survives_owner_release_without_copying_or_losing_capacity_accounting() {
++    let root = Root::new();
++    let store = LocalStore::open(root.db()).unwrap();
++    let mut buffer = Vec::with_capacity(8192);
++    buffer.extend_from_slice(&[7; 4096]);
++    let capacity = buffer.capacity();
++    let mut shared = Arc::new(buffer);
++    let pointer = shared.as_ptr();
++    let pin = store.files.pin();
++    let reference = store.files.batch().append_shared(shared.clone()).unwrap();
++    let id = FileRef::decode(&reference).unwrap().id;
++    assert_eq!(
++        store.files.writer.lock().unwrap().blobs[&id].as_ptr(),
++        pointer
++    );
++    assert_eq!(store.files.memory_bytes(), capacity);
++    // Copy-on-write in the producer cannot mutate the published arena blob.
++    Arc::make_mut(&mut shared)[0] = 9;
++    drop(shared);
++    assert_eq!(store.files.read(&reference).unwrap(), vec![7; 4096]);
++    store.files.request_gc();
++    assert!(store.gc_files().unwrap());
++    assert_eq!(store.files.read(&reference).unwrap(), vec![7; 4096]);
++    drop(pin);
++    assert!(!store.gc_files().unwrap());
++    assert!(store.files.read(&reference).is_err());
++    assert_eq!(store.files.memory_bytes(), 0);
++}
+diff --git a/src/keeper/log/durable.rs b/src/keeper/log/durable.rs
+index 5c54417..70a79f3 100644
+--- a/src/keeper/log/durable.rs
++++ b/src/keeper/log/durable.rs
+@@ -3,17 +3,20 @@
+ //! It is checked during recovery, not repeatedly on normal log reads.
+ use super::*;
+ use serde::{Deserialize, Serialize};
+-use sha2::{Digest, Sha256};
+ use std::collections::BTreeMap;
+ use std::fs::{File, OpenOptions};
+ use std::io::{Read, Seek, SeekFrom, Write};
+ use std::path::PathBuf;
+ 
+-const MAGIC: &[u8] = b"granatum-raft-append-v1\n";
+-const FRAME_MAGIC: &[u8; 8] = b"GRRAFT01";
+-const HEADER_BYTES: usize = 48;
++const MAGIC: &[u8] = b"granatum-raft-append-v2\n";
++const FRAME_MAGIC: &[u8; 8] = b"GRRAFT02";
++const HEADER_BYTES: usize = 20;
+ const MAX_FRAME: u64 = crate::model::protocol::MAX_RECORD_BYTES as u64 + 1024 * 1024;
+ 
++fn frame_checksum(data: &[u8]) -> u32 {
++    crc32c::crc32c_append(crc32c::crc32c(&(data.len() as u64).to_le_bytes()), data)
++}
++
+ #[derive(Serialize, Deserialize)]
+ enum Mutation {
+     Entry(Entry<RaftTypeConfig>),
+@@ -131,7 +134,7 @@ impl DurableLog {
+         }
+         let mut data = vec![0; size as usize];
+         self.file.read_exact(&mut data).map_err(|e| e.to_string())?;
+-        if Sha256::digest(&data).as_slice() != &header[16..] {
++        if frame_checksum(&data).to_le_bytes() != header[16..] {
+             return Ok(None);
+         }
+         let mutation =
+@@ -160,7 +163,7 @@ impl DurableLog {
+         let offset = file.stream_position().map_err(|e| e.to_string())?;
+         file.write_all(FRAME_MAGIC)
+             .and_then(|_| file.write_all(&(data.len() as u64).to_le_bytes()))
+-            .and_then(|_| file.write_all(&Sha256::digest(&data)))
++            .and_then(|_| file.write_all(&frame_checksum(&data).to_le_bytes()))
+             .and_then(|_| file.write_all(&data))
+             .map_err(|e| e.to_string())?;
+         Ok((offset, data.len() as u64))
+diff --git a/src/keeper/log/durable/tests.rs b/src/keeper/log/durable/tests.rs
+index b1c5297..71dcb0b 100644
+--- a/src/keeper/log/durable/tests.rs
++++ b/src/keeper/log/durable/tests.rs
+@@ -235,7 +235,7 @@ enum LegacyMutation {
+ }
+ 
+ #[test]
+-fn bulk_entries_reopen_old_log_and_preserve_frame_bytes() {
++fn bulk_entries_preserve_payload_bytes_in_crc_frames() {
+     let root = Root::new();
+     let mut file = File::create(root.path()).unwrap();
+     file.write_all(MAGIC).unwrap();
+@@ -260,11 +260,12 @@ fn bulk_entries_reopen_old_log_and_preserve_frame_bytes() {
+             bincode::deserialize::<LegacyMutation>(&new_bytes).unwrap(),
+             old
+         );
+-        // Produce a real on-disk frame using only the legacy serializer.
++        // Produce a current CRC frame around a legacy-compatible payload.
+         file.write_all(FRAME_MAGIC).unwrap();
+         file.write_all(&(old_bytes.len() as u64).to_le_bytes())
+             .unwrap();
+-        file.write_all(&Sha256::digest(&old_bytes)).unwrap();
++        file.write_all(&frame_checksum(&old_bytes).to_le_bytes())
++            .unwrap();
+         file.write_all(&old_bytes).unwrap();
+         expected.push(current);
+     }
+diff --git a/src/keeper/node/service.rs b/src/keeper/node/service.rs
+index 0b4784c..aa631e1 100644
+--- a/src/keeper/node/service.rs
++++ b/src/keeper/node/service.rs
+@@ -284,7 +284,7 @@ impl RegionService {
+                     crate::support::timing::Phase::KeeperValidate,
+                 );
+                 self.check_region(request.region_id)?;
+-                let record = request.decode_command().map_err(RpcError::Protocol)?;
++                let record = request.inspect_command().map_err(RpcError::Protocol)?;
+                 if record.identity != identity {
+                     return Err(RpcError::Protocol(
+                         "AppendCommit stream identity disagrees with its command".to_string(),
+diff --git a/src/keeper/node/tests.rs b/src/keeper/node/tests.rs
+index 956902d..c1286fd 100644
+--- a/src/keeper/node/tests.rs
++++ b/src/keeper/node/tests.rs
+@@ -3,10 +3,10 @@ mod admission;
+ mod multi;
+ use crate::keeper::client::{AppendCommitRequest, CommitStatus, KeeperTransport};
+ use crate::keeper::rpc::{InitializeBaseParams, RpcClient, TcpKeeperTransport};
++use crate::model::objects::Fingerprint;
+ use crate::model::protocol::{
+     catalog_commit_object_key, manifest_object_key, CatalogCommitV1, CATALOG_FORMAT_VERSION,
+ };
+-use sha2::{Digest, Sha256};
+ use std::sync::atomic::{AtomicU64, Ordering};
+ 
+ static NEXT_PATH: AtomicU64 = AtomicU64::new(1);
+@@ -84,14 +84,14 @@ fn catalog_commit(
+         revision,
+         previous_revision: previous.map(|_| revision - 1),
+         previous_commit_key: previous.map(|_| catalog_commit_object_key(identity, revision - 1)),
+-        previous_commit_sha256: previous.map(hex::encode),
++        previous_commit_digest: previous.map(hex::encode),
+         manifest_key: manifest_object_key(identity, manifest),
+-        manifest_sha256: hex::encode(manifest),
++        manifest_digest: hex::encode(manifest),
+         archived_lsn: lsn,
+         archived_commit_digest: hex::encode(digest),
+     };
+     let bytes = serde_json::to_vec(&value).unwrap();
+-    (Sha256::digest(&bytes).into(), bytes)
++    (Fingerprint::digest(&bytes), bytes)
+ }
+ 
+ fn commit_request(
+diff --git a/src/keeper/rpc.rs b/src/keeper/rpc.rs
+index 2dcc9bd..6ca36e0 100644
+--- a/src/keeper/rpc.rs
++++ b/src/keeper/rpc.rs
+@@ -30,7 +30,7 @@ pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
+ // Benchmark diagnostics add an optional status payload; all benchmark peers use
+ // the same binary and a separate wire version. Archive admission adds a typed
+ // backpressure response; reject old peers before they can misdecode it.
+-const RPC_PROTOCOL_VERSION: u16 = if cfg!(feature = "benchmarks") { 18 } else { 17 };
++const RPC_PROTOCOL_VERSION: u16 = if cfg!(feature = "benchmarks") { 20 } else { 19 };
+ 
+ #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+ pub enum RpcRequest<C = AppendCommitRequest> {
+diff --git a/src/keeper/rpc/tests.rs b/src/keeper/rpc/tests.rs
+index 78d50c2..d06675f 100644
+--- a/src/keeper/rpc/tests.rs
++++ b/src/keeper/rpc/tests.rs
+@@ -9,7 +9,7 @@ fn catalog_state() -> CatalogStateV1 {
+             decision_id: [11; 32],
+             catalog_commit_bytes: vec![1],
+             revision: 1,
+-            previous_catalog_commit_sha: [0; 32],
++            previous_catalog_commit_digest: [0; 32],
+             base_lsn: 0,
+             base_manifest_digest: [6; 32],
+             head_lsn: 3,
+@@ -482,10 +482,14 @@ fn routing_reads_only_prefix_but_commit_validation_rejects_corrupt_wal() {
+     let identity = request_identity(&request).unwrap();
+     *request.command.last_mut().unwrap() ^= 1;
+     // Even a caller that recomputes the transport digest cannot bypass WAL validation.
+-    request.command_digest = crate::model::objects::digest(&request.command);
+-    request.validate().unwrap();
++    request.command_digest =
++        crate::model::protocol::WalTxnRecordV1::encoded_position(&request.command)
++            .unwrap()
++            .1;
++    request.inspect_command().unwrap();
++    assert!(request.validate().is_err());
+     assert_eq!(request_identity(&request).unwrap(), identity);
+-    assert!(request.decode_command().is_err());
++    assert!(request.validated_command().is_err());
+     request.region_id += 1;
+     assert!(request_identity(&request).is_err());
+ }
+diff --git a/src/keeper/state/apply.rs b/src/keeper/state/apply.rs
+index 01d7f83..81fb3f2 100644
+--- a/src/keeper/state/apply.rs
++++ b/src/keeper/state/apply.rs
+@@ -34,11 +34,11 @@ impl PersistentStateMachine {
+             let mut journal = w!(transaction.open_table(JOURNAL_TABLE));
+             for (seq, event) in &changes.events {
+                 let key = seq.to_be_bytes();
+-                let reference = w!(files.append(event));
++                let reference = w!(files.append_shared(event.clone()));
+                 if let Some(range) = w!(RegionEvent::encoded_wal_range(event)) {
+                     let command = &event[range.clone()];
+                     let identity = w!(WalTxnRecordV1::encoded_identity(command));
+-                    let lsn = w!(WalTxnRecordV1::encoded_position(command)).0;
++                    let lsn = w!(WalTxnRecordV1::encoded_lsn(command));
+                     let record_key = w!(stream_record_key(&StreamKeyV1::from(&identity), lsn));
+                     let shared = w!(w!(FileRef::decode(&reference))
+                         .slice(range.start as u64, range.len() as u64));
+@@ -793,7 +793,7 @@ impl PersistentStateMachine {
+                         decision_id,
+                         catalog_commit_bytes,
+                         revision: 1,
+-                        previous_catalog_commit_sha: [0; 32],
++                        previous_catalog_commit_digest: [0; 32],
+                         base_lsn: 0,
+                         base_manifest_digest: manifest_digest,
+                         head_lsn: 0,
+@@ -934,7 +934,7 @@ impl PersistentStateMachine {
+                         decision_id,
+                         catalog_commit_bytes,
+                         revision,
+-                        previous_catalog_commit_sha: catalog.sealed.decision_id,
++                        previous_catalog_commit_digest: catalog.sealed.decision_id,
+                         base_lsn: head.base_lsn,
+                         base_manifest_digest: head.base_manifest_digest,
+                         head_lsn,
+diff --git a/src/keeper/state/archive.rs b/src/keeper/state/archive.rs
+index da6b4b1..7d344c2 100644
+--- a/src/keeper/state/archive.rs
++++ b/src/keeper/state/archive.rs
+@@ -155,7 +155,7 @@ impl PersistentStateMachine {
+         let mut events = Vec::new();
+         for seq in commit.first_seq..=commit.last_seq {
+             if let Some(event) = changes.events.get(&seq) {
+-                events.push(event.clone());
++                events.push(event.to_vec());
+             } else {
+                 let key = seq.to_be_bytes();
+                 let row = table
+diff --git a/src/keeper/state/mod.rs b/src/keeper/state/mod.rs
+index 760993f..d3f6fad 100644
+--- a/src/keeper/state/mod.rs
++++ b/src/keeper/state/mod.rs
+@@ -32,6 +32,7 @@ use crate::keeper::client::{
+     MAX_REGION_READ_PAGES,
+ };
+ use crate::keeper::log::{NodeId, RaftTypeConfig};
++use crate::model::objects::Fingerprint;
+ use crate::model::protocol::{
+     catalog_commit_object_key, manifest_object_key, validate_logical_database_size,
+     CatalogCommitV1, FrozenGenerationV1, RaftCommandV1, ShardStateV1, StreamKeyV1, WalIdentityV1,
+@@ -44,7 +45,6 @@ use openraft::{
+ };
+ use redb::{Durability, ReadableTable, TableDefinition, TableHandle};
+ use serde::{Deserialize, Serialize};
+-use sha2::{Digest, Sha256};
+ use std::collections::BTreeMap;
+ use std::fmt;
+ use std::io::{self, Cursor};
+@@ -145,7 +145,7 @@ fn append_journal_bytes(
+     region.journal.region_seq = seq;
+     region.journal.committed_at_micros = committed_at_micros;
+     region.journal.event_digest = crate::model::objects::digest(&bytes);
+-    changes.events.insert(seq, bytes);
++    changes.events.insert(seq, Arc::new(bytes));
+     Ok(())
+ }
+ 
+@@ -280,7 +280,7 @@ pub struct CheckpointDecisionV1 {
+     pub decision_id: [u8; 32],
+     pub catalog_commit_bytes: Vec<u8>,
+     pub revision: u64,
+-    pub previous_catalog_commit_sha: [u8; 32],
++    pub previous_catalog_commit_digest: [u8; 32],
+     pub base_lsn: u64,
+     pub base_manifest_digest: [u8; 32],
+     pub head_lsn: u64,
+@@ -315,8 +315,8 @@ impl CheckpointDecisionV1 {
+             return Err("checkpoint decision contains invalid metadata".to_string());
+         }
+         validate_logical_database_size(self.page_size, self.logical_page_count)?;
+-        if (self.revision == 1 && self.previous_catalog_commit_sha != [0; 32])
+-            || (self.revision > 1 && self.previous_catalog_commit_sha == [0; 32])
++        if (self.revision == 1 && self.previous_catalog_commit_digest != [0; 32])
++            || (self.revision > 1 && self.previous_catalog_commit_digest == [0; 32])
+         {
+             return Err("checkpoint decision catalog chain is incomplete".to_string());
+         }
+@@ -334,9 +334,11 @@ impl CheckpointDecisionV1 {
+         {
+             return Err("catalog commit bytes are empty or too large".to_string());
+         }
+-        let observed: [u8; 32] = Sha256::digest(&self.catalog_commit_bytes).into();
++        let observed: [u8; 32] = Fingerprint::digest(&self.catalog_commit_bytes);
+         if observed != self.decision_id {
+-            return Err("checkpoint decision id is not the catalog commit SHA-256".to_string());
++            return Err(
++                "checkpoint decision id is not the catalog commit XXH3-128 fingerprint".to_string(),
++            );
+         }
+         let commit: CatalogCommitV1 = serde_json::from_slice(&self.catalog_commit_bytes)
+             .map_err(|error| format!("decode catalog commit bytes: {error}"))?;
+@@ -348,20 +350,20 @@ impl CheckpointDecisionV1 {
+         let previous_is_valid = if self.revision == 1 {
+             commit.previous_revision.is_none()
+                 && commit.previous_commit_key.is_none()
+-                && commit.previous_commit_sha256.is_none()
+-                && self.previous_catalog_commit_sha == [0; 32]
++                && commit.previous_commit_digest.is_none()
++                && self.previous_catalog_commit_digest == [0; 32]
+         } else {
+             commit.previous_revision == Some(self.revision - 1)
+                 && commit.previous_commit_key.as_deref()
+                     == Some(catalog_commit_object_key(identity, self.revision - 1).as_str())
+-                && commit.previous_commit_sha256.as_deref()
+-                    == Some(hex::encode(self.previous_catalog_commit_sha).as_str())
++                && commit.previous_commit_digest.as_deref()
++                    == Some(hex::encode(self.previous_catalog_commit_digest).as_str())
+         };
+         if commit.format_version != CATALOG_FORMAT_VERSION
+             || commit.revision != self.revision
+             || !previous_is_valid
+             || commit.manifest_key != manifest_object_key(identity, self.manifest_digest)
+-            || commit.manifest_sha256 != hex::encode(self.manifest_digest)
++            || commit.manifest_digest != hex::encode(self.manifest_digest)
+             || commit.archived_lsn != self.head_lsn
+             || commit.archived_commit_digest != hex::encode(self.head_commit_digest)
+         {
+@@ -408,7 +410,7 @@ fn validate_catalog_state(head: &ShardStateV1, catalog: &CatalogStateV1) -> Resu
+             || pending.writer_epoch != head.writer_epoch
+             || !target_matches
+             || pending.revision != catalog.sealed.revision.saturating_add(1)
+-            || pending.previous_catalog_commit_sha != catalog.sealed.decision_id
++            || pending.previous_catalog_commit_digest != catalog.sealed.decision_id
+         {
+             return Err("pending catalog decision disagrees with database head".to_string());
+         }
+@@ -454,7 +456,7 @@ fn finish_apply_result<T>(
+ #[derive(Debug, Default)]
+ struct StateChanges {
+     client_receipts: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+-    events: BTreeMap<u64, Vec<u8>>,
++    events: BTreeMap<u64, Arc<Vec<u8>>>,
+     archive_projection: Option<journal::ArchiveProjection>,
+     clear_archive_projection: bool,
+     gc_journal_through: Option<u64>,
+@@ -583,7 +585,7 @@ impl GroupState {
+             decision_id: checkpoint.decision_id,
+             catalog_commit_bytes: checkpoint.catalog_commit_bytes,
+             revision: checkpoint.catalog_revision,
+-            previous_catalog_commit_sha: checkpoint.previous_catalog_commit_sha,
++            previous_catalog_commit_digest: checkpoint.previous_catalog_commit_digest,
+             base_lsn: checkpoint.head_lsn,
+             base_manifest_digest: checkpoint.manifest_digest,
+             head_lsn: checkpoint.head_lsn,
+@@ -620,7 +622,7 @@ pub struct RegionCheckpoint {
+     pub identity: WalIdentityV1,
+     pub decision_id: [u8; 32],
+     pub catalog_commit_bytes: Vec<u8>,
+-    pub previous_catalog_commit_sha: [u8; 32],
++    pub previous_catalog_commit_digest: [u8; 32],
+     pub catalog_revision: u64,
+     pub head_lsn: u64,
+     pub writer_epoch: u64,
+@@ -641,8 +643,8 @@ impl RegionCheckpoint {
+         {
+             return Err("checkpoint writer epoch and generation must be positive".to_string());
+         }
+-        if (self.catalog_revision == 1 && self.previous_catalog_commit_sha != [0; 32])
+-            || (self.catalog_revision > 1 && self.previous_catalog_commit_sha == [0; 32])
++        if (self.catalog_revision == 1 && self.previous_catalog_commit_digest != [0; 32])
++            || (self.catalog_revision > 1 && self.previous_catalog_commit_digest == [0; 32])
+         {
+             return Err("checkpoint catalog chain is incomplete".to_string());
+         }
+@@ -650,7 +652,7 @@ impl RegionCheckpoint {
+             decision_id: self.decision_id,
+             catalog_commit_bytes: self.catalog_commit_bytes.clone(),
+             revision: self.catalog_revision,
+-            previous_catalog_commit_sha: self.previous_catalog_commit_sha,
++            previous_catalog_commit_digest: self.previous_catalog_commit_digest,
+             base_lsn: self.head_lsn,
+             base_manifest_digest: self.manifest_digest,
+             head_lsn: self.head_lsn,
+diff --git a/src/keeper/state/reads.rs b/src/keeper/state/reads.rs
+index 22f78e2..3b897c9 100644
+--- a/src/keeper/state/reads.rs
++++ b/src/keeper/state/reads.rs
+@@ -484,7 +484,8 @@ impl PersistentStateMachine {
+         expected_identity: &WalIdentityV1,
+         term: u64,
+     ) -> Result<CommitStatus, RpcError> {
+-        let record = request.decode_command().map_err(RpcError::Protocol)?;
++        let validated = request.validated_command().map_err(RpcError::Protocol)?;
++        let record = validated.record();
+         if &record.identity != expected_identity {
+             return Err(RpcError::Protocol(
+                 "GetCommitStatus stream identity disagrees with its command".into(),
+diff --git a/src/keeper/state/recovery.rs b/src/keeper/state/recovery.rs
+index cbcb293..021bd0a 100644
+--- a/src/keeper/state/recovery.rs
++++ b/src/keeper/state/recovery.rs
+@@ -154,7 +154,7 @@ impl PersistentStateMachine {
+                     decision_id: empty.decision_id,
+                     catalog_commit_bytes: empty.catalog_commit_bytes,
+                     revision: 1,
+-                    previous_catalog_commit_sha: [0; 32],
++                    previous_catalog_commit_digest: [0; 32],
+                     base_lsn: 0,
+                     base_manifest_digest: state.empty_digest,
+                     head_lsn: 0,
+diff --git a/src/keeper/state/schema.rs b/src/keeper/state/schema.rs
+index b2c4df6..b7db52d 100644
+--- a/src/keeper/state/schema.rs
++++ b/src/keeper/state/schema.rs
+@@ -1,44 +1,44 @@
+ //! Persisted table identities, format limits and ordered stream keys.
+ use super::*;
+ pub(super) const STATE_TABLE: TableDefinition<&str, &[u8]> =
+-    TableDefinition::new("raft_state_machine_v14");
++    TableDefinition::new("raft_state_machine_v15");
+ pub(super) const REGION_RECORD_TABLE: TableDefinition<&[u8], &[u8]> =
+-    TableDefinition::new("region_records_v14");
++    TableDefinition::new("region_records_v15");
+ pub(super) const REGION_RECEIPT_TABLE: TableDefinition<&[u8], &[u8]> =
+-    TableDefinition::new("region_receipts_v14");
++    TableDefinition::new("region_receipts_v15");
+ pub(super) const REGION_REQUEST_TABLE: TableDefinition<&[u8], u64> =
+-    TableDefinition::new("region_request_index_v14");
++    TableDefinition::new("region_request_index_v15");
+ pub(super) const DB_HEAD_TABLE: TableDefinition<&[u8], &[u8]> =
+-    TableDefinition::new("db_heads_v14");
++    TableDefinition::new("db_heads_v15");
+ pub(super) const DB_CATALOG_TABLE: TableDefinition<&[u8], &[u8]> =
+-    TableDefinition::new("db_catalog_v14");
++    TableDefinition::new("db_catalog_v15");
+ pub(super) const DB_RECEIPT_FLOOR_TABLE: TableDefinition<&[u8], u64> =
+-    TableDefinition::new("db_receipt_floor_v14");
++    TableDefinition::new("db_receipt_floor_v15");
+ pub(super) const DB_RECORD_GC_TABLE: TableDefinition<&[u8], u64> =
+-    TableDefinition::new("db_record_gc_v14");
++    TableDefinition::new("db_record_gc_v15");
+ pub(super) const DB_RECEIPT_GC_TABLE: TableDefinition<&[u8], u64> =
+-    TableDefinition::new("db_receipt_gc_v14");
++    TableDefinition::new("db_receipt_gc_v15");
+ pub(super) const JOURNAL_TABLE: TableDefinition<&[u8], &[u8]> =
+-    TableDefinition::new("region_journal_v14");
++    TableDefinition::new("region_journal_v15");
+ pub(super) const ARCHIVE_EXTENT_TABLE: TableDefinition<&[u8], &[u8]> =
+-    TableDefinition::new("archive_extents_v14");
++    TableDefinition::new("archive_extents_v15");
+ pub(super) const PAGE_BASE_TABLE: TableDefinition<&[u8], &[u8]> =
+-    TableDefinition::new("page_bases_v14");
++    TableDefinition::new("page_bases_v15");
+ pub(super) const COMPACTION_PLAN_TABLE: TableDefinition<&[u8], &[u8]> =
+-    TableDefinition::new("compaction_plans_v14");
++    TableDefinition::new("compaction_plans_v15");
+ pub(super) const STATE_KEY: &str = "state";
+ pub(super) const ARCHIVE_PROJECTION_KEY: &str = "pending_archive_projection";
+ pub(super) const JOURNAL_GC_KEY: &str = "journal_gc_through";
+ pub(super) const JOURNAL_LOCAL_BYTES_KEY: &str = "journal_local_bytes";
+-pub(super) const STATE_MACHINE_SNAPSHOT_MAGIC: [u8; 8] = *b"GRSM0014";
+-pub(super) const SNAPSHOT_DATA_MAGIC: [u8; 8] = *b"GRSD0014";
++pub(super) const STATE_MACHINE_SNAPSHOT_MAGIC: [u8; 8] = *b"GRSM0015";
++pub(super) const SNAPSHOT_DATA_MAGIC: [u8; 8] = *b"GRSD0015";
+ pub(super) const SNAPSHOT_DATA_HEADER_BYTES: usize = 8 + 4 + 8 + 32 + 32;
+-pub(super) const STATE_MACHINE_SNAPSHOT_VERSION: u32 = 14;
++pub(super) const STATE_MACHINE_SNAPSHOT_VERSION: u32 = 15;
+ #[cfg(not(test))]
+ pub(super) const RECEIPT_RETENTION_LSNS: u64 = 4096;
+ #[cfg(test)]
+ pub(super) const RECEIPT_RETENTION_LSNS: u64 = 3;
+-pub(super) const PERSISTENT_STATE_MAGIC: [u8; 8] = *b"GRST0014";
++pub(super) const PERSISTENT_STATE_MAGIC: [u8; 8] = *b"GRST0015";
+ pub(super) const MAX_SNAPSHOT_ROWS: usize = 2_000_000;
+ pub(super) const MAX_SNAPSHOT_BYTES: usize = 512 * 1024 * 1024;
+ 
+@@ -129,4 +129,4 @@ pub(super) fn stream_key_range(
+ }
+ 
+ pub(super) const CLIENT_RECEIPT_TABLE: TableDefinition<&[u8], &[u8]> =
+-    TableDefinition::new("client_receipts_v14");
++    TableDefinition::new("client_receipts_v15");
+diff --git a/src/keeper/state/snapshots.rs b/src/keeper/state/snapshots.rs
+index 943d9e6..43d49f9 100644
+--- a/src/keeper/state/snapshots.rs
++++ b/src/keeper/state/snapshots.rs
+@@ -5,7 +5,7 @@ pub(super) fn snapshot_meta_digest(
+ ) -> Result<[u8; 32], String> {
+     let bytes =
+         bincode::serialize(meta).map_err(|error| format!("encode snapshot meta: {error}"))?;
+-    Ok(Sha256::digest(bytes).into())
++    Ok(Fingerprint::digest(bytes))
+ }
+ 
+ pub(super) fn snapshot_data_payload(bytes: &[u8]) -> Result<(&[u8], [u8; 32]), String> {
+@@ -24,7 +24,7 @@ pub(super) fn snapshot_data_payload(bytes: &[u8]) -> Result<(&[u8], [u8; 32]), S
+     let meta_digest: [u8; 32] = bytes[20..52].try_into().unwrap();
+     let expected_payload_digest: [u8; 32] = bytes[52..84].try_into().unwrap();
+     let payload = &bytes[SNAPSHOT_DATA_HEADER_BYTES..];
+-    let observed_payload_digest: [u8; 32] = Sha256::digest(payload).into();
++    let observed_payload_digest: [u8; 32] = crate::model::objects::checksum(payload);
+     if observed_payload_digest != expected_payload_digest {
+         return Err("Raft snapshot payload digest mismatch".to_string());
+     }
+@@ -66,13 +66,17 @@ pub(super) fn encode_snapshot_data(
+     if bytes.len() != total_len {
+         return Err("Raft snapshot measured size changed during serialization".into());
+     }
+-    let digest = Sha256::digest(&bytes[SNAPSHOT_DATA_HEADER_BYTES..]);
++    let digest = crate::model::objects::checksum(&bytes[SNAPSHOT_DATA_HEADER_BYTES..]);
+     bytes[52..84].copy_from_slice(&digest);
+     Ok(bytes)
+ }
+ 
+ pub(super) fn decode_snapshot_payload(bytes: &[u8]) -> Result<StateMachineSnapshot, String> {
+     let (payload_bytes, _) = snapshot_data_payload(bytes)?;
++    decode_checked_snapshot_payload(payload_bytes)
++}
++
++fn decode_checked_snapshot_payload(payload_bytes: &[u8]) -> Result<StateMachineSnapshot, String> {
+     let payload: StateMachineSnapshot = bincode::deserialize(payload_bytes).map_err(|error| {
+         format!("incompatible Raft snapshot format; clear the pre-release store: {error}")
+     })?;
+@@ -836,7 +840,7 @@ impl PersistentStateMachine {
+                             if let Some(range) = w!(RegionEvent::encoded_wal_range(value)) {
+                                 let command = &value[range.clone()];
+                                 let identity = w!(WalTxnRecordV1::encoded_identity(command));
+-                                let lsn = w!(WalTxnRecordV1::encoded_position(command)).0;
++                                let lsn = w!(WalTxnRecordV1::encoded_lsn(command));
+                                 let record_key =
+                                     w!(stream_record_key(&StreamKeyV1::from(&identity), lsn));
+                                 let shared = w!(w!(FileRef::decode(&reference))
+@@ -1087,9 +1091,19 @@ impl RaftStateMachine<RaftTypeConfig> for PersistentStateMachine {
+         let mut current = self.state.write().await;
+         let subject = ErrorSubject::Snapshot(Some(meta.signature()));
+         let data = (*snapshot).into_inner();
+-        validate_snapshot_data_for_meta(&data, meta)
++        let (payload_bytes, meta_digest) = snapshot_data_payload(&data)
+             .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?;
+-        let payload = decode_snapshot_payload(&data)
++        if snapshot_meta_digest(meta)
++            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?
++            != meta_digest
++        {
++            return Err(storage_error(
++                subject,
++                ErrorVerb::Read,
++                "Raft snapshot meta digest mismatch",
++            ));
++        }
++        let payload = decode_checked_snapshot_payload(payload_bytes)
+             .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?;
+         if payload.state.last_applied_log != meta.last_log_id
+             || payload.state.last_membership != meta.last_membership
+@@ -1097,7 +1111,7 @@ impl RaftStateMachine<RaftTypeConfig> for PersistentStateMachine {
+             return Err(storage_error(
+                 subject,
+                 ErrorVerb::Read,
+-                "Raft snapshot payload metadata disagrees with its authenticated header",
++                "Raft snapshot payload metadata disagrees with its checked header",
+             ));
+         }
+         let stored = StoredSnapshot {
+diff --git a/src/keeper/state/tests.rs b/src/keeper/state/tests.rs
+index 44ee4bd..4bbee63 100644
+--- a/src/keeper/state/tests.rs
++++ b/src/keeper/state/tests.rs
+@@ -77,14 +77,14 @@ fn catalog_commit_bytes(
+         previous_revision: previous_decision_id.map(|_| revision - 1),
+         previous_commit_key: previous_decision_id
+             .map(|_| catalog_commit_object_key(identity, revision - 1)),
+-        previous_commit_sha256: previous_decision_id.map(hex::encode),
++        previous_commit_digest: previous_decision_id.map(hex::encode),
+         manifest_key: manifest_object_key(identity, manifest_digest),
+-        manifest_sha256: hex::encode(manifest_digest),
++        manifest_digest: hex::encode(manifest_digest),
+         archived_lsn: head_lsn,
+         archived_commit_digest: hex::encode(head_commit_digest),
+     };
+     let bytes = serde_json::to_vec(&commit).unwrap();
+-    (Sha256::digest(&bytes).into(), bytes)
++    (Fingerprint::digest(&bytes), bytes)
+ }
+ 
+ fn initialize_base_request(
+diff --git a/src/keeper/state/tests/memory.rs b/src/keeper/state/tests/memory.rs
+index 4372a48..5be0da6 100644
+--- a/src/keeper/state/tests/memory.rs
++++ b/src/keeper/state/tests/memory.rs
+@@ -53,11 +53,37 @@ fn volatile_apply_restores_only_the_checkpoint_and_preserves_shared_payloads() {
+             .commit_lsn,
+         1
+     );
+-    assert_eq!(
+-        restored.memory_usage().1,
+-        payload_before,
+-        "snapshot restore must not duplicate journal payloads"
+-    );
++    // Live shared encodings can retain spare Vec capacity; restored blobs are
++    // allocated to their serialized length. Compare the actual references too,
++    // so this checks sharing rather than assuming identical allocator capacity.
++    assert!(restored.memory_usage().1 <= payload_before);
++    {
++        let tx = restored.database.begin_read().unwrap();
++        let records = tx.open_table(REGION_RECORD_TABLE).unwrap();
++        let key = stream_record_key(&StreamKeyV1::from(&identity), 1).unwrap();
++        let reference =
++            FileRef::decode(records.get(key.as_slice()).unwrap().unwrap().value()).unwrap();
++        let journal = tx.open_table(JOURNAL_TABLE).unwrap();
++        let matches = journal
++            .iter()
++            .unwrap()
++            .filter_map(|row| {
++                let (_, value) = row.unwrap();
++                let event = restored.database.files.read(value.value()).unwrap();
++                let range = RegionEvent::encoded_wal_range(&event).unwrap()?;
++                if event[range] == first.command {
++                    Some(FileRef::decode(value.value()).unwrap().id)
++                } else {
++                    None
++                }
++            })
++            .collect::<Vec<_>>();
++        assert_eq!(
++            matches,
++            vec![reference.id],
++            "restored WAL must share its Journal blob"
++        );
++    }
+     // A real Raft node must establish a quorum-confirmed commit boundary first.
+     runtime
+         .block_on(restored.apply(vec![entry(3, RaftAppRequest::Commit { request: second })]))
+diff --git a/src/model/objects.rs b/src/model/objects.rs
+index 9c8a058..dab7f28 100644
+--- a/src/model/objects.rs
++++ b/src/model/objects.rs
+@@ -1,6 +1,34 @@
+-use sha2::{Digest, Sha256};
++//! Non-adversarial content identity and accidental corruption detection.
++//! The 32-byte wire slot contains a 128-bit XXH3 value followed by an algorithm tag;
++//! it does not provide 256-bit collision resistance or authentication.
++pub struct Fingerprint(xxhash_rust::xxh3::Xxh3);
++impl Default for Fingerprint {
++    fn default() -> Self {
++        Self::new()
++    }
++}
++impl Fingerprint {
++    pub fn new() -> Self {
++        Self(xxhash_rust::xxh3::Xxh3::new())
++    }
++    pub fn update(&mut self, bytes: impl AsRef<[u8]>) {
++        self.0.update(bytes.as_ref());
++    }
++    pub fn finalize(self) -> [u8; 32] {
++        tagged(self.0.digest128())
++    }
++    pub fn digest(bytes: impl AsRef<[u8]>) -> [u8; 32] {
++        tagged(xxhash_rust::xxh3::xxh3_128(bytes.as_ref()))
++    }
++}
++fn tagged(value: u128) -> [u8; 32] {
++    let mut bytes = [0; 32];
++    bytes[..16].copy_from_slice(&value.to_be_bytes());
++    bytes[16..].copy_from_slice(b"GR-XXH3-128-V1\0\0");
++    bytes
++}
+ pub fn digest(bytes: &[u8]) -> [u8; 32] {
+-    Sha256::digest(bytes).into()
++    Fingerprint::digest(bytes)
+ }
+ 
+ #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+@@ -9,3 +37,36 @@ pub struct ObjectRef {
+     pub size: u64,
+     pub digest: [u8; 32],
+ }
++
++/// Independent pages/chunks need error detection, not content identity.
++/// Keep fixed format slots explicitly tagged with the checksum algorithm.
++pub fn checksum(bytes: &[u8]) -> [u8; 32] {
++    let mut out = [0; 32];
++    out[..4].copy_from_slice(&crc32c::crc32c(bytes).to_be_bytes());
++    out[16..].copy_from_slice(b"GR-CRC32C-V1\0\0\0\0");
++    out
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn standard_vectors_and_streaming_fingerprints_are_stable() {
++        assert_eq!(
++            hex::encode(&digest(b"")[..16]),
++            "99aa06d3014798d86001c324468d497f"
++        );
++        assert_eq!(&checksum(b"123456789")[..4], &0xe3069283_u32.to_be_bytes());
++        let bytes: Vec<u8> = (0..200_000).map(|i| i as u8).collect();
++        for size in [1, 7, 64, 4096, 65536] {
++            let mut hash = Fingerprint::new();
++            for chunk in bytes.chunks(size) {
++                hash.update(chunk);
++            }
++            assert_eq!(hash.finalize(), digest(&bytes));
++        }
++        assert_ne!(digest(b"one")[..16], digest(b"two")[..16]);
++        assert_ne!(checksum(b"one"), checksum(b"two"));
++        assert_ne!(checksum(b"one"), digest(b"one"));
++    }
++}
+diff --git a/src/model/protocol.rs b/src/model/protocol.rs
+index 294cea0..9fee511 100644
+--- a/src/model/protocol.rs
++++ b/src/model/protocol.rs
+@@ -1,4 +1,4 @@
+-use sha2::{Digest, Sha256};
++use crate::model::objects::Fingerprint;
+ 
+ pub const ENVELOPE_SIZE: usize = 24;
+ const WAL_FRAME_HEADER_SIZE: usize = 24;
+@@ -10,10 +10,10 @@ pub const MAX_CHECKPOINT_GENERATION_BYTES: u64 = 128 * 1024 * 1024;
+ /// the committed SQLite page size and page count, not from local sparse-file
+ /// allocation, so every protocol entry point enforces the same 100 GiB limit.
+ pub const MAX_LOGICAL_DATABASE_BYTES: u64 = 100 * 1024 * 1024 * 1024;
+-pub const CATALOG_FORMAT_VERSION: u32 = 3;
++pub const CATALOG_FORMAT_VERSION: u32 = 4;
+ const WAL_RECORD_MAGIC: [u8; 8] = *b"WALTXN1\0";
+ const SNAPSHOT_MAGIC: [u8; 8] = *b"SHARDSN2";
+-const FORMAT_VERSION: u32 = 3;
++const FORMAT_VERSION: u32 = 4;
+ 
+ pub fn validate_logical_database_size(page_size: u32, page_count: u32) -> Result<(), String> {
+     if !(512..=65_536).contains(&page_size) || !page_size.is_power_of_two() {
+@@ -65,9 +65,9 @@ pub struct CatalogCommitV1 {
+     pub revision: u64,
+     pub previous_revision: Option<u64>,
+     pub previous_commit_key: Option<String>,
+-    pub previous_commit_sha256: Option<String>,
++    pub previous_commit_digest: Option<String>,
+     pub manifest_key: String,
+-    pub manifest_sha256: String,
++    pub manifest_digest: String,
+     pub archived_lsn: u64,
+     pub archived_commit_digest: String,
+ }
+@@ -77,11 +77,11 @@ pub fn stream_object_namespace(identity: &WalIdentityV1) -> String {
+ }
+ 
+ pub fn stream_key_object_namespace(stream: &StreamKeyV1) -> String {
+-    let mut tenant_hasher = Sha256::new();
++    let mut tenant_hasher = Fingerprint::new();
+     tenant_hasher.update(b"granatum-tenant-namespace-v1\0");
+     tenant_hasher.update((stream.tenant_id.len() as u64).to_be_bytes());
+     tenant_hasher.update(stream.tenant_id.as_bytes());
+-    let tenant_digest: [u8; 32] = tenant_hasher.finalize().into();
++    let tenant_digest: [u8; 32] = tenant_hasher.finalize();
+     let stream_digest = stream.digest();
+     format!(
+         "tenants/{}/streams/{}",
+@@ -125,13 +125,13 @@ impl StreamKeyV1 {
+     }
+ 
+     pub fn digest(&self) -> [u8; 32] {
+-        let mut hasher = Sha256::new();
++        let mut hasher = Fingerprint::new();
+         hasher.update(b"granatum-stream-key-v1\0");
+         for value in [&self.tenant_id, &self.db_id, &self.timeline_id] {
+             hasher.update((value.len() as u64).to_be_bytes());
+             hasher.update(value.as_bytes());
+         }
+-        hasher.finalize().into()
++        hasher.finalize()
+     }
+ }
+ 
+@@ -156,15 +156,15 @@ impl WalIdentityV1 {
+ }
+ 
+ #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+-pub struct WalFrameV1 {
++pub struct WalFrameV1<P = Vec<u8>> {
+     pub frame_no: u32,
+     pub page_no: u32,
+     pub frame_header: [u8; 24],
+-    pub page_bytes: Vec<u8>,
++    pub page_bytes: P,
+ }
+ 
+ #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+-pub struct WalTxnRecordV1 {
++pub struct WalTxnRecordV1<P = Vec<u8>> {
+     pub identity: WalIdentityV1,
+     pub writer_epoch: u64,
+     pub wal_generation: u64,
+@@ -181,7 +181,7 @@ pub struct WalTxnRecordV1 {
+     pub checksum_start: [u32; 2],
+     pub checksum_end: [u32; 2],
+     pub wal_header: [u8; 32],
+-    pub frames: Vec<WalFrameV1>,
++    pub frames: Vec<WalFrameV1<P>>,
+     pub request_id: [u8; 16],
+     pub request_digest: [u8; 32],
+     pub client_request: Option<crate::model::request::RequestToken>,
+@@ -190,18 +190,18 @@ pub struct WalTxnRecordV1 {
+ /// Immutable proof tying a fully checked record to its exact wire bytes.
+ /// Constructed independently at each trust boundary; never serialized.
+ pub(crate) struct ValidatedWalTxn<'a> {
+-    record: Box<WalTxnRecordV1>,
++    record: WalTxnRecordV1<&'a [u8]>,
+     encoded: &'a [u8],
+     digest: [u8; 32],
+ }
+ 
+ impl<'a> ValidatedWalTxn<'a> {
+     pub(crate) fn decode(encoded: &'a [u8], expected_digest: [u8; 32]) -> Result<Self, String> {
+-        let digest: [u8; 32] = Sha256::digest(encoded).into();
++        let record = WalTxnRecordV1::decode_with(encoded, |page| page)?;
++        let digest = record.wire_digest()?;
+         if digest != expected_digest {
+             return Err("commit command digest mismatch".into());
+         }
+-        let record = Box::new(WalTxnRecordV1::decode(encoded)?);
+         Ok(Self {
+             record,
+             encoded,
+@@ -211,11 +211,12 @@ impl<'a> ValidatedWalTxn<'a> {
+     /// For bytes already bound by a journal/segment digest chain. Validate the
+     /// WAL itself and cache its exact wire digest for head/receipt reuse.
+     pub(crate) fn from_bytes(encoded: &'a [u8]) -> Result<Self, String> {
+-        let record = Box::new(WalTxnRecordV1::decode(encoded)?);
++        let record = WalTxnRecordV1::decode_with(encoded, |page| page)?;
++        let digest = record.wire_digest()?;
+         Ok(Self {
+             record,
+             encoded,
+-            digest: Sha256::digest(encoded).into(),
++            digest,
+         })
+     }
+     pub(crate) fn digest(&self) -> [u8; 32] {
+@@ -224,14 +225,23 @@ impl<'a> ValidatedWalTxn<'a> {
+     pub(crate) fn page_offsets(&self) -> Result<Vec<u64>, String> {
+         self.record.page_offsets()
+     }
+-    pub(crate) fn record(&self) -> &WalTxnRecordV1 {
++    pub(crate) fn record(&self) -> &WalTxnRecordV1<&'a [u8]> {
+         &self.record
+     }
+     pub(crate) fn encoded(&self) -> &[u8] {
+         self.encoded
+     }
+-    pub(crate) fn into_record(self) -> Box<WalTxnRecordV1> {
+-        self.record
++}
++
++/// A capture whose page bodies stay borrowed through preparation. Its fields
++/// are private: encoding reuse cannot outlive or mutate the validated capture.
++pub(crate) struct PreparedWalTxn<'a> {
++    record: WalTxnRecordV1<&'a [u8]>,
++    encoded: Vec<u8>,
++}
++impl<'a> PreparedWalTxn<'a> {
++    pub(crate) fn into_parts(self) -> (WalTxnRecordV1<&'a [u8]>, Vec<u8>) {
++        (self.record, self.encoded)
+     }
+ }
+ 
+@@ -250,6 +260,106 @@ impl WalTxnRecordV1 {
+         db_size_after_commit: u32,
+         checksum_start: [u32; 2],
+         payload: &[u8],
++    ) -> Result<Self, String> {
++        let record = Self::capture_with(
++            identity,
++            writer_epoch,
++            wal_generation,
++            previous_lsn,
++            commit_lsn,
++            commit_timestamp_micros,
++            start_frame,
++            end_frame,
++            page_size,
++            db_size_after_commit,
++            checksum_start,
++            payload,
++            |page| page.to_vec(),
++        )?;
++        record.validate()?;
++        Ok(record)
++    }
++    /// Build and validate once, then freeze the record before assigning its
++    /// canonical identity and encoding. No unchecked operation is public.
++    #[allow(clippy::too_many_arguments)]
++    pub(crate) fn prepare_capture(
++        identity: WalIdentityV1,
++        writer_epoch: u64,
++        wal_generation: u64,
++        previous_lsn: u64,
++        commit_lsn: u64,
++        commit_timestamp_micros: i64,
++        start_frame: u32,
++        end_frame: u32,
++        page_size: u32,
++        db_size_after_commit: u32,
++        checksum_start: [u32; 2],
++        payload: &[u8],
++        client_request: Option<crate::model::request::RequestToken>,
++    ) -> Result<PreparedWalTxn<'_>, String> {
++        let mut record = WalTxnRecordV1::capture_with(
++            identity,
++            writer_epoch,
++            wal_generation,
++            previous_lsn,
++            commit_lsn,
++            commit_timestamp_micros,
++            start_frame,
++            end_frame,
++            page_size,
++            db_size_after_commit,
++            checksum_start,
++            payload,
++            |page| page,
++        )?;
++        record.client_request = client_request;
++        // SQLite already computed frame checksums while producing this capture.
++        record.validate_with_pages(false)?;
++        record.request_id = record.expected_request_id();
++        record.request_digest = record.content_digest()?;
++        let encoded = record.encode_validated()?;
++        Ok(PreparedWalTxn { record, encoded })
++    }
++
++    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
++        Self::decode_with(bytes, |page| page.to_vec())
++    }
++    /// Read metadata without allocating/copying frame bodies. The caller validates
++    /// a record at its trust boundary; metadata access must not revalidate all pages.
++    pub fn encoded_identity(bytes: &[u8]) -> Result<WalIdentityV1, String> {
++        read_identity(&mut Cursor::new(decode_envelope(bytes, WAL_RECORD_MAGIC)?))
++    }
++    pub fn encoded_lsn(bytes: &[u8]) -> Result<u64, String> {
++        let mut cursor = Cursor::new(decode_envelope(bytes, WAL_RECORD_MAGIC)?);
++        read_identity(&mut cursor)?;
++        for _ in 0..3 {
++            cursor.u64()?;
++        }
++        cursor.u64()
++    }
++
++    pub fn encoded_position(bytes: &[u8]) -> Result<(u64, [u8; 32]), String> {
++        let record = WalTxnRecordV1::inspect(bytes)?;
++        Ok((record.commit_lsn, record.wire_digest()?))
++    }
++}
++
++impl<P: AsRef<[u8]>> WalTxnRecordV1<P> {
++    #[allow(clippy::too_many_arguments)]
++    fn capture_with<'a>(
++        identity: WalIdentityV1,
++        writer_epoch: u64,
++        wal_generation: u64,
++        previous_lsn: u64,
++        commit_lsn: u64,
++        commit_timestamp_micros: i64,
++        start_frame: u32,
++        end_frame: u32,
++        page_size: u32,
++        db_size_after_commit: u32,
++        checksum_start: [u32; 2],
++        payload: &'a [u8],
++        page: impl Fn(&'a [u8]) -> P,
+     ) -> Result<Self, String> {
+         if payload.len() < 32 {
+             return Err("captured WAL is missing its header".to_string());
+@@ -286,7 +396,7 @@ impl WalTxnRecordV1 {
+                 frame_no: start_frame + index as u32,
+                 page_no: u32::from_be_bytes(frame_header[0..4].try_into().unwrap()),
+                 frame_header,
+-                page_bytes: payload[offset + 24..offset + frame_size].to_vec(),
++                page_bytes: page(&payload[offset + 24..offset + frame_size]),
+             });
+         }
+         let last = frames
+@@ -325,11 +435,14 @@ impl WalTxnRecordV1 {
+             request_digest: [0; 32],
+             client_request: None,
+         };
+-        record.validate()?;
+         Ok(record)
+     }
+ 
+     pub fn validate(&self) -> Result<(), String> {
++        self.validate_with_pages(true)
++    }
++
++    fn validate_with_pages(&self, verify_pages: bool) -> Result<(), String> {
+         self.identity.validate()?;
+         if self.writer_epoch == 0 || self.wal_generation == 0 {
+             return Err("writer and WAL generation must be positive".to_string());
+@@ -380,7 +493,7 @@ impl WalTxnRecordV1 {
+         for (index, frame) in self.frames.iter().enumerate() {
+             if frame.frame_no != self.start_frame + index as u32
+                 || frame.page_no == 0
+-                || frame.page_bytes.len() != self.page_size as usize
++                || frame.page_bytes.as_ref().len() != self.page_size as usize
+                 || frame.frame_header[8..16] != self.wal_salt
+             {
+                 return Err("invalid WAL frame metadata".to_string());
+@@ -388,22 +501,24 @@ impl WalTxnRecordV1 {
+             if u32::from_be_bytes(frame.frame_header[0..4].try_into().unwrap()) != frame.page_no {
+                 return Err("WAL frame page number mismatch".to_string());
+             }
+-            wal_checksum_update(
+-                &frame.frame_header[..8],
+-                checksum_big_endian,
+-                &mut rolling_checksum,
+-            )?;
+-            wal_checksum_update(
+-                &frame.page_bytes,
+-                checksum_big_endian,
+-                &mut rolling_checksum,
+-            )?;
+-            let declared_frame_checksum = (
+-                u32::from_be_bytes(frame.frame_header[16..20].try_into().unwrap()),
+-                u32::from_be_bytes(frame.frame_header[20..24].try_into().unwrap()),
+-            );
+-            if rolling_checksum != declared_frame_checksum {
+-                return Err("invalid SQLite WAL frame checksum chain".to_string());
++            if verify_pages {
++                wal_checksum_update(
++                    &frame.frame_header[..8],
++                    checksum_big_endian,
++                    &mut rolling_checksum,
++                )?;
++                wal_checksum_update(
++                    frame.page_bytes.as_ref(),
++                    checksum_big_endian,
++                    &mut rolling_checksum,
++                )?;
++                let declared_frame_checksum = (
++                    u32::from_be_bytes(frame.frame_header[16..20].try_into().unwrap()),
++                    u32::from_be_bytes(frame.frame_header[20..24].try_into().unwrap()),
++                );
++                if rolling_checksum != declared_frame_checksum {
++                    return Err("invalid SQLite WAL frame checksum chain".to_string());
++                }
+             }
+         }
+         let last = self.frames.last().unwrap();
+@@ -439,7 +554,7 @@ impl WalTxnRecordV1 {
+             }
+             (false, false) => {
+                 if self.request_id != self.expected_request_id()
+-                    || self.request_digest != self.content_digest()?
++                    || (verify_pages && self.request_digest != self.content_digest()?)
+                 {
+                     return Err("invalid WAL request identity or digest".to_string());
+                 }
+@@ -457,7 +572,7 @@ impl WalTxnRecordV1 {
+     }
+ 
+     fn expected_request_id(&self) -> [u8; 16] {
+-        let mut hasher = Sha256::new();
++        let mut hasher = Fingerprint::new();
+         hasher.update(b"granatum-commit-request-v1\0");
+         for value in [
+             self.identity.tenant_id.as_str(),
+@@ -483,15 +598,31 @@ impl WalTxnRecordV1 {
+         // Hash the canonical layout directly, without a transaction-sized buffer.
+         let prefix = self.encoded_prefix(true)?;
+         let body_len = self.encoded_body_len(prefix.len())?;
+-        let mut hasher = Sha256::new();
++        let mut hasher = Fingerprint::new();
+         hasher.update(envelope_header_for_len(WAL_RECORD_MAGIC, body_len)?);
+         hasher.update(&prefix);
+         for frame in &self.frames {
+             hasher.update(frame.frame_no.to_le_bytes());
+             hasher.update(frame.frame_header);
+-            hasher.update(&frame.page_bytes);
++            hasher.update(frame.page_bytes.as_ref());
+         }
+-        Ok(hasher.finalize().into())
++        Ok(hasher.finalize())
++    }
++
++    fn wire_digest(&self) -> Result<[u8; 32], String> {
++        let mut hash = Fingerprint::new();
++        hash.update(b"granatum-wal-wire-v4\0");
++        hash.update(self.encoded_prefix(false)?);
++        for frame in &self.frames {
++            hash.update(frame.frame_no.to_le_bytes());
++            hash.update(frame.frame_header);
++        }
++        // Anonymous records are supported by format tests/tools. They have no
++        // request fingerprint to bind page contents, so include it explicitly.
++        if self.request_digest == [0; 32] {
++            hash.update(self.content_digest()?);
++        }
++        Ok(hash.finalize())
+     }
+ 
+     fn encoded_prefix(&self, canonical: bool) -> Result<Vec<u8>, String> {
+@@ -564,6 +695,10 @@ impl WalTxnRecordV1 {
+ 
+     pub fn encode(&self) -> Result<Vec<u8>, String> {
+         self.validate()?;
++        self.encode_validated()
++    }
++
++    fn encode_validated(&self) -> Result<Vec<u8>, String> {
+         let prefix = self.encoded_prefix(false)?;
+         let body_len = self.encoded_body_len(prefix.len())?;
+         let header = envelope_header_for_len(WAL_RECORD_MAGIC, body_len)?;
+@@ -573,7 +708,7 @@ impl WalTxnRecordV1 {
+         for frame in &self.frames {
+             put_u32(&mut bytes, frame.frame_no);
+             bytes.extend_from_slice(&frame.frame_header);
+-            bytes.extend_from_slice(&frame.page_bytes);
++            bytes.extend_from_slice(frame.page_bytes.as_ref());
+         }
+         Ok(bytes)
+     }
+@@ -581,12 +716,23 @@ impl WalTxnRecordV1 {
+     fn encoded_body_len(&self, prefix_len: usize) -> Result<usize, String> {
+         self.frames.iter().try_fold(prefix_len, |len, frame| {
+             len.checked_add(4 + WAL_FRAME_HEADER_SIZE)
+-                .and_then(|n| n.checked_add(frame.page_bytes.len()))
++                .and_then(|n| n.checked_add(frame.page_bytes.as_ref().len()))
+                 .ok_or_else(|| "persistent record length overflow".into())
+         })
+     }
+ 
+-    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
++    pub fn digest(&self) -> Result<[u8; 32], String> {
++        self.validate()?;
++        self.wire_digest()
++    }
++    fn decode_with<'a>(bytes: &'a [u8], page: impl Fn(&'a [u8]) -> P) -> Result<Self, String> {
++        Self::decode_with_checks(bytes, page, true)
++    }
++    fn decode_with_checks<'a>(
++        bytes: &'a [u8],
++        page: impl Fn(&'a [u8]) -> P,
++        verify_pages: bool,
++    ) -> Result<Self, String> {
+         let body = decode_envelope(bytes, WAL_RECORD_MAGIC)?;
+         let mut cursor = Cursor::new(body);
+         let identity = read_identity(&mut cursor)?;
+@@ -621,7 +767,7 @@ impl WalTxnRecordV1 {
+             let frame_no = cursor.u32()?;
+             let frame_header: [u8; 24] = cursor.array()?;
+             let page_no = u32::from_be_bytes(frame_header[0..4].try_into().unwrap());
+-            let page_bytes = cursor.bytes(page_size as usize)?.to_vec();
++            let page_bytes = page(cursor.bytes(page_size as usize)?);
+             frames.push(WalFrameV1 {
+                 frame_no,
+                 page_no,
+@@ -652,26 +798,15 @@ impl WalTxnRecordV1 {
+             request_digest,
+             client_request,
+         };
+-        record.validate()?;
++        record.validate_with_pages(verify_pages)?;
+         Ok(record)
+     }
++}
+ 
+-    /// Read metadata without allocating/copying frame bodies. The caller validates
+-    /// a record at its trust boundary; metadata access must not revalidate all pages.
+-    pub fn encoded_identity(bytes: &[u8]) -> Result<WalIdentityV1, String> {
+-        read_identity(&mut Cursor::new(decode_envelope(bytes, WAL_RECORD_MAGIC)?))
+-    }
+-    pub fn encoded_position(bytes: &[u8]) -> Result<(u64, [u8; 32]), String> {
+-        let mut cursor = Cursor::new(decode_envelope(bytes, WAL_RECORD_MAGIC)?);
+-        read_identity(&mut cursor)?;
+-        for _ in 0..3 {
+-            cursor.u64()?;
+-        }
+-        Ok((cursor.u64()?, Sha256::digest(bytes).into()))
+-    }
+-
+-    pub fn digest(&self) -> Result<[u8; 32], String> {
+-        Ok(Sha256::digest(self.encode()?).into())
++impl<'a> WalTxnRecordV1<&'a [u8]> {
++    /// Routing/admission view only, never a proof that page contents are valid.
++    pub(crate) fn inspect(bytes: &'a [u8]) -> Result<Self, String> {
++        Self::decode_with_checks(bytes, |page| page, false)
+     }
+ }
+ 
+@@ -945,9 +1080,9 @@ impl ShardStateV1 {
+         self.commit_wal_validated(record, command_bytes, record.digest()?)
+     }
+ 
+-    fn commit_wal_validated(
++    fn commit_wal_validated<P: AsRef<[u8]>>(
+         &mut self,
+-        record: &WalTxnRecordV1,
++        record: &WalTxnRecordV1<P>,
+         command_bytes: usize,
+         digest: [u8; 32],
+     ) -> Result<(), String> {
+diff --git a/src/model/protocol/tests.rs b/src/model/protocol/tests.rs
+index 363c4f3..2643825 100644
+--- a/src/model/protocol/tests.rs
++++ b/src/model/protocol/tests.rs
+@@ -171,8 +171,8 @@ fn wal_record_and_command_round_trip_are_stable() {
+     let record = record(0, 1, 1);
+     let encoded = record.encode().unwrap();
+     assert_eq!(
+-        hex::encode(Sha256::digest(&encoded)),
+-        "d6eb75cbc4dfd0085f68960f958054009791636c8668387511e86e05fc0ef295"
++        hex::encode(Fingerprint::digest(&encoded)),
++        "b8773a474533a07cb6f01c24eac0f72f47522d585848332d3132382d56310000"
+     );
+     assert_eq!(WalTxnRecordV1::decode(&encoded).unwrap(), record);
+     assert_eq!(
+@@ -240,7 +240,7 @@ fn canonical_digest_matches_encoding_with_and_without_client_request() {
+             canonical.commit_timestamp_micros = 0;
+             canonical.request_id = [0; 16];
+             canonical.request_digest = [0; 32];
+-            let expected: [u8; 32] = Sha256::digest(canonical.encode().unwrap()).into();
++            let expected: [u8; 32] = Fingerprint::digest(canonical.encode().unwrap());
+             assert_eq!(record.request_digest, expected);
+             assert_eq!(
+                 WalTxnRecordV1::decode(&record.encode().unwrap()).unwrap(),
+@@ -446,9 +446,9 @@ fn validated_wal_reuses_exact_wire_bytes_and_rejects_corruption() {
+             }
+             let bytes = record.encode().unwrap();
+             assert_eq!(bytes, encode_envelope(WAL_RECORD_MAGIC, &body).unwrap());
+-            let digest = Sha256::digest(&bytes).into();
++            let digest = WalTxnRecordV1::encoded_position(&bytes).unwrap().1;
+             let checked = ValidatedWalTxn::decode(&bytes, digest).unwrap();
+-            assert_eq!(checked.record(), &record);
++            assert_eq!(checked.record().encode().unwrap(), record.encode().unwrap());
+             assert_eq!(checked.encoded().as_ptr(), bytes.as_ptr());
+             let event = RegionEvent {
+                 region_seq: 7,
+@@ -474,7 +474,146 @@ fn validated_wal_reuses_exact_wire_bytes_and_rejects_corruption() {
+             *corrupt.last_mut().unwrap() ^= 1;
+             assert!(ValidatedWalTxn::decode(&corrupt, digest).is_err());
+             // Matching outer digest must not bypass the SQLite checksum checks.
+-            assert!(ValidatedWalTxn::decode(&corrupt, Sha256::digest(&corrupt).into()).is_err());
++            assert!(ValidatedWalTxn::decode(&corrupt, Fingerprint::digest(&corrupt)).is_err());
+         }
+     }
+ }
++
++fn capture_bytes(record: &WalTxnRecordV1) -> Vec<u8> {
++    let mut bytes = record.wal_header.to_vec();
++    for frame in &record.frames {
++        bytes.extend_from_slice(&frame.frame_header);
++        bytes.extend_from_slice(&frame.page_bytes);
++    }
++    bytes
++}
++
++fn prepare_record<'a>(
++    record: &WalTxnRecordV1,
++    capture: &'a [u8],
++) -> Result<PreparedWalTxn<'a>, String> {
++    WalTxnRecordV1::prepare_capture(
++        record.identity.clone(),
++        record.writer_epoch,
++        record.wal_generation,
++        record.previous_lsn,
++        record.commit_lsn,
++        record.commit_timestamp_micros,
++        record.start_frame,
++        record.end_frame,
++        record.page_size,
++        record.db_size_after_commit,
++        record.checksum_start,
++        capture,
++        record.client_request.clone(),
++    )
++}
++
++#[test]
++fn prepared_capture_matches_owned_wire_identity_and_borrows_pages() {
++    let mut cases = vec![page_batch_record(identity(), 16)];
++    for page_size in [512, 4096, 65536] {
++        for start in [1, 3] {
++            cases.push(record_with_page_size(start as u64 - 1, 2, start, page_size));
++        }
++    }
++    for mut expected in cases {
++        for with_client in [false, true] {
++            expected.identity.placement_epoch = 7;
++            expected.client_request = with_client.then_some(crate::model::request::RequestToken {
++                id: [1; 16],
++                digest: [2; 32],
++            });
++            expected.assign_request_identity().unwrap();
++            let capture = capture_bytes(&expected);
++            let (prepared, encoded) = prepare_record(&expected, &capture).unwrap().into_parts();
++            assert_eq!(encoded, expected.encode().unwrap());
++            assert_eq!(prepared.request_id, expected.request_id);
++            assert_eq!(prepared.request_digest, expected.request_digest);
++            assert_eq!(WalTxnRecordV1::decode(&encoded).unwrap(), expected);
++            for (i, frame) in prepared.frames.iter().enumerate() {
++                let offset = 32 + i * (24 + expected.page_size as usize) + 24;
++                assert_eq!(frame.page_bytes.as_ptr(), capture[offset..].as_ptr());
++            }
++            let view = ValidatedWalTxn::decode(&encoded, expected.digest().unwrap()).unwrap();
++            for (frame, offset) in view
++                .record()
++                .frames
++                .iter()
++                .zip(view.page_offsets().unwrap())
++            {
++                assert_eq!(
++                    frame.page_bytes.as_ptr(),
++                    encoded[offset as usize..].as_ptr()
++                );
++            }
++            assert_eq!(
++                WalTxnRecordV1::encoded_lsn(&encoded).unwrap(),
++                expected.commit_lsn
++            );
++            assert_eq!(
++                WalTxnRecordV1::encoded_position(&encoded).unwrap(),
++                (expected.commit_lsn, expected.digest().unwrap())
++            );
++        }
++    }
++}
++
++#[test]
++fn prepared_and_borrowed_paths_reject_corruption_without_trusting_outer_digest() {
++    let expected = page_batch_record(identity(), 16);
++    let capture = capture_bytes(&expected);
++    // Header checksum, frame checksum, page body, and final commit-size metadata.
++    for offset in [
++        24,
++        32 + 16,
++        32 + 24,
++        capture.len() - (4096 + 24) + 4,
++        capture.len() - 1,
++    ] {
++        let mut corrupt = capture.clone();
++        corrupt[offset] ^= 1;
++        // Compute checks structure only. Page corruption must be rejected by
++        // the receiver even if Compute produced a new content fingerprint.
++        if let Ok(prepared) = prepare_record(&expected, &corrupt) {
++            let (_, bytes) = prepared.into_parts();
++            assert!(
++                ValidatedWalTxn::from_bytes(&bytes).is_err(),
++                "offset {offset}"
++            );
++        }
++    }
++    assert!(prepare_record(&expected, &capture[..capture.len() - 1]).is_err());
++    let mut invalid_token = expected.clone();
++    invalid_token.client_request = Some(crate::model::request::RequestToken {
++        id: [0; 16],
++        digest: [2; 32],
++    });
++    assert!(prepare_record(&invalid_token, &capture).is_err());
++    let (_, encoded) = prepare_record(&expected, &capture).unwrap().into_parts();
++    let first_page = expected.encoded_page_offsets().unwrap()[0] as usize;
++    for offset in (first_page..encoded.len()).step_by(137) {
++        let mut corrupt = encoded.clone();
++        corrupt[offset] ^= 1;
++        assert!(
++            WalTxnRecordV1::decode(&corrupt).is_err(),
++            "owned offset {offset}"
++        );
++        assert!(
++            ValidatedWalTxn::decode(&corrupt, Fingerprint::digest(&corrupt)).is_err(),
++            "borrowed offset {offset}"
++        );
++    }
++    for cut in [0, 8, 24, encoded.len() - 1] {
++        assert!(ValidatedWalTxn::from_bytes(&encoded[..cut]).is_err());
++    }
++    let mut trailing = encoded.clone();
++    trailing.push(0);
++    assert!(ValidatedWalTxn::from_bytes(&trailing).is_err());
++    assert!(WalTxnRecordV1::encoded_lsn(&trailing).is_err());
++    assert!(WalTxnRecordV1::encoded_lsn(&encoded[..24]).is_err());
++    // Public mutable records must still validate on encode.
++    let mut mutated = WalTxnRecordV1::decode(&encoded).unwrap();
++    mutated.frames[0].page_bytes[0] ^= 1;
++    assert!(mutated.encode().is_err());
++}
+diff --git a/src/runtime/engine/mod.rs b/src/runtime/engine/mod.rs
+index 8c55002..3d9400a 100644
+--- a/src/runtime/engine/mod.rs
++++ b/src/runtime/engine/mod.rs
+@@ -636,13 +636,13 @@ impl Runtime {
+                         identity: identity.clone(),
+                         decision_id: catalog.decision_id,
+                         catalog_commit_bytes: catalog.catalog_commit_bytes,
+-                        previous_catalog_commit_sha: catalog.previous_catalog_commit_sha,
++                        previous_catalog_commit_digest: catalog.previous_catalog_commit_digest,
+                         head_lsn: snapshot.manifest().head_lsn,
+                         writer_epoch,
+                         wal_generation: snapshot.manifest().restore_generation,
+                         page_size: snapshot.manifest().page_size,
+                         logical_page_count: snapshot.manifest().logical_page_count,
+-                        commit_digest: snapshot::parse_sha256(
++                        commit_digest: snapshot::parse_digest(
+                             &snapshot.manifest().head_commit_digest,
+                             "restored commit",
+                         )?,
+diff --git a/src/runtime/engine/wal.rs b/src/runtime/engine/wal.rs
+index eb877a6..77663be 100644
+--- a/src/runtime/engine/wal.rs
++++ b/src/runtime/engine/wal.rs
+@@ -114,7 +114,14 @@ impl Runtime {
+             .as_micros();
+         let timestamp = i64::try_from(timestamp)
+             .map_err(|_| AppendRecordError::from("commit timestamp does not fit in i64"))?;
+-        let mut record = WalTxnRecordV1::from_capture(
++        let client_request = self
++            .request_context
++            .lock()
++            .unwrap_or_else(|e| e.into_inner())
++            .as_ref()
++            .filter(|(owner, _)| *owner == std::thread::current().id())
++            .map(|(_, token)| token.clone());
++        let prepared = WalTxnRecordV1::prepare_capture(
+             self.identity.clone(),
+             state.writer_epoch,
+             state.generation,
+@@ -127,17 +134,10 @@ impl Runtime {
+             db_pages,
+             checksum_start,
+             payload,
++            client_request,
+         )?;
+-        record.client_request = self
+-            .request_context
+-            .lock()
+-            .unwrap_or_else(|e| e.into_inner())
+-            .as_ref()
+-            .filter(|(owner, _)| *owner == std::thread::current().id())
+-            .map(|(_, token)| token.clone());
+-        record.assign_request_identity()?;
++        let (record, encoded) = prepared.into_parts();
+         let request_id = record.request_id;
+-        let encoded = record.encode()?;
+         let attempted_bytes = u64::try_from(encoded.len())
+             .map_err(|_| AppendRecordError::from("encoded WAL command size overflow"))?;
+         let next_generation_bytes = state
+diff --git a/src/storage/base_reader.rs b/src/storage/base_reader.rs
+index c0e3d83..1a9c9d3 100644
+--- a/src/storage/base_reader.rs
++++ b/src/storage/base_reader.rs
+@@ -128,7 +128,9 @@ impl BaseReader {
+             drop(cache);
+             let length = chunk.count as u64 * PAGE_BYTES as u64;
+             let bytes = self.read(&chunk.bundle, chunk.offset, length)?;
+-            if bytes.len() as u64 != length || digest(&bytes) != chunk.checksum {
++            if bytes.len() as u64 != length
++                || crate::model::objects::checksum(&bytes) != chunk.checksum
++            {
+                 return Err("Page Bundle chunk size/digest mismatch".into());
+             }
+             let bytes = Arc::new(bytes);
+@@ -206,7 +208,7 @@ impl BaseReader {
+             for chunk in &chunks[first..last] {
+                 let offset = (chunk.offset - start) as usize;
+                 let data = &bytes[offset..offset + chunk.count as usize * PAGE_BYTES];
+-                if digest(data) != chunk.checksum {
++                if crate::model::objects::checksum(data) != chunk.checksum {
+                     return Err("Page Bundle block digest mismatch".into());
+                 }
+                 let mut cache = self.chunks.lock().unwrap_or_else(|e| e.into_inner());
+diff --git a/src/storage/checkpoint.rs b/src/storage/checkpoint.rs
+index 29e0fc3..038693e 100644
+--- a/src/storage/checkpoint.rs
++++ b/src/storage/checkpoint.rs
+@@ -1,3 +1,4 @@
++use crate::model::objects::Fingerprint;
+ use crate::model::protocol::{
+     stream_key_object_namespace, stream_object_namespace, validate_logical_database_size,
+     CatalogCommitV1 as CatalogCommit, FrozenGenerationV1, RaftCommandV1, StreamKeyV1,
+@@ -7,7 +8,6 @@ use crate::storage::s3::S3Store;
+ use crate::support::failpoint;
+ use serde::de::DeserializeOwned;
+ use serde::{Deserialize, Serialize};
+-use sha2::{Digest, Sha256};
+ use std::collections::{BTreeMap, BTreeSet, VecDeque};
+ use std::fmt;
+ use std::sync::{Arc, Mutex};
+@@ -28,7 +28,7 @@ const MAX_CHECKPOINT_MATERIALIZED_PAGE_BYTES: usize = MAX_CHECKPOINT_GENERATION_
+ #[serde(deny_unknown_fields)]
+ pub struct ObjectRef {
+     pub key: String,
+-    pub sha256: String,
++    pub fingerprint: String,
+     pub size: u64,
+ }
+ 
+@@ -105,7 +105,7 @@ struct Current {
+     format_version: u32,
+     revision: u64,
+     commit_key: String,
+-    commit_sha256: String,
++    commit_digest: String,
+ }
+ 
+ type ResolvedCommit = (u64, String, Vec<u8>, CatalogCommit);
+@@ -337,10 +337,10 @@ pub struct EmptyBaseMetadata {
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub struct ResolvedCatalogMetadata {
+     pub revision: u64,
+-    /// SHA-256 of the exact serialized catalog commit selected for restore.
++    /// XXH3-128 fingerprint of the exact serialized catalog commit selected for restore.
+     pub decision_id: [u8; 32],
+-    /// SHA-256 of the previous exact catalog commit, or zero for revision 1.
+-    pub previous_catalog_commit_sha: [u8; 32],
++    /// XXH3-128 fingerprint of the previous exact catalog commit, or zero for revision 1.
++    pub previous_catalog_commit_digest: [u8; 32],
+     pub catalog_commit_bytes: Vec<u8>,
+ }
+ 
+@@ -365,7 +365,7 @@ fn canonical_empty_base_manifest(
+     }
+     let namespace = namespace(identity);
+     let pack_object = object_ref(
+-        format!("{namespace}/objects/packs/{}", sha256_hex(page)),
++        format!("{namespace}/objects/packs/{}", digest_hex(page)),
+         page,
+     );
+     let index = PageIndex {
+@@ -381,7 +381,7 @@ fn canonical_empty_base_manifest(
+     };
+     let index_bytes = json_bytes(&index)?;
+     let index_object = object_ref(
+-        format!("{namespace}/indexes/{}.json", sha256_hex(&index_bytes)),
++        format!("{namespace}/indexes/{}.json", digest_hex(&index_bytes)),
+         &index_bytes,
+     );
+     let manifest = SnapshotManifest {
+@@ -406,23 +406,23 @@ fn canonical_empty_base_manifest(
+     };
+     validate_manifest(&manifest, identity)?;
+     let manifest_bytes = json_bytes(&manifest)?;
+-    let manifest_digest = Sha256::digest(&manifest_bytes).into();
++    let manifest_digest = Fingerprint::digest(&manifest_bytes);
+     let commit = CatalogCommit {
+         format_version: SNAPSHOT_FORMAT_VERSION,
+         revision: 1,
+         previous_revision: None,
+         previous_commit_key: None,
+-        previous_commit_sha256: None,
++        previous_commit_digest: None,
+         manifest_key: format!(
+             "{namespace}/manifests/{}.json",
+             hex::encode(manifest_digest)
+         ),
+-        manifest_sha256: hex::encode(manifest_digest),
++        manifest_digest: hex::encode(manifest_digest),
+         archived_lsn: 0,
+         archived_commit_digest: hex::encode([0_u8; 32]),
+     };
+     let commit_bytes = json_bytes(&commit)?;
+-    let decision_id = Sha256::digest(&commit_bytes).into();
++    let decision_id = Fingerprint::digest(&commit_bytes);
+     Ok(CanonicalEmptyBase {
+         pack_object,
+         index_bytes,
+@@ -478,7 +478,7 @@ pub fn ensure_empty_base(
+                 "remote database already contains data; use explicit restore instead".to_string(),
+             );
+         }
+-        let digest = parse_sha256(&commit.manifest_sha256, "empty manifest")?;
++        let digest = parse_digest(&commit.manifest_digest, "empty manifest")?;
+         if digest != canonical.manifest_digest {
+             return Err("remote LSN-0 base is not the canonical EmptyBase manifest".to_string());
+         }
+@@ -489,7 +489,7 @@ pub fn ensure_empty_base(
+         {
+             return Err("remote LSN-0 base conflicts with the canonical empty DB".to_string());
+         }
+-        let decision_id = Sha256::digest(&commit_bytes).into();
++        let decision_id = Fingerprint::digest(&commit_bytes);
+         if decision_id != canonical.decision_id {
+             return Err("remote EmptyBase catalog decision is not canonical".to_string());
+         }
+@@ -562,7 +562,7 @@ pub fn prepare_next_checkpoint(
+             Ok::<_, String>((
+                 *revision,
+                 commit.archived_lsn,
+-                parse_sha256(&commit.archived_commit_digest, "archived commit")?,
++                parse_digest(&commit.archived_commit_digest, "archived commit")?,
+             ))
+         })
+         .transpose()?;
+@@ -574,11 +574,11 @@ pub fn prepare_next_checkpoint(
+         PublicationDecision::Existing { revision } => {
+             let (_, commit_key, commit_bytes, commit) =
+                 latest.ok_or("missing existing catalog commit")?;
+-            let digest = parse_sha256(&commit.manifest_sha256, "manifest")?;
++            let digest = parse_digest(&commit.manifest_digest, "manifest")?;
+             let snapshot =
+                 load_by_digest_with_store(store.clone(), &namespace, &source.identity, digest)?;
+             if snapshot.manifest().head_lsn != source.head_lsn
+-                || parse_sha256(
++                || parse_digest(
+                     &snapshot.manifest().head_commit_digest,
+                     "existing manifest commit",
+                 )? != source.head_commit_digest
+@@ -590,7 +590,7 @@ pub fn prepare_next_checkpoint(
+             {
+                 return Err("existing checkpoint does not match the pinned Region head".to_string());
+             }
+-            let decision_id = Sha256::digest(&commit_bytes).into();
++            let decision_id = Fingerprint::digest(&commit_bytes);
+             Ok(PreparedCheckpoint {
+                 revision,
+                 decision_id,
+@@ -714,7 +714,7 @@ fn prepare_checkpoint(
+                 }
+             }
+             let object = object_ref(
+-                format!("{namespace}/objects/packs/{}", sha256_hex(&bytes)),
++                format!("{namespace}/objects/packs/{}", digest_hex(&bytes)),
+                 &bytes,
+             );
+             store.put_immutable(&object.key, &bytes, "application/octet-stream")?;
+@@ -733,7 +733,7 @@ fn prepare_checkpoint(
+         };
+         let bytes = json_bytes(&index)?;
+         let object = object_ref(
+-            format!("{namespace}/indexes/{}.json", sha256_hex(&bytes)),
++            format!("{namespace}/indexes/{}.json", digest_hex(&bytes)),
+             &bytes,
+         );
+         store.put_immutable(&object.key, &bytes, "application/json")?;
+@@ -766,7 +766,7 @@ fn prepare_checkpoint(
+     };
+     validate_manifest(&manifest, &source.identity)?;
+     let manifest_bytes = json_bytes(&manifest)?;
+-    let manifest_digest: [u8; 32] = Sha256::digest(&manifest_bytes).into();
++    let manifest_digest: [u8; 32] = Fingerprint::digest(&manifest_bytes);
+     let manifest_key = format!(
+         "{namespace}/manifests/{}.json",
+         hex::encode(manifest_digest)
+@@ -774,13 +774,13 @@ fn prepare_checkpoint(
+     store.put_immutable(&manifest_key, &manifest_bytes, "application/json")?;
+     failpoint::crash("archive-after-manifest");
+ 
+-    let (previous_commit_key, previous_commit_sha256) = match previous_revision {
++    let (previous_commit_key, previous_commit_digest) = match previous_revision {
+         Some(previous) => {
+             let key = commit_key(namespace, previous);
+             let bytes = store.read_bounded(&key, MAX_CATALOG_COMMIT_BYTES)?;
+             let commit = parse_catalog_commit(&key, &bytes)?;
+             validate_catalog_commit(namespace, previous, &key, &bytes, &commit)?;
+-            (Some(key), Some(sha256_hex(&bytes)))
++            (Some(key), Some(digest_hex(&bytes)))
+         }
+         None => (None, None),
+     };
+@@ -790,15 +790,15 @@ fn prepare_checkpoint(
+         revision,
+         previous_revision,
+         previous_commit_key,
+-        previous_commit_sha256,
++        previous_commit_digest,
+         manifest_key: manifest_key.clone(),
+-        manifest_sha256: hex::encode(manifest_digest),
++        manifest_digest: hex::encode(manifest_digest),
+         archived_lsn: source.head_lsn,
+         archived_commit_digest: hex::encode(source.head_commit_digest),
+     };
+     let commit_bytes = json_bytes(&commit)?;
+     let commit_key = commit_key(namespace, revision);
+-    let decision_id = Sha256::digest(&commit_bytes).into();
++    let decision_id = Fingerprint::digest(&commit_bytes);
+     let snapshot = RemoteSnapshot {
+         inner: Arc::new(RemoteSnapshotInner {
+             store: store.clone(),
+@@ -827,7 +827,7 @@ fn prepare_checkpoint(
+ /// Raft. Immutable pack/index/manifest objects may already exist, but neither
+ /// the catalog commit nor CURRENT is made visible before this call.
+ pub fn publish_prepared_checkpoint(prepared: PreparedCheckpoint) -> Result<PublishResult, String> {
+-    let observed_decision: [u8; 32] = Sha256::digest(&prepared.catalog_commit_bytes).into();
++    let observed_decision: [u8; 32] = Fingerprint::digest(&prepared.catalog_commit_bytes);
+     if observed_decision != prepared.decision_id {
+         return Err("prepared catalog decision digest changed".to_string());
+     }
+@@ -874,7 +874,7 @@ fn load_by_digest_with_store(
+     }
+     let key = format!("{namespace}/manifests/{}.json", hex::encode(digest));
+     let bytes = store.read_bounded(&key, MAX_MANIFEST_BYTES)?;
+-    if Sha256::digest(&bytes).as_slice() != digest {
++    if Fingerprint::digest(&bytes).as_slice() != digest {
+         return Err(format!("snapshot manifest digest mismatch at {key}"));
+     }
+     let manifest: SnapshotManifest =
+@@ -905,15 +905,15 @@ pub fn resolve_latest_snapshot(
+     let (revision, _, commit_bytes, commit) =
+         resolve_latest_commit_optional(&store, &namespace)?
+             .ok_or_else(|| "database has no remote snapshot".to_string())?;
+-    let digest = parse_sha256(&commit.manifest_sha256, "manifest")?;
++    let digest = parse_digest(&commit.manifest_digest, "manifest")?;
+     let snapshot = load_by_digest_with_store(store, &namespace, identity, digest)?;
+     if snapshot.inner.manifest.head_lsn != commit.archived_lsn
+         || snapshot.inner.manifest.head_commit_digest != commit.archived_commit_digest
+     {
+         return Err("snapshot manifest and catalog commit disagree".to_string());
+     }
+-    let previous_catalog_commit_sha = match commit.previous_commit_sha256.as_deref() {
+-        Some(value) => parse_sha256(value, "previous catalog commit")?,
++    let previous_catalog_commit_digest = match commit.previous_commit_digest.as_deref() {
++        Some(value) => parse_digest(value, "previous catalog commit")?,
+         None if revision == 1 => [0; 32],
+         None => return Err("catalog commit is missing its predecessor digest".to_string()),
+     };
+@@ -921,8 +921,8 @@ pub fn resolve_latest_snapshot(
+         hint_revision,
+         ResolvedCatalogMetadata {
+             revision,
+-            decision_id: Sha256::digest(&commit_bytes).into(),
+-            previous_catalog_commit_sha,
++            decision_id: Fingerprint::digest(&commit_bytes),
++            previous_catalog_commit_digest,
+             catalog_commit_bytes: commit_bytes,
+         },
+         snapshot,
+@@ -995,7 +995,7 @@ fn materialize_checkpoint_tail(
+     let mut final_digest = source
+         .base
+         .as_ref()
+-        .map(|base| parse_sha256(&base.manifest().head_commit_digest, "base commit"))
++        .map(|base| parse_digest(&base.manifest().head_commit_digest, "base commit"))
+         .transpose()?
+         .unwrap_or([0; 32]);
+     let mut visitor = |encoded: &[u8]| -> Result<(), String> {
+@@ -1148,8 +1148,8 @@ fn validate_content_addressed_ref(
+     expected_key: String,
+     expected_size: Option<u64>,
+ ) -> Result<(), String> {
+-    let digest = parse_sha256(&object.sha256, "object")?;
+-    if object.sha256 != hex::encode(digest)
++    let digest = parse_digest(&object.fingerprint, "object")?;
++    if object.fingerprint != hex::encode(digest)
+         || object.key != expected_key
+         || object.size == 0
+         || expected_size.is_some_and(|size| object.size != size)
+@@ -1167,7 +1167,7 @@ fn validate_manifest(
+     if manifest.format_version != SNAPSHOT_FORMAT_VERSION
+         || manifest.stream != StreamIdentity::from(expected_identity)
+         || manifest.writer_epoch == 0
+-        || parse_sha256(&manifest.head_commit_digest, "manifest commit").is_err()
++        || parse_digest(&manifest.head_commit_digest, "manifest commit").is_err()
+         || !(512..=65_536).contains(&manifest.page_size)
+         || !manifest.page_size.is_power_of_two()
+         || manifest.logical_page_count == 0
+@@ -1208,7 +1208,7 @@ fn validate_manifest(
+         }
+         validate_content_addressed_ref(
+             &index.object,
+-            format!("{namespace}/indexes/{}.json", index.object.sha256),
++            format!("{namespace}/indexes/{}.json", index.object.fingerprint),
+             None,
+         )?;
+     }
+@@ -1244,7 +1244,7 @@ fn validate_index(
+             .ok_or_else(|| "page pack size overflow".to_string())?;
+         validate_content_addressed_ref(
+             &pack.object,
+-            format!("{namespace}/objects/packs/{}", pack.object.sha256),
++            format!("{namespace}/objects/packs/{}", pack.object.fingerprint),
+             Some(expected_size),
+         )?;
+     }
+@@ -1317,8 +1317,8 @@ fn validate_catalog_commit(
+     {
+         return Err(format!("catalog commit metadata mismatch at {key}"));
+     }
+-    let manifest_digest = parse_sha256(&commit.manifest_sha256, "manifest")?;
+-    if commit.manifest_sha256 != hex::encode(manifest_digest)
++    let manifest_digest = parse_digest(&commit.manifest_digest, "manifest")?;
++    if commit.manifest_digest != hex::encode(manifest_digest)
+         || commit.manifest_key
+             != format!(
+                 "{namespace}/manifests/{}.json",
+@@ -1329,24 +1329,24 @@ fn validate_catalog_commit(
+             "catalog commit manifest reference mismatch at {key}"
+         ));
+     }
+-    let archived_digest = parse_sha256(&commit.archived_commit_digest, "archived commit")?;
++    let archived_digest = parse_digest(&commit.archived_commit_digest, "archived commit")?;
+     if commit.archived_commit_digest != hex::encode(archived_digest) {
+         return Err(format!("catalog commit digest is not canonical at {key}"));
+     }
+     if revision == 1 {
+         if commit.previous_revision.is_some()
+             || commit.previous_commit_key.is_some()
+-            || commit.previous_commit_sha256.is_some()
++            || commit.previous_commit_digest.is_some()
+         {
+             return Err("catalog root commit is invalid".to_string());
+         }
+     } else {
+         let previous_revision = revision - 1;
+         let previous_digest = commit
+-            .previous_commit_sha256
++            .previous_commit_digest
+             .as_deref()
+             .ok_or_else(|| format!("catalog commit {key} has no predecessor digest"))?;
+-        let parsed = parse_sha256(previous_digest, "previous catalog commit")?;
++        let parsed = parse_digest(previous_digest, "previous catalog commit")?;
+         if commit.previous_revision != Some(previous_revision)
+             || commit.previous_commit_key.as_deref()
+                 != Some(commit_key(namespace, previous_revision).as_str())
+@@ -1381,7 +1381,7 @@ where
+         let next = parse_catalog_commit(&next_key, &next_bytes)?;
+         validate_catalog_commit(namespace, next_revision, &next_key, &next_bytes, &next)?;
+         if next.previous_commit_key.as_deref() != Some(&key)
+-            || next.previous_commit_sha256.as_deref() != Some(&sha256_hex(&bytes))
++            || next.previous_commit_digest.as_deref() != Some(&digest_hex(&bytes))
+         {
+             return Err(format!(
+                 "catalog successor {next_key} does not match predecessor"
+@@ -1414,13 +1414,13 @@ where
+         let previous_revision = revision - 1;
+         let previous_key = commit_key(namespace, previous_revision);
+         let expected_digest = commit
+-            .previous_commit_sha256
++            .previous_commit_digest
+             .as_deref()
+             .ok_or_else(|| format!("catalog commit {key} has no predecessor digest"))?;
+         let previous_bytes = read_optional(&previous_key)?.ok_or_else(|| {
+             format!("catalog predecessor {previous_key} is missing from the immutable chain")
+         })?;
+-        if sha256_hex(&previous_bytes) != expected_digest {
++        if digest_hex(&previous_bytes) != expected_digest {
+             return Err(format!(
+                 "catalog predecessor digest mismatch for {previous_key}"
+             ));
+@@ -1449,7 +1449,7 @@ where
+     }
+     let bytes = read_optional(&current.commit_key)?
+         .ok_or_else(|| format!("CURRENT target {} is missing", current.commit_key))?;
+-    if sha256_hex(&bytes) != current.commit_sha256 {
++    if digest_hex(&bytes) != current.commit_digest {
+         return Err("CURRENT target digest mismatch".to_string());
+     }
+     let commit = parse_catalog_commit(&current.commit_key, &bytes)?;
+@@ -1535,7 +1535,7 @@ fn write_current(
+         format_version: SNAPSHOT_FORMAT_VERSION,
+         revision,
+         commit_key: commit_key.to_string(),
+-        commit_sha256: sha256_hex(commit_bytes),
++        commit_digest: digest_hex(commit_bytes),
+     };
+     store.put(
+         &current_key(namespace),
+@@ -1547,13 +1547,13 @@ fn write_current(
+ fn object_ref(key: String, bytes: &[u8]) -> ObjectRef {
+     ObjectRef {
+         key,
+-        sha256: sha256_hex(bytes),
++        fingerprint: digest_hex(bytes),
+         size: bytes.len() as u64,
+     }
+ }
+ 
+ fn verify_object(name: &str, bytes: &[u8], object: &ObjectRef) -> Result<(), String> {
+-    if bytes.len() as u64 != object.size || sha256_hex(bytes) != object.sha256 {
++    if bytes.len() as u64 != object.size || digest_hex(bytes) != object.fingerprint {
+         return Err(format!("{name} does not match its immutable reference"));
+     }
+     Ok(())
+@@ -1575,15 +1575,16 @@ fn json_bytes<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
+     serde_json::to_vec(value).map_err(|error| format!("serialize object: {error}"))
+ }
+ 
+-pub fn sha256_hex(bytes: &[u8]) -> String {
+-    hex::encode(Sha256::digest(bytes))
++pub fn digest_hex(bytes: &[u8]) -> String {
++    hex::encode(Fingerprint::digest(bytes))
+ }
+ 
+-pub fn parse_sha256(value: &str, name: &str) -> Result<[u8; 32], String> {
+-    let bytes = hex::decode(value).map_err(|error| format!("invalid {name} SHA-256: {error}"))?;
++pub fn parse_digest(value: &str, name: &str) -> Result<[u8; 32], String> {
++    let bytes = hex::decode(value)
++        .map_err(|error| format!("invalid {name} XXH3-128 fingerprint: {error}"))?;
+     bytes
+         .try_into()
+-        .map_err(|_| format!("{name} SHA-256 is not 32 bytes"))
++        .map_err(|_| format!("{name} XXH3-128 fingerprint is not 32 bytes"))
+ }
+ 
+ #[cfg(test)]
+diff --git a/src/storage/checkpoint/tests.rs b/src/storage/checkpoint/tests.rs
+index a474fe6..61c5b8e 100644
+--- a/src/storage/checkpoint/tests.rs
++++ b/src/storage/checkpoint/tests.rs
+@@ -20,11 +20,11 @@ fn catalog_commit_bytes(
+ ) -> (String, Vec<u8>) {
+     let revision_byte = u8::try_from(revision).unwrap();
+     let manifest_digest = [revision_byte; 32];
+-    let (previous_revision, previous_commit_key, previous_commit_sha256) = match previous {
++    let (previous_revision, previous_commit_key, previous_commit_digest) = match previous {
+         Some((key, bytes)) => (
+             Some(revision - 1),
+             Some(key.to_string()),
+-            Some(sha256_hex(bytes)),
++            Some(digest_hex(bytes)),
+         ),
+         None => (None, None, None),
+     };
+@@ -33,12 +33,12 @@ fn catalog_commit_bytes(
+         revision,
+         previous_revision,
+         previous_commit_key,
+-        previous_commit_sha256,
++        previous_commit_digest,
+         manifest_key: format!(
+             "{namespace}/manifests/{}.json",
+             hex::encode(manifest_digest)
+         ),
+-        manifest_sha256: hex::encode(manifest_digest),
++        manifest_digest: hex::encode(manifest_digest),
+         archived_lsn: revision - 1,
+         archived_commit_digest: hex::encode([revision_byte.checked_add(31).unwrap(); 32]),
+     };
+@@ -128,10 +128,7 @@ fn canonical_empty_manifest_digest_is_pure_and_stream_scoped() {
+     assert_eq!(first.manifest_digest, second.manifest_digest);
+     assert_eq!(first.commit_bytes, second.commit_bytes);
+     assert_eq!(first.decision_id, second.decision_id);
+-    assert_eq!(
+-        first.decision_id,
+-        <[u8; 32]>::from(Sha256::digest(&first.commit_bytes))
+-    );
++    assert_eq!(first.decision_id, Fingerprint::digest(&first.commit_bytes));
+     assert_eq!(
+         canonical_empty_base_metadata(&identity, &page).unwrap(),
+         EmptyBaseMetadata {
+@@ -318,7 +315,7 @@ fn orphan_current_hint_falls_back_to_authoritative_root_chain() {
+         format_version: SNAPSHOT_FORMAT_VERSION,
+         revision: 9,
+         commit_key: orphan_key.clone(),
+-        commit_sha256: sha256_hex(&orphan_bytes),
++        commit_digest: digest_hex(&orphan_bytes),
+     };
+     let mut objects = BTreeMap::from([
+         (key_one, bytes_one),
+@@ -349,7 +346,7 @@ fn current_hint_in_the_middle_finds_the_latest_successor() {
+         format_version: SNAPSHOT_FORMAT_VERSION,
+         revision: 2,
+         commit_key: key_two.clone(),
+-        commit_sha256: sha256_hex(&bytes_two),
++        commit_digest: digest_hex(&bytes_two),
+     };
+     let objects = BTreeMap::from([
+         (key_one, bytes_one),
+@@ -375,7 +372,7 @@ fn corrupted_predecessor_digest_fails_closed() {
+         format_version: SNAPSHOT_FORMAT_VERSION,
+         revision: 3,
+         commit_key: key_three.clone(),
+-        commit_sha256: sha256_hex(&bytes_three),
++        commit_digest: digest_hex(&bytes_three),
+     };
+     let objects = BTreeMap::from([
+         (key_one, bytes_one),
+diff --git a/src/storage/compaction.rs b/src/storage/compaction.rs
+index 8ebb4b8..b3cfb2c 100644
+--- a/src/storage/compaction.rs
++++ b/src/storage/compaction.rs
+@@ -116,7 +116,12 @@ impl CompactionExecutor for LocalExecutor<'_> {
+                     if bytes.len() != count as usize * PAGE_BYTES {
+                         return Err("compactor PageSource returned a short chunk".into());
+                     }
+-                    pending.push((first, count, bundle.len() as u64, digest(bytes)));
++                    pending.push((
++                        first,
++                        count,
++                        bundle.len() as u64,
++                        crate::model::objects::checksum(bytes),
++                    ));
+                     bundle.extend_from_slice(bytes);
+                 }
+                 first += count;
+diff --git a/src/storage/page_cache.rs b/src/storage/page_cache.rs
+index 198393f..13949ea 100644
+--- a/src/storage/page_cache.rs
++++ b/src/storage/page_cache.rs
+@@ -1,4 +1,3 @@
+-use sha2::{Digest, Sha256};
+ use std::collections::{HashMap, HashSet};
+ use std::ffi::OsStr;
+ use std::fs::{self, File, OpenOptions};
+@@ -69,7 +68,7 @@ pub struct ReadOutcome {
+ #[derive(Debug, Clone)]
+ struct CacheEntry {
+     slot: usize,
+-    digest: [u8; 32],
++    digest: u32,
+     last_access: u64,
+     pins: usize,
+ }
+@@ -214,7 +213,7 @@ impl PageCache {
+         }
+         if let Some(entry) = state.entries.get(&key) {
+             let existing = self.read_slot(entry.slot)?;
+-            if Sha256::digest(&existing).as_slice() != entry.digest {
++            if crc32c::crc32c(&existing) != entry.digest {
+                 let slot = entry.slot;
+                 state.entries.remove(&key);
+                 state.free_slots.push(slot);
+@@ -263,7 +262,7 @@ impl PageCache {
+                 drop(state);
+ 
+                 let read = self.read_slot(slot).and_then(|page| {
+-                    if Sha256::digest(&page).as_slice() == digest {
++                    if crc32c::crc32c(&page) == digest {
+                         Ok(page)
+                     } else {
+                         Err("cached page checksum mismatch".to_string())
+@@ -445,7 +444,7 @@ impl PageCache {
+             key,
+             CacheEntry {
+                 slot,
+-                digest: Sha256::digest(page).into(),
++                digest: crc32c::crc32c(page),
+                 last_access: state.access_clock,
+                 pins: 0,
+             },
+diff --git a/src/storage/reader.rs b/src/storage/reader.rs
+index fee82f4..1ff8d5e 100644
+--- a/src/storage/reader.rs
++++ b/src/storage/reader.rs
+@@ -319,7 +319,7 @@ impl ArchiveReader {
+                         for (position, frame, source_lsn) in &frames[first..last] {
+                             let offset = (frame.offset - start) as usize;
+                             let page = &bytes[offset..offset + index.page_size as usize];
+-                            if crate::model::objects::digest(page) != frame.digest {
++                            if crate::model::objects::checksum(page) != frame.digest {
+                                 return Err("indexed page digest disagrees with range bytes".into());
+                             }
+                             plan.local[*position] = Some(PageLookup::Found {
+diff --git a/src/storage/s3.rs b/src/storage/s3.rs
+index b955926..550781c 100644
+--- a/src/storage/s3.rs
++++ b/src/storage/s3.rs
+@@ -193,7 +193,7 @@ impl S3Store {
+         self.read_bounded_inner(key, max_bytes, None, true)
+     }
+ 
+-    /// Read an immutable object whose exact content length is authenticated by
++    /// Read an immutable object whose exact content length is specified by
+     /// its parent metadata. `max_bytes` is a schema limit, not merely a hint.
+     pub fn read_exact(
+         &self,
+@@ -331,7 +331,7 @@ impl S3Store {
+                 let expected_size = u64::try_from(bytes.len())
+                     .map_err(|_| format!("immutable object at {key} is too large"))?;
+                 let existing = self.read_exact(key, expected_size, expected_size)?;
+-                if Sha256::digest(&existing) == Sha256::digest(bytes) {
++                if existing.as_slice() == bytes {
+                     Ok(())
+                 } else {
+                     Err(format!("immutable object collision at {key}"))

@@ -32,6 +32,7 @@ use crate::keeper::client::{
     MAX_REGION_READ_PAGES,
 };
 use crate::keeper::log::{NodeId, RaftTypeConfig};
+use crate::model::objects::Fingerprint;
 use crate::model::protocol::{
     catalog_commit_object_key, manifest_object_key, validate_logical_database_size,
     CatalogCommitV1, FrozenGenerationV1, RaftCommandV1, ShardStateV1, StreamKeyV1, WalIdentityV1,
@@ -44,7 +45,6 @@ use openraft::{
 };
 use redb::{Durability, ReadableTable, TableDefinition, TableHandle};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, Cursor};
@@ -145,7 +145,7 @@ fn append_journal_bytes(
     region.journal.region_seq = seq;
     region.journal.committed_at_micros = committed_at_micros;
     region.journal.event_digest = crate::model::objects::digest(&bytes);
-    changes.events.insert(seq, bytes);
+    changes.events.insert(seq, Arc::new(bytes));
     Ok(())
 }
 
@@ -280,7 +280,7 @@ pub struct CheckpointDecisionV1 {
     pub decision_id: [u8; 32],
     pub catalog_commit_bytes: Vec<u8>,
     pub revision: u64,
-    pub previous_catalog_commit_sha: [u8; 32],
+    pub previous_catalog_commit_digest: [u8; 32],
     pub base_lsn: u64,
     pub base_manifest_digest: [u8; 32],
     pub head_lsn: u64,
@@ -315,8 +315,8 @@ impl CheckpointDecisionV1 {
             return Err("checkpoint decision contains invalid metadata".to_string());
         }
         validate_logical_database_size(self.page_size, self.logical_page_count)?;
-        if (self.revision == 1 && self.previous_catalog_commit_sha != [0; 32])
-            || (self.revision > 1 && self.previous_catalog_commit_sha == [0; 32])
+        if (self.revision == 1 && self.previous_catalog_commit_digest != [0; 32])
+            || (self.revision > 1 && self.previous_catalog_commit_digest == [0; 32])
         {
             return Err("checkpoint decision catalog chain is incomplete".to_string());
         }
@@ -334,9 +334,11 @@ impl CheckpointDecisionV1 {
         {
             return Err("catalog commit bytes are empty or too large".to_string());
         }
-        let observed: [u8; 32] = Sha256::digest(&self.catalog_commit_bytes).into();
+        let observed: [u8; 32] = Fingerprint::digest(&self.catalog_commit_bytes);
         if observed != self.decision_id {
-            return Err("checkpoint decision id is not the catalog commit SHA-256".to_string());
+            return Err(
+                "checkpoint decision id is not the catalog commit XXH3-128 fingerprint".to_string(),
+            );
         }
         let commit: CatalogCommitV1 = serde_json::from_slice(&self.catalog_commit_bytes)
             .map_err(|error| format!("decode catalog commit bytes: {error}"))?;
@@ -348,20 +350,20 @@ impl CheckpointDecisionV1 {
         let previous_is_valid = if self.revision == 1 {
             commit.previous_revision.is_none()
                 && commit.previous_commit_key.is_none()
-                && commit.previous_commit_sha256.is_none()
-                && self.previous_catalog_commit_sha == [0; 32]
+                && commit.previous_commit_digest.is_none()
+                && self.previous_catalog_commit_digest == [0; 32]
         } else {
             commit.previous_revision == Some(self.revision - 1)
                 && commit.previous_commit_key.as_deref()
                     == Some(catalog_commit_object_key(identity, self.revision - 1).as_str())
-                && commit.previous_commit_sha256.as_deref()
-                    == Some(hex::encode(self.previous_catalog_commit_sha).as_str())
+                && commit.previous_commit_digest.as_deref()
+                    == Some(hex::encode(self.previous_catalog_commit_digest).as_str())
         };
         if commit.format_version != CATALOG_FORMAT_VERSION
             || commit.revision != self.revision
             || !previous_is_valid
             || commit.manifest_key != manifest_object_key(identity, self.manifest_digest)
-            || commit.manifest_sha256 != hex::encode(self.manifest_digest)
+            || commit.manifest_digest != hex::encode(self.manifest_digest)
             || commit.archived_lsn != self.head_lsn
             || commit.archived_commit_digest != hex::encode(self.head_commit_digest)
         {
@@ -408,7 +410,7 @@ fn validate_catalog_state(head: &ShardStateV1, catalog: &CatalogStateV1) -> Resu
             || pending.writer_epoch != head.writer_epoch
             || !target_matches
             || pending.revision != catalog.sealed.revision.saturating_add(1)
-            || pending.previous_catalog_commit_sha != catalog.sealed.decision_id
+            || pending.previous_catalog_commit_digest != catalog.sealed.decision_id
         {
             return Err("pending catalog decision disagrees with database head".to_string());
         }
@@ -454,7 +456,7 @@ fn finish_apply_result<T>(
 #[derive(Debug, Default)]
 struct StateChanges {
     client_receipts: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
-    events: BTreeMap<u64, Vec<u8>>,
+    events: BTreeMap<u64, Arc<Vec<u8>>>,
     archive_projection: Option<journal::ArchiveProjection>,
     clear_archive_projection: bool,
     gc_journal_through: Option<u64>,
@@ -583,7 +585,7 @@ impl GroupState {
             decision_id: checkpoint.decision_id,
             catalog_commit_bytes: checkpoint.catalog_commit_bytes,
             revision: checkpoint.catalog_revision,
-            previous_catalog_commit_sha: checkpoint.previous_catalog_commit_sha,
+            previous_catalog_commit_digest: checkpoint.previous_catalog_commit_digest,
             base_lsn: checkpoint.head_lsn,
             base_manifest_digest: checkpoint.manifest_digest,
             head_lsn: checkpoint.head_lsn,
@@ -620,7 +622,7 @@ pub struct RegionCheckpoint {
     pub identity: WalIdentityV1,
     pub decision_id: [u8; 32],
     pub catalog_commit_bytes: Vec<u8>,
-    pub previous_catalog_commit_sha: [u8; 32],
+    pub previous_catalog_commit_digest: [u8; 32],
     pub catalog_revision: u64,
     pub head_lsn: u64,
     pub writer_epoch: u64,
@@ -641,8 +643,8 @@ impl RegionCheckpoint {
         {
             return Err("checkpoint writer epoch and generation must be positive".to_string());
         }
-        if (self.catalog_revision == 1 && self.previous_catalog_commit_sha != [0; 32])
-            || (self.catalog_revision > 1 && self.previous_catalog_commit_sha == [0; 32])
+        if (self.catalog_revision == 1 && self.previous_catalog_commit_digest != [0; 32])
+            || (self.catalog_revision > 1 && self.previous_catalog_commit_digest == [0; 32])
         {
             return Err("checkpoint catalog chain is incomplete".to_string());
         }
@@ -650,7 +652,7 @@ impl RegionCheckpoint {
             decision_id: self.decision_id,
             catalog_commit_bytes: self.catalog_commit_bytes.clone(),
             revision: self.catalog_revision,
-            previous_catalog_commit_sha: self.previous_catalog_commit_sha,
+            previous_catalog_commit_digest: self.previous_catalog_commit_digest,
             base_lsn: self.head_lsn,
             base_manifest_digest: self.manifest_digest,
             head_lsn: self.head_lsn,

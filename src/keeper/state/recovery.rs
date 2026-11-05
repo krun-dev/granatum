@@ -154,7 +154,7 @@ impl PersistentStateMachine {
                     decision_id: empty.decision_id,
                     catalog_commit_bytes: empty.catalog_commit_bytes,
                     revision: 1,
-                    previous_catalog_commit_sha: [0; 32],
+                    previous_catalog_commit_digest: [0; 32],
                     base_lsn: 0,
                     base_manifest_digest: state.empty_digest,
                     head_lsn: 0,

@@ -355,7 +355,7 @@ impl RecoveryState {
     }
     pub fn encode(&self) -> Result<Vec<u8>, String> {
         self.validate()?;
-        let mut w = Writer::versioned(b"GRREC001", 1);
+        let mut w = Writer::versioned(b"GRREC001", 2);
         namespace(&mut w, &self.namespace)?;
         self.cursor.encode(&mut w);
         w.u64(self.expiry_cutoff as u64);
@@ -406,7 +406,7 @@ impl RecoveryState {
         Ok(w.0)
     }
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        let mut r = Reader::versioned(bytes, b"GRREC001", MAX_CHECKPOINT, 1)?;
+        let mut r = Reader::versioned(bytes, b"GRREC001", MAX_CHECKPOINT, 2)?;
         let namespace = read_namespace(&mut r)?;
         let cursor = ArchiveCursor::decode(&mut r)?;
         let expiry_cutoff = r.u64()? as i64;
@@ -481,7 +481,7 @@ impl RecoveryRoot {
         if self.generation == 0 || self.cursor.seq == 0 {
             return Err("invalid RecoveryRoot cut".into());
         }
-        let mut w = Writer::versioned(b"GRROOT01", 1);
+        let mut w = Writer::versioned(b"GRROOT01", 2);
         namespace(&mut w, &self.namespace)?;
         w.u64(self.generation);
         reference(&mut w, &self.checkpoint)?;
@@ -499,7 +499,7 @@ impl RecoveryRoot {
         Ok(w.0)
     }
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        let mut r = Reader::versioned(bytes, b"GRROOT01", MAX_ROOT, 1)?;
+        let mut r = Reader::versioned(bytes, b"GRROOT01", MAX_ROOT, 2)?;
         let namespace = read_namespace(&mut r)?;
         let generation = r.u64()?;
         let checkpoint = read_reference(&mut r)?;
@@ -524,14 +524,15 @@ impl RecoveryRoot {
     }
     pub fn reference(&self) -> Result<ObjectRef, String> {
         let bytes = self.encode()?;
+        let fingerprint = digest(&bytes);
         Ok(ObjectRef {
             key: format!(
                 "{}/recovery/roots/{}",
                 self.namespace.prefix()?,
-                hex::encode(digest(&bytes))
+                hex::encode(fingerprint)
             ),
             size: bytes.len() as u64,
-            digest: digest(&bytes),
+            digest: fingerprint,
         })
     }
 }
@@ -539,24 +540,25 @@ pub fn pointer_key(namespace: &Namespace) -> Result<String, String> {
     Ok(format!("{}/refs/RECOVERY_ROOT", namespace.prefix()?))
 }
 pub fn encode_pointer(reference_: &ObjectRef) -> Result<Vec<u8>, String> {
-    let mut w = Writer::versioned(b"GRRPTR01", 1);
+    let mut w = Writer::versioned(b"GRRPTR01", 2);
     reference(&mut w, reference_)?;
     Ok(w.0)
 }
 pub fn decode_pointer(bytes: &[u8]) -> Result<ObjectRef, String> {
-    let mut r = Reader::versioned(bytes, b"GRRPTR01", MAX_ROOT, 1)?;
+    let mut r = Reader::versioned(bytes, b"GRRPTR01", MAX_ROOT, 2)?;
     let v = read_reference(&mut r)?;
     r.finish()?;
     Ok(v)
 }
 pub fn checkpoint_reference(state: &RecoveryState, bytes: &[u8]) -> Result<ObjectRef, String> {
+    let fingerprint = digest(bytes);
     Ok(ObjectRef {
         key: format!(
             "{}/recovery/checkpoints/{}",
             state.namespace.prefix()?,
-            hex::encode(digest(bytes))
+            hex::encode(fingerprint)
         ),
         size: bytes.len() as u64,
-        digest: digest(bytes),
+        digest: fingerprint,
     })
 }

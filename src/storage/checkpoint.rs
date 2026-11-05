@@ -1,3 +1,4 @@
+use crate::model::objects::Fingerprint;
 use crate::model::protocol::{
     stream_key_object_namespace, stream_object_namespace, validate_logical_database_size,
     CatalogCommitV1 as CatalogCommit, FrozenGenerationV1, RaftCommandV1, StreamKeyV1,
@@ -7,7 +8,6 @@ use crate::storage::s3::S3Store;
 use crate::support::failpoint;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -28,7 +28,7 @@ const MAX_CHECKPOINT_MATERIALIZED_PAGE_BYTES: usize = MAX_CHECKPOINT_GENERATION_
 #[serde(deny_unknown_fields)]
 pub struct ObjectRef {
     pub key: String,
-    pub sha256: String,
+    pub fingerprint: String,
     pub size: u64,
 }
 
@@ -105,7 +105,7 @@ struct Current {
     format_version: u32,
     revision: u64,
     commit_key: String,
-    commit_sha256: String,
+    commit_digest: String,
 }
 
 type ResolvedCommit = (u64, String, Vec<u8>, CatalogCommit);
@@ -337,10 +337,10 @@ pub struct EmptyBaseMetadata {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedCatalogMetadata {
     pub revision: u64,
-    /// SHA-256 of the exact serialized catalog commit selected for restore.
+    /// XXH3-128 fingerprint of the exact serialized catalog commit selected for restore.
     pub decision_id: [u8; 32],
-    /// SHA-256 of the previous exact catalog commit, or zero for revision 1.
-    pub previous_catalog_commit_sha: [u8; 32],
+    /// XXH3-128 fingerprint of the previous exact catalog commit, or zero for revision 1.
+    pub previous_catalog_commit_digest: [u8; 32],
     pub catalog_commit_bytes: Vec<u8>,
 }
 
@@ -365,7 +365,7 @@ fn canonical_empty_base_manifest(
     }
     let namespace = namespace(identity);
     let pack_object = object_ref(
-        format!("{namespace}/objects/packs/{}", sha256_hex(page)),
+        format!("{namespace}/objects/packs/{}", digest_hex(page)),
         page,
     );
     let index = PageIndex {
@@ -381,7 +381,7 @@ fn canonical_empty_base_manifest(
     };
     let index_bytes = json_bytes(&index)?;
     let index_object = object_ref(
-        format!("{namespace}/indexes/{}.json", sha256_hex(&index_bytes)),
+        format!("{namespace}/indexes/{}.json", digest_hex(&index_bytes)),
         &index_bytes,
     );
     let manifest = SnapshotManifest {
@@ -406,23 +406,23 @@ fn canonical_empty_base_manifest(
     };
     validate_manifest(&manifest, identity)?;
     let manifest_bytes = json_bytes(&manifest)?;
-    let manifest_digest = Sha256::digest(&manifest_bytes).into();
+    let manifest_digest = Fingerprint::digest(&manifest_bytes);
     let commit = CatalogCommit {
         format_version: SNAPSHOT_FORMAT_VERSION,
         revision: 1,
         previous_revision: None,
         previous_commit_key: None,
-        previous_commit_sha256: None,
+        previous_commit_digest: None,
         manifest_key: format!(
             "{namespace}/manifests/{}.json",
             hex::encode(manifest_digest)
         ),
-        manifest_sha256: hex::encode(manifest_digest),
+        manifest_digest: hex::encode(manifest_digest),
         archived_lsn: 0,
         archived_commit_digest: hex::encode([0_u8; 32]),
     };
     let commit_bytes = json_bytes(&commit)?;
-    let decision_id = Sha256::digest(&commit_bytes).into();
+    let decision_id = Fingerprint::digest(&commit_bytes);
     Ok(CanonicalEmptyBase {
         pack_object,
         index_bytes,
@@ -478,7 +478,7 @@ pub fn ensure_empty_base(
                 "remote database already contains data; use explicit restore instead".to_string(),
             );
         }
-        let digest = parse_sha256(&commit.manifest_sha256, "empty manifest")?;
+        let digest = parse_digest(&commit.manifest_digest, "empty manifest")?;
         if digest != canonical.manifest_digest {
             return Err("remote LSN-0 base is not the canonical EmptyBase manifest".to_string());
         }
@@ -489,7 +489,7 @@ pub fn ensure_empty_base(
         {
             return Err("remote LSN-0 base conflicts with the canonical empty DB".to_string());
         }
-        let decision_id = Sha256::digest(&commit_bytes).into();
+        let decision_id = Fingerprint::digest(&commit_bytes);
         if decision_id != canonical.decision_id {
             return Err("remote EmptyBase catalog decision is not canonical".to_string());
         }
@@ -562,7 +562,7 @@ pub fn prepare_next_checkpoint(
             Ok::<_, String>((
                 *revision,
                 commit.archived_lsn,
-                parse_sha256(&commit.archived_commit_digest, "archived commit")?,
+                parse_digest(&commit.archived_commit_digest, "archived commit")?,
             ))
         })
         .transpose()?;
@@ -574,11 +574,11 @@ pub fn prepare_next_checkpoint(
         PublicationDecision::Existing { revision } => {
             let (_, commit_key, commit_bytes, commit) =
                 latest.ok_or("missing existing catalog commit")?;
-            let digest = parse_sha256(&commit.manifest_sha256, "manifest")?;
+            let digest = parse_digest(&commit.manifest_digest, "manifest")?;
             let snapshot =
                 load_by_digest_with_store(store.clone(), &namespace, &source.identity, digest)?;
             if snapshot.manifest().head_lsn != source.head_lsn
-                || parse_sha256(
+                || parse_digest(
                     &snapshot.manifest().head_commit_digest,
                     "existing manifest commit",
                 )? != source.head_commit_digest
@@ -590,7 +590,7 @@ pub fn prepare_next_checkpoint(
             {
                 return Err("existing checkpoint does not match the pinned Region head".to_string());
             }
-            let decision_id = Sha256::digest(&commit_bytes).into();
+            let decision_id = Fingerprint::digest(&commit_bytes);
             Ok(PreparedCheckpoint {
                 revision,
                 decision_id,
@@ -714,7 +714,7 @@ fn prepare_checkpoint(
                 }
             }
             let object = object_ref(
-                format!("{namespace}/objects/packs/{}", sha256_hex(&bytes)),
+                format!("{namespace}/objects/packs/{}", digest_hex(&bytes)),
                 &bytes,
             );
             store.put_immutable(&object.key, &bytes, "application/octet-stream")?;
@@ -733,7 +733,7 @@ fn prepare_checkpoint(
         };
         let bytes = json_bytes(&index)?;
         let object = object_ref(
-            format!("{namespace}/indexes/{}.json", sha256_hex(&bytes)),
+            format!("{namespace}/indexes/{}.json", digest_hex(&bytes)),
             &bytes,
         );
         store.put_immutable(&object.key, &bytes, "application/json")?;
@@ -766,7 +766,7 @@ fn prepare_checkpoint(
     };
     validate_manifest(&manifest, &source.identity)?;
     let manifest_bytes = json_bytes(&manifest)?;
-    let manifest_digest: [u8; 32] = Sha256::digest(&manifest_bytes).into();
+    let manifest_digest: [u8; 32] = Fingerprint::digest(&manifest_bytes);
     let manifest_key = format!(
         "{namespace}/manifests/{}.json",
         hex::encode(manifest_digest)
@@ -774,13 +774,13 @@ fn prepare_checkpoint(
     store.put_immutable(&manifest_key, &manifest_bytes, "application/json")?;
     failpoint::crash("archive-after-manifest");
 
-    let (previous_commit_key, previous_commit_sha256) = match previous_revision {
+    let (previous_commit_key, previous_commit_digest) = match previous_revision {
         Some(previous) => {
             let key = commit_key(namespace, previous);
             let bytes = store.read_bounded(&key, MAX_CATALOG_COMMIT_BYTES)?;
             let commit = parse_catalog_commit(&key, &bytes)?;
             validate_catalog_commit(namespace, previous, &key, &bytes, &commit)?;
-            (Some(key), Some(sha256_hex(&bytes)))
+            (Some(key), Some(digest_hex(&bytes)))
         }
         None => (None, None),
     };
@@ -790,15 +790,15 @@ fn prepare_checkpoint(
         revision,
         previous_revision,
         previous_commit_key,
-        previous_commit_sha256,
+        previous_commit_digest,
         manifest_key: manifest_key.clone(),
-        manifest_sha256: hex::encode(manifest_digest),
+        manifest_digest: hex::encode(manifest_digest),
         archived_lsn: source.head_lsn,
         archived_commit_digest: hex::encode(source.head_commit_digest),
     };
     let commit_bytes = json_bytes(&commit)?;
     let commit_key = commit_key(namespace, revision);
-    let decision_id = Sha256::digest(&commit_bytes).into();
+    let decision_id = Fingerprint::digest(&commit_bytes);
     let snapshot = RemoteSnapshot {
         inner: Arc::new(RemoteSnapshotInner {
             store: store.clone(),
@@ -827,7 +827,7 @@ fn prepare_checkpoint(
 /// Raft. Immutable pack/index/manifest objects may already exist, but neither
 /// the catalog commit nor CURRENT is made visible before this call.
 pub fn publish_prepared_checkpoint(prepared: PreparedCheckpoint) -> Result<PublishResult, String> {
-    let observed_decision: [u8; 32] = Sha256::digest(&prepared.catalog_commit_bytes).into();
+    let observed_decision: [u8; 32] = Fingerprint::digest(&prepared.catalog_commit_bytes);
     if observed_decision != prepared.decision_id {
         return Err("prepared catalog decision digest changed".to_string());
     }
@@ -874,7 +874,7 @@ fn load_by_digest_with_store(
     }
     let key = format!("{namespace}/manifests/{}.json", hex::encode(digest));
     let bytes = store.read_bounded(&key, MAX_MANIFEST_BYTES)?;
-    if Sha256::digest(&bytes).as_slice() != digest {
+    if Fingerprint::digest(&bytes).as_slice() != digest {
         return Err(format!("snapshot manifest digest mismatch at {key}"));
     }
     let manifest: SnapshotManifest =
@@ -905,15 +905,15 @@ pub fn resolve_latest_snapshot(
     let (revision, _, commit_bytes, commit) =
         resolve_latest_commit_optional(&store, &namespace)?
             .ok_or_else(|| "database has no remote snapshot".to_string())?;
-    let digest = parse_sha256(&commit.manifest_sha256, "manifest")?;
+    let digest = parse_digest(&commit.manifest_digest, "manifest")?;
     let snapshot = load_by_digest_with_store(store, &namespace, identity, digest)?;
     if snapshot.inner.manifest.head_lsn != commit.archived_lsn
         || snapshot.inner.manifest.head_commit_digest != commit.archived_commit_digest
     {
         return Err("snapshot manifest and catalog commit disagree".to_string());
     }
-    let previous_catalog_commit_sha = match commit.previous_commit_sha256.as_deref() {
-        Some(value) => parse_sha256(value, "previous catalog commit")?,
+    let previous_catalog_commit_digest = match commit.previous_commit_digest.as_deref() {
+        Some(value) => parse_digest(value, "previous catalog commit")?,
         None if revision == 1 => [0; 32],
         None => return Err("catalog commit is missing its predecessor digest".to_string()),
     };
@@ -921,8 +921,8 @@ pub fn resolve_latest_snapshot(
         hint_revision,
         ResolvedCatalogMetadata {
             revision,
-            decision_id: Sha256::digest(&commit_bytes).into(),
-            previous_catalog_commit_sha,
+            decision_id: Fingerprint::digest(&commit_bytes),
+            previous_catalog_commit_digest,
             catalog_commit_bytes: commit_bytes,
         },
         snapshot,
@@ -995,7 +995,7 @@ fn materialize_checkpoint_tail(
     let mut final_digest = source
         .base
         .as_ref()
-        .map(|base| parse_sha256(&base.manifest().head_commit_digest, "base commit"))
+        .map(|base| parse_digest(&base.manifest().head_commit_digest, "base commit"))
         .transpose()?
         .unwrap_or([0; 32]);
     let mut visitor = |encoded: &[u8]| -> Result<(), String> {
@@ -1148,8 +1148,8 @@ fn validate_content_addressed_ref(
     expected_key: String,
     expected_size: Option<u64>,
 ) -> Result<(), String> {
-    let digest = parse_sha256(&object.sha256, "object")?;
-    if object.sha256 != hex::encode(digest)
+    let digest = parse_digest(&object.fingerprint, "object")?;
+    if object.fingerprint != hex::encode(digest)
         || object.key != expected_key
         || object.size == 0
         || expected_size.is_some_and(|size| object.size != size)
@@ -1167,7 +1167,7 @@ fn validate_manifest(
     if manifest.format_version != SNAPSHOT_FORMAT_VERSION
         || manifest.stream != StreamIdentity::from(expected_identity)
         || manifest.writer_epoch == 0
-        || parse_sha256(&manifest.head_commit_digest, "manifest commit").is_err()
+        || parse_digest(&manifest.head_commit_digest, "manifest commit").is_err()
         || !(512..=65_536).contains(&manifest.page_size)
         || !manifest.page_size.is_power_of_two()
         || manifest.logical_page_count == 0
@@ -1208,7 +1208,7 @@ fn validate_manifest(
         }
         validate_content_addressed_ref(
             &index.object,
-            format!("{namespace}/indexes/{}.json", index.object.sha256),
+            format!("{namespace}/indexes/{}.json", index.object.fingerprint),
             None,
         )?;
     }
@@ -1244,7 +1244,7 @@ fn validate_index(
             .ok_or_else(|| "page pack size overflow".to_string())?;
         validate_content_addressed_ref(
             &pack.object,
-            format!("{namespace}/objects/packs/{}", pack.object.sha256),
+            format!("{namespace}/objects/packs/{}", pack.object.fingerprint),
             Some(expected_size),
         )?;
     }
@@ -1317,8 +1317,8 @@ fn validate_catalog_commit(
     {
         return Err(format!("catalog commit metadata mismatch at {key}"));
     }
-    let manifest_digest = parse_sha256(&commit.manifest_sha256, "manifest")?;
-    if commit.manifest_sha256 != hex::encode(manifest_digest)
+    let manifest_digest = parse_digest(&commit.manifest_digest, "manifest")?;
+    if commit.manifest_digest != hex::encode(manifest_digest)
         || commit.manifest_key
             != format!(
                 "{namespace}/manifests/{}.json",
@@ -1329,24 +1329,24 @@ fn validate_catalog_commit(
             "catalog commit manifest reference mismatch at {key}"
         ));
     }
-    let archived_digest = parse_sha256(&commit.archived_commit_digest, "archived commit")?;
+    let archived_digest = parse_digest(&commit.archived_commit_digest, "archived commit")?;
     if commit.archived_commit_digest != hex::encode(archived_digest) {
         return Err(format!("catalog commit digest is not canonical at {key}"));
     }
     if revision == 1 {
         if commit.previous_revision.is_some()
             || commit.previous_commit_key.is_some()
-            || commit.previous_commit_sha256.is_some()
+            || commit.previous_commit_digest.is_some()
         {
             return Err("catalog root commit is invalid".to_string());
         }
     } else {
         let previous_revision = revision - 1;
         let previous_digest = commit
-            .previous_commit_sha256
+            .previous_commit_digest
             .as_deref()
             .ok_or_else(|| format!("catalog commit {key} has no predecessor digest"))?;
-        let parsed = parse_sha256(previous_digest, "previous catalog commit")?;
+        let parsed = parse_digest(previous_digest, "previous catalog commit")?;
         if commit.previous_revision != Some(previous_revision)
             || commit.previous_commit_key.as_deref()
                 != Some(commit_key(namespace, previous_revision).as_str())
@@ -1381,7 +1381,7 @@ where
         let next = parse_catalog_commit(&next_key, &next_bytes)?;
         validate_catalog_commit(namespace, next_revision, &next_key, &next_bytes, &next)?;
         if next.previous_commit_key.as_deref() != Some(&key)
-            || next.previous_commit_sha256.as_deref() != Some(&sha256_hex(&bytes))
+            || next.previous_commit_digest.as_deref() != Some(&digest_hex(&bytes))
         {
             return Err(format!(
                 "catalog successor {next_key} does not match predecessor"
@@ -1414,13 +1414,13 @@ where
         let previous_revision = revision - 1;
         let previous_key = commit_key(namespace, previous_revision);
         let expected_digest = commit
-            .previous_commit_sha256
+            .previous_commit_digest
             .as_deref()
             .ok_or_else(|| format!("catalog commit {key} has no predecessor digest"))?;
         let previous_bytes = read_optional(&previous_key)?.ok_or_else(|| {
             format!("catalog predecessor {previous_key} is missing from the immutable chain")
         })?;
-        if sha256_hex(&previous_bytes) != expected_digest {
+        if digest_hex(&previous_bytes) != expected_digest {
             return Err(format!(
                 "catalog predecessor digest mismatch for {previous_key}"
             ));
@@ -1449,7 +1449,7 @@ where
     }
     let bytes = read_optional(&current.commit_key)?
         .ok_or_else(|| format!("CURRENT target {} is missing", current.commit_key))?;
-    if sha256_hex(&bytes) != current.commit_sha256 {
+    if digest_hex(&bytes) != current.commit_digest {
         return Err("CURRENT target digest mismatch".to_string());
     }
     let commit = parse_catalog_commit(&current.commit_key, &bytes)?;
@@ -1535,7 +1535,7 @@ fn write_current(
         format_version: SNAPSHOT_FORMAT_VERSION,
         revision,
         commit_key: commit_key.to_string(),
-        commit_sha256: sha256_hex(commit_bytes),
+        commit_digest: digest_hex(commit_bytes),
     };
     store.put(
         &current_key(namespace),
@@ -1547,13 +1547,13 @@ fn write_current(
 fn object_ref(key: String, bytes: &[u8]) -> ObjectRef {
     ObjectRef {
         key,
-        sha256: sha256_hex(bytes),
+        fingerprint: digest_hex(bytes),
         size: bytes.len() as u64,
     }
 }
 
 fn verify_object(name: &str, bytes: &[u8], object: &ObjectRef) -> Result<(), String> {
-    if bytes.len() as u64 != object.size || sha256_hex(bytes) != object.sha256 {
+    if bytes.len() as u64 != object.size || digest_hex(bytes) != object.fingerprint {
         return Err(format!("{name} does not match its immutable reference"));
     }
     Ok(())
@@ -1575,15 +1575,16 @@ fn json_bytes<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
     serde_json::to_vec(value).map_err(|error| format!("serialize object: {error}"))
 }
 
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
+pub fn digest_hex(bytes: &[u8]) -> String {
+    hex::encode(Fingerprint::digest(bytes))
 }
 
-pub fn parse_sha256(value: &str, name: &str) -> Result<[u8; 32], String> {
-    let bytes = hex::decode(value).map_err(|error| format!("invalid {name} SHA-256: {error}"))?;
+pub fn parse_digest(value: &str, name: &str) -> Result<[u8; 32], String> {
+    let bytes = hex::decode(value)
+        .map_err(|error| format!("invalid {name} XXH3-128 fingerprint: {error}"))?;
     bytes
         .try_into()
-        .map_err(|_| format!("{name} SHA-256 is not 32 bytes"))
+        .map_err(|_| format!("{name} XXH3-128 fingerprint is not 32 bytes"))
 }
 
 #[cfg(test)]

@@ -114,7 +114,14 @@ impl Runtime {
             .as_micros();
         let timestamp = i64::try_from(timestamp)
             .map_err(|_| AppendRecordError::from("commit timestamp does not fit in i64"))?;
-        let mut record = WalTxnRecordV1::from_capture(
+        let client_request = self
+            .request_context
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .filter(|(owner, _)| *owner == std::thread::current().id())
+            .map(|(_, token)| token.clone());
+        let prepared = WalTxnRecordV1::prepare_capture(
             self.identity.clone(),
             state.writer_epoch,
             state.generation,
@@ -127,17 +134,10 @@ impl Runtime {
             db_pages,
             checksum_start,
             payload,
+            client_request,
         )?;
-        record.client_request = self
-            .request_context
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .filter(|(owner, _)| *owner == std::thread::current().id())
-            .map(|(_, token)| token.clone());
-        record.assign_request_identity()?;
+        let (record, encoded) = prepared.into_parts();
         let request_id = record.request_id;
-        let encoded = record.encode()?;
         let attempted_bytes = u64::try_from(encoded.len())
             .map_err(|_| AppendRecordError::from("encoded WAL command size overflow"))?;
         let next_generation_bytes = state

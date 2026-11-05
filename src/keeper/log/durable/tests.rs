@@ -235,7 +235,7 @@ enum LegacyMutation {
 }
 
 #[test]
-fn bulk_entries_reopen_old_log_and_preserve_frame_bytes() {
+fn bulk_entries_preserve_payload_bytes_in_crc_frames() {
     let root = Root::new();
     let mut file = File::create(root.path()).unwrap();
     file.write_all(MAGIC).unwrap();
@@ -260,11 +260,12 @@ fn bulk_entries_reopen_old_log_and_preserve_frame_bytes() {
             bincode::deserialize::<LegacyMutation>(&new_bytes).unwrap(),
             old
         );
-        // Produce a real on-disk frame using only the legacy serializer.
+        // Produce a current CRC frame around a legacy-compatible payload.
         file.write_all(FRAME_MAGIC).unwrap();
         file.write_all(&(old_bytes.len() as u64).to_le_bytes())
             .unwrap();
-        file.write_all(&Sha256::digest(&old_bytes)).unwrap();
+        file.write_all(&frame_checksum(&old_bytes).to_le_bytes())
+            .unwrap();
         file.write_all(&old_bytes).unwrap();
         expected.push(current);
     }

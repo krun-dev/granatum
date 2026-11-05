@@ -3,10 +3,10 @@ mod admission;
 mod multi;
 use crate::keeper::client::{AppendCommitRequest, CommitStatus, KeeperTransport};
 use crate::keeper::rpc::{InitializeBaseParams, RpcClient, TcpKeeperTransport};
+use crate::model::objects::Fingerprint;
 use crate::model::protocol::{
     catalog_commit_object_key, manifest_object_key, CatalogCommitV1, CATALOG_FORMAT_VERSION,
 };
-use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_PATH: AtomicU64 = AtomicU64::new(1);
@@ -84,14 +84,14 @@ fn catalog_commit(
         revision,
         previous_revision: previous.map(|_| revision - 1),
         previous_commit_key: previous.map(|_| catalog_commit_object_key(identity, revision - 1)),
-        previous_commit_sha256: previous.map(hex::encode),
+        previous_commit_digest: previous.map(hex::encode),
         manifest_key: manifest_object_key(identity, manifest),
-        manifest_sha256: hex::encode(manifest),
+        manifest_digest: hex::encode(manifest),
         archived_lsn: lsn,
         archived_commit_digest: hex::encode(digest),
     };
     let bytes = serde_json::to_vec(&value).unwrap();
-    (Sha256::digest(&bytes).into(), bytes)
+    (Fingerprint::digest(&bytes), bytes)
 }
 
 fn commit_request(

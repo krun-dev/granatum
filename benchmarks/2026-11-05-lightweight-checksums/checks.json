@@ -1,0 +1,25 @@
+{
+  "rust_tests": {
+    "passed": 223,
+    "failed": 0,
+    "ignored": 8
+  },
+  "clippy_all_targets_all_features": "passed",
+  "format": "passed",
+  "module_boundaries": 81,
+  "sql_integration": "passed",
+  "local_crash_boundaries": {
+    "empty_base": 3,
+    "disposable_state": 2,
+    "compute_commit": 4
+  },
+  "s3_validation": {
+    "restore_publication": "passed",
+    "journal_crash_boundaries": 6,
+    "page_base_crash_boundaries": 4,
+    "recovery_root_boundaries": 5,
+    "request_and_file_apply_boundaries": 4,
+    "three_process_failover_restart_minority": "passed",
+    "ignored_s3_roundtrip_tests": 5
+  }
+}

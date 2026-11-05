@@ -1,4 +1,3 @@
-use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
@@ -69,7 +68,7 @@ pub struct ReadOutcome {
 #[derive(Debug, Clone)]
 struct CacheEntry {
     slot: usize,
-    digest: [u8; 32],
+    digest: u32,
     last_access: u64,
     pins: usize,
 }
@@ -214,7 +213,7 @@ impl PageCache {
         }
         if let Some(entry) = state.entries.get(&key) {
             let existing = self.read_slot(entry.slot)?;
-            if Sha256::digest(&existing).as_slice() != entry.digest {
+            if crc32c::crc32c(&existing) != entry.digest {
                 let slot = entry.slot;
                 state.entries.remove(&key);
                 state.free_slots.push(slot);
@@ -263,7 +262,7 @@ impl PageCache {
                 drop(state);
 
                 let read = self.read_slot(slot).and_then(|page| {
-                    if Sha256::digest(&page).as_slice() == digest {
+                    if crc32c::crc32c(&page) == digest {
                         Ok(page)
                     } else {
                         Err("cached page checksum mismatch".to_string())
@@ -445,7 +444,7 @@ impl PageCache {
             key,
             CacheEntry {
                 slot,
-                digest: Sha256::digest(page).into(),
+                digest: crc32c::crc32c(page),
                 last_access: state.access_clock,
                 pins: 0,
             },

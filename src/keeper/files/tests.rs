@@ -187,3 +187,33 @@ fn crashes_publish_either_the_previous_or_the_complete_new_snapshot() {
         }
     }
 }
+
+#[test]
+fn shared_event_buffer_survives_owner_release_without_copying_or_losing_capacity_accounting() {
+    let root = Root::new();
+    let store = LocalStore::open(root.db()).unwrap();
+    let mut buffer = Vec::with_capacity(8192);
+    buffer.extend_from_slice(&[7; 4096]);
+    let capacity = buffer.capacity();
+    let mut shared = Arc::new(buffer);
+    let pointer = shared.as_ptr();
+    let pin = store.files.pin();
+    let reference = store.files.batch().append_shared(shared.clone()).unwrap();
+    let id = FileRef::decode(&reference).unwrap().id;
+    assert_eq!(
+        store.files.writer.lock().unwrap().blobs[&id].as_ptr(),
+        pointer
+    );
+    assert_eq!(store.files.memory_bytes(), capacity);
+    // Copy-on-write in the producer cannot mutate the published arena blob.
+    Arc::make_mut(&mut shared)[0] = 9;
+    drop(shared);
+    assert_eq!(store.files.read(&reference).unwrap(), vec![7; 4096]);
+    store.files.request_gc();
+    assert!(store.gc_files().unwrap());
+    assert_eq!(store.files.read(&reference).unwrap(), vec![7; 4096]);
+    drop(pin);
+    assert!(!store.gc_files().unwrap());
+    assert!(store.files.read(&reference).is_err());
+    assert_eq!(store.files.memory_bytes(), 0);
+}

@@ -87,13 +87,14 @@ sequenceDiagram
     SQL->>VFS: WAL xWrite 与 xSync
     VFS->>VFS: 识别完整 commit，校验 WAL，构造请求
     VFS->>K: AppendCommit
-    K->>K: 校验信封与 WAL
+    K->>K: 检查信封、结构与路由
     opt 未归档容量不足
         K->>K: 保留原请求，等待后台归档释放容量
     end
     K->>R: 提交 Raft application command
     R->>R: 多数派日志持久化与 commit
     R->>SM: 有序 apply
+    SM->>SM: 校验 WAL checksum、内容身份与状态约束
     SM->>SM: 原子更新 head、receipt、Journal
     SM-->>K: CommitReceipt
     K-->>VFS: 已确认的位置与请求身份
@@ -102,9 +103,24 @@ sequenceDiagram
 
 VFS 捕获 WAL header、salt、frame checksum 链、提交帧及完整事务边界，处理 FULL 模式下末尾提交帧重复/对齐。WAL 的 `xSync` 保留为远端提交屏障，**不再调用父 VFS 刷 Compute 本地 WAL**；TEMP 的同步仍委托父 VFS。`wal_syncs` 是提交回调次数，不是 Compute fsync 次数。
 
-RPC 路由只读取 WAL 前缀 identity；编码及路由重试借用请求，避免整笔深拷贝。已编码的 WAL command 和 Raft peer payload 使用 Serde 整块字节接口；Raft 应用数据使用共享不可变的 `bytes::Bytes`，entry 克隆共享 payload，日志与 peer 编码也走整块字节路径。各层仍有外层编码及缓冲复制，不是端到端零复制；bincode 请求和日志字节保持兼容。
+RPC 路由只读取 WAL 前缀 identity；编码及路由重试借用请求，避免整笔深拷贝。已编码的 WAL command 和 Raft peer payload 使用 Serde 整块字节接口；Raft 应用数据使用共享不可变的 `bytes::Bytes`，entry 克隆共享 payload，日志与 peer 编码也走整块字节路径。各层仍有外层编码及缓冲复制，不是端到端零复制。
 
-Keeper 入口与 Raft apply 分别验证信任边界。内部 `ValidatedWalTxn` 绑定不可变记录、原始编码与摘要，apply/Journal 复用它们。规范请求摘要流式计算；持久字节和幂等语义未因此改变。
+Compute 的 `PreparedWalTxn` 从捕获缓冲借用页内容，检查结构并生成请求身份与编码；SQLite 已计算 WAL checksum，Compute 不重复扫描页来校验。Keeper 入口检查结构、路由、时效，完整的 WAL checksum 和请求内容指纹验证集中到每个副本的 Raft apply。公开可变记录的 `encode()` 仍完整验证；轻量 inspect 结果不能作为已验证数据使用。
+
+`ValidatedWalTxn` 的页面直接引用原始编码，不为每页分配、复制缓冲；apply/Journal 复用已算出的提交指纹和偏移。请求内容指纹使用 XXH3-128；提交指纹由请求指纹、精确元数据和帧头生成，不再扫描全部页面。仅取 LSN 的路径不计算内容摘要。Journal 事件共享不可变缓冲给 arena，内存统计仍计入实际预留容量。
+
+校验针对意外损坏与一致性错误，不以对抗性篡改为目标：
+
+| 用途 | 算法与边界 |
+| --- | --- |
+| 原始 WAL 页与帧 | SQLite 原生累积 checksum，在 apply/恢复解码边界验证 |
+| Raft 磁盘记录 | CRC32C，覆盖记录长度和 payload；重启恢复时检查 |
+| 独立 Range GET 页、Base chunk、磁盘缓存页、快照 payload | CRC32C；独立读取没有原始 WAL 链上下文 |
+| 请求幂等、提交链、归档/恢复对象、内容寻址 | XXH3-128 非密码学指纹，仍保留身份、epoch、LSN、顺序和冲突检查 |
+
+持久格式中的指纹槽仍为 32 字节：前 16 字节为 XXH3-128，后 16 字节为算法标识；CRC 槽为前 4 字节 CRC32C，其余为保留位和算法标识。这不提供 256 位碰撞强度或身份认证。请求内容指纹仍覆盖全部页内容，因为幂等冲突检测不能由 32 位 CRC 充当内容身份。
+
+本次升级 WAL/catalog 为 v4、Journal/Segment 为 v5、Base 为 v3、Recovery 为 v2、状态快照为 v15、Raft 日志为 v2，以及 RPC 版本；旧预发布格式拒绝读取，不支持混合版本滚动升级。旧数据须由旧二进制导出逻辑数据后导入新实例。S3 SDK 的签名协议不变；S3 客户端配置缓存仍使用一次性 SHA-256 key，它不扫描数据库内容。对象 PUT 冲突已经取得双方字节时直接比较，不再分别计算摘要。
 
 Raft 状态机原子检查 identity、epoch、连续 LSN、请求冲突和容量，再发布 head、幂等回执及 `CommitWal` 事件。正常 apply 不访问 S3。已确认回执丢失时，客户端保留原请求身份查询结果；提交后超时不能当作“肯定没写入”来换 key 重做。
 

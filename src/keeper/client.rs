@@ -1,5 +1,4 @@
-use crate::model::protocol::{ValidatedWalTxn, WalTxnRecordV1};
-use sha2::{Digest, Sha256};
+use crate::model::protocol::ValidatedWalTxn;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -195,7 +194,7 @@ impl AppendCommitRequest {
         request_digest: RequestDigest,
         command: Vec<u8>,
     ) -> Result<Self, String> {
-        let command_digest = Sha256::digest(&command).into();
+        let command_digest = crate::model::protocol::WalTxnRecordV1::encoded_position(&command)?.1;
         let request = Self {
             region_id,
             placement_epoch,
@@ -231,22 +230,28 @@ impl AppendCommitRequest {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        self.validate_metadata()?;
-        if Sha256::digest(&self.command[..]).as_slice() != self.command_digest {
-            return Err("commit command digest mismatch".to_string());
-        }
-        Ok(())
-    }
-
-    /// Validate the transport envelope and return the decoded WAL for reuse.
-    pub(crate) fn decode_command(&self) -> Result<Box<WalTxnRecordV1>, String> {
-        self.validated_command().map(ValidatedWalTxn::into_record)
+        self.validated_command().map(|_| ())
     }
 
     pub(crate) fn validated_command(&self) -> Result<ValidatedWalTxn<'_>, String> {
         self.validate_metadata()?;
         let validated = ValidatedWalTxn::decode(&self.command, self.command_digest)?;
         let record = validated.record();
+        self.check_command_envelope(record)?;
+        Ok(validated)
+    }
+    pub(crate) fn inspect_command(
+        &self,
+    ) -> Result<crate::model::protocol::WalTxnRecordV1<&[u8]>, String> {
+        self.validate_metadata()?;
+        let record = crate::model::protocol::WalTxnRecordV1::inspect(&self.command)?;
+        self.check_command_envelope(&record)?;
+        Ok(record)
+    }
+    fn check_command_envelope(
+        &self,
+        record: &crate::model::protocol::WalTxnRecordV1<&[u8]>,
+    ) -> Result<(), String> {
         if record.identity.storage_shard_id != self.region_id
             || record.identity.placement_epoch != self.placement_epoch
             || record.writer_epoch != self.writer_epoch
@@ -257,7 +262,7 @@ impl AppendCommitRequest {
         {
             return Err("AppendCommit envelope disagrees with CommitWal".to_string());
         }
-        Ok(validated)
+        Ok(())
     }
 }
 
@@ -581,7 +586,7 @@ impl KeeperClient {
         &self,
         request: &AppendCommitRequest,
     ) -> Result<CommitReceipt, ClientError> {
-        request.validate().map_err(ClientError::Invalid)?;
+        request.validate_metadata().map_err(ClientError::Invalid)?;
         if self.cached_meta_revision().is_none() {
             self.refresh_cluster_map()?;
         }
@@ -995,7 +1000,7 @@ impl KeeperTransport for EmbeddedKeeperTransport {
         endpoint: &str,
         request: &AppendCommitRequest,
     ) -> Result<CommitReceipt, RpcError> {
-        request.decode_command().map_err(RpcError::Protocol)?;
+        request.validated_command().map_err(RpcError::Protocol)?;
         let route = self.route(request.region_id)?;
         let node_id = self
             .endpoint_node(endpoint)
@@ -1038,7 +1043,7 @@ impl KeeperTransport for EmbeddedKeeperTransport {
         endpoint: &str,
         request: &AppendCommitRequest,
     ) -> Result<CommitStatus, RpcError> {
-        request.decode_command().map_err(RpcError::Protocol)?;
+        request.validated_command().map_err(RpcError::Protocol)?;
         let route = self.route(request.region_id)?;
         let node_id = self
             .endpoint_node(endpoint)
