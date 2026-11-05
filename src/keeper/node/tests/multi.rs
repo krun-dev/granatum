@@ -676,8 +676,27 @@ fn archive_publication_and_cold_pages_continue_after_failover() {
         )
         .unwrap();
     wait_empty_records(host, &identity());
-    host.recovery_checkpoint(namespace.clone(), store.as_ref())
+    // Pruning the old WAL records does not mean the rotation event itself has
+    // been archived. Wait for that final event before requesting an exact cut;
+    // otherwise the archiver can legitimately advance during checkpoint upload.
+    let rotation_seq = host.journal_state(41).unwrap().region_seq;
+    let until = Instant::now() + Duration::from_secs(15);
+    loop {
+        let state = host.journal_state(41).unwrap();
+        if state.archived_seq >= rotation_seq && state.pending.is_none() {
+            break;
+        }
+        assert!(
+            Instant::now() < until,
+            "new leader did not archive WAL rotation: {state:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let checkpoint = host
+        .recovery_checkpoint(namespace.clone(), store.as_ref())
+        .unwrap()
         .unwrap();
+    assert_eq!(checkpoint.cursor.seq, rotation_seq);
     assert!(
         matches!(RpcClient::default().read_page(host.endpoint(),&identity(),1,0,2).unwrap(),ReadPageResult::Found {page,source_lsn:2} if page==vec![8;4096])
     );

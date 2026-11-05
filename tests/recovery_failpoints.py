@@ -27,8 +27,10 @@ def request(directory, env, statements):
     path.write_text(json.dumps({'key': key, 'statements': [{'sql': s, 'params': []} for s in statements]}))
     return path
 
-with tempfile.TemporaryDirectory(prefix='granatum-recovery-crashes-', dir='/private/tmp') as temporary:
-    directory = Path(temporary)
+with tempfile.TemporaryDirectory(prefix='granatum-recovery-crashes-') as temporary:
+    # Honor the platform/TMPDIR default, then canonicalize macOS /var or /tmp
+    # aliases before passing paths through Granatum's symlink checks.
+    directory = Path(temporary).resolve()
     points = ['recovery-after-checkpoint', 'recovery-after-prepare', 'recovery-after-root-object', 'recovery-after-root-cas', 'recovery-after-confirm']
     for point in points:
         case = directory / point
