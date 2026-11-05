@@ -150,7 +150,7 @@ struct State {
     fds: VecDeque<(Arc<str>, Arc<File>)>,
     seen: HashSet<String>,
     scanned: Option<std::time::SystemTime>,
-    pressure: u64,
+    pressure: [u64; 4],
     prefetch: VecDeque<Box<dyn PrefetchWork>>,
     prefetch_active: usize,
 }
@@ -698,7 +698,27 @@ impl PageCache {
             state = pool.changed.wait(state).unwrap_or_else(|e| e.into_inner());
         }
         drop(state);
-        self.pool.0.flush()
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            pool.flush()?;
+            let state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
+            let pending = state.busy
+                || !state.queue.is_empty()
+                || state
+                    .entries
+                    .values()
+                    .any(|entry| entry.ram.is_some() && entry.disk.is_none());
+            drop(state);
+            if !pending {
+                return Ok(());
+            }
+            if std::time::Instant::now() >= until {
+                return Err("L2 drain could not obtain shared in-flight credits".into());
+            }
+            // Another process or the local index scanner can temporarily hold
+            // admission credits. Do not report RAM-only candidates as persisted.
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
     pub fn clear(&self) -> Result<(), String> {
         self.drain()?;
@@ -737,23 +757,36 @@ impl Pool {
     fn reclaim_pressure(&self) {
         let pressure = self.budget.pressure();
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state.pressure == pressure {
+        let previous = state.pressure;
+        if previous == pressure {
             return;
         }
         state.pressure = pressure;
         drop(state);
-        self.reclaim_directories();
+        let metadata = previous[Kind::Metadata as usize] != pressure[Kind::Metadata as usize];
+        if metadata {
+            self.reclaim_directories();
+        }
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.fds.clear();
-        // Physical RAM pins retain their Charge even after these cache entries
-        // are removed. Other processes may borrow only actually released credit.
-        for _ in 0..16.min(state.entries.len()) {
-            self.evict(&mut state, true);
+        if previous[3] != pressure[3] {
+            state.fds.clear();
+        }
+        // Reclaim the resource requested by another process. RAM or in-flight
+        // pressure must not discard a usable sealed-extent index: pinned RAM
+        // cannot be reclaimed, but the page remains readable from shared L2.
+        if metadata || previous[Kind::Ram as usize] != pressure[Kind::Ram as usize] {
+            for _ in 0..16.min(state.entries.len()) {
+                self.evict(&mut state, metadata);
+            }
         }
     }
     fn remove(state: &mut State, key: ScopedKey) {
-        if state.entries.remove(&key).is_none() {
+        let Some(entry) = state.entries.remove(&key) else {
             return;
+        };
+        if let Some(location) = entry.disk {
+            state.seen.remove(location.name.as_ref());
+            state.scanned = None;
         }
         state
             .views
@@ -774,7 +807,14 @@ impl Pool {
                 continue;
             }
             if metadata {
-                state.entries.remove(&key);
+                // The CLOCK key has already been popped; retaining the entire
+                // queue here would make every admission O(cache capacity).
+                if let Some(entry) = state.entries.remove(&key) {
+                    if let Some(location) = entry.disk {
+                        state.seen.remove(location.name.as_ref());
+                        state.scanned = None;
+                    }
+                }
                 state
                     .views
                     .remove(&(key.history, key.key.page_no, key.key.version));
@@ -1074,6 +1114,7 @@ impl Pool {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             state.seen.retain(|n| names.contains(n));
         }
+        let mut complete = true;
         for (name, path) in files {
             if self
                 .state
@@ -1086,6 +1127,7 @@ impl Pool {
             }
             let Ok(file) = File::open(path) else { continue };
             if file.try_lock_shared().is_err() {
+                complete = false;
                 continue;
             }
             let mut header = [0; HEADER];
@@ -1119,6 +1161,7 @@ impl Pool {
             let mut decoded = Vec::new();
             let Some(_decode_charge) = self.budget.reserve(Kind::Inflight, count as u64 * 96)
             else {
+                complete = false;
                 continue;
             };
             for i in 0..count {
@@ -1138,6 +1181,7 @@ impl Pool {
                 continue;
             }
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut indexed = true;
             for (i, (key, digest, visible)) in decoded.into_iter().enumerate() {
                 if !state.entries.contains_key(&key) {
                     if !data {
@@ -1147,6 +1191,7 @@ impl Pool {
                         self.evict(&mut state, true);
                     }
                     let Some(charge) = self.budget.reserve(Kind::Metadata, ENTRY_CHARGE) else {
+                        indexed = false;
                         continue;
                     };
                     state.entries.insert(
@@ -1179,9 +1224,13 @@ impl Pool {
                         .insert((key.history, key.key.page_no, key.key.version), through);
                 }
             }
-            state.seen.insert(name);
+            if indexed {
+                state.seen.insert(name);
+            } else {
+                complete = false;
+            }
         }
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).scanned = Some(modified);
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).scanned = complete.then_some(modified);
         Ok(())
     }
 }

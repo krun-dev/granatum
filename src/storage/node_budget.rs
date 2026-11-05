@@ -208,7 +208,7 @@ impl NodeBudget {
             let available = self.limits.memory()[k].checked_sub(occupied)?;
             if required > available {
                 if occupied > 0 {
-                    Self::signal_pressure(&control);
+                    Self::signal_pressure(&control, k);
                 }
                 return None;
             }
@@ -243,18 +243,21 @@ impl NodeBudget {
         self.local.lock().unwrap_or_else(|e| e.into_inner()).used
     }
 
-    fn signal_pressure(control: &File) {
+    fn signal_pressure(control: &File, kind: usize) {
         let mut bytes = [0u8; 8];
-        let _ = control.read_exact_at(&mut bytes, 0);
+        let offset = kind as u64 * 8;
+        let _ = control.read_exact_at(&mut bytes, offset);
         let next = u64::from_le_bytes(bytes).wrapping_add(1);
-        let _ = control.write_all_at(&next.to_le_bytes(), 0);
+        let _ = control.write_all_at(&next.to_le_bytes(), offset);
     }
 
-    pub fn pressure(&self) -> u64 {
+    pub fn pressure(&self) -> [u64; 4] {
         let local = self.local.lock().unwrap_or_else(|e| e.into_inner());
-        let mut bytes = [0u8; 8];
-        let _ = local.control.read_exact_at(&mut bytes, 0);
-        u64::from_le_bytes(bytes)
+        std::array::from_fn(|kind| {
+            let mut bytes = [0u8; 8];
+            let _ = local.control.read_exact_at(&mut bytes, kind as u64 * 8);
+            u64::from_le_bytes(bytes)
+        })
     }
 
     pub fn with_disk_lock<T>(
@@ -266,7 +269,7 @@ impl NodeBudget {
         let _unlock = Unlock(&local.control);
         let result = work(&self.root.join("extents"));
         if result.is_err() {
-            Self::signal_pressure(&local.control);
+            Self::signal_pressure(&local.control, 3);
         }
         result
     }
@@ -336,7 +339,7 @@ mod tests {
         let held = a.reserve(Kind::Ram, 1024).unwrap();
         let b = NodeBudget::open(&root, limits()).unwrap();
         assert!(b.reserve(Kind::Ram, 1).is_none());
-        assert!(a.pressure() > 0);
+        assert!(a.pressure()[Kind::Ram as usize] > 0);
         drop(held);
         a.reclaim_idle_credits().unwrap();
         let borrowed = b.reserve(Kind::Ram, 1024).unwrap();
