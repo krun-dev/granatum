@@ -644,6 +644,40 @@ impl PersistentStateMachine {
                     });
                 RaftAppResponse::MetaRevision(result.map_err(RpcError::Rejected))
             }
+            (
+                GroupState::Region(region),
+                RaftAppRequest::ChangeWriter {
+                    identity,
+                    expected_epoch,
+                    owner,
+                },
+            ) => {
+                let result = (|| -> ApplyResult<u64> {
+                    let stream = Self::validate_region_identity(region, &identity)?;
+                    let mut head = self.current_head_for_apply(changes, &stream, log_id)?;
+                    validate_stream_placement(&head, &identity)?;
+                    let changed = head.writer_owner != owner;
+                    let epoch = head
+                        .change_writer(expected_epoch, owner)
+                        .map_err(RpcError::Rejected)?;
+                    if changed {
+                        append_journal_event(
+                            region,
+                            changes,
+                            EventPayload::WriterChanged {
+                                identity,
+                                head_lsn: head.commit_lsn,
+                                head_digest: head.commit_digest,
+                                expected_epoch,
+                                owner,
+                            },
+                        )?;
+                    }
+                    changes.heads.insert(stream, head);
+                    Ok(epoch)
+                })();
+                RaftAppResponse::WriterChanged(finish_apply_result(result)?)
+            }
             (GroupState::Region(region), RaftAppRequest::Commit { request }) => {
                 RaftAppResponse::Commit(finish_apply_result(
                     self.apply_region_commit(region, request, log_id, changes),
@@ -789,6 +823,9 @@ impl PersistentStateMachine {
                     head.initialize_base(manifest_digest, page_size, logical_page_count)
                         .map_err(RpcError::Rejected)?;
                     let initialized_digest = head.base_manifest_digest;
+                    let creation_epoch = self
+                        .current_catalog_for_apply(changes, &stream, &head, log_id)?
+                        .map_or(head.writer_epoch, |c| c.sealed.writer_epoch);
                     let sealed = CheckpointDecisionV1 {
                         decision_id,
                         catalog_commit_bytes,
@@ -798,7 +835,7 @@ impl PersistentStateMachine {
                         base_manifest_digest: manifest_digest,
                         head_lsn: 0,
                         head_commit_digest: [0; 32],
-                        writer_epoch: head.writer_epoch,
+                        writer_epoch: creation_epoch,
                         wal_generation: 0,
                         page_size,
                         logical_page_count,

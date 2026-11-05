@@ -458,6 +458,14 @@ impl Runtime {
                 let entries = self
                     .read_keeper_pages(pages, *base_lsn, *head_lsn)
                     .map_err(|e| e.to_string())?;
+                if count > 1 {
+                    let next_end = (end + count as u64).min(u64::from(*logical_page_count) + 1);
+                    self.prefetch_baseline(
+                        *base_lsn,
+                        *head_lsn,
+                        (end..next_end).map(|n| n as u32).collect(),
+                    );
+                }
                 for entry in entries {
                     let (version, bytes) = match entry.result {
                         ReadPageResult::Found { page, source_lsn } => (source_lsn, page),

@@ -15,6 +15,12 @@ const META: usize = 64;
 const HEADER: usize = 16;
 const ENTRY_CHARGE: u64 = 384;
 const MAX_FDS: usize = 64;
+const MAX_EXTENTS: usize = 4096;
+const POOL_METADATA_BYTES: u64 = 4 * 1024 * 1024;
+pub(crate) trait PrefetchWork: std::fmt::Debug + Send {
+    fn run(self: Box<Self>);
+}
+
 pub(crate) trait MetadataReclaimer: std::fmt::Debug + Send + Sync {
     fn reclaim(&self);
 }
@@ -145,6 +151,8 @@ struct State {
     seen: HashSet<String>,
     scanned: Option<std::time::SystemTime>,
     pressure: u64,
+    prefetch: VecDeque<Box<dyn PrefetchWork>>,
+    prefetch_active: usize,
 }
 #[derive(Debug)]
 struct Pool {
@@ -152,6 +160,7 @@ struct Pool {
     config: PageCacheConfig,
     capacity: usize,
     budget: Arc<NodeBudget>,
+    _index_charge: Charge,
     state: Mutex<State>,
     changed: Condvar,
     pins: Arc<AtomicU64>,
@@ -223,11 +232,15 @@ impl PageCachePool {
             page_size: config.page_size,
         };
         let budget = NodeBudget::open(&root, limits)?;
+        let index_charge = budget
+            .reserve(Kind::Metadata, POOL_METADATA_BYTES)
+            .ok_or("node cache metadata budget cannot hold bounded scan/worker structures")?;
         let pool = Arc::new(Pool {
             root: root.clone(),
             config,
             capacity,
             budget,
+            _index_charge: index_charge,
             state: Mutex::new(State::default()),
             changed: Condvar::new(),
             pins: Arc::new(AtomicU64::new(0)),
@@ -237,6 +250,38 @@ impl PageCachePool {
         });
         pool.refresh()?;
         registry.insert(root, Arc::downgrade(&pool));
+        for _ in 0..2 {
+            let weak = Arc::downgrade(&pool);
+            std::thread::Builder::new()
+                .name("compute-prefetch".into())
+                .stack_size(512 * 1024)
+                .spawn(move || loop {
+                    let Some(pool) = weak.upgrade() else { break };
+                    if pool.stopped.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let task = {
+                        let mut state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
+                        let task = state.prefetch.pop_front();
+                        if task.is_some() {
+                            state.prefetch_active += 1;
+                        }
+                        task
+                    };
+                    if let Some(task) = task {
+                        let _ =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| task.run()));
+                        let mut state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
+                        state.prefetch_active -= 1;
+                        pool.changed.notify_all();
+                    } else {
+                        drop(pool);
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                })
+                .map_err(|e| e.to_string())?;
+        }
+
         let weak = Arc::downgrade(&pool);
         std::thread::Builder::new()
             .name("sealed-page-cache".into())
@@ -282,6 +327,17 @@ impl PageCache {
         history: [u8; 32],
     ) -> Result<Self, String> {
         Ok(PageCachePool::open(root, config, ram)?.scoped(history))
+    }
+    pub(crate) fn prefetch_credit(&self, bytes: u64) -> Option<Charge> {
+        self.pool.0.budget.reserve(Kind::Inflight, bytes)
+    }
+    pub(crate) fn submit_prefetch(&self, task: Box<dyn PrefetchWork>) -> bool {
+        let mut state = self.pool.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.prefetch.len() >= 8 {
+            return false;
+        }
+        state.prefetch.push_back(task);
+        true
     }
     pub(crate) fn register_directory(&self, directory: Weak<dyn MetadataReclaimer>) {
         let mut directories = self
@@ -636,6 +692,12 @@ impl PageCache {
         Ok(result)
     }
     pub fn drain(&self) -> Result<(), String> {
+        let pool = &self.pool.0;
+        let mut state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
+        while !state.prefetch.is_empty() || state.prefetch_active > 0 {
+            state = pool.changed.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+        drop(state);
         self.pool.0.flush()
     }
     pub fn clear(&self) -> Result<(), String> {
@@ -883,6 +945,9 @@ impl Pool {
                 if charge == 0 {
                     proof_bytes += size;
                 }
+                if files.len() >= MAX_EXTENTS {
+                    return Err("sealed extent directory exceeds metadata file limit".into());
+                }
                 files.push((name, item.path(), charge, size));
             }
             files.sort_by(|a, b| a.0.cmp(&b.0));
@@ -893,9 +958,12 @@ impl Pool {
             let incoming_proof =
                 incoming_proof + if incoming_proof > 0 { HEADER as u64 } else { 0 };
             let proof_limit = self.capacity as u64 * (META as u64 + HEADER as u64) * 2;
+            let incoming_files = usize::from(incoming > 0) + usize::from(incoming_proof > 0);
+            let mut file_count = files.len();
             for (_, path, charge, size) in files {
                 if data_bytes + incoming <= self.budget.limits.disk
                     && proof_bytes + incoming_proof <= proof_limit
+                    && file_count + incoming_files <= MAX_EXTENTS
                 {
                     break;
                 }
@@ -908,6 +976,7 @@ impl Pool {
                     continue;
                 }
                 fs::remove_file(path).map_err(|e| e.to_string())?;
+                file_count -= 1;
                 data_bytes -= charge;
                 if charge == 0 {
                     proof_bytes -= size;
@@ -915,6 +984,7 @@ impl Pool {
             }
             if data_bytes + incoming > self.budget.limits.disk
                 || proof_bytes + incoming_proof > proof_limit
+                || file_count + incoming_files > MAX_EXTENTS
             {
                 return Err("sealed extents are pinned or disk quota exhausted".into());
             }
@@ -992,6 +1062,9 @@ impl Pool {
                 return Err("unknown sealed extent entry".into());
             }
             if name.ends_with(".data") || name.ends_with(".proof") {
+                if files.len() >= MAX_EXTENTS {
+                    return Err("sealed extent directory exceeds metadata file limit".into());
+                }
                 files.push((name, item.path()));
             }
         }

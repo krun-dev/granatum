@@ -387,7 +387,7 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
         if record.identity != head.identity
             || record.commit_lsn <= head.retained_floor_lsn()
             || record.commit_lsn > head.commit_lsn
-            || record.writer_epoch != head.writer_epoch
+            || record.writer_epoch > head.writer_epoch
             || record.wal_generation != expected_generation
             || record.page_size != head.page_size
             || *key != stream_record_key(&stream, record.commit_lsn)?

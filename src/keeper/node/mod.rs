@@ -7,6 +7,7 @@ mod config;
 mod network;
 mod recovery;
 mod service;
+mod session;
 mod workers;
 use crate::keeper::client::{ClusterMap, KeeperNode, RegionRoute, RpcError, MAX_HOSTED_REGIONS};
 use crate::keeper::log::{FileLogStore, NodeId, RaftTypeConfig};
@@ -85,6 +86,7 @@ impl fmt::Debug for KeeperService {
 }
 
 struct RegionService {
+    writer_leases: tokio::sync::Mutex<session::LeaseAuthority>,
     node_id: NodeId,
     journal_maintenance: config::JournalMaintenanceConfig,
     ready: AtomicBool,
@@ -311,6 +313,16 @@ impl KeeperHost {
                 )?;
                 RaftAppRequest::Commit { request }
             }
+            EventPayload::WriterChanged {
+                identity,
+                expected_epoch,
+                owner,
+                ..
+            } => RaftAppRequest::ChangeWriter {
+                identity,
+                expected_epoch,
+                owner,
+            },
             EventPayload::WalSessionRotated {
                 identity,
                 head_lsn,
@@ -328,7 +340,8 @@ impl KeeperHost {
             .block_on(region.write_region(request))
             .map_err(|error| error.to_string())?;
         match result {
-            RaftAppResponse::Base(Ok(_))
+            RaftAppResponse::WriterChanged(Ok(_))
+            | RaftAppResponse::Base(Ok(_))
             | RaftAppResponse::Commit(Ok(_))
             | RaftAppResponse::WalSessionRotated(Ok(_)) => Ok(()),
             response => Err(format!("journal recovery apply failed: {response:?}")),
@@ -940,6 +953,7 @@ async fn open_region(
     )
     .await?;
     Ok(Arc::new(RegionService {
+        writer_leases: tokio::sync::Mutex::default(),
         node_id: NODE_ID,
         journal_maintenance,
         ready: AtomicBool::new(false),

@@ -732,6 +732,7 @@ dependencies = [
  "futures",
  "hex",
  "http",
+ "libc",
  "opendal",
  "openraft",
  "redb",

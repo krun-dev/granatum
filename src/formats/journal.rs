@@ -43,6 +43,13 @@ pub enum EventPayload {
     CommitWal {
         command: Vec<u8>,
     },
+    WriterChanged {
+        identity: WalIdentityV1,
+        head_lsn: u64,
+        head_digest: [u8; 32],
+        expected_epoch: u64,
+        owner: [u8; 32],
+    },
     WalSessionRotated {
         identity: WalIdentityV1,
         head_lsn: u64,
@@ -57,6 +64,7 @@ impl EventPayload {
             | Self::ReceiptExpiryAdvanced { identity, .. }
             | Self::BaseInstalled { identity, .. }
             | Self::StreamCreated { identity, .. }
+            | Self::WriterChanged { identity, .. }
             | Self::WalSessionRotated { identity, .. } => Ok(identity.clone()),
             Self::CommitWal { command } => WalTxnRecordV1::encoded_identity(command),
         }
@@ -75,6 +83,11 @@ impl EventPayload {
             } => Ok((*head_lsn, *head_digest)),
             Self::StreamCreated { .. } => Ok((0, [0; 32])),
             Self::BaseInstalled {
+                head_lsn,
+                head_digest,
+                ..
+            }
+            | Self::WriterChanged {
                 head_lsn,
                 head_digest,
                 ..
@@ -240,6 +253,20 @@ impl RegionEvent {
                 w.u32(2);
                 w.blob(command)?;
             }
+            EventPayload::WriterChanged {
+                identity,
+                head_lsn,
+                head_digest,
+                expected_epoch,
+                owner,
+            } => {
+                w.u32(7);
+                w.identity(identity)?;
+                w.u64(*head_lsn);
+                w.raw(head_digest);
+                w.u64(*expected_epoch);
+                w.raw(owner);
+            }
             EventPayload::WalSessionRotated {
                 identity,
                 head_lsn,
@@ -313,6 +340,13 @@ impl<'a> ValidatedRegionEvent<'a> {
                 identity: r.identity()?,
                 head_lsn: r.u64()?,
                 head_digest: r.array()?,
+            },
+            7 => EventPayload::WriterChanged {
+                identity: r.identity()?,
+                head_lsn: r.u64()?,
+                head_digest: r.array()?,
+                expected_epoch: r.u64()?,
+                owner: r.array()?,
             },
             _ => return Err("unsupported journal event type".into()),
         };

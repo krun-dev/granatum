@@ -2,15 +2,16 @@ mod base;
 mod checkpoint;
 mod config;
 mod connection;
+mod prefetch;
 mod recovery;
+pub(crate) mod session;
 mod virtual_main;
 mod wal;
 use crate::keeper::client::{AppendCommitRequest, KeeperClient, KeeperClientConfig, RpcError};
 use crate::keeper::node::{KeeperHost, KeeperInitialization};
 use crate::keeper::rpc::{InitializeBaseParams, ReadPageResult, RpcClient, TcpKeeperTransport};
 use crate::model::protocol::{
-    FrozenGenerationV1, RaftCommandV1, WalIdentityV1, WalTxnRecordV1,
-    MAX_CHECKPOINT_GENERATION_BYTES,
+    FrozenGenerationV1, WalIdentityV1, WalTxnRecordV1, MAX_CHECKPOINT_GENERATION_BYTES,
 };
 use crate::storage::checkpoint::{
     self as snapshot, CheckpointSource, PublishResult, RemoteSnapshot,
@@ -191,6 +192,7 @@ impl From<&str> for AppendRecordError {
 
 #[derive(Debug)]
 pub struct Runtime {
+    session: Option<session::WriterSession>,
     pub compute_dir: PathBuf,
     pub anchor_path: PathBuf,
     pub identity: WalIdentityV1,
@@ -201,7 +203,7 @@ pub struct Runtime {
     wal_idle_rotation_ms: u64,
     temp_quota: TempQuota,
     page_cache: PageCache,
-    page_rpc_calls: std::sync::atomic::AtomicU64,
+    page_rpc_calls: Arc<std::sync::atomic::AtomicU64>,
     base: RwLock<BaseImage>,
     main: Arc<RwLock<virtual_main::MainDirectory>>,
     frames: Mutex<virtual_main::FrameDirectory>,
@@ -730,7 +732,8 @@ impl Runtime {
             env_quota_u64("GRANATUM_MAIN_METADATA_DISK_BYTES", 1024 * 1024 * 1024)?,
             page_cache.clone(),
         )?;
-        let runtime = Self {
+        let mut runtime = Self {
+            session: None,
             compute_dir,
             anchor_path,
             identity,
@@ -741,7 +744,7 @@ impl Runtime {
             wal_idle_rotation_ms: resource_limits.wal_idle_rotation_ms,
             temp_quota,
             page_cache,
-            page_rpc_calls: std::sync::atomic::AtomicU64::new(0),
+            page_rpc_calls: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             base: RwLock::new(initial_base),
             main: Arc::new(RwLock::new(virtual_main::MainDirectory::new(directory))),
             frames: Mutex::default(),
@@ -819,6 +822,11 @@ impl Runtime {
                 .write()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = base;
         }
+        runtime.session = Some(session::WriterSession::acquire(
+            runtime.keeper_rpc.clone(),
+            runtime.keeper_endpoint.clone(),
+            runtime.identity.clone(),
+        )?);
         runtime.synchronize_from_region()?;
         Ok(runtime)
     }

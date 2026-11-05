@@ -66,6 +66,14 @@ impl KeeperConnection {
     }
 
     #[cfg(test)]
+    pub(crate) fn bind_archive_store(
+        &self,
+        store: Arc<dyn crate::storage::objects::ObjectStore>,
+    ) -> Result<(), String> {
+        self.local_host()?.bind_archive_store(store)
+    }
+
+    #[cfg(test)]
     pub(crate) fn archive_journal_to(
         &self,
         store: &dyn crate::storage::objects::ObjectStore,

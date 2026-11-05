@@ -220,7 +220,10 @@ fn progress_deadline_is_fail_closed_and_context_is_stable() {
         progress_interval_ops: 1,
         ..ExecutionLimits::default()
     };
-    let progress = Box::new(ProgressState::default());
+    let progress = Box::new(ProgressState {
+        session: crate::runtime::engine::session::SessionClock::for_test(),
+        active: Mutex::new(None),
+    });
     let guard = progress.arm(&limits).unwrap();
     std::thread::sleep(Duration::from_millis(1));
     let context = (&*progress as *const ProgressState)

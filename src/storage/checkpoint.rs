@@ -1014,7 +1014,7 @@ fn materialize_checkpoint_tail(
         let RaftCommandV1::CommitWal(record) = RaftCommandV1::decode(encoded)?;
         let record = *record;
         if record.identity != source.identity
-            || record.writer_epoch != source.writer_epoch
+            || record.writer_epoch > source.writer_epoch
             || record.wal_generation != source.checkpoint_generation
             || record.previous_lsn != expected_lsn.saturating_sub(1)
             || record.commit_lsn != expected_lsn

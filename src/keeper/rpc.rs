@@ -30,10 +30,16 @@ pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 // Benchmark diagnostics add an optional status payload; all benchmark peers use
 // the same binary and a separate wire version. Archive admission adds a typed
 // backpressure response; reject old peers before they can misdecode it.
-const RPC_PROTOCOL_VERSION: u16 = if cfg!(feature = "benchmarks") { 22 } else { 21 };
+const RPC_PROTOCOL_VERSION: u16 = if cfg!(feature = "benchmarks") { 24 } else { 23 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RpcRequest<C = AppendCommitRequest> {
+    WriterSession {
+        identity: WalIdentityV1,
+        owner: [u8; 32],
+        release: bool,
+        expected_epoch: Option<u64>,
+    },
     RaftPeer {
         cluster_id: String,
         target: NodeId,
@@ -179,6 +185,7 @@ pub struct RegionView {
     pub archived_lsn: u64,
     pub commit_lsn: u64,
     pub writer_epoch: u64,
+    pub writer_owner: [u8; 32],
     pub wal_generation: u64,
     pub generation_start_lsn: u64,
     pub generation_start_page_count: u32,
@@ -245,6 +252,11 @@ pub struct KeeperMetrics {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RpcResponse {
+    WriterSession {
+        identity: WalIdentityV1,
+        owner: [u8; 32],
+        epoch: u64,
+    },
     RaftPeer(#[serde(with = "serde_bytes")] Vec<u8>),
     RaftStatus(crate::keeper::node::RaftGroupStatus),
     ClientRequest(Option<crate::model::request::RequestReceipt>),
@@ -367,6 +379,7 @@ impl RpcClient {
                 | RpcRequest::FetchRegionRecords { identity, .. }
                 | RpcRequest::ReadPage { identity, .. }
                 | RpcRequest::ReadPages { identity, .. }
+                | RpcRequest::WriterSession { identity, .. }
                 | RpcRequest::RegionView { identity }
                 | RpcRequest::FreezeGeneration { identity, .. }
                 | RpcRequest::RotateWalSession { identity, .. }

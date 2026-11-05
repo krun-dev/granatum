@@ -174,6 +174,23 @@ impl RecoveryState {
                     ))?;
                 }
             }
+            EventPayload::WriterChanged {
+                expected_epoch,
+                owner,
+                head_lsn,
+                head_digest,
+                ..
+            } => {
+                let head = &mut self
+                    .streams
+                    .get_mut(&stream)
+                    .ok_or("writer handoff has no stream")?
+                    .head;
+                if head.commit_lsn != *head_lsn || head.commit_digest != *head_digest {
+                    return Err("writer handoff head mismatch".into());
+                }
+                head.change_writer(*expected_epoch, *owner)?;
+            }
             EventPayload::WalSessionRotated {
                 head_lsn,
                 head_digest,

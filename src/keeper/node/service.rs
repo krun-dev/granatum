@@ -62,6 +62,7 @@ impl KeeperService {
             | RpcRequest::FetchRegionRecords { identity, .. }
             | RpcRequest::ReadPage { identity, .. }
             | RpcRequest::ReadPages { identity, .. }
+            | RpcRequest::WriterSession { identity, .. }
             | RpcRequest::RegionView { identity }
             | RpcRequest::FreezeGeneration { identity, .. }
             | RpcRequest::RotateWalSession { identity, .. }
@@ -221,6 +222,15 @@ impl RegionService {
 
     pub(super) async fn dispatch(&self, request: RpcRequest) -> Result<RpcResponse, RpcError> {
         match request {
+            RpcRequest::WriterSession {
+                identity,
+                owner,
+                release,
+                expected_epoch,
+            } => {
+                self.writer_session(identity, owner, release, expected_epoch)
+                    .await
+            }
             RpcRequest::CheckRequest { identity, token } => {
                 self.linearizable_region().await?;
                 let now = crate::model::request::now_micros().map_err(RpcError::Protocol)?;
@@ -385,6 +395,7 @@ impl RegionService {
                     archived_lsn: state.archived_lsn,
                     commit_lsn: state.commit_lsn,
                     writer_epoch: state.writer_epoch,
+                    writer_owner: state.writer_owner,
                     wal_generation: state.wal_generation,
                     generation_start_lsn: state.generation_start_lsn,
                     generation_start_page_count: state.generation_start_page_count,

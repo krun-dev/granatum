@@ -32,6 +32,9 @@ struct LoopbackHandler {
 impl RpcHandler for LoopbackHandler {
     fn handle(&self, request: RpcRequest) -> Result<RpcResponse, RpcError> {
         match request {
+            RpcRequest::WriterSession { .. } => Err(RpcError::Protocol(
+                "mock does not grant writer leases".into(),
+            )),
             RpcRequest::RaftPeer { .. } | RpcRequest::RaftAdmin { .. } => Err(RpcError::Protocol(
                 "peer traffic requires a real Raft host".into(),
             )),
@@ -98,6 +101,7 @@ impl RpcHandler for LoopbackHandler {
                     archived_lsn: 4,
                     commit_lsn: 5,
                     writer_epoch: 1,
+                    writer_owner: [0; 32],
                     wal_generation: 2,
                     generation_start_lsn: 3,
                     generation_start_page_count: 1,

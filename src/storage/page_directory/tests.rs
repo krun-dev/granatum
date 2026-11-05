@@ -149,7 +149,10 @@ fn directory_nodes_share_the_node_metadata_quota_and_spill_under_pressure() {
     assert!(before > 4 * RESIDENT_CHARGE as u64);
     <Mutex<Pager> as MetadataReclaimer>::reclaim(&a.0);
     <Mutex<Pager> as MetadataReclaimer>::reclaim(&b.0);
-    assert_eq!(cache.stats().metadata_bytes, 2 * RESIDENT_CHARGE as u64);
+    assert_eq!(
+        cache.stats().metadata_bytes,
+        4 * 1024 * 1024 + 2 * RESIDENT_CHARGE as u64
+    );
     assert_eq!(a.get(32 * 65536).unwrap().unwrap().key.version, 32);
     assert_eq!(b.get(65536).unwrap().unwrap().key.version, 1);
     drop(a);

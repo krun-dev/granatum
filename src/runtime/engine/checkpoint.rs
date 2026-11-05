@@ -60,7 +60,7 @@ impl Runtime {
         if let Some(frozen) = initial.frozen_generation {
             return Ok(Some(frozen));
         }
-        if initial.commit_lsn == initial.generation_start_lsn {
+        if initial.commit_lsn == initial.base_lsn {
             return Ok(None);
         }
 
@@ -76,7 +76,7 @@ impl Runtime {
         if let Some(frozen) = view.frozen_generation {
             return Ok(Some(frozen));
         }
-        if view.commit_lsn == view.generation_start_lsn {
+        if view.commit_lsn == view.base_lsn {
             return Ok(None);
         }
         {

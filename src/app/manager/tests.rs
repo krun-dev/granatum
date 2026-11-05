@@ -744,11 +744,16 @@ fn journal_roundtrip(
     let destination = TestRoot::new();
     let first = identity("journal-first");
     let second = identity("journal-second");
-    let store = LoseCommitResponse {
+    let store = Arc::new(LoseCommitResponse {
         store: objects,
         fail: AtomicBool::new(true),
-    };
+    });
     let manager = RuntimeManager::open(&source.0, configuration(), first.clone()).unwrap();
+    manager
+        .inner
+        .connection
+        .bind_archive_store(store.clone())
+        .unwrap();
     for (id, value) in [(&first, "first"), (&second, "second")] {
         manager
             .acquire(id.clone())
@@ -769,7 +774,7 @@ fn journal_roundtrip(
     assert!(manager
         .inner
         .connection
-        .archive_journal_to(&store)
+        .archive_journal_to(store.as_ref())
         .unwrap_err()
         .contains("lost commit"));
     assert_eq!(
@@ -793,7 +798,7 @@ fn journal_roundtrip(
         .unwrap()
         .unwrap();
     let mut recovered_before_confirm = 0;
-    crate::storage::replay::replay_archive(&store, &namespace, |_| {
+    crate::storage::replay::replay_archive(store.as_ref(), &namespace, |_| {
         recovered_before_confirm += 1;
         Ok(())
     })
@@ -809,11 +814,16 @@ fn journal_roundtrip(
         .unwrap();
     drop(manager);
     let manager = RuntimeManager::open(&source.0, configuration(), first.clone()).unwrap();
+    manager
+        .inner
+        .connection
+        .bind_archive_store(store.clone())
+        .unwrap();
     assert_eq!(
         manager
             .inner
             .connection
-            .archive_journal_to(&store)
+            .archive_journal_to(store.as_ref())
             .unwrap()
             .unwrap()
             .revision,
@@ -839,7 +849,7 @@ fn journal_roundtrip(
         manager
             .inner
             .connection
-            .archive_journal_to(&store)
+            .archive_journal_to(store.as_ref())
             .unwrap()
             .unwrap()
             .revision,
@@ -848,7 +858,7 @@ fn journal_roundtrip(
     assert!(manager
         .inner
         .connection
-        .archive_journal_to(&store)
+        .archive_journal_to(store.as_ref())
         .unwrap()
         .is_none());
     let expected = manager
@@ -894,12 +904,18 @@ fn journal_roundtrip(
         c.cluster_id.push_str("-diagnostic");
         c
     };
-    let recovered =
-        RuntimeManager::open(&destination.0, recovery_configuration(), first.clone()).unwrap();
-    let (revision, _) = crate::storage::replay::replay_archive(&store, &namespace, |event| {
-        recovered.inner.connection.replay_journal_event(event)
-    })
+    let recovered = crate::keeper::node::KeeperHost::start(
+        &destination.0,
+        recovery_configuration().cluster_id,
+        first.clone(),
+        crate::keeper::node::KeeperInitialization::New,
+    )
     .unwrap();
+    let (revision, _) =
+        crate::storage::replay::replay_archive(store.as_ref(), &namespace, |event| {
+            recovered.replay_journal_event(event)
+        })
+        .unwrap();
     assert_eq!(revision, 2);
     // Recovery completes before exposing Compute: discard the bootstrap Runtime view.
     drop(recovered);

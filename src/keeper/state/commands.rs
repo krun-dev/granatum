@@ -2,6 +2,11 @@
 use super::*;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum RaftAppRequest {
+    ChangeWriter {
+        identity: WalIdentityV1,
+        expected_epoch: u64,
+        owner: [u8; 32],
+    },
     PrepareRecoveryRoot {
         bytes: Vec<u8>,
     },
@@ -78,6 +83,7 @@ pub enum RaftAppRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum RaftAppResponse {
+    WriterChanged(Result<u64, RpcError>),
     RecoveryRoot(Result<[u8; 32], RpcError>),
     ClientRequest(Result<Option<RequestReceipt>, RpcError>),
     Compaction(Result<[u8; 32], RpcError>),
@@ -96,7 +102,8 @@ pub enum RaftAppResponse {
 impl RaftAppResponse {
     pub(crate) fn archive_backpressure(&self) -> Option<(u64, u64, u64)> {
         let error = match self {
-            Self::RecoveryRoot(Err(e))
+            Self::WriterChanged(Err(e))
+            | Self::RecoveryRoot(Err(e))
             | Self::ClientRequest(Err(e))
             | Self::Compaction(Err(e))
             | Self::ArchiveDecision(Err(e))

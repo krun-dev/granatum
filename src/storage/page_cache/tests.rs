@@ -247,8 +247,8 @@ fn separate_process_reads_sealed_extent_and_cannot_reclaim_a_pinned_file() {
         .unwrap();
     assert!(
         output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr)
     );
     assert!(root.0.join("extents").join(location.name.as_ref()).exists());
     drop(pin);
@@ -274,4 +274,52 @@ fn cache_process_probe() {
     let drained = cache.drain();
     assert!(drained.is_err() || cache.stats().admission_drops > 0);
     assert!(cache.pool.0.disk_usage().unwrap() <= 512);
+}
+
+#[test]
+fn prefetch_workers_and_queue_are_bounded_and_drain_waits_for_completion() {
+    #[derive(Debug)]
+    struct Task {
+        gate: Arc<(Mutex<bool>, Condvar)>,
+        active: Arc<AtomicUsize>,
+        peak: Arc<AtomicUsize>,
+        _credit: Charge,
+    }
+    impl PrefetchWork for Task {
+        fn run(self: Box<Self>) {
+            let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.peak.fetch_max(active, Ordering::SeqCst);
+            let (lock, changed) = &*self.gate;
+            let _guard = changed
+                .wait_while(lock.lock().unwrap(), |open| !*open)
+                .unwrap();
+            self.active.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    let root = Directory::new();
+    let cache = PageCache::open(&root.0, config(64)).unwrap();
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let mut accepted = 0;
+    for _ in 0..32 {
+        let task = Task {
+            gate: gate.clone(),
+            active: active.clone(),
+            peak: peak.clone(),
+            _credit: cache.prefetch_credit(64).unwrap(),
+        };
+        if cache.submit_prefetch(Box::new(task)) {
+            accepted += 1;
+        }
+    }
+    assert!(accepted <= 10);
+    assert!(cache.pool.0.state.lock().unwrap().prefetch.len() <= 8);
+    assert!(cache.stats().inflight_bytes <= 10 * 64);
+    *gate.0.lock().unwrap() = true;
+    gate.1.notify_all();
+    cache.drain().unwrap();
+    assert_eq!(active.load(Ordering::SeqCst), 0);
+    assert!(peak.load(Ordering::SeqCst) <= 2);
+    assert_eq!(cache.stats().inflight_bytes, 0);
 }

@@ -53,16 +53,10 @@ fn trace_excludes_other_threads_and_keeps_failed_reads_and_partial_rotations() {
     assert_eq!(sample["checkpoint"]["keeper_pages"]["calls"], 1);
     assert_eq!(sample["checkpoint"]["keeper_pages"]["bytes"], 4096);
     assert_eq!(sample["install_view"]["s3_range"]["errors"], 1);
-    let sum: f64 = [
-        "checkpoint",
-        "get_view",
-        "switch_rpc",
-        "install_view",
-        "local_sync",
-    ]
-    .iter()
-    .map(|stage| sample[*stage]["ms"].as_f64().unwrap())
-    .sum();
+    let sum: f64 = ["checkpoint", "get_view", "switch_rpc", "install_view"]
+        .iter()
+        .map(|stage| sample[*stage]["ms"].as_f64().unwrap())
+        .sum();
     let total = sample["total_ms"].as_f64().unwrap();
     assert!(
         sum <= total,

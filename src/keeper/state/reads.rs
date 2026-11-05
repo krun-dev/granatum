@@ -103,6 +103,7 @@ impl PersistentStateMachine {
             archived_lsn: head.archived_lsn,
             commit_lsn: head.commit_lsn,
             writer_epoch: head.writer_epoch,
+            writer_owner: head.writer_owner,
             wal_generation: head.wal_generation,
             generation_start_lsn: head.generation_start_lsn,
             generation_start_page_count: head.generation_start_page_count,

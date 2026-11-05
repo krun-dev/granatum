@@ -863,6 +863,7 @@ pub struct ShardStateV1 {
     pub archived_lsn: u64,
     pub commit_lsn: u64,
     pub writer_epoch: u64,
+    pub writer_owner: [u8; 32],
     pub wal_generation: u64,
     pub generation_start_lsn: u64,
     pub generation_start_page_count: u32,
@@ -888,6 +889,7 @@ impl ShardStateV1 {
             archived_lsn: 0,
             commit_lsn: 0,
             writer_epoch: 1,
+            writer_owner: [0; 32],
             wal_generation: 1,
             generation_start_lsn: 0,
             generation_start_page_count: 0,
@@ -903,6 +905,28 @@ impl ShardStateV1 {
             archived_commit_digest: [0; 32],
             base_manifest_digest: [0; 32],
         })
+    }
+
+    pub fn change_writer(&mut self, expected_epoch: u64, owner: [u8; 32]) -> Result<u64, String> {
+        if self.writer_owner == owner {
+            return Ok(self.writer_epoch);
+        }
+        if self.writer_epoch != expected_epoch {
+            return Err("writer session was fenced".into());
+        }
+        self.writer_epoch = self
+            .writer_epoch
+            .checked_add(1)
+            .ok_or("writer epoch overflow")?;
+        self.writer_owner = owner;
+        self.generation_start_lsn = self.commit_lsn;
+        self.generation_start_page_count = self.logical_page_count;
+        self.wal_session_command_bytes = 0;
+        self.last_frame = 0;
+        self.wal_salt = [0; 8];
+        self.checksum_end = [0; 2];
+        self.validate()?;
+        Ok(self.writer_epoch)
     }
 
     pub fn retained_floor_lsn(&self) -> u64 {
@@ -1181,7 +1205,7 @@ impl ShardStateV1 {
                 || frozen.end_lsn > self.generation_start_lsn
                 || frozen.end_lsn > self.commit_lsn
                 || frozen.end_commit_digest == [0; 32]
-                || frozen.writer_epoch != self.writer_epoch
+                || frozen.writer_epoch > self.writer_epoch
                 || frozen.wal_generation >= self.wal_generation
                 || frozen.page_size != self.page_size
                 || (frozen.end_lsn == self.commit_lsn
@@ -1250,6 +1274,7 @@ impl ShardStateV1 {
         body.extend_from_slice(&self.commit_digest);
         body.extend_from_slice(&self.archived_commit_digest);
         body.extend_from_slice(&self.base_manifest_digest);
+        body.extend_from_slice(&self.writer_owner);
         encode_envelope(SNAPSHOT_MAGIC, &body)
     }
 
@@ -1288,6 +1313,7 @@ impl ShardStateV1 {
         let commit_digest = cursor.array()?;
         let archived_commit_digest = cursor.array()?;
         let base_manifest_digest = cursor.array()?;
+        let writer_owner = cursor.array()?;
         cursor.finish()?;
         let state = Self {
             identity,
@@ -1295,6 +1321,7 @@ impl ShardStateV1 {
             archived_lsn,
             commit_lsn,
             writer_epoch,
+            writer_owner,
             wal_generation,
             generation_start_lsn,
             generation_start_page_count,

@@ -89,8 +89,9 @@ struct ActiveExecution {
     deadline: Instant,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct ProgressState {
+    session: Arc<crate::runtime::engine::session::SessionClock>,
     active: Mutex<Option<ActiveExecution>>,
 }
 
@@ -115,6 +116,9 @@ impl ProgressState {
     }
 
     fn interrupt_now(&self) -> bool {
+        if !self.session.valid() {
+            return true;
+        }
         let mut active = self
             .active
             .lock()
@@ -522,7 +526,10 @@ impl Database {
             _runtime: runtime.clone(),
             _vfs: vfs.clone(),
             limits,
-            progress: Box::new(ProgressState::default()),
+            progress: Box::new(ProgressState {
+                session: runtime.session_clock(),
+                active: Mutex::new(None),
+            }),
             limits_enabled: false,
         };
         // Concurrent connections may contend while their first PRAGMA opens the WAL.
@@ -772,6 +779,7 @@ impl Database {
     }
 
     fn execution_guard(&self, sql: &str) -> Result<Option<ExecutionGuard<'_>>, String> {
+        self._runtime.check_session()?;
         if !self.limits_enabled {
             return Ok(None);
         }
@@ -804,6 +812,7 @@ impl Database {
             )
         };
         if rc == ffi::SQLITE_OK {
+            self._runtime.check_session()?;
             return Ok(());
         }
         let message = if error.is_null() {
@@ -848,6 +857,7 @@ impl Database {
             };
             return Err(format!("query SQL: rc={rc}: {message}"));
         }
+        self._runtime.check_session()?;
         Ok(value)
     }
 

@@ -131,15 +131,27 @@ python3 scripts/benchmark-read-path.py \
 
 原始每条延迟、计数快照和 stderr 保留在输出目录，不删除或覆盖已有数据库。`startup_ms`、`warmup_ms` 与计时查询分开记录。
 
-## 尚未完成的最终设计项
+## 最终架构落地进度（codex/compute-final-architecture）
 
-这版没有把以下内容包装成已经实现或验收：
+本节更新实现状态；前文性能数字来自旧版本，不能用于证明本分支的性能。
 
-1. MAIN 目录仍为内存 BTreeMap，未实现分页 radix tree 与独立元数据配额；当前数据缓存有界不代表全库目录/RSS 有界。
-2. 每 Runtime 静态预算，未实现节点动态共享预算、跨进程 sealed extent 共享与全局 pin 内存核算。
-3. 未新增可续租 WriterSession、跨 Compute handoff 和严格实时新鲜读契约；仍依赖现有 writer ownership 和 RegionView。
-4. 未新增持久 ReadView retention token 与远程 GC 协议；现有远端历史仍保留。缓存淘汰后可重建不等于已验证任意历史 GC 后可重建。
-5. 启动仍重建活跃 WAL，未实现最终设计的 lazy head ReadView 启动。xFetch/mmap、有界异步 Compute 预取、后台 L2 写入及 Keeper FD/window 热路径优化也未完成。
-6. 真实三机网络、等总内存预算、长期写读混合与长事务压力还需专门验收；当前读测试不能证明提交额外成本小于 10%。
+已落地：
 
-上述是最终方案的待实现工作，不是要长期保留的兼容模式。当前分支适合审查和继续落地，不应仅凭热读比值就宣布整个最终架构达到生产验收。
+- MAIN 使用四层分页 radix 目录；脏节点先写回再淘汰。目录 RAM/磁盘分别限额，节点和工作缓冲同时计入节点元数据预算。目录仍是可丢弃的本地派生状态，不作为恢复权威。
+- RuntimeManager 的所有库动态借用一个节点缓存池。多个 Compute 进程通过带内核文件锁的 owner credits 共享 RAM、元数据和在途配额；进程崩溃后回收 credit，不按 PID 或心跳超时猜测。RAM pin 在条目淘汰后仍计费，最后一个引用释放后才归还。
+- L2 改为不可变 sealed extent；跨进程复用，读取持共享文件锁，删除必须取得排他锁。后台有界队列写 L2，不在提交 ACK 路径等待缓存落盘。候选索引须经权威版本或可见区间选中后才能使用。最多 4096 个 extent，独立限制 proof 空间；短小 extent 可能先受文件数限制。
+- WriterSession 的 owner/epoch 经 Raft 持久化并进入归档事件。后台续租；新 Compute 接管提升 epoch。Compute 以请求发送时刻起算 4 秒有效期，Keeper 保留 5 秒，leader 换届对其他 owner 隔离 5 秒。使用包含休眠时间的 elapsed clock，不依赖 NTP 墙钟；仍要求两端 elapsed-clock 漂移不超过预留的 1 秒余量。会话过期时热 pager 也不能继续提供最新读；可经权威续租确认同一 owner/epoch 后恢复。长 SQL 在进度回调及返回边界检查会话。
+- 接管以已提交 head 开始新的本地 WAL session，打开 SQLite 前丢弃旧 WAL/SHM；删除了启动下载和重放整个活跃 WAL 的路径。未知提交仍通过原有 request receipt 机制解析。
+- xFetch/xUnfetch 借用不可变 RAM 页，引用和元数据计入节点预算；不映射本地 anchor。通过 `GRANATUM_COMPUTE_MMAP_BYTES` 显式启用，基准默认仍为 0。
+- Compute 顺序预取使用每缓存池 2 个 worker、最多 8 个排队任务，并对编码/解码缓冲预留在途 credit。迟到响应只填充不可变缓存，不修改 MAIN。显式预热 drain 等待预取和 L2 写入完成。
+- Keeper window 命中复用最多 64 个 FD，使用 pread，去掉逐次 open/seek/mtime 更新；仍按权威 chunk checksum 验证返回数据。
+
+阶段验证：全功能 Rust 单元测试 259 通过、8 条环境/规模相关测试跳过；SQLite SQLTest 2030 通过、21 条已登记跳过、0 错误。专项覆盖跨进程 extent/pin、崩溃 credit 回收、跨库元数据回收、mmap 指针生命周期、失效 Compute 热读拒绝、writer 接管、lazy head 启动、leader 切换和归档回放。SQLTest 在异步预取接入之前运行，最终门禁仍需重跑。
+
+尚在实施：
+
+1. 独立持久 ReadView retention token、token 生命周期与远程历史 GC 协议，以及删除历史后丢失全部缓存的重建验收。当前远端历史仍保留，不能声称已经解决任意历史 GC。
+2. 新版单机、真实三机网络和 SQLite 的等总内存预算性能对比，以及持续混合负载、长事务/大事务压力；必须单独测量缓存增加的提交成本，不能由读 QPS 推导小于 10%。
+3. 最终故障、S3 恢复与长事务门禁，以及新 RPC/持久格式的整体审核。本分支未做旧格式兼容；Keeper 状态格式升至 v16，RPC 升至 23/24（普通/基准）。
+
+数据、元数据及 pin 的配额不等于整个进程 RSS 的精确上限：SQLite pager、Keeper、网络缓冲和线程也要纳入后续整机 cgroup 验收。此阶段不标记整个最终方案完成，也没有把旧版图表冒充新结果。

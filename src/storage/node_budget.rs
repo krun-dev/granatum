@@ -207,7 +207,9 @@ impl NodeBudget {
                 .try_fold(0u64, |sum, o| sum.checked_add(o.granted[k]))?;
             let available = self.limits.memory()[k].checked_sub(occupied)?;
             if required > available {
-                Self::signal_pressure(&control);
+                if occupied > 0 {
+                    Self::signal_pressure(&control);
+                }
                 return None;
             }
             let old = local.granted[k];
