@@ -512,6 +512,9 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             db.query("PRAGMA wal_checkpoint(PASSIVE)")?;
         }
         session.db().query("SELECT sum(length(payload)) FROM kv")?;
+        if let Some(lease) = &session.lease {
+            lease.runtime().drain_page_cache()?;
+        }
     }
     let warmup_ms = warmup_started.elapsed().as_secs_f64() * 1000.0;
     let measured_before = session.stats()?;

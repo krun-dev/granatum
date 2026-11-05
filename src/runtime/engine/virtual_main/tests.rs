@@ -224,3 +224,42 @@ fn restart_reuses_authorized_page_versions_without_fetching_the_working_set() {
     drop(runtime);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn mmap_pins_survive_checkpoint_replacement_and_cache_eviction() {
+    let f = Fixture::new();
+    let db = f.db();
+    seed(&db);
+    let handle = f.runtime.open_main_handle();
+    let pointer = f
+        .runtime
+        .fetch_main(&handle, 0, SQLITE_PAGE_SIZE)
+        .unwrap()
+        .unwrap();
+    let before =
+        unsafe { std::slice::from_raw_parts(pointer as *const u8, SQLITE_PAGE_SIZE) }.to_vec();
+    assert_eq!(
+        f.runtime.fetch_main(&handle, 0, SQLITE_PAGE_SIZE).unwrap(),
+        Some(pointer)
+    );
+    db.exec("UPDATE t SET v=123 WHERE id=1").unwrap();
+    db.checkpoint().unwrap();
+    f.runtime.page_cache.clear().unwrap();
+    assert_eq!(
+        unsafe { std::slice::from_raw_parts(pointer as *const u8, SQLITE_PAGE_SIZE) },
+        before
+    );
+    assert!(Runtime::unfetch_main(&handle, 0, 0).is_err());
+    Runtime::unfetch_main(&handle, 0, pointer).unwrap();
+    Runtime::unfetch_main(&handle, 0, pointer).unwrap();
+    Runtime::unfetch_main(&handle, 0, 0).unwrap();
+    assert!(Runtime::unfetch_main(&handle, 0, pointer).is_err());
+    f.runtime.close_main_handle();
+    assert_eq!(sum(&db), 123);
+    if std::env::var_os("GRANATUM_COMPUTE_MMAP_BYTES").is_some() {
+        assert!(
+            f.runtime.page_cache.stats().pin_acquisitions > 2,
+            "SQLite never used xFetch"
+        );
+    }
+}

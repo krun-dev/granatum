@@ -30,6 +30,7 @@ struct RemoteFile {
     // Successful writes since the last capture, not the physical WAL length:
     // SQLite restarts a WAL by overwriting its header without truncating it.
     wal_written_end: u64,
+    mmap_limit: i64,
 }
 
 impl RemoteFile {
@@ -800,7 +801,12 @@ unsafe extern "C" fn remote_file_control(
             return ffi::SQLITE_OK;
         }
         if file.is_main() && op == ffi::SQLITE_FCNTL_MMAP_SIZE {
-            unsafe { *(argument.cast::<i64>()) = 0 };
+            let requested = unsafe { *(argument.cast::<i64>()) };
+            let previous = file.mmap_limit;
+            if requested >= 0 {
+                file.mmap_limit = requested;
+            }
+            unsafe { *(argument.cast::<i64>()) = previous };
             return ffi::SQLITE_OK;
         }
         unsafe {
@@ -896,17 +902,58 @@ delegate_file_method!(
 );
 
 unsafe extern "C" fn remote_fetch(
-    _: *mut ffi::sqlite3_file,
-    _: i64,
-    _: c_int,
+    file: *mut ffi::sqlite3_file,
+    offset: i64,
+    amount: c_int,
     output: *mut *mut c_void,
 ) -> c_int {
     unsafe { *output = ptr::null_mut() };
-    ffi::SQLITE_OK
+    guarded(ffi::SQLITE_IOERR, || {
+        let file = unsafe { RemoteFile::from_sqlite(file) };
+        if !file.is_main()
+            || file.main_handle.is_null()
+            || offset < 0
+            || amount <= 0
+            || offset
+                .checked_add(amount as i64)
+                .is_none_or(|end| end > file.mmap_limit)
+        {
+            return ffi::SQLITE_OK;
+        }
+        match unsafe { file.runtime() }.fetch_main(
+            unsafe { &*file.main_handle },
+            offset as u64,
+            amount as usize,
+        ) {
+            Ok(Some(pointer)) => {
+                unsafe { *output = pointer as *mut c_void };
+                ffi::SQLITE_OK
+            }
+            Ok(None) => ffi::SQLITE_OK,
+            Err(_) => ffi::SQLITE_IOERR,
+        }
+    })
 }
 
-unsafe extern "C" fn remote_unfetch(_: *mut ffi::sqlite3_file, _: i64, _: *mut c_void) -> c_int {
-    ffi::SQLITE_OK
+unsafe extern "C" fn remote_unfetch(
+    file: *mut ffi::sqlite3_file,
+    offset: i64,
+    pointer: *mut c_void,
+) -> c_int {
+    guarded(ffi::SQLITE_IOERR, || {
+        let file = unsafe { RemoteFile::from_sqlite(file) };
+        if !file.is_main() || file.main_handle.is_null() {
+            return ffi::SQLITE_OK;
+        }
+        match Runtime::unfetch_main(
+            unsafe { &*file.main_handle },
+            offset as u64,
+            pointer as usize,
+        ) {
+            Ok(()) => ffi::SQLITE_OK,
+            Err(_) => ffi::SQLITE_IOERR,
+        }
+    })
 }
 
 static IO_METHODS: ffi::sqlite3_io_methods = ffi::sqlite3_io_methods {

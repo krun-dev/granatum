@@ -1,73 +1,71 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::ffi::OsStr;
+//! Node-shared immutable page cache. RAM and metadata credits are global;
+//! writers publish sealed extents and never overwrite a reader's disk slot.
+use super::node_budget::{Charge, Kind, Limits, NodeBudget};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::ops::Deref;
 use std::os::unix::fs::FileExt;
-use std::path::Path;
-#[cfg(test)]
-use std::path::PathBuf;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
+use std::time::Duration;
 
-const CACHE_FILE_NAME: &str = "cache.data";
-const IDENTITY_FILE_NAME: &str = "cache.identity";
-const INDEX_FILE_NAME: &str = "cache.index";
-const INDEX_RECORD_BYTES: usize = 40;
+const META: usize = 64;
+const HEADER: usize = 16;
+const ENTRY_CHARGE: u64 = 384;
+const MAX_FDS: usize = 64;
+pub(crate) trait MetadataReclaimer: std::fmt::Debug + Send + Sync {
+    fn reclaim(&self);
+}
+
+const BATCH_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PageKey {
-    /// Exact immutable database version, normally the Region commit LSN.
     pub version: u64,
-    /// SQLite page numbers are one-based.
     pub page_no: u64,
 }
-
 impl PageKey {
     pub fn new(version: u64, page_no: u64) -> Result<Self, String> {
         if page_no == 0 {
-            return Err("SQLite page number must be positive".to_string());
+            return Err("SQLite page number must be positive".into());
         }
         Ok(Self { version, page_no })
     }
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PageCacheConfig {
     pub page_size: usize,
     pub max_bytes: u64,
     pub max_pages: usize,
 }
-
 impl PageCacheConfig {
-    fn validate(self) -> Result<(Self, usize), String> {
-        if !(512..=65_536).contains(&self.page_size) || !self.page_size.is_power_of_two() {
-            return Err("page cache page_size must be a power of two from 512 to 65536".into());
+    fn capacity(self) -> Result<usize, String> {
+        if !(512..=65536).contains(&self.page_size) || !self.page_size.is_power_of_two() {
+            return Err("invalid cache page size".into());
         }
-        let pages_by_bytes = self.max_bytes / self.page_size as u64;
-        let capacity = pages_by_bytes.min(self.max_pages as u64) as usize;
-        if capacity == 0 {
-            return Err("page cache quota must hold at least one page".into());
+        let n = (self.max_bytes / self.page_size as u64).min(self.max_pages as u64) as usize;
+        if n == 0 {
+            return Err("page cache quota must hold one page".into());
         }
-        Ok((self, capacity))
+        Ok(n)
     }
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CacheUsage {
     pub pages: usize,
     pub resident_bytes: u64,
-    /// Logical length of cache.data. It is a high-water mark and is always no
-    /// larger than max_bytes. Physical allocation may be lower for sparse slots.
     pub file_bytes: u64,
     pub max_pages: usize,
     pub max_bytes: u64,
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReadOutcome {
     pub short_read: bool,
     pub cache_hits: u64,
     pub cache_misses: u64,
 }
-
 #[derive(Debug, Default, Clone, Copy, serde::Serialize)]
 pub struct CacheStats {
     pub ram_hits: u64,
@@ -76,61 +74,192 @@ pub struct CacheStats {
     pub disk_write_bytes: u64,
     pub ram_pages: usize,
     pub ram_capacity: usize,
+    pub pinned_bytes: u64,
+    pub pin_acquisitions: u64,
+    pub metadata_bytes: u64,
+    pub inflight_bytes: u64,
+    pub admission_drops: u64,
 }
-
-#[derive(Debug, Clone)]
-struct CacheEntry {
-    slot: usize,
-    digest: u32,
-    referenced: bool,
-    resident: Option<Arc<[u8]>>,
-    pins: usize,
-    visible_through: Option<u64>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+struct ScopedKey {
+    history: [u8; 32],
+    key: PageKey,
 }
-
 #[derive(Debug)]
-struct CacheState {
-    entries: HashMap<PageKey, CacheEntry>,
-    loading: HashSet<PageKey>,
-    free_slots: Vec<usize>,
-    hand: usize,
-    slots: Vec<Option<PageKey>>,
-    ram_hand: usize,
-    ram_pages: usize,
-    stats: CacheStats,
-    views: BTreeMap<(u64, u64), u64>,
+struct MemoryPage {
+    data: bytes::Bytes,
+    _charge: Charge,
+    pins: AtomicUsize,
 }
-
-impl CacheState {
-    fn empty(capacity: usize) -> Self {
-        Self {
-            entries: HashMap::new(),
-            loading: HashSet::new(),
-            // Reverse order makes the first pop select slot zero, keeping the
-            // cache file's high-water mark proportional to actual residency.
-            free_slots: (0..capacity).rev().collect(),
-            hand: 0,
-            slots: vec![None; capacity],
-            ram_hand: 0,
-            ram_pages: 0,
-            stats: CacheStats::default(),
-            views: BTreeMap::new(),
+#[derive(Debug)]
+pub struct PinnedPage {
+    page: Arc<MemoryPage>,
+    pins: Arc<AtomicU64>,
+}
+impl Deref for PinnedPage {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.page.data
+    }
+}
+impl Drop for PinnedPage {
+    fn drop(&mut self) {
+        if self.page.pins.fetch_sub(1, Ordering::Relaxed) == 1 {
+            self.pins
+                .fetch_sub(self.page.data.len() as u64, Ordering::Relaxed);
         }
     }
 }
-
-/// Bounded two-level immutable page cache. RAM holds verified pages and disk
-/// holds self-checking candidates, recovered on restart. Runtime-owned cache
-/// directories fence history identity; only the authoritative MAIN selects keys.
+#[derive(Debug, Clone)]
+struct Location {
+    name: Arc<str>,
+    offset: u64,
+}
 #[derive(Debug)]
-pub struct PageCache {
+struct Entry {
+    digest: u32,
+    visible: Option<u64>,
+    ram: Option<Arc<MemoryPage>>,
+    disk: Option<Location>,
+    referenced: bool,
+    _charge: Charge,
+}
+#[derive(Debug)]
+struct Job {
+    key: ScopedKey,
+    digest: u32,
+    data: Option<bytes::Bytes>,
+    _charge: Charge,
+}
+#[derive(Debug, Default)]
+struct State {
+    entries: HashMap<ScopedKey, Entry>,
+    clock: VecDeque<ScopedKey>,
+    views: BTreeMap<([u8; 32], u64, u64), u64>,
+    loading: HashSet<ScopedKey>,
+    queue: VecDeque<Job>,
+    queued: HashSet<ScopedKey>,
+    busy: bool,
+    stats: CacheStats,
+    fds: VecDeque<(Arc<str>, Arc<File>)>,
+    seen: HashSet<String>,
+    scanned: Option<std::time::SystemTime>,
+    pressure: u64,
+}
+#[derive(Debug)]
+struct Pool {
+    root: PathBuf,
     config: PageCacheConfig,
     capacity: usize,
-    file: File,
-    index: File,
-    ram_capacity: usize,
-    state: Mutex<CacheState>,
+    budget: Arc<NodeBudget>,
+    state: Mutex<State>,
     changed: Condvar,
+    pins: Arc<AtomicU64>,
+    clients: AtomicUsize,
+    stopped: AtomicBool,
+    directories: Mutex<Vec<Weak<dyn MetadataReclaimer>>>,
+}
+#[derive(Debug)]
+pub struct PageCachePool(Arc<Pool>);
+impl Clone for PageCachePool {
+    fn clone(&self) -> Self {
+        self.0.clients.fetch_add(1, Ordering::Relaxed);
+        Self(self.0.clone())
+    }
+}
+impl Drop for PageCachePool {
+    fn drop(&mut self) {
+        if self.0.clients.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.0.stopped.store(true, Ordering::Release);
+            let _ = self.0.flush();
+        }
+    }
+}
+#[derive(Debug, Clone)]
+pub struct PageCache {
+    pool: PageCachePool,
+    history: [u8; 32],
+}
+static POOLS: OnceLock<Mutex<HashMap<PathBuf, Weak<Pool>>>> = OnceLock::new();
+
+impl PageCachePool {
+    pub fn open(
+        root: impl AsRef<Path>,
+        config: PageCacheConfig,
+        ram_bytes: u64,
+    ) -> Result<Self, String> {
+        let capacity = config.capacity()?;
+        crate::support::path_safety::reject_symlink_components(root.as_ref(), "node cache", true)?;
+        fs::create_dir_all(root.as_ref()).map_err(|e| e.to_string())?;
+        let root = root.as_ref().canonicalize().map_err(|e| e.to_string())?;
+        let mut registry = POOLS
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        registry.retain(|_, p| p.strong_count() > 0);
+        if let Some(pool) = registry.get(&root).and_then(Weak::upgrade) {
+            if pool.clients.load(Ordering::Acquire) == 0 {
+                let weak = Arc::downgrade(&pool);
+                drop(pool);
+                while weak.strong_count() > 0 {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            } else {
+                if pool.config != config || pool.budget.limits.ram != ram_bytes {
+                    return Err("node cache already open with different budgets".into());
+                }
+                pool.clients.fetch_add(1, Ordering::Relaxed);
+                return Ok(Self(pool));
+            }
+        }
+        let limits = Limits {
+            ram: ram_bytes,
+            metadata: std::env::var("GRANATUM_NODE_METADATA_BYTES")
+                .map_or(Ok(64 * 1024 * 1024), |v| {
+                    v.parse::<u64>().map_err(|e| e.to_string())
+                })?,
+            inflight: (ram_bytes / 8).clamp((config.page_size + META) as u64, 16 * 1024 * 1024),
+            disk: capacity as u64 * config.page_size as u64,
+            page_size: config.page_size,
+        };
+        let budget = NodeBudget::open(&root, limits)?;
+        let pool = Arc::new(Pool {
+            root: root.clone(),
+            config,
+            capacity,
+            budget,
+            state: Mutex::new(State::default()),
+            changed: Condvar::new(),
+            pins: Arc::new(AtomicU64::new(0)),
+            clients: AtomicUsize::new(1),
+            stopped: AtomicBool::new(false),
+            directories: Mutex::default(),
+        });
+        pool.refresh()?;
+        registry.insert(root, Arc::downgrade(&pool));
+        let weak = Arc::downgrade(&pool);
+        std::thread::Builder::new()
+            .name("sealed-page-cache".into())
+            .spawn(move || loop {
+                std::thread::sleep(Duration::from_millis(10));
+                let Some(pool) = weak.upgrade() else { break };
+                if pool.stopped.load(Ordering::Acquire) {
+                    break;
+                }
+                pool.reclaim_pressure();
+                let _ = pool.flush();
+                let _ = pool.refresh();
+                let _ = pool.budget.reclaim_idle_credits();
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Self(pool))
+    }
+    pub fn scoped(&self, history: [u8; 32]) -> PageCache {
+        PageCache {
+            pool: self.clone(),
+            history,
+        }
+    }
 }
 
 impl PageCache {
@@ -138,717 +267,902 @@ impl PageCache {
     pub fn open(root: impl AsRef<Path>, config: PageCacheConfig) -> Result<Self, String> {
         Self::open_with_ram(root, config, config.max_bytes)
     }
-
     #[cfg(test)]
     pub fn open_with_ram(
         root: impl AsRef<Path>,
         config: PageCacheConfig,
-        ram_bytes: u64,
+        ram: u64,
     ) -> Result<Self, String> {
-        Self::open_scoped(root, config, ram_bytes, [0; 32])
+        Self::open_scoped(root, config, ram, [0; 32])
     }
-
     pub fn open_scoped(
         root: impl AsRef<Path>,
         config: PageCacheConfig,
-        ram_bytes: u64,
+        ram: u64,
         history: [u8; 32],
     ) -> Result<Self, String> {
-        let (config, capacity) = config.validate()?;
-        let root = root.as_ref().to_path_buf();
-        fs::create_dir_all(&root)
-            .map_err(|error| format!("create page cache {}: {error}", root.display()))?;
-        let root_metadata = fs::symlink_metadata(&root)
-            .map_err(|error| format!("inspect page cache {}: {error}", root.display()))?;
-        if root_metadata.file_type().is_symlink() || !root_metadata.is_dir() {
-            return Err(format!(
-                "page cache root is not a dedicated directory: {}",
-                root.display()
-            ));
-        }
-
-        // Never recursively clean or unlink an unknown path here. A deployment
-        // typo must fail closed instead of turning a disposable-cache policy
-        // into deletion of unrelated user data.
-        for item in fs::read_dir(&root)
-            .map_err(|error| format!("scan page cache {}: {error}", root.display()))?
-        {
-            let item = item.map_err(|error| format!("scan page cache entry: {error}"))?;
-            if item.file_name().as_os_str() != OsStr::new(CACHE_FILE_NAME)
-                && item.file_name().as_os_str() != OsStr::new(INDEX_FILE_NAME)
-                && item.file_name().as_os_str() != OsStr::new(IDENTITY_FILE_NAME)
-            {
-                return Err(format!(
-                    "page cache directory contains an unknown entry: {}",
-                    item.path().display()
-                ));
-            }
-            let file_type = item
-                .file_type()
-                .map_err(|error| format!("inspect page cache entry: {error}"))?;
-            if !file_type.is_file() || file_type.is_symlink() {
-                return Err(format!(
-                    "page cache data path is not a regular file: {}",
-                    item.path().display()
-                ));
-            }
-        }
-
-        let data_path = root.join(CACHE_FILE_NAME);
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(&data_path)
-            .map_err(|error| format!("open page cache {}: {error}", data_path.display()))?;
-        file.try_lock().map_err(|error| {
-            format!(
-                "page cache {} is already owned by another Runtime: {error}",
-                data_path.display()
-            )
-        })?;
-        let identity_path = root.join(IDENTITY_FILE_NAME);
-        match fs::read(&identity_path) {
-            Ok(bytes) if bytes == history => {}
-            Ok(_) => return Err("page cache belongs to another history".into()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                // No compatibility path: pre-identity candidates are discarded.
-                file.set_len(0).map_err(|e| e.to_string())?;
-                let old_index = root.join(INDEX_FILE_NAME);
-                if old_index.exists() {
-                    OpenOptions::new()
-                        .write(true)
-                        .open(old_index)
-                        .and_then(|f| f.set_len(0))
-                        .map_err(|e| e.to_string())?;
-                }
-                fs::write(identity_path, history).map_err(|e| e.to_string())?;
-            }
-            Err(e) => return Err(format!("read cache history: {e}")),
-        }
-        let index = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(root.join(INDEX_FILE_NAME))
-            .map_err(|e| format!("open cache index: {e}"))?;
-        let mut state = CacheState::empty(capacity);
-        // Rebuild bounded candidates, not authoritative MAIN references. Bytes are
-        // verified lazily on first use after a new Runtime selects the exact key.
-        let slots = (index.metadata().map_err(|e| e.to_string())?.len() / INDEX_RECORD_BYTES as u64)
-            .min(capacity as u64) as usize;
-        for slot in 0..slots {
-            let mut bytes = [0u8; INDEX_RECORD_BYTES];
-            if index
-                .read_exact_at(&mut bytes, (slot * INDEX_RECORD_BYTES) as u64)
-                .is_err()
-            {
-                continue;
-            }
-            if &bytes[..4] != b"GPC3"
-                || crc32c::crc32c(&bytes[..36])
-                    != u32::from_le_bytes(bytes[36..40].try_into().unwrap())
-            {
-                continue;
-            }
-            let key = PageKey {
-                version: u64::from_le_bytes(bytes[4..12].try_into().unwrap()),
-                page_no: u64::from_le_bytes(bytes[12..20].try_into().unwrap()),
-            };
-            if key.page_no == 0
-                || u32::from_le_bytes(bytes[24..28].try_into().unwrap()) as usize
-                    != config.page_size
-                || state.entries.contains_key(&key)
-            {
-                continue;
-            }
-            let through = u64::from_le_bytes(bytes[28..36].try_into().unwrap());
-            let visible_through =
-                (through != u64::MAX && through >= key.version).then_some(through);
-            if let Some(cut) = visible_through {
-                state.views.insert((key.page_no, key.version), cut);
-            }
-            state.entries.insert(
-                key,
-                CacheEntry {
-                    slot,
-                    digest: u32::from_le_bytes(bytes[20..24].try_into().unwrap()),
-                    referenced: false,
-                    resident: None,
-                    pins: 0,
-                    visible_through,
-                },
-            );
-            state.slots[slot] = Some(key);
-        }
-        state.free_slots = (0..capacity)
-            .rev()
-            .filter(|s| state.slots[*s].is_none())
-            .collect();
-        // Quota reduction drops only cache candidates beyond the new bound.
-        if file.metadata().map_err(|e| e.to_string())?.len()
-            > capacity as u64 * config.page_size as u64
-        {
-            file.set_len(capacity as u64 * config.page_size as u64)
-                .map_err(|e| e.to_string())?;
-        }
-        index
-            .set_len(slots as u64 * INDEX_RECORD_BYTES as u64)
-            .map_err(|e| e.to_string())?;
-        Ok(Self {
-            config,
-            capacity,
-            file,
-            index,
-            ram_capacity: (ram_bytes / config.page_size as u64).min(capacity as u64) as usize,
-            state: Mutex::new(state),
-            changed: Condvar::new(),
-        })
+        Ok(PageCachePool::open(root, config, ram)?.scoped(history))
+    }
+    pub(crate) fn register_directory(&self, directory: Weak<dyn MetadataReclaimer>) {
+        let mut directories = self
+            .pool
+            .0
+            .directories
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        directories.retain(|d| d.strong_count() > 0);
+        directories.push(directory);
     }
 
+    pub(crate) fn metadata_credit(&self, bytes: u64) -> Option<Charge> {
+        let pool = &self.pool.0;
+        if let Some(charge) = pool.budget.reserve(Kind::Metadata, bytes) {
+            return Some(charge);
+        }
+        {
+            let mut state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
+            for _ in 0..16.min(state.entries.len()) {
+                pool.evict(&mut state, true);
+            }
+        }
+        pool.reclaim_directories();
+        pool.budget.reserve(Kind::Metadata, bytes)
+    }
+
+    fn scoped(&self, key: PageKey) -> ScopedKey {
+        ScopedKey {
+            history: self.history,
+            key,
+        }
+    }
     pub fn capacity(&self) -> usize {
-        self.capacity
+        self.pool.0.capacity
+    }
+    pub fn page_size(&self) -> usize {
+        self.pool.0.config.page_size
     }
     pub fn stats(&self) -> CacheStats {
-        let state = self.lock_state();
+        let pool = &self.pool.0;
+        let state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
+        let used = pool.budget.used();
         CacheStats {
-            ram_pages: state.ram_pages,
-            ram_capacity: self.ram_capacity,
+            ram_pages: (used[0] / self.page_size() as u64) as usize,
+            ram_capacity: (pool.budget.limits.ram / self.page_size() as u64) as usize,
+            metadata_bytes: used[1],
+            inflight_bytes: used[2],
+            pinned_bytes: pool.pins.load(Ordering::Relaxed),
             ..state.stats
         }
     }
-
-    /// Hot hits copy directly from verified immutable RAM, without allocation or I/O.
+    pub fn usage(&self) -> Result<CacheUsage, String> {
+        let pool = &self.pool.0;
+        let state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
+        let count = state
+            .entries
+            .keys()
+            .filter(|k| k.history == self.history)
+            .count();
+        Ok(CacheUsage {
+            pages: count,
+            resident_bytes: pool.budget.used()[0],
+            file_bytes: pool.disk_usage()?,
+            max_pages: pool.capacity,
+            max_bytes: pool.budget.limits.disk,
+        })
+    }
+    pub fn contains(&self, key: PageKey) -> bool {
+        self.pool
+            .0
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entries
+            .contains_key(&self.scoped(key))
+    }
+    pub fn known_at(&self, view: u64, page_no: u64) -> Option<(PageKey, u32)> {
+        let state = self.pool.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        let (&(_, _, version), &through) = state
+            .views
+            .range((self.history, page_no, 0)..=(self.history, page_no, view))
+            .next_back()?;
+        if view > through || (version == 0 && through != view) {
+            return None;
+        }
+        let key = PageKey { version, page_no };
+        state
+            .entries
+            .get(&self.scoped(key))
+            .map(|e| (key, e.digest))
+    }
+    pub fn confirm_visible(&self, key: PageKey, view: u64) -> Result<(), String> {
+        if view < key.version {
+            return Err("page version is after read view".into());
+        }
+        let key = self.scoped(key);
+        let pool = &self.pool.0;
+        let mut state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(entry) = state.entries.get_mut(&key) else {
+            return Ok(());
+        };
+        if entry.visible.is_some_and(|v| v >= view) {
+            return Ok(());
+        }
+        entry.visible = Some(view);
+        let digest = entry.digest;
+        state
+            .views
+            .insert((key.history, key.key.page_no, key.key.version), view);
+        if !state.queued.contains(&key) {
+            if let Some(charge) = pool.budget.reserve(Kind::Inflight, META as u64) {
+                state.queued.insert(key);
+                state.queue.push_back(Job {
+                    key,
+                    digest,
+                    data: None,
+                    _charge: charge,
+                });
+            }
+        }
+        Ok(())
+    }
+    pub fn pin(&self, key: PageKey) -> Option<PinnedPage> {
+        let pool = &self.pool.0;
+        let mut state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = state.entries.get_mut(&self.scoped(key))?;
+        let page = entry.ram.clone()?;
+        entry.referenced = true;
+        if page.pins.fetch_add(1, Ordering::Relaxed) == 0 {
+            pool.pins
+                .fetch_add(page.data.len() as u64, Ordering::Relaxed);
+        }
+        state.stats.pin_acquisitions += 1;
+        Some(PinnedPage {
+            page,
+            pins: pool.pins.clone(),
+        })
+    }
     pub fn read_into<F>(
         &self,
         key: PageKey,
         start: usize,
-        output: &mut [u8],
+        out: &mut [u8],
         loader: F,
     ) -> Result<bool, String>
     where
         F: FnOnce(PageKey) -> Result<Vec<u8>, String>,
     {
         if start
-            .checked_add(output.len())
-            .is_none_or(|end| end > self.config.page_size)
+            .checked_add(out.len())
+            .is_none_or(|end| end > self.page_size())
         {
             return Err("cache read outside page".into());
         }
-        let disk = {
-            let mut state = self.lock_state();
-            if let Some(entry) = state.entries.get_mut(&key) {
+        {
+            let mut state = self.pool.0.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = state.entries.get_mut(&self.scoped(key)) {
                 entry.referenced = true;
-                if let Some(page) = &entry.resident {
-                    output.copy_from_slice(&page[start..start + output.len()]);
+                if let Some(page) = &entry.ram {
+                    out.copy_from_slice(&page.data[start..start + out.len()]);
                     state.stats.ram_hits += 1;
                     return Ok(true);
                 }
-                if self.ram_capacity == 0 && start == 0 && output.len() == self.config.page_size {
-                    entry.pins += 1;
-                    Some((entry.slot, entry.digest))
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        };
-        if let Some((slot, digest)) = disk {
-            // A pinned slot cannot be overwritten. Read directly into SQLite's
-            // buffer instead of allocating a temporary Vec and copying again.
-            let valid = self
-                .data_file()
-                .read_exact_at(output, slot as u64 * self.config.page_size as u64)
-                .is_ok()
-                && crc32c::crc32c(output) == digest;
-            let mut state = self.lock_state();
-            if let Some(entry) = state.entries.get_mut(&key) {
-                entry.pins -= 1;
-            }
-            self.changed.notify_all();
-            if valid {
-                state.stats.disk_hits += 1;
-                return Ok(true);
-            }
-            if state
-                .entries
-                .get(&key)
-                .is_some_and(|e| e.slot == slot && e.pins == 0)
-            {
-                Self::remove_entry(&mut state, key);
-                state.free_slots.push(slot);
             }
         }
-        let (page, hit) = self.read_through(key, loader)?;
-        output.copy_from_slice(&page[start..start + output.len()]);
+        let (data, hit) = self.read_through(key, loader)?;
+        out.copy_from_slice(&data[start..start + out.len()]);
         Ok(hit)
     }
-
-    fn admit_ram(&self, state: &mut CacheState, key: PageKey, page: &[u8]) {
-        if self.ram_capacity == 0 || state.entries.get(&key).is_none_or(|e| e.resident.is_some()) {
-            return;
-        }
-        while state.ram_pages >= self.ram_capacity {
-            let slot = state.ram_hand;
-            state.ram_hand = (slot + 1) % self.capacity;
-            if let Some(victim) = state.slots[slot] {
-                if let Some(entry) = state.entries.get_mut(&victim) {
-                    if entry.resident.is_some() {
-                        if entry.referenced {
-                            entry.referenced = false;
-                        } else {
-                            entry.resident = None;
-                            state.ram_pages -= 1;
-                        }
-                    }
-                }
-            }
-        }
-        if let Some(entry) = state.entries.get_mut(&key) {
-            entry.resident = Some(Arc::from(page));
-            entry.referenced = true;
-            state.ram_pages += 1;
-        }
+    pub fn try_put(&self, key: PageKey, page: &[u8]) -> Result<bool, String> {
+        self.install(key, page)
     }
-
-    fn remove_entry(state: &mut CacheState, key: PageKey) {
-        if let Some(entry) = state.entries.remove(&key) {
-            state.ram_pages -= usize::from(entry.resident.is_some());
-            state.slots[entry.slot] = None;
-            state.views.remove(&(key.page_no, key.version));
-        }
-    }
-
-    /// A persisted mapping was learned from an authoritative fixed ReadView.
-    /// A last-modification version is valid through that cut, never beyond it.
-    /// Unversioned absent pages (version zero) are valid only at the exact cut.
-    pub fn known_at(&self, view: u64, page_no: u64) -> Option<(PageKey, u32)> {
-        let state = self.lock_state();
-        let (&(_, version), &through) = state
-            .views
-            .range((page_no, 0)..=(page_no, view))
-            .next_back()?;
-        if view > through || (version == 0 && view != through) {
-            return None;
-        }
-        let key = PageKey { version, page_no };
-        state.entries.get(&key).map(|e| (key, e.digest))
-    }
-
-    pub fn confirm_visible(&self, key: PageKey, view: u64) -> Result<(), String> {
-        if view < key.version {
-            return Err("page version is after read view".into());
-        }
-        let mut state = self.lock_state();
-        let Some(entry) = state.entries.get_mut(&key) else {
-            return Ok(());
-        };
-        if entry.visible_through.is_some_and(|cut| cut >= view) {
-            return Ok(());
-        }
-        self.write_index(entry.slot, key, entry.digest, Some(view))?;
-        entry.visible_through = Some(view);
-        state.views.insert((key.page_no, key.version), view);
-        state.stats.disk_write_bytes += INDEX_RECORD_BYTES as u64;
-        Ok(())
-    }
-
-    fn write_index(
-        &self,
-        slot: usize,
-        key: PageKey,
-        digest: u32,
-        visible: Option<u64>,
-    ) -> Result<(), String> {
-        let mut metadata = [0u8; INDEX_RECORD_BYTES];
-        metadata[..4].copy_from_slice(b"GPC3");
-        metadata[4..12].copy_from_slice(&key.version.to_le_bytes());
-        metadata[12..20].copy_from_slice(&key.page_no.to_le_bytes());
-        metadata[20..24].copy_from_slice(&digest.to_le_bytes());
-        metadata[24..28].copy_from_slice(&(self.config.page_size as u32).to_le_bytes());
-        metadata[28..36].copy_from_slice(&visible.unwrap_or(u64::MAX).to_le_bytes());
-        let checksum = crc32c::crc32c(&metadata[..36]);
-        metadata[36..].copy_from_slice(&checksum.to_le_bytes());
-        self.index
-            .write_all_at(&metadata, (slot * INDEX_RECORD_BYTES) as u64)
-            .map_err(|e| format!("write cache candidate: {e}"))
-    }
-
-    pub fn page_size(&self) -> usize {
-        self.config.page_size
-    }
-
-    pub fn usage(&self) -> Result<CacheUsage, String> {
-        let state = self.lock_state();
-        let file_bytes = self
-            .data_file()
-            .metadata()
-            .map_err(|error| format!("inspect page cache: {error}"))?
-            .len();
-        Ok(CacheUsage {
-            pages: state.entries.len(),
-            resident_bytes: (state.entries.len() as u64)
-                .saturating_mul(self.config.page_size as u64),
-            file_bytes,
-            max_pages: self.capacity,
-            max_bytes: self.config.max_bytes,
-        })
-    }
-
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn contains(&self, key: PageKey) -> bool {
-        self.lock_state().entries.contains_key(&key)
-    }
-
-    /// Install an immutable page. Reusing a PageKey with different bytes is an
-    /// error: the caller must advance version after a committed page change.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn put_page(&self, key: PageKey, page: &[u8]) -> Result<bool, String> {
-        self.validate_page(key, page)?;
-        let mut state = self.lock_state();
-        while state.loading.contains(&key) {
-            state = self.wait(state);
+        self.install(key, page)
+    }
+    fn install(&self, key: PageKey, page: &[u8]) -> Result<bool, String> {
+        if key.page_no == 0 || page.len() != self.page_size() {
+            return Err("invalid immutable cache page".into());
         }
-        if let Some(entry) = state.entries.get(&key) {
-            let existing = self.read_slot(entry.slot)?;
-            if crc32c::crc32c(&existing) != entry.digest {
-                let slot = entry.slot;
-                Self::remove_entry(&mut state, key);
-                state.free_slots.push(slot);
-            } else if existing != page {
-                return Err(format!(
-                    "immutable cached page conflict at version {}, page {}",
-                    key.version, key.page_no
-                ));
-            } else {
+        let digest = crc32c::crc32c(page);
+        let key = self.scoped(key);
+        let pool = &self.pool.0;
+        let mut state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = state.entries.get_mut(&key) {
+            if entry.digest != digest {
+                return Err("immutable PageKey has different content".into());
+            }
+            entry.referenced = true;
+            if entry.ram.is_some() || entry.disk.is_some() {
                 return Ok(true);
             }
         }
-        self.install_locked(&mut state, key, page)
-    }
-
-    /// Best-effort fan-out used after fetching a verified multi-page pack.
-    /// Unlike `put`, this never waits for another loader or pinned slot. This
-    /// property is required to avoid lock cycles when two page misses fetch the
-    /// same pack concurrently.
-    pub fn try_put(&self, key: PageKey, page: &[u8]) -> Result<bool, String> {
-        self.validate_page(key, page)?;
-        let mut state = self.lock_state();
-        if state.loading.contains(&key) || state.entries.contains_key(&key) {
+        let visible = state.entries.get(&key).and_then(|e| e.visible);
+        Pool::remove(&mut state, key);
+        if state.entries.len() >= pool.capacity {
+            pool.evict(&mut state, true);
+        }
+        let Some(meta) = pool.budget.reserve(Kind::Metadata, ENTRY_CHARGE) else {
+            state.stats.admission_drops += 1;
+            return Ok(false);
+        };
+        let mut ram = pool.budget.reserve(Kind::Ram, page.len() as u64);
+        if ram.is_none() && pool.budget.limits.ram != 0 {
+            pool.evict(&mut state, false);
+            ram = pool.budget.reserve(Kind::Ram, page.len() as u64);
+        }
+        let queue = pool
+            .budget
+            .reserve(Kind::Inflight, (page.len() + META) as u64);
+        if ram.is_none() && queue.is_none() {
+            state.stats.admission_drops += 1;
             return Ok(false);
         }
-        self.install_locked(&mut state, key, page)
+        let data = bytes::Bytes::copy_from_slice(page);
+        let resident = ram.map(|charge| {
+            Arc::new(MemoryPage {
+                data: data.clone(),
+                _charge: charge,
+                pins: AtomicUsize::new(0),
+            })
+        });
+        state.entries.insert(
+            key,
+            Entry {
+                digest,
+                visible,
+                ram: resident,
+                disk: None,
+                referenced: true,
+                _charge: meta,
+            },
+        );
+        state.clock.push_back(key);
+        if let Some(charge) = queue {
+            state.queued.insert(key);
+            state.queue.push_back(Job {
+                key,
+                digest,
+                data: Some(data),
+                _charge: charge,
+            });
+        }
+        Ok(true)
     }
-
-    /// Read a page and invoke `loader` at most once for concurrent misses of the
-    /// same PageKey. The bool result reports whether this call was a cache hit.
     pub fn read_through<F>(&self, key: PageKey, loader: F) -> Result<(Vec<u8>, bool), String>
     where
         F: FnOnce(PageKey) -> Result<Vec<u8>, String>,
     {
-        let mut loader = Some(loader);
+        let scoped = self.scoped(key);
+        let pool = &self.pool.0;
         loop {
-            let mut state = self.lock_state();
-            if state.entries.contains_key(&key) {
-                let entry = state.entries.get_mut(&key).unwrap();
+            let mut state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = state.entries.get_mut(&scoped) {
                 entry.referenced = true;
-                if let Some(page) = &entry.resident {
-                    return Ok((page.to_vec(), true));
+                if let Some(page) = &entry.ram {
+                    let data = page.data.to_vec();
+                    state.stats.ram_hits += 1;
+                    return Ok((data, true));
                 }
-                entry.pins = entry.pins.saturating_add(1);
-                let slot = entry.slot;
-                let digest = entry.digest;
-                drop(state);
-
-                let read = self.read_slot(slot).and_then(|page| {
-                    if crc32c::crc32c(&page) == digest {
-                        Ok(page)
-                    } else {
-                        Err("cached page checksum mismatch".to_string())
-                    }
-                });
-                let mut state = self.lock_state();
-                if let Some(entry) = state.entries.get_mut(&key) {
-                    entry.pins = entry.pins.saturating_sub(1);
-                }
-                self.changed.notify_all();
-                match read {
-                    Ok(page) => {
+                if let Some(location) = entry.disk.clone() {
+                    let digest = entry.digest;
+                    drop(state);
+                    if let Ok(data) = pool.read_disk(&location, digest) {
+                        let mut state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
                         state.stats.disk_hits += 1;
-                        self.admit_ram(&mut state, key, &page);
-                        return Ok((page, true));
-                    }
-                    Err(_) => {
-                        // cache.data is explicitly disposable. External
-                        // truncation/corruption turns this entry into a miss.
-                        if state
-                            .entries
-                            .get(&key)
-                            .is_some_and(|entry| entry.pins == 0 && entry.slot == slot)
-                        {
-                            Self::remove_entry(&mut state, key);
-                            state.free_slots.push(slot);
-                        }
-                        continue;
-                    }
-                }
-            }
-            if state.loading.contains(&key) {
-                drop(self.wait(state));
-                continue;
-            }
-            state.stats.misses += 1;
-            state.loading.insert(key);
-            drop(state);
-
-            let loaded =
-                loader
-                    .take()
-                    .expect("only the cache-miss owner consumes its loader")(key);
-            match loaded {
-                Ok(page) => {
-                    if let Err(error) = self.validate_page(key, &page) {
-                        self.finish_loading(key);
-                        return Err(error);
-                    }
-                    let mut state = self.lock_state();
-                    loop {
-                        match self.install_locked(&mut state, key, &page) {
-                            Ok(true) => break,
-                            Ok(false) => state = self.wait(state),
-                            Err(error) => {
-                                state.loading.remove(&key);
-                                self.changed.notify_all();
-                                return Err(error);
+                        if let Some(charge) = pool.budget.reserve(Kind::Ram, data.len() as u64) {
+                            if let Some(entry) = state.entries.get_mut(&scoped) {
+                                entry.ram = Some(Arc::new(MemoryPage {
+                                    data: bytes::Bytes::copy_from_slice(&data),
+                                    _charge: charge,
+                                    pins: AtomicUsize::new(0),
+                                }));
                             }
                         }
+                        return Ok((data, true));
                     }
-                    state.loading.remove(&key);
-                    self.changed.notify_all();
-                    return Ok((page, false));
-                }
-                Err(error) => {
-                    self.finish_loading(key);
-                    return Err(error);
+                    state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
+                    Pool::remove(&mut state, scoped);
                 }
             }
+            if state.loading.contains(&scoped) {
+                drop(pool.changed.wait(state).unwrap_or_else(|e| e.into_inner()));
+                continue;
+            }
+            state.loading.insert(scoped);
+            state.stats.misses += 1;
+            break;
         }
+        struct Loading<'a>(&'a Pool, ScopedKey);
+        impl Drop for Loading<'_> {
+            fn drop(&mut self) {
+                self.0
+                    .state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .loading
+                    .remove(&self.1);
+                self.0.changed.notify_all();
+            }
+        }
+        let _loading = Loading(pool, scoped);
+        let data = loader(key)?;
+        if data.len() != self.page_size() {
+            return Err("loader returned a non-page".into());
+        }
+        let _ = self.try_put(key, &data);
+        Ok((data, false))
     }
-
-    /// Read bytes for SQLite xRead. The loader must return a complete page for
-    /// the requested immutable PageKey. The suffix beyond logical EOF is zeroed.
     pub fn read_at<F>(
         &self,
         version: u64,
-        logical_size: u64,
+        size: u64,
         offset: u64,
-        output: &mut [u8],
+        out: &mut [u8],
         mut loader: F,
     ) -> Result<ReadOutcome, String>
     where
         F: FnMut(PageKey) -> Result<Vec<u8>, String>,
     {
-        let mut outcome = ReadOutcome {
+        let mut result = ReadOutcome {
             short_read: false,
             cache_hits: 0,
             cache_misses: 0,
         };
-        let mut written = 0_usize;
-        while written < output.len() {
+        let mut done = 0;
+        while done < out.len() {
             let absolute = offset
-                .checked_add(written as u64)
-                .ok_or_else(|| "page cache read offset overflow".to_string())?;
-            if absolute >= logical_size {
-                output[written..].fill(0);
-                outcome.short_read = true;
+                .checked_add(done as u64)
+                .ok_or("read offset overflow")?;
+            if absolute >= size {
+                out[done..].fill(0);
+                result.short_read = true;
                 break;
             }
-            let page_no = absolute
-                .checked_div(self.config.page_size as u64)
-                .and_then(|index| index.checked_add(1))
-                .ok_or_else(|| "SQLite page number overflow".to_string())?;
-            let in_page = (absolute % self.config.page_size as u64) as usize;
-            let count = (self.config.page_size - in_page)
-                .min(usize::try_from(logical_size - absolute).unwrap_or(usize::MAX))
-                .min(output.len() - written);
-            let key = PageKey { version, page_no };
-            let hit = self.read_into(
-                key,
-                in_page,
-                &mut output[written..written + count],
-                &mut loader,
-            )?;
-            if hit {
-                outcome.cache_hits = outcome.cache_hits.saturating_add(1);
+            let start = (absolute % self.page_size() as u64) as usize;
+            let count = (self.page_size() - start)
+                .min(out.len() - done)
+                .min((size - absolute) as usize);
+            let key = PageKey {
+                version,
+                page_no: absolute / self.page_size() as u64 + 1,
+            };
+            if self.read_into(key, start, &mut out[done..done + count], &mut loader)? {
+                result.cache_hits += 1
             } else {
-                outcome.cache_misses = outcome.cache_misses.saturating_add(1);
+                result.cache_misses += 1
             }
-            written += count;
+            done += count;
         }
-        Ok(outcome)
+        Ok(result)
     }
-
-    /// Drop all cached pages. No authoritative state is affected.
+    pub fn drain(&self) -> Result<(), String> {
+        self.pool.0.flush()
+    }
     pub fn clear(&self) -> Result<(), String> {
-        let mut state = self.lock_state();
-        while state.entries.values().any(|entry| entry.pins > 0) || !state.loading.is_empty() {
-            state = self.wait(state);
+        self.drain()?;
+        {
+            let mut state = self.pool.0.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.entries.clear();
+            state.views.clear();
+            state.clock.clear();
+            state.fds.clear();
+            state.seen.clear();
         }
-        self.data_file()
-            .set_len(0)
-            .map_err(|error| format!("truncate page cache: {error}"))?;
-        self.index.set_len(0).map_err(|e| e.to_string())?;
-        *state = CacheState::empty(self.capacity);
-        Ok(())
-    }
-
-    fn validate_page(&self, key: PageKey, page: &[u8]) -> Result<(), String> {
-        if key.page_no == 0 {
-            return Err("SQLite page number must be positive".to_string());
-        }
-        if page.len() != self.config.page_size {
-            return Err(format!(
-                "page {} at version {} has {} bytes, expected {}",
-                key.page_no,
-                key.version,
-                page.len(),
-                self.config.page_size
-            ));
-        }
-        Ok(())
-    }
-
-    fn install_locked(
-        &self,
-        state: &mut CacheState,
-        key: PageKey,
-        page: &[u8],
-    ) -> Result<bool, String> {
-        if state.entries.contains_key(&key) {
-            return Ok(true);
-        }
-        let slot = if let Some(slot) = state.free_slots.pop() {
-            slot
-        } else {
-            let mut victim = None;
-            for _ in 0..self.capacity.saturating_mul(2) {
-                let slot = state.hand;
-                state.hand = (slot + 1) % self.capacity;
-                if let Some(key) = state.slots[slot] {
-                    let entry = state.entries.get_mut(&key).unwrap();
-                    if entry.pins != 0 {
-                        continue;
-                    }
-                    if entry.referenced {
-                        entry.referenced = false;
-                        continue;
-                    }
-                    victim = Some((key, slot));
-                    break;
+        self.pool.0.budget.with_disk_lock(|root| {
+            for item in fs::read_dir(root).map_err(|e| e.to_string())? {
+                let item = item.map_err(|e| e.to_string())?;
+                let file = OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(item.path())
+                    .map_err(|e| e.to_string())?;
+                if file.try_lock().is_ok() {
+                    fs::remove_file(item.path()).map_err(|e| e.to_string())?;
                 }
             }
-            let Some((victim, slot)) = victim else {
-                return Ok(false);
-            };
-            Self::remove_entry(state, victim);
-            slot
-        };
-
-        if let Err(error) = self.write_slot(slot, page) {
-            state.free_slots.push(slot);
-            return Err(error);
-        }
-        if let Err(error) = self.write_index(slot, key, crc32c::crc32c(page), None) {
-            state.free_slots.push(slot);
-            return Err(error);
-        }
-        state.slots[slot] = Some(key);
-        state.stats.disk_write_bytes += (page.len() + INDEX_RECORD_BYTES) as u64;
-        state.entries.insert(
-            key,
-            CacheEntry {
-                slot,
-                digest: crc32c::crc32c(page),
-                referenced: true,
-                resident: None,
-                pins: 0,
-                visible_through: None,
-            },
-        );
-        self.admit_ram(state, key, page);
-        debug_assert!(state.entries.len() <= self.capacity);
-        debug_assert!(self
-            .data_file()
-            .metadata()
-            .map(|metadata| metadata.len() <= self.config.max_bytes)
-            .unwrap_or(false));
-        Ok(true)
-    }
-
-    fn read_slot(&self, slot: usize) -> Result<Vec<u8>, String> {
-        let offset = self.slot_offset(slot)?;
-        let mut page = vec![0_u8; self.config.page_size];
-        let file = self.data_file();
-        let mut read = 0_usize;
-        while read < page.len() {
-            match file.read_at(&mut page[read..], offset + read as u64) {
-                Ok(0) => return Err("cached page slot is truncated".to_string()),
-                Ok(count) => read += count,
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(error) => return Err(format!("read cached page slot: {error}")),
-            }
-        }
-        Ok(page)
-    }
-
-    fn write_slot(&self, slot: usize, page: &[u8]) -> Result<(), String> {
-        let offset = self.slot_offset(slot)?;
-        self.data_file()
-            .write_all_at(page, offset)
-            .map_err(|error| format!("write cached page slot: {error}"))?;
-        let end = offset
-            .checked_add(page.len() as u64)
-            .ok_or_else(|| "page cache slot end overflow".to_string())?;
-        if end > self.config.max_bytes {
-            return Err("page cache write exceeded hard byte quota".to_string());
-        }
-        Ok(())
-    }
-
-    fn slot_offset(&self, slot: usize) -> Result<u64, String> {
-        if slot >= self.capacity {
-            return Err("page cache slot is outside configured capacity".to_string());
-        }
-        (slot as u64)
-            .checked_mul(self.config.page_size as u64)
-            .ok_or_else(|| "page cache slot offset overflow".to_string())
-    }
-
-    fn finish_loading(&self, key: PageKey) {
-        let mut state = self.lock_state();
-        state.loading.remove(&key);
-        self.changed.notify_all();
-    }
-
-    fn wait<'a>(&self, state: MutexGuard<'a, CacheState>) -> MutexGuard<'a, CacheState> {
-        self.changed
-            .wait(state)
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    fn lock_state(&self) -> MutexGuard<'_, CacheState> {
-        self.state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    fn data_file(&self) -> &File {
-        &self.file
+            Ok(())
+        })
     }
 }
 
+impl Pool {
+    fn reclaim_directories(&self) {
+        let directories = self.directories.lock().unwrap_or_else(|e| e.into_inner());
+        for directory in directories.iter().filter_map(Weak::upgrade) {
+            directory.reclaim();
+        }
+    }
+    fn reclaim_pressure(&self) {
+        let pressure = self.budget.pressure();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.pressure == pressure {
+            return;
+        }
+        state.pressure = pressure;
+        drop(state);
+        self.reclaim_directories();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.fds.clear();
+        // Physical RAM pins retain their Charge even after these cache entries
+        // are removed. Other processes may borrow only actually released credit.
+        for _ in 0..16.min(state.entries.len()) {
+            self.evict(&mut state, true);
+        }
+    }
+    fn remove(state: &mut State, key: ScopedKey) {
+        if state.entries.remove(&key).is_none() {
+            return;
+        }
+        state
+            .views
+            .remove(&(key.history, key.key.page_no, key.key.version));
+        state.clock.retain(|k| *k != key);
+    }
+    fn evict(&self, state: &mut State, metadata: bool) {
+        for _ in 0..state.clock.len().saturating_mul(2) {
+            let Some(key) = state.clock.pop_front() else {
+                return;
+            };
+            let Some(entry) = state.entries.get_mut(&key) else {
+                continue;
+            };
+            if entry.referenced {
+                entry.referenced = false;
+                state.clock.push_back(key);
+                continue;
+            }
+            if metadata {
+                state.entries.remove(&key);
+                state
+                    .views
+                    .remove(&(key.history, key.key.page_no, key.key.version));
+                return;
+            }
+            let released = entry.ram.take().is_some();
+            state.clock.push_back(key);
+            if released {
+                return;
+            }
+        }
+    }
+    fn read_disk(&self, location: &Location, digest: u32) -> Result<Vec<u8>, String> {
+        let file = {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state
+                .fds
+                .iter()
+                .find(|(n, _)| n == &location.name)
+                .map(|(_, f)| f.clone())
+        };
+        let file = match file {
+            Some(f) => f,
+            None => {
+                let f = File::open(self.root.join("extents").join(location.name.as_ref()))
+                    .map_err(|e| e.to_string())?;
+                f.try_lock_shared().map_err(|e| e.to_string())?;
+                let f = Arc::new(f);
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                while state.fds.len() >= MAX_FDS {
+                    state.fds.pop_front();
+                }
+                state.fds.push_back((location.name.clone(), f.clone()));
+                f
+            }
+        };
+        let mut bytes = vec![0; self.config.page_size];
+        file.read_exact_at(&mut bytes, location.offset)
+            .map_err(|e| e.to_string())?;
+        if crc32c::crc32c(&bytes) != digest {
+            return Err("corrupt sealed page".into());
+        }
+        Ok(bytes)
+    }
+    fn disk_usage(&self) -> Result<u64, String> {
+        let mut bytes = 0;
+        for item in fs::read_dir(self.root.join("extents")).map_err(|e| e.to_string())? {
+            let item = item.map_err(|e| e.to_string())?;
+            if item.path().extension().is_some_and(|e| e == "data") {
+                let size = item.metadata().map_err(|e| e.to_string())?.len();
+                bytes += size.saturating_sub(HEADER as u64) / (self.config.page_size + META) as u64
+                    * self.config.page_size as u64;
+            }
+        }
+        Ok(bytes)
+    }
+    fn flush(&self) -> Result<(), String> {
+        loop {
+            let (jobs, visible) = {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                while state.busy {
+                    state = self.changed.wait(state).unwrap_or_else(|e| e.into_inner());
+                }
+                if state.queue.is_empty() {
+                    // RAM admission is independent of the bounded L2 queue.
+                    // Catch up RAM-only pages after transient queue saturation.
+                    let mut jobs = Vec::new();
+                    for (&key, entry) in &state.entries {
+                        if entry.disk.is_some() {
+                            continue;
+                        }
+                        let Some(page) = &entry.ram else {
+                            continue;
+                        };
+                        let Some(charge) = self
+                            .budget
+                            .reserve(Kind::Inflight, (page.data.len() + META) as u64)
+                        else {
+                            break;
+                        };
+                        jobs.push(Job {
+                            key,
+                            digest: entry.digest,
+                            data: Some(page.data.clone()),
+                            _charge: charge,
+                        });
+                    }
+                    state.queued.extend(jobs.iter().map(|j| j.key));
+                    state.queue.extend(jobs);
+                    if state.queue.is_empty() {
+                        return Ok(());
+                    }
+                }
+                state.busy = true;
+                let mut jobs = Vec::new();
+                let mut visible = Vec::new();
+                let mut bytes = 0;
+                while bytes < BATCH_BYTES {
+                    let Some(job) = state.queue.pop_front() else {
+                        break;
+                    };
+                    state.queued.remove(&job.key);
+                    bytes += job.data.as_ref().map_or(META, |p| p.len() + META);
+                    visible.push(state.entries.get(&job.key).and_then(|e| e.visible));
+                    jobs.push(job);
+                }
+                // Release our idle descriptor pins before attempting reclamation.
+                state.fds.clear();
+                (jobs, visible)
+            };
+            let result = self.publish(&jobs, &visible);
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Ok(locations) = &result {
+                for (job, location) in jobs.iter().zip(locations) {
+                    if let Some(location) = location {
+                        if let Some(entry) = state.entries.get_mut(&job.key) {
+                            entry.disk = Some(location.clone());
+                        }
+                        state.stats.disk_write_bytes += (self.config.page_size + META) as u64;
+                    } else {
+                        state.stats.disk_write_bytes += META as u64;
+                    }
+                }
+            } else {
+                state.stats.admission_drops += jobs.len() as u64;
+            }
+            state.busy = false;
+            self.changed.notify_all();
+            drop(state);
+            drop(jobs);
+            // Cache disk failures never become transaction failures. Explicit
+            // drain reports them so diagnostics cannot silently claim L2 reuse.
+            result?;
+        }
+    }
+    fn publish(
+        &self,
+        jobs: &[Job],
+        visible: &[Option<u64>],
+    ) -> Result<Vec<Option<Location>>, String> {
+        self.budget.with_disk_lock(|root| {
+            let mut files = Vec::new();
+            let mut data_bytes = 0;
+            let mut proof_bytes = 0;
+            for item in fs::read_dir(root).map_err(|e| e.to_string())? {
+                let item = item.map_err(|e| e.to_string())?;
+                let name = item.file_name().to_string_lossy().into_owned();
+                if !item.file_type().map_err(|e| e.to_string())?.is_file()
+                    || !valid_extent_name(&name)
+                {
+                    return Err("invalid sealed extent entry".into());
+                }
+                if name.ends_with(".part") {
+                    fs::remove_file(item.path()).map_err(|e| e.to_string())?;
+                    continue;
+                }
+                if !name.ends_with(".data") && !name.ends_with(".proof") {
+                    return Err("unknown sealed extent entry".into());
+                }
+                let size = item.metadata().map_err(|e| e.to_string())?.len();
+                let charge = if name.ends_with(".data") {
+                    size.saturating_sub(HEADER as u64) / (self.config.page_size + META) as u64
+                        * self.config.page_size as u64
+                } else {
+                    0
+                };
+                data_bytes += charge;
+                if charge == 0 {
+                    proof_bytes += size;
+                }
+                files.push((name, item.path(), charge, size));
+            }
+            files.sort_by(|a, b| a.0.cmp(&b.0));
+            let incoming = jobs.iter().filter(|j| j.data.is_some()).count() as u64
+                * self.config.page_size as u64;
+            let incoming_proof =
+                jobs.iter().filter(|j| j.data.is_none()).count() as u64 * META as u64;
+            let incoming_proof =
+                incoming_proof + if incoming_proof > 0 { HEADER as u64 } else { 0 };
+            let proof_limit = self.capacity as u64 * (META as u64 + HEADER as u64) * 2;
+            for (_, path, charge, size) in files {
+                if data_bytes + incoming <= self.budget.limits.disk
+                    && proof_bytes + incoming_proof <= proof_limit
+                {
+                    break;
+                }
+                let file = OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(&path)
+                    .map_err(|e| e.to_string())?;
+                if file.try_lock().is_err() {
+                    continue;
+                }
+                fs::remove_file(path).map_err(|e| e.to_string())?;
+                data_bytes -= charge;
+                if charge == 0 {
+                    proof_bytes -= size;
+                }
+            }
+            if data_bytes + incoming > self.budget.limits.disk
+                || proof_bytes + incoming_proof > proof_limit
+            {
+                return Err("sealed extents are pinned or disk quota exhausted".into());
+            }
+            let mut locations = vec![None; jobs.len()];
+            for data in [true, false] {
+                let indices: Vec<_> = jobs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, j)| j.data.is_some() == data)
+                    .map(|(i, _)| i)
+                    .collect();
+                if indices.is_empty() {
+                    continue;
+                }
+                static NEXT: AtomicU64 = AtomicU64::new(0);
+                let time = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(|e| e.to_string())?
+                    .as_nanos();
+                let stem = format!(
+                    "{time:032x}-{:08x}-{:016x}",
+                    std::process::id(),
+                    NEXT.fetch_add(1, Ordering::Relaxed)
+                );
+                let name: Arc<str> =
+                    format!("{stem}.{}", if data { "data" } else { "proof" }).into();
+                let part = root.join(format!("{stem}.part"));
+                let mut file = OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .open(&part)
+                    .map_err(|e| e.to_string())?;
+                let mut header = [0; HEADER];
+                header[..4].copy_from_slice(b"GCX1");
+                header[4..8].copy_from_slice(&(indices.len() as u32).to_le_bytes());
+                header[8..12].copy_from_slice(&(self.config.page_size as u32).to_le_bytes());
+                header[12] = u8::from(data);
+                file.write_all(&header).map_err(|e| e.to_string())?;
+                for &i in &indices {
+                    file.write_all(&encode(jobs[i].key, jobs[i].digest, visible[i]))
+                        .map_err(|e| e.to_string())?;
+                }
+                if data {
+                    for (position, &i) in indices.iter().enumerate() {
+                        file.write_all(jobs[i].data.as_ref().unwrap())
+                            .map_err(|e| e.to_string())?;
+                        locations[i] = Some(Location {
+                            name: name.clone(),
+                            offset: (HEADER
+                                + indices.len() * META
+                                + position * self.config.page_size)
+                                as u64,
+                        });
+                    }
+                }
+                drop(file);
+                fs::rename(part, root.join(name.as_ref())).map_err(|e| e.to_string())?;
+            }
+            Ok(locations)
+        })
+    }
+    fn refresh(&self) -> Result<(), String> {
+        let modified = fs::metadata(self.root.join("extents"))
+            .and_then(|m| m.modified())
+            .map_err(|e| e.to_string())?;
+        if self.state.lock().unwrap_or_else(|e| e.into_inner()).scanned == Some(modified) {
+            return Ok(());
+        }
+        let mut files = Vec::new();
+        for item in fs::read_dir(self.root.join("extents")).map_err(|e| e.to_string())? {
+            let item = item.map_err(|e| e.to_string())?;
+            let name = item.file_name().to_string_lossy().into_owned();
+            if !item.file_type().map_err(|e| e.to_string())?.is_file() || !valid_extent_name(&name)
+            {
+                return Err("unknown sealed extent entry".into());
+            }
+            if name.ends_with(".data") || name.ends_with(".proof") {
+                files.push((name, item.path()));
+            }
+        }
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        let names: HashSet<_> = files.iter().map(|(n, _)| n.clone()).collect();
+        {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.seen.retain(|n| names.contains(n));
+        }
+        for (name, path) in files {
+            if self
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .seen
+                .contains(&name)
+            {
+                continue;
+            }
+            let Ok(file) = File::open(path) else { continue };
+            if file.try_lock_shared().is_err() {
+                continue;
+            }
+            let mut header = [0; HEADER];
+            if file.read_exact_at(&mut header, 0).is_err() || &header[..4] != b"GCX1" {
+                continue;
+            }
+            let count = u32::from_le_bytes(header[4..8].try_into().unwrap()) as usize;
+            if count == 0
+                || count > self.capacity
+                || count > BATCH_BYTES / META + 1
+                || u32::from_le_bytes(header[8..12].try_into().unwrap()) as usize
+                    != self.config.page_size
+            {
+                continue;
+            }
+            let data = header[12] == 1;
+            if header[12] > 1 || data != name.ends_with(".data") {
+                continue;
+            }
+            let expected_size = (HEADER
+                + count * META
+                + if data {
+                    count * self.config.page_size
+                } else {
+                    0
+                }) as u64;
+            if file.metadata().map_err(|e| e.to_string())?.len() != expected_size {
+                continue;
+            }
+            // Charge staging before decoding an untrusted count-sized index.
+            let mut decoded = Vec::new();
+            let Some(_decode_charge) = self.budget.reserve(Kind::Inflight, count as u64 * 96)
+            else {
+                continue;
+            };
+            for i in 0..count {
+                let mut meta = [0; META];
+                if file
+                    .read_exact_at(&mut meta, (HEADER + i * META) as u64)
+                    .is_err()
+                {
+                    break;
+                }
+                let Some((key, digest, visible)) = decode(&meta) else {
+                    break;
+                };
+                decoded.push((key, digest, visible));
+            }
+            if decoded.len() != count {
+                continue;
+            }
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            for (i, (key, digest, visible)) in decoded.into_iter().enumerate() {
+                if !state.entries.contains_key(&key) {
+                    if !data {
+                        continue;
+                    }
+                    if state.entries.len() >= self.capacity {
+                        self.evict(&mut state, true);
+                    }
+                    let Some(charge) = self.budget.reserve(Kind::Metadata, ENTRY_CHARGE) else {
+                        continue;
+                    };
+                    state.entries.insert(
+                        key,
+                        Entry {
+                            digest,
+                            visible,
+                            ram: None,
+                            disk: None,
+                            referenced: false,
+                            _charge: charge,
+                        },
+                    );
+                    state.clock.push_back(key);
+                }
+                let entry = state.entries.get_mut(&key).unwrap();
+                if entry.digest != digest {
+                    continue;
+                }
+                entry.visible = entry.visible.max(visible);
+                if data {
+                    entry.disk = Some(Location {
+                        name: Arc::from(name.as_str()),
+                        offset: (HEADER + count * META + i * self.config.page_size) as u64,
+                    });
+                }
+                if let Some(through) = entry.visible {
+                    state
+                        .views
+                        .insert((key.history, key.key.page_no, key.key.version), through);
+                }
+            }
+            state.seen.insert(name);
+        }
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).scanned = Some(modified);
+        Ok(())
+    }
+}
+fn encode(key: ScopedKey, digest: u32, visible: Option<u64>) -> [u8; META] {
+    let mut m = [0; META];
+    m[..32].copy_from_slice(&key.history);
+    m[32..40].copy_from_slice(&key.key.version.to_le_bytes());
+    m[40..48].copy_from_slice(&key.key.page_no.to_le_bytes());
+    m[48..52].copy_from_slice(&digest.to_le_bytes());
+    m[52..60].copy_from_slice(&visible.unwrap_or(u64::MAX).to_le_bytes());
+    let crc = crc32c::crc32c(&m[..60]);
+    m[60..].copy_from_slice(&crc.to_le_bytes());
+    m
+}
+fn decode(m: &[u8; META]) -> Option<(ScopedKey, u32, Option<u64>)> {
+    if crc32c::crc32c(&m[..60]) != u32::from_le_bytes(m[60..].try_into().ok()?) {
+        return None;
+    }
+    let key = PageKey::new(
+        u64::from_le_bytes(m[32..40].try_into().ok()?),
+        u64::from_le_bytes(m[40..48].try_into().ok()?),
+    )
+    .ok()?;
+    let visible = u64::from_le_bytes(m[52..60].try_into().ok()?);
+    if visible != u64::MAX && visible < key.version {
+        return None;
+    }
+    Some((
+        ScopedKey {
+            history: m[..32].try_into().ok()?,
+            key,
+        },
+        u32::from_le_bytes(m[48..52].try_into().ok()?),
+        (visible != u64::MAX).then_some(visible),
+    ))
+}
 #[cfg(test)]
 mod tests;
+
+fn valid_extent_name(name: &str) -> bool {
+    let Some((stem, suffix)) = name.rsplit_once('.') else {
+        return false;
+    };
+    if !matches!(suffix, "part" | "data" | "proof") {
+        return false;
+    }
+    let mut parts = stem.split('-');
+    for len in [32, 8, 16] {
+        let Some(part) = parts.next() else {
+            return false;
+        };
+        if part.len() != len || !part.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return false;
+        }
+    }
+    parts.next().is_none()
+}

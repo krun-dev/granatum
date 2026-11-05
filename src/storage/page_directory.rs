@@ -1,12 +1,13 @@
 //! Disposable paged radix directory. Only the bounded node cache lives in RAM.
 //! References written by SQLite checkpoint cannot be evicted as ordinary cache
 //! entries: dirty directory nodes are spilled before reuse, or publication fails.
-use super::page_cache::PageKey;
+use super::node_budget::Charge;
+use super::page_cache::{MetadataReclaimer, PageCache, PageKey};
 use std::collections::{HashMap, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::os::unix::fs::FileExt;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 const FANOUT: usize = 256;
 const ENTRY: usize = 32;
@@ -26,6 +27,7 @@ pub struct PageRef {
 struct Node {
     bytes: Box<[u8; BODY]>,
     dirty: bool,
+    _charge: Option<Charge>,
 }
 
 #[derive(Debug)]
@@ -41,6 +43,8 @@ struct Pager {
     disk_limit: u64,
     reads: u64,
     writes: u64,
+    cache: Option<PageCache>,
+    _scratch: Option<Charge>,
 }
 
 #[derive(Debug, Clone, Copy, serde::Serialize)]
@@ -54,10 +58,36 @@ pub struct DirectoryUsage {
 }
 
 #[derive(Debug)]
-pub struct PageDirectory(Mutex<Pager>);
+pub struct PageDirectory(Arc<Mutex<Pager>>);
 
 impl PageDirectory {
     pub fn open(path: &Path, ram_bytes: u64, disk_bytes: u64) -> Result<Self, String> {
+        Self::open_inner(path, ram_bytes, disk_bytes, None)
+    }
+
+    pub(crate) fn open_shared(
+        path: &Path,
+        ram_bytes: u64,
+        disk_bytes: u64,
+        cache: PageCache,
+    ) -> Result<Self, String> {
+        Self::open_inner(path, ram_bytes, disk_bytes, Some(cache))
+    }
+
+    fn open_inner(
+        path: &Path,
+        ram_bytes: u64,
+        disk_bytes: u64,
+        cache: Option<PageCache>,
+    ) -> Result<Self, String> {
+        let scratch = match &cache {
+            Some(cache) => Some(
+                cache
+                    .metadata_credit(RESIDENT_CHARGE as u64)
+                    .ok_or("node metadata scratch quota exhausted")?,
+            ),
+            None => None,
+        };
         // One working node plus one scratch record must fit even during eviction.
         if ram_bytes < (2 * RESIDENT_CHARGE) as u64 || disk_bytes < (4 * RECORD) as u64 {
             return Err("MAIN directory budget must hold four disk nodes and two RAM nodes".into());
@@ -74,7 +104,7 @@ impl PageDirectory {
             .map_err(|e| format!("MAIN directory is already owned: {e}"))?;
         // Never recover authority from this disposable metadata file.
         file.set_len(0).map_err(|e| e.to_string())?;
-        Ok(Self(Mutex::new(Pager {
+        let pager = Arc::new(Mutex::new(Pager {
             file,
             nodes: HashMap::new(),
             clock: VecDeque::new(),
@@ -86,7 +116,14 @@ impl PageDirectory {
             disk_limit: disk_bytes,
             reads: 0,
             writes: 0,
-        })))
+            cache: cache.clone(),
+            _scratch: scratch,
+        }));
+        if let Some(cache) = cache {
+            let reclaimer: Arc<dyn MetadataReclaimer> = pager.clone();
+            cache.register_directory(Arc::downgrade(&reclaimer));
+        }
+        Ok(Self(pager))
     }
 
     pub fn clear(&self) -> Result<(), String> {
@@ -189,12 +226,35 @@ impl Pager {
         Ok(())
     }
 
+    fn credit(&mut self) -> Result<Option<Charge>, String> {
+        let Some(cache) = self.cache.clone() else {
+            return Ok(None);
+        };
+        if let Some(charge) = cache.metadata_credit(RESIDENT_CHARGE as u64) {
+            return Ok(Some(charge));
+        }
+        self.spill()?;
+        cache
+            .metadata_credit(RESIDENT_CHARGE as u64)
+            .map(Some)
+            .ok_or_else(|| "node MAIN metadata quota exhausted".into())
+    }
+
+    fn spill(&mut self) -> Result<(), String> {
+        let capacity = self.capacity;
+        self.capacity = 1;
+        let result = self.make_room();
+        self.capacity = capacity;
+        result
+    }
+
     fn node(&mut self, id: u64) -> Result<&mut Node, String> {
         if id == 0 || id >= self.next {
             return Err("invalid MAIN radix node reference".into());
         }
         if !self.nodes.contains_key(&id) {
             self.make_room()?;
+            let charge = self.credit()?;
             let mut record = [0u8; RECORD];
             self.file
                 .read_exact_at(&mut record, Self::offset(id))
@@ -213,6 +273,7 @@ impl Pager {
                 Node {
                     bytes,
                     dirty: false,
+                    _charge: charge,
                 },
             );
             self.clock.push_back(id);
@@ -224,13 +285,21 @@ impl Pager {
 
     fn allocate(&mut self) -> Result<u64, String> {
         self.make_room()?;
+        let charge = self.credit()?;
         let id = if self.free != 0 {
             let id = self.free;
+            if id >= self.next {
+                return Err("corrupt MAIN directory free list".into());
+            }
             let mut next = [0u8; 8];
             self.file
                 .read_exact_at(&mut next, Self::offset(id))
                 .map_err(|e| e.to_string())?;
-            self.free = u64::from_le_bytes(next);
+            let next = u64::from_le_bytes(next);
+            if next >= self.next || next == id {
+                return Err("corrupt MAIN directory free list".into());
+            }
+            self.free = next;
             id
         } else {
             if self
@@ -249,6 +318,7 @@ impl Pager {
             Node {
                 bytes: Box::new([0; BODY]),
                 dirty: true,
+                _charge: charge,
             },
         );
         self.clock.push_back(id);
@@ -381,3 +451,12 @@ impl Pager {
 
 #[cfg(test)]
 mod tests;
+
+impl MetadataReclaimer for Mutex<Pager> {
+    fn reclaim(&self) {
+        // Callers may already hold another directory. Never wait on its lock.
+        if let Ok(mut pager) = self.try_lock() {
+            let _ = pager.spill();
+        }
+    }
+}

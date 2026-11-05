@@ -329,6 +329,7 @@ fn wal_sync_captures_without_parent_fsync_and_temp_still_delegates() {
         main_handle: ptr::null_mut(),
         temp_size: 0,
         wal_header_only: false,
+        mmap_limit: 0,
         wal_written_end: 32 + 4120,
     };
     *runtime.wal_write_owner.lock().unwrap() = Some(std::thread::current().id());
@@ -417,6 +418,7 @@ fn reused_physical_wal_does_not_amplify_capture_reads() {
         main_handle: ptr::null_mut(),
         temp_size: 0,
         wal_header_only: false,
+        mmap_limit: 0,
         wal_written_end: 0,
     };
     *runtime.wal_write_owner.lock().unwrap() = Some(std::thread::current().id());

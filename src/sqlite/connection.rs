@@ -606,6 +606,14 @@ impl Database {
                 ));
             }
         }
+        let mmap_bytes = std::env::var("GRANATUM_COMPUTE_MMAP_BYTES")
+            .map_or(Ok(0), |v| v.parse::<u64>().map_err(|e| e.to_string()))?;
+        if mmap_bytes > i64::MAX as u64 {
+            return Err("Compute mmap limit overflows SQLite".into());
+        }
+        if mmap_bytes > 0 {
+            database.exec(&format!("PRAGMA mmap_size={mmap_bytes}"))?;
+        }
         check(
             raw,
             unsafe {

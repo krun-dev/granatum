@@ -15,7 +15,7 @@ use crate::model::protocol::{
 use crate::storage::checkpoint::{
     self as snapshot, CheckpointSource, PublishResult, RemoteSnapshot,
 };
-use crate::storage::page_cache::{PageCache, PageCacheConfig, PageKey, ReadOutcome};
+use crate::storage::page_cache::{PageCache, PageCacheConfig, PageCachePool, PageKey, ReadOutcome};
 use crate::support::failpoint;
 use crate::support::path_safety::reject_symlink_components;
 pub use base::MainHandle;
@@ -481,6 +481,7 @@ impl Runtime {
             None,
             runtime_resource_limits_from_env()?,
             None,
+            None,
         )
     }
 
@@ -517,6 +518,7 @@ impl Runtime {
             None,
             runtime_resource_limits_from_env()?,
             Some(connection),
+            None,
         )
     }
     pub fn recovery_checkpoint(
@@ -549,6 +551,7 @@ impl Runtime {
             Some((catalog, snapshot)),
             runtime_resource_limits_from_env()?,
             None,
+            None,
         )
     }
 
@@ -557,6 +560,7 @@ impl Runtime {
         config: RuntimeConfig,
         connection: Arc<KeeperConnection>,
         limits: RuntimeResourceLimits,
+        cache: PageCachePool,
     ) -> Result<Self, String> {
         connection.validate_runtime(&config)?;
         Self::open_inner(
@@ -565,6 +569,7 @@ impl Runtime {
             None,
             limits.validate()?,
             Some(connection),
+            Some(cache),
         )
     }
 
@@ -574,6 +579,7 @@ impl Runtime {
         restored: Option<(snapshot::ResolvedCatalogMetadata, RemoteSnapshot)>,
         resource_limits: RuntimeResourceLimits,
         shared_connection: Option<Arc<KeeperConnection>>,
+        shared_cache: Option<PageCachePool>,
     ) -> Result<Self, String> {
         let root = root.as_ref().to_path_buf();
         let RuntimeConfig {
@@ -612,12 +618,17 @@ impl Runtime {
             ))
             .map_err(|e| e.to_string())?,
         );
-        let page_cache = PageCache::open_scoped(
-            page_dir.join("pages"),
-            resource_limits.page_cache_config(),
-            ram_bytes,
-            history,
-        )?;
+        let page_cache = match shared_cache {
+            Some(pool) => pool.scoped(history),
+            None => PageCache::open_scoped(
+                std::env::var_os("GRANATUM_NODE_CACHE_ROOT")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| page_dir.join("pages")),
+                resource_limits.page_cache_config(),
+                ram_bytes,
+                history,
+            )?,
+        };
         let (connection, initial_base) = if let Some(connection) = shared_connection {
             if restored.is_some() {
                 return Err("managed Runtime restore is not implemented".to_string());
@@ -713,10 +724,11 @@ impl Runtime {
         let mut state = Self::fresh_state();
         state.bootstrapping = false;
         state.poisoned = false;
-        let directory = crate::storage::page_directory::PageDirectory::open(
+        let directory = crate::storage::page_directory::PageDirectory::open_shared(
             &compute_dir.join("main.directory"),
             env_quota_u64("GRANATUM_MAIN_METADATA_RAM_BYTES", 8 * 1024 * 1024)?,
             env_quota_u64("GRANATUM_MAIN_METADATA_DISK_BYTES", 1024 * 1024 * 1024)?,
+            page_cache.clone(),
         )?;
         let runtime = Self {
             compute_dir,

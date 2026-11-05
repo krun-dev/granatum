@@ -6,6 +6,7 @@ use crate::runtime::engine::{
 };
 use crate::sqlite::connection::Database;
 use crate::sqlite::vfs::RegisteredVfs;
+use crate::storage::page_cache::{PageCacheConfig, PageCachePool};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -98,7 +99,7 @@ impl RuntimeManagerConfig {
                 "node resource budget exceeds its hard product limit".to_string(),
             ));
         }
-        let page_cache_pages = self.node_page_cache_pages / self.max_active_runtimes;
+        let page_cache_pages = self.node_page_cache_pages.min(MAX_PAGE_CACHE_PAGES);
         let limits = RuntimeResourceLimits {
             max_compute_wal_bytes: self.node_compute_wal_bytes / divisor,
             wal_session_rotation_bytes: self.wal_session_rotation_bytes,
@@ -106,7 +107,7 @@ impl RuntimeManagerConfig {
             wal_idle_rotation_ms: self.wal_idle_rotation_ms,
             max_temp_file_bytes: self.node_temp_file_bytes / divisor,
             max_temp_bytes: self.node_temp_bytes / divisor,
-            page_cache_bytes: self.node_page_cache_bytes / divisor,
+            page_cache_bytes: self.node_page_cache_bytes.min(MAX_PAGE_CACHE_BYTES),
             page_cache_pages,
         };
         limits.validate().map_err(RuntimeManagerError::Invalid)
@@ -190,6 +191,7 @@ struct RuntimeManagerInner {
     root: PathBuf,
     config: RuntimeManagerConfig,
     per_runtime_limits: RuntimeResourceLimits,
+    cache: PageCachePool,
     connection: Arc<KeeperConnection>,
     state: Mutex<ManagerState>,
     changed: Condvar,
@@ -366,11 +368,22 @@ impl RuntimeManager {
             seed_keepers,
         )
         .map_err(RuntimeManagerError::Storage)?;
+        let cache = PageCachePool::open(
+            root.join("node-pages"),
+            PageCacheConfig {
+                page_size: 4096,
+                max_bytes: config.node_page_cache_bytes,
+                max_pages: config.node_page_cache_pages,
+            },
+            config.node_page_cache_bytes,
+        )
+        .map_err(RuntimeManagerError::Storage)?;
         let manager = Self {
             inner: Arc::new(RuntimeManagerInner {
                 root,
                 config,
                 per_runtime_limits,
+                cache,
                 connection,
                 state: Mutex::new(ManagerState::default()),
                 changed: Condvar::new(),
@@ -406,11 +419,22 @@ impl RuntimeManager {
             config.archive.clone(),
         )
         .map_err(RuntimeManagerError::Storage)?;
+        let cache = PageCachePool::open(
+            root.join("node-pages"),
+            PageCacheConfig {
+                page_size: 4096,
+                max_bytes: config.node_page_cache_bytes,
+                max_pages: config.node_page_cache_pages,
+            },
+            config.node_page_cache_bytes,
+        )
+        .map_err(RuntimeManagerError::Storage)?;
         let manager = Self {
             inner: Arc::new(RuntimeManagerInner {
                 root,
                 config,
                 per_runtime_limits,
+                cache,
                 connection,
                 state: Mutex::new(ManagerState::default()),
                 changed: Condvar::new(),
@@ -590,6 +614,7 @@ impl RuntimeManager {
                 runtime_config,
                 connection,
                 self.inner.per_runtime_limits,
+                self.inner.cache.clone(),
             )
             .map_err(RuntimeManagerError::Storage)?,
         );
@@ -640,7 +665,10 @@ fn prepare_node_root(root: &Path) -> Result<(), RuntimeManagerError> {
         let entry = entry
             .map_err(|error| RuntimeManagerError::Storage(format!("read node entry: {error}")))?;
         let name = entry.file_name();
-        if !matches!(name.to_str(), Some("node.lock" | "keeper" | "scratch")) {
+        if !matches!(
+            name.to_str(),
+            Some("node.lock" | "keeper" | "scratch" | "node-pages")
+        ) {
             return Err(RuntimeManagerError::Storage(format!(
                 "unsupported entry in node root: {}",
                 entry.path().display()

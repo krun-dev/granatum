@@ -357,15 +357,21 @@ fn capacity_evicts_only_idle_runtime_and_lease_blocks_eviction() {
 }
 
 #[test]
-fn static_slices_never_exceed_node_budgets() {
+fn cache_borrows_full_node_budget_while_wal_and_temp_keep_hard_limits() {
     let root = TestRoot::new();
     let bootstrap = identity("budget");
     let configuration = config(4);
     let manager = RuntimeManager::open(&root.0, configuration.clone(), bootstrap.clone()).unwrap();
     let lease = manager.acquire(bootstrap).unwrap();
     let status = lease.runtime().status();
-    assert!(status.page_cache_max_bytes * 4 <= configuration.node_page_cache_bytes);
-    assert!(status.page_cache_max_pages * 4 <= configuration.node_page_cache_pages as u64);
+    assert_eq!(
+        status.page_cache_max_bytes,
+        configuration.node_page_cache_bytes
+    );
+    assert_eq!(
+        status.page_cache_max_pages,
+        configuration.node_page_cache_pages as u64
+    );
     assert!(status.max_compute_wal_bytes * 4 <= configuration.node_compute_wal_bytes);
     assert!(status.max_temp_file_bytes * 4 <= configuration.node_temp_file_bytes);
     assert!(status.max_temp_bytes * 4 <= configuration.node_temp_bytes);

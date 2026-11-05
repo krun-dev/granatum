@@ -1,374 +1,277 @@
 use super::*;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Barrier};
-use std::thread;
-use std::time::Duration;
+use std::sync::atomic::AtomicUsize;
+use std::sync::Barrier;
 
-struct TestDirectory(PathBuf);
-
-impl TestDirectory {
-    fn new(name: &str) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        let path = std::env::temp_dir().join(format!(
-            "granatum-slot-cache-{name}-{}-{}",
+struct Directory(PathBuf);
+impl Directory {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let p = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "granatum-node-cache-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        fs::create_dir(&p).unwrap();
+        Self(p)
     }
 }
-
-impl Drop for TestDirectory {
+impl Drop for Directory {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
-
-fn cache(root: &Path, pages: usize) -> PageCache {
-    PageCache::open(
-        root,
-        PageCacheConfig {
-            page_size: 512,
-            max_bytes: (pages * 512) as u64,
-            max_pages: pages,
-        },
-    )
-    .unwrap()
-}
-
-#[test]
-fn one_slot_file_never_exceeds_quota_or_creates_main_db() {
-    let directory = TestDirectory::new("quota");
-    let cache = cache(&directory.0, 2);
-    for page_no in 1..=100 {
-        assert!(cache
-            .put_page(PageKey::new(7, page_no).unwrap(), &vec![page_no as u8; 512])
-            .unwrap());
-        let usage = cache.usage().unwrap();
-        assert!(usage.pages <= 2);
-        assert!(usage.resident_bytes <= 1024);
-        assert!(usage.file_bytes <= 1024);
+fn config(pages: usize) -> PageCacheConfig {
+    PageCacheConfig {
+        page_size: 512,
+        max_bytes: pages as u64 * 512,
+        max_pages: pages,
     }
-    let names = fs::read_dir(&directory.0)
-        .unwrap()
-        .map(|item| item.unwrap().file_name().to_string_lossy().into_owned())
-        .collect::<Vec<_>>();
-    assert_eq!(names.len(), 3);
-    assert!(names.contains(&CACHE_FILE_NAME.to_string()));
-    assert!(names.contains(&INDEX_FILE_NAME.to_string()));
-    assert!(!directory.0.join("main.db").exists());
 }
-
-#[test]
-fn unknown_cache_entry_is_preserved_and_open_fails_closed() {
-    let directory = TestDirectory::new("unknown-entry");
-    let sentinel = directory.0.join("do-not-delete");
-    fs::write(&sentinel, b"owned by another component").unwrap();
-
-    let error = PageCache::open(
-        &directory.0,
-        PageCacheConfig {
-            page_size: 512,
-            max_bytes: 512,
-            max_pages: 1,
-        },
-    )
-    .unwrap_err();
-    assert!(error.contains("unknown entry"));
-    assert_eq!(fs::read(&sentinel).unwrap(), b"owned by another component");
-}
-
-#[test]
-fn cache_file_has_one_live_owner() {
-    let directory = TestDirectory::new("single-owner");
-    let first = cache(&directory.0, 2);
-    first
-        .put_page(PageKey::new(1, 1).unwrap(), &[7; 512])
-        .unwrap();
-
-    let error = PageCache::open(
-        &directory.0,
-        PageCacheConfig {
-            page_size: 512,
-            max_bytes: 1024,
-            max_pages: 2,
-        },
-    )
-    .unwrap_err();
-    assert!(error.contains("already owned"));
-    assert_eq!(first.usage().unwrap().file_bytes, 512);
-
-    drop(first);
-    let reopened = cache(&directory.0, 2);
-    assert_eq!(reopened.usage().unwrap().file_bytes, 512);
-}
-
-#[test]
-fn non_aligned_byte_quota_is_rounded_down_to_whole_slots() {
-    let directory = TestDirectory::new("unaligned-quota");
-    let cache = PageCache::open(
-        &directory.0,
-        PageCacheConfig {
-            page_size: 512,
-            max_bytes: 700,
-            max_pages: 99,
-        },
-    )
-    .unwrap();
-    for page_no in 1..=10 {
-        cache
-            .put_page(PageKey::new(1, page_no).unwrap(), &[3; 512])
-            .unwrap();
-        let usage = cache.usage().unwrap();
-        assert_eq!(usage.max_pages, 1);
-        assert!(usage.file_bytes <= 700);
-        assert!(usage.resident_bytes <= 512);
+fn key(n: u64) -> PageKey {
+    PageKey {
+        version: 7,
+        page_no: n,
     }
 }
 
 #[test]
-fn restart_recovers_verified_immutable_candidates() {
-    let directory = TestDirectory::new("restart");
+fn node_pool_lends_idle_capacity_across_databases_without_static_slices() {
+    let root = Directory::new();
+    let pool = PageCachePool::open(&root.0, config(4), 2048).unwrap();
+    let a = pool.scoped([1; 32]);
+    let b = pool.scoped([2; 32]);
+    for n in 1..=4 {
+        assert!(a.try_put(key(n), &[n as u8; 512]).unwrap());
+        a.drain().unwrap();
+    }
+    assert_eq!(a.stats().ram_pages, 4);
+    for n in 1..=4 {
+        assert!(b.try_put(key(n), &[9; 512]).unwrap());
+        b.drain().unwrap();
+    }
+    assert!(b.stats().ram_pages <= 4);
+    let mut out = [0; 512];
+    assert!(b
+        .read_into(key(4), 0, &mut out, |_| panic!("resident page missed"))
+        .unwrap());
+    assert_eq!(out, [9; 512]);
+    let (bytes, _) = a.read_through(key(1), |_| Ok(vec![1; 512])).unwrap();
+    assert_eq!(bytes, vec![1; 512]);
+    assert!(pool.0.disk_usage().unwrap() <= 2048);
+}
+
+#[test]
+fn history_identity_and_visible_interval_gate_restart_candidates() {
+    let root = Directory::new();
     {
-        let cache = cache(&directory.0, 2);
-        cache
-            .put_page(PageKey::new(3, 9).unwrap(), &[9; 512])
-            .unwrap();
-        assert_eq!(cache.usage().unwrap().file_bytes, 512);
+        let a = PageCache::open_scoped(&root.0, config(8), 4096, [1; 32]).unwrap();
+        a.put_page(key(1), &[4; 512]).unwrap();
+        a.confirm_visible(key(1), 10).unwrap();
+        a.drain().unwrap();
     }
-    let cache = cache(&directory.0, 2);
-    assert!(cache.contains(PageKey::new(3, 9).unwrap()));
-    assert_eq!(cache.usage().unwrap().file_bytes, 512);
-    let (page, hit) = cache
-        .read_through(PageKey::new(3, 9).unwrap(), |_| Ok(vec![8; 512]))
-        .unwrap();
-    assert!(hit);
-    assert_eq!(page, vec![9; 512]);
-}
-
-#[test]
-fn corrupted_cached_page_is_discarded_and_refetched() {
-    let directory = TestDirectory::new("checksum");
-    let cache = cache(&directory.0, 2);
-    let key = PageKey::new(4, 7).unwrap();
-    cache.put_page(key, &[7; 512]).unwrap();
-    let slot = cache.lock_state().entries[&key].slot;
-    cache.write_slot(slot, &[9; 512]).unwrap();
-    // Verified RAM is unaffected by a damaged L2. Drop RAM to exercise disk verification.
-    cache.lock_state().entries.get_mut(&key).unwrap().resident = None;
-    cache.lock_state().ram_pages = 0;
-
-    let loads = AtomicUsize::new(0);
-    let (page, hit) = cache
-        .read_through(key, |_| {
-            loads.fetch_add(1, Ordering::SeqCst);
-            Ok(vec![7; 512])
-        })
-        .unwrap();
-    assert!(!hit);
-    assert_eq!(loads.load(Ordering::SeqCst), 1);
-    assert_eq!(page, vec![7; 512]);
-}
-
-#[test]
-fn concurrent_miss_loads_a_page_once() {
-    let directory = TestDirectory::new("deduplicate");
-    let cache = Arc::new(cache(&directory.0, 4));
-    let loads = Arc::new(AtomicUsize::new(0));
-    let barrier = Arc::new(Barrier::new(8));
-    let mut threads = Vec::new();
-    for _ in 0..8 {
-        let cache = cache.clone();
-        let loads = loads.clone();
-        let barrier = barrier.clone();
-        threads.push(thread::spawn(move || {
-            barrier.wait();
-            cache
-                .read_through(PageKey::new(11, 2).unwrap(), |_| {
-                    loads.fetch_add(1, Ordering::SeqCst);
-                    thread::sleep(Duration::from_millis(25));
-                    Ok(vec![42; 512])
-                })
-                .unwrap()
-                .0
-        }));
-    }
-    for thread in threads {
-        assert_eq!(thread.join().unwrap(), vec![42; 512]);
-    }
-    assert_eq!(loads.load(Ordering::SeqCst), 1);
-}
-
-#[test]
-fn pack_fanout_never_waits_on_another_page_loader() {
-    let directory = TestDirectory::new("fanout-no-cycle");
-    let cache = Arc::new(cache(&directory.0, 4));
-    let barrier = Arc::new(Barrier::new(2));
-    let mut threads = Vec::new();
-    for (own_page, other_page) in [(1, 2), (2, 1)] {
-        let cache = cache.clone();
-        let barrier = barrier.clone();
-        threads.push(thread::spawn(move || {
-            cache
-                .read_through(PageKey::new(9, own_page).unwrap(), |_| {
-                    barrier.wait();
-                    assert!(!cache
-                        .try_put(PageKey::new(9, other_page).unwrap(), &[7; 512])
-                        .unwrap());
-                    Ok(vec![own_page as u8; 512])
-                })
-                .unwrap()
-                .0
-        }));
-    }
-    assert_eq!(threads.remove(0).join().unwrap(), vec![1; 512]);
-    assert_eq!(threads.remove(0).join().unwrap(), vec![2; 512]);
-}
-
-#[test]
-fn cross_page_read_zero_fills_after_logical_eof() {
-    let directory = TestDirectory::new("read-at");
-    let cache = cache(&directory.0, 4);
-    let mut output = vec![0xff; 700];
-    let outcome = cache
-        .read_at(5, 900, 400, &mut output, |key| {
-            Ok(vec![key.page_no as u8; 512])
-        })
-        .unwrap();
-    assert_eq!(&output[..112], &[1; 112]);
-    assert_eq!(&output[112..500], &[2; 388]);
-    assert_eq!(&output[500..], &[0; 200]);
-    assert!(outcome.short_read);
-    assert_eq!(outcome.cache_misses, 2);
-    assert_eq!(outcome.cache_hits, 0);
-}
-
-#[test]
-fn versions_do_not_alias_and_clear_releases_all_slots() {
-    let directory = TestDirectory::new("versions");
-    let cache = cache(&directory.0, 4);
-    cache
-        .put_page(PageKey::new(1, 1).unwrap(), &[1; 512])
-        .unwrap();
-    cache
-        .put_page(PageKey::new(2, 1).unwrap(), &[2; 512])
-        .unwrap();
+    let pool = PageCachePool::open(&root.0, config(8), 4096).unwrap();
+    let a = pool.scoped([1; 32]);
+    let b = pool.scoped([2; 32]);
+    assert_eq!(a.known_at(10, 1).unwrap().0, key(1));
+    assert!(a.known_at(11, 1).is_none());
+    assert!(b.known_at(10, 1).is_none());
     assert_eq!(
-        cache
-            .read_through(PageKey::new(1, 1).unwrap(), |_| unreachable!())
-            .unwrap()
-            .0,
-        vec![1; 512]
+        a.read_through(key(1), |_| panic!("sealed page missed"))
+            .unwrap(),
+        (vec![4; 512], true)
     );
     assert_eq!(
-        cache
-            .read_through(PageKey::new(2, 1).unwrap(), |_| unreachable!())
-            .unwrap()
-            .0,
+        b.read_through(key(1), |_| Ok(vec![8; 512])).unwrap(),
+        (vec![8; 512], false)
+    );
+    assert!(a
+        .put_page(key(1), &[8; 512])
+        .unwrap_err()
+        .contains("different content"));
+}
+
+#[test]
+fn pins_keep_physical_ram_charged_after_eviction_and_release_exactly_once() {
+    let root = Directory::new();
+    let cache = PageCache::open(&root.0, config(1)).unwrap();
+    cache.put_page(key(1), &[7; 512]).unwrap();
+    cache.drain().unwrap();
+    let one = cache.pin(key(1)).unwrap();
+    let two = cache.pin(key(1)).unwrap();
+    assert_eq!(cache.stats().pinned_bytes, 512);
+    cache.try_put(key(2), &[8; 512]).unwrap();
+    cache.drain().unwrap();
+    assert_eq!(&*one, &[7; 512]);
+    assert_eq!(cache.stats().ram_pages, 1);
+    drop(one);
+    assert_eq!(cache.stats().pinned_bytes, 512);
+    drop(two);
+    assert_eq!(cache.stats().pinned_bytes, 0);
+    assert_eq!(cache.stats().ram_pages, 0);
+    cache.pool.0.budget.reclaim_idle_credits().unwrap();
+}
+
+#[test]
+fn ram_disabled_disk_hit_and_corruption_fall_back_to_authority() {
+    let root = Directory::new();
+    let cache = PageCache::open_with_ram(&root.0, config(4), 0).unwrap();
+    cache.put_page(key(1), &[3; 512]).unwrap();
+    cache.confirm_visible(key(1), 8).unwrap();
+    cache.drain().unwrap();
+    let mut out = [0; 512];
+    assert!(cache
+        .read_into(key(1), 0, &mut out, |_| panic!("L2 missed"))
+        .unwrap());
+    assert_eq!(out, [3; 512]);
+    let location = cache.pool.0.state.lock().unwrap().entries[&cache.scoped(key(1))]
+        .disk
+        .clone()
+        .unwrap();
+    let file = OpenOptions::new()
+        .write(true)
+        .open(root.0.join("extents").join(location.name.as_ref()))
+        .unwrap();
+    file.write_all_at(&[9; 512], location.offset).unwrap();
+    assert!(!cache
+        .read_into(key(1), 0, &mut out, |_| Ok(vec![3; 512]))
+        .unwrap());
+    assert_eq!(out, [3; 512]);
+}
+
+#[test]
+fn one_miss_owner_and_failed_or_panicking_loader_releases_waiters() {
+    let root = Directory::new();
+    let cache = Arc::new(PageCache::open(&root.0, config(8)).unwrap());
+    let barrier = Arc::new(Barrier::new(8));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let threads: Vec<_> = (0..8)
+        .map(|_| {
+            let c = cache.clone();
+            let b = barrier.clone();
+            let calls = calls.clone();
+            std::thread::spawn(move || {
+                b.wait();
+                c.read_through(key(1), |_| {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    std::thread::sleep(Duration::from_millis(10));
+                    Ok(vec![7; 512])
+                })
+                .unwrap()
+                .0
+            })
+        })
+        .collect();
+    for t in threads {
+        assert_eq!(t.join().unwrap(), vec![7; 512]);
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert!(cache
+        .read_through(key(2), |_| Err("upstream failed".into()))
+        .is_err());
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        cache.read_through(key(2), |_| panic!("loader panic"))
+    }));
+    assert_eq!(
+        cache.read_through(key(2), |_| Ok(vec![2; 512])).unwrap().0,
         vec![2; 512]
     );
-    cache.clear().unwrap();
-    assert_eq!(cache.usage().unwrap().pages, 0);
-    assert_eq!(cache.usage().unwrap().file_bytes, 0);
 }
 
 #[test]
-fn verified_ram_hits_do_not_read_or_rewrite_l2_and_ram_quota_is_independent() {
-    let directory = TestDirectory::new("ram-quota");
-    let cache = PageCache::open_with_ram(
-        &directory.0,
-        PageCacheConfig {
-            page_size: 512,
-            max_bytes: 2048,
-            max_pages: 4,
-        },
-        512,
-    )
-    .unwrap();
-    for page in 1..=4 {
-        cache
-            .put_page(PageKey::new(1, page).unwrap(), &[7; 512])
-            .unwrap();
+fn background_queue_is_bounded_and_ram_only_admission_catches_up() {
+    let root = Directory::new();
+    let cache = PageCache::open(&root.0, config(32)).unwrap();
+    for n in 1..=32 {
+        assert!(cache.try_put(key(n), &[n as u8; 512]).unwrap());
     }
-    assert_eq!(cache.stats().ram_pages, 1);
-    let key = PageKey::new(1, 4).unwrap();
-    let before = cache.stats();
-    let mut bytes = [0; 512];
-    for _ in 0..100 {
-        assert!(cache
-            .read_into(key, 0, &mut bytes, |_| panic!("RAM hit fetched remotely"))
-            .unwrap());
-    }
-    assert_eq!(bytes, [7; 512]);
-    let after = cache.stats();
-    assert_eq!(after.ram_hits - before.ram_hits, 100);
-    assert_eq!(after.disk_hits, before.disk_hits);
-    assert_eq!(after.disk_write_bytes, before.disk_write_bytes);
+    let stats = cache.stats();
+    assert!(stats.inflight_bytes <= cache.pool.0.budget.limits.inflight);
+    cache.drain().unwrap();
+    assert_eq!(cache.stats().inflight_bytes, 0);
+    let state = cache.pool.0.state.lock().unwrap();
+    assert!(state.entries.values().all(|e| e.disk.is_some()));
 }
 
 #[test]
-fn torn_persistent_candidate_is_a_miss_after_restart() {
-    let directory = TestDirectory::new("torn-index");
-    let key = PageKey::new(44, 18).unwrap();
-    {
-        let c = cache(&directory.0, 2);
-        c.put_page(key, &[9; 512]).unwrap();
-    }
-    let index = OpenOptions::new()
-        .write(true)
-        .open(directory.0.join(INDEX_FILE_NAME))
+fn short_read_zero_fills_and_rejects_invalid_pages() {
+    let root = Directory::new();
+    let cache = PageCache::open(&root.0, config(4)).unwrap();
+    let mut out = [9; 600];
+    let result = cache
+        .read_at(7, 600, 500, &mut out, |k| Ok(vec![k.page_no as u8; 512]))
         .unwrap();
-    index.write_all_at(&[255; 4], 4).unwrap();
-    drop(index);
-    let c = cache(&directory.0, 2);
-    let (bytes, hit) = c.read_through(key, |_| Ok(vec![9; 512])).unwrap();
-    assert!(!hit);
-    assert_eq!(bytes, vec![9; 512]);
+    assert!(result.short_read);
+    assert_eq!(&out[..12], &[1; 12]);
+    assert_eq!(&out[12..100], &[2; 88]);
+    assert!(out[100..].iter().all(|x| *x == 0));
+    assert!(cache.try_put(key(1), &[0; 511]).is_err());
+    assert!(cache.read_through(key(3), |_| Ok(vec![0; 511])).is_err());
 }
 
 #[test]
-fn persisted_view_intervals_never_claim_visibility_after_the_verified_cut() {
-    let directory = TestDirectory::new("views");
-    let old = PageKey::new(3, 9).unwrap();
-    let new = PageKey::new(8, 9).unwrap();
-    {
-        let c = cache(&directory.0, 4);
-        c.put_page(old, &[3; 512]).unwrap();
-        c.confirm_visible(old, 7).unwrap();
-        c.put_page(new, &[8; 512]).unwrap();
-        c.confirm_visible(new, 12).unwrap();
-    }
-    let c = cache(&directory.0, 4);
-    for cut in 3..=7 {
-        assert_eq!(c.known_at(cut, 9).unwrap().0, old);
-    }
-    for cut in 8..=12 {
-        assert_eq!(c.known_at(cut, 9).unwrap().0, new);
-    }
-    assert!(c.known_at(2, 9).is_none());
-    assert!(c.known_at(13, 9).is_none());
-    let absent = PageKey::new(0, 10).unwrap();
-    c.put_page(absent, &[0; 512]).unwrap();
-    c.confirm_visible(absent, 15).unwrap();
-    assert!(c.known_at(14, 10).is_none());
-    assert!(c.known_at(16, 10).is_none());
-    assert!(c.known_at(15, 10).is_some());
-}
-
-#[test]
-fn cache_history_identity_fences_equal_page_numbers_and_lsns() {
-    let directory = TestDirectory::new("history");
-    let config = PageCacheConfig {
-        page_size: 512,
-        max_bytes: 1024,
-        max_pages: 2,
-    };
-    {
-        let c = PageCache::open_scoped(&directory.0, config, 512, [1; 32]).unwrap();
-        c.put_page(PageKey::new(1, 1).unwrap(), &[1; 512]).unwrap();
-    }
-    assert!(PageCache::open_scoped(&directory.0, config, 512, [2; 32])
+fn unknown_files_are_preserved_and_symlinks_rejected() {
+    let root = Directory::new();
+    fs::write(root.0.join("sentinel"), b"keep").unwrap();
+    assert!(PageCache::open(&root.0, config(4))
         .unwrap_err()
-        .contains("another history"));
+        .contains("unknown"));
+    assert_eq!(fs::read(root.0.join("sentinel")).unwrap(), b"keep");
+    fs::remove_file(root.0.join("sentinel")).unwrap();
+    std::os::unix::fs::symlink("/private/tmp", root.0.join("extents")).unwrap();
+    assert!(PageCache::open(&root.0, config(4)).is_err());
+}
+
+#[test]
+fn separate_process_reads_sealed_extent_and_cannot_reclaim_a_pinned_file() {
+    let root = Directory::new();
+    let cache = PageCache::open(&root.0, config(1)).unwrap();
+    cache.put_page(key(1), &[4; 512]).unwrap();
+    cache.confirm_visible(key(1), 7).unwrap();
+    cache.drain().unwrap();
+    cache.pool.0.budget.reclaim_idle_credits().unwrap();
+    let _ram_pin = cache.pin(key(1)).unwrap();
+    let location = cache.pool.0.state.lock().unwrap().entries[&cache.scoped(key(1))]
+        .disk
+        .clone()
+        .unwrap();
+    let pin = File::open(root.0.join("extents").join(location.name.as_ref())).unwrap();
+    pin.lock_shared().unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "storage::page_cache::tests::cache_process_probe",
+            "--nocapture",
+        ])
+        .env("GRANATUM_CACHE_PROBE_ROOT", &root.0)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(root.0.join("extents").join(location.name.as_ref()).exists());
+    drop(pin);
+}
+
+#[test]
+fn cache_process_probe() {
+    let Some(root) = std::env::var_os("GRANATUM_CACHE_PROBE_ROOT") else {
+        return;
+    };
+    let cache = PageCache::open(PathBuf::from(root), config(1)).unwrap();
+    assert_eq!(
+        cache
+            .read_through(key(1), |_| panic!("cross-process sealed cache miss"))
+            .unwrap()
+            .0,
+        vec![4; 512]
+    );
+    // Parent owns all RAM credits and pins its disk extent. A new candidate may
+    // be queued, but cannot overwrite the pinned file or exceed either quota.
+    assert_eq!(cache.stats().ram_pages, 0);
+    cache.try_put(key(2), &[9; 512]).unwrap();
+    let drained = cache.drain();
+    assert!(drained.is_err() || cache.stats().admission_drops > 0);
+    assert!(cache.pool.0.disk_usage().unwrap() <= 512);
 }

@@ -99,3 +99,62 @@ fn corrupt_spilled_metadata_fails_closed_instead_of_selecting_another_version() 
     drop(d);
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn directory_nodes_share_the_node_metadata_quota_and_spill_under_pressure() {
+    use crate::storage::page_cache::{PageCacheConfig, PageCachePool};
+    let root = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(format!("granatum-directory-shared-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let pool = PageCachePool::open(
+        root.join("cache"),
+        PageCacheConfig {
+            page_size: 4096,
+            max_bytes: 4096 * 8,
+            max_pages: 8,
+        },
+        4096 * 8,
+    )
+    .unwrap();
+    let cache = pool.scoped([9; 32]);
+    let a = PageDirectory::open_shared(
+        &root.join("a"),
+        1024 * 1024,
+        16 * 1024 * 1024,
+        cache.clone(),
+    )
+    .unwrap();
+    let b = PageDirectory::open_shared(
+        &root.join("b"),
+        1024 * 1024,
+        16 * 1024 * 1024,
+        cache.clone(),
+    )
+    .unwrap();
+    for n in 1..=32 {
+        let page = PageRef {
+            key: PageKey {
+                version: n,
+                page_no: n * 65536,
+            },
+            checksum: n as u32,
+            read_lsn: n,
+        };
+        a.insert(page).unwrap();
+        b.insert(page).unwrap();
+    }
+    let before = cache.stats().metadata_bytes;
+    assert!(before > 4 * RESIDENT_CHARGE as u64);
+    <Mutex<Pager> as MetadataReclaimer>::reclaim(&a.0);
+    <Mutex<Pager> as MetadataReclaimer>::reclaim(&b.0);
+    assert_eq!(cache.stats().metadata_bytes, 2 * RESIDENT_CHARGE as u64);
+    assert_eq!(a.get(32 * 65536).unwrap().unwrap().key.version, 32);
+    assert_eq!(b.get(65536).unwrap().unwrap().key.version, 1);
+    drop(a);
+    drop(b);
+    drop(cache);
+    drop(pool);
+    std::fs::remove_dir_all(root).unwrap();
+}

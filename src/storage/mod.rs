@@ -1,6 +1,7 @@
 pub mod base_reader;
 pub mod checkpoint;
 pub mod compaction;
+pub(crate) mod node_budget;
 mod object_cache;
 pub mod objects;
 pub mod page_cache;
