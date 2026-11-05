@@ -146,12 +146,16 @@ python3 scripts/benchmark-read-path.py \
 - Compute 顺序预取使用每缓存池 2 个 worker、最多 8 个排队任务，并对编码/解码缓冲预留在途 credit。迟到响应只填充不可变缓存，不修改 MAIN。显式预热 drain 等待预取和 L2 写入完成。
 - Keeper window 命中复用最多 64 个 FD，使用 pread，去掉逐次 open/seek/mtime 更新；仍按权威 chunk checksum 验证返回数据。
 
-阶段验证：全功能 Rust 单元测试 259 通过、8 条环境/规模相关测试跳过；SQLite SQLTest 2030 通过、21 条已登记跳过、0 错误。专项覆盖跨进程 extent/pin、崩溃 credit 回收、跨库元数据回收、mmap 指针生命周期、失效 Compute 热读拒绝、writer 接管、lazy head 启动、leader 切换和归档回放。SQLTest 在异步预取接入之前运行，最终门禁仍需重跑。
+阶段验证：全功能 Rust 单元测试 264 通过、8 条环境/规模相关测试跳过；SQLite SQLTest 2030 通过、21 条已登记跳过、0 错误。专项覆盖跨进程 extent/pin、崩溃 credit 回收、跨库元数据回收、mmap 指针生命周期、失效 Compute 热读拒绝、writer 接管、lazy head 启动、leader 切换和归档回放。SQLTest 已在 ReadView 接入后重跑；最后的缓存 drain 与归档 Option 编码改动由 Rust 回归覆盖，远程门禁仍未完成。
+
+ReadView 保留凭证已进入 Raft、快照和归档回放，批量取页校验 token 与保留切点。每个 stream 最多 64 个 token。完整 native checkpoint 后才发布新的 MAIN resolver 和 token；部分回填保持旧 floor。已复制的页引用和异步预取持有旧 token 的 Arc，后台仅在最后一个 I/O 引用释放后注销 token。发布失败仍保留旧 floor，不把成功的 SQLite checkpoint 改成失败。接管后旧 epoch 的 WAL reset/freeze 请求也被 Raft 状态机拒绝。
+
+专项验证包括：Keeper 重启后 token 仍可读取旧切点、释放后拒绝读取、未知 token 拒绝、长事务阻止推进 floor、最后一个 I/O pin 释放后注销、缓存清空后新视图重读，以及旧 epoch 的控制请求拒绝。跨进程 sealed extent 扫描在临时解码 credit 不足时保留重试，不能误记为已完整扫描。RAM、元数据、在途缓冲和磁盘分别发布回收压力，避免在途额度竞争误淘汰 L2 索引；共享缓存专项连续 12 轮通过，最后缓存专项 11 项通过。显式 drain 会等 RAM-only 候选完成落盘或返回额度超时；后台索引扫描仍可持有已计费的解码缓冲。Raft 日志 owner 关闭时主动解锁，覆盖子进程临时继承 FD 后父进程重开的情况。
 
 尚在实施：
 
-1. 独立持久 ReadView retention token、token 生命周期与远程历史 GC 协议，以及删除历史后丢失全部缓存的重建验收。当前远端历史仍保留，不能声称已经解决任意历史 GC。
+1. 远程历史 GC 协议，以及删除历史后丢失全部缓存的重建验收。当前远端历史仍保留；新增 token 和单调 GC floor 校验本身不等于实际执行过 GC。独立历史 token 当前显式释放，无自动到期。GC 还必须保护 PITR 窗口及借用源对象的恢复分支，并先持久发布可恢复的删除计划。
 2. 新版单机、真实三机网络和 SQLite 的等总内存预算性能对比，以及持续混合负载、长事务/大事务压力；必须单独测量缓存增加的提交成本，不能由读 QPS 推导小于 10%。
-3. 最终故障、S3 恢复与长事务门禁，以及新 RPC/持久格式的整体审核。本分支未做旧格式兼容；Keeper 状态格式升至 v16，RPC 升至 23/24（普通/基准）。
+3. 最终故障、S3 恢复与长事务门禁，以及新 RPC/持久格式的整体审核。本分支未做旧格式兼容；Keeper 状态格式升至 v17，RPC 升至 25/26（普通/基准）。
 
 数据、元数据及 pin 的配额不等于整个进程 RSS 的精确上限：SQLite pager、Keeper、网络缓冲和线程也要纳入后续整机 cgroup 验收。此阶段不标记整个最终方案完成，也没有把旧版图表冒充新结果。

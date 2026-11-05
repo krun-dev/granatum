@@ -299,3 +299,18 @@ fn raft_entry_clones_share_the_encoded_payload() {
     drop(original);
     assert_eq!(&copy[..], &[1; 1024]);
 }
+
+#[test]
+fn closing_owner_releases_lock_even_while_a_duplicate_descriptor_exists() {
+    let root = Root::new();
+    let mut log = DurableLog::open(root.path(), false).unwrap();
+    log.append_entries(&[entry(1)]).unwrap();
+    assert!(DurableLog::open(root.path(), true).is_err());
+    // Model the temporary inherited descriptor of another thread's child.
+    let duplicate = log.file.try_clone().unwrap();
+    drop(log);
+    let mut reopened = DurableLog::open(root.path(), true).unwrap();
+    assert_eq!(reopened.read(..).unwrap(), vec![entry(1)]);
+    drop(duplicate);
+    assert!(DurableLog::open(root.path(), true).is_err());
+}
