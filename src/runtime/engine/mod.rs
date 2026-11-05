@@ -191,7 +191,6 @@ impl From<&str> for AppendRecordError {
 pub struct Runtime {
     pub compute_dir: PathBuf,
     pub anchor_path: PathBuf,
-    pub state_path: PathBuf,
     pub identity: WalIdentityV1,
     storage_policy: StoragePolicy,
     max_compute_wal_bytes: u64,
@@ -587,9 +586,8 @@ impl Runtime {
         if shared_connection.is_none() {
             ensure_direct_runtime_identity(&root, &identity)?;
         }
-        let (compute_dir, page_dir, wal_dir) = prepare_runtime_directories(&root)?;
+        let (compute_dir, page_dir, _wal_dir) = prepare_runtime_directories(&root)?;
         let anchor_path = compute_dir.join("main.anchor");
-        let state_path = wal_dir.join("state");
         let page_cache =
             PageCache::open(page_dir.join("pages"), resource_limits.page_cache_config())?;
         let (connection, initial_base) = if let Some(connection) = shared_connection {
@@ -681,15 +679,15 @@ impl Runtime {
         let endpoint = connection.endpoint.clone();
         let keeper_rpc = connection.rpc.clone();
         let keeper = connection.client.clone();
-        // Local state is a disposable diagnostic cache. Region Raft and the
-        // immutable S3 base are the only recovery authorities.
+        // Local state is rebuilt in memory on every open. Region Raft and the
+        // immutable S3 base are the only recovery authorities; legacy local
+        // state files are ignored and are never rewritten.
         let mut state = Self::fresh_state();
         state.bootstrapping = false;
         state.poisoned = false;
         let runtime = Self {
             compute_dir,
             anchor_path,
-            state_path,
             identity,
             storage_policy,
             max_compute_wal_bytes,
@@ -807,29 +805,6 @@ impl Runtime {
             committed_frames: 0,
             replayed_frames: 0,
         }
-    }
-
-    fn save_state_path(path: &Path, state: &RuntimeState) -> Result<(), String> {
-        let parent = path.parent().ok_or("state has no parent")?;
-        let temporary = parent.join("state.tmp");
-        let bytes = format!(
-            "version 1\nwriter_epoch {}\ngeneration {}\napplied_lsn {}\n",
-            state.writer_epoch, state.generation, state.applied_lsn
-        );
-        let mut file = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(&temporary)
-            .map_err(|error| error.to_string())?;
-        file.write_all(bytes.as_bytes())
-            .map_err(|error| error.to_string())?;
-        file.sync_all().map_err(|error| error.to_string())?;
-        failpoint::crash("state-after-temp-sync");
-        drop(file);
-        fs::rename(&temporary, path).map_err(|error| error.to_string())?;
-        failpoint::crash("state-after-rename");
-        sync_dir(parent)
     }
 
     pub fn lock_state(&self) -> MutexGuard<'_, RuntimeState> {

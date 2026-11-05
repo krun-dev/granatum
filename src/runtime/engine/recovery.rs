@@ -188,6 +188,7 @@ impl Runtime {
         }
         drop(install_stage);
         let _stage = crate::support::rotation::stage(crate::support::rotation::Stage::LocalSync);
+        failpoint::crash("compute-before-wal-rebuild");
         Self::rebuild_compute_wal_from_commands(
             &self.compute_dir,
             &self.anchor_path,
@@ -195,6 +196,7 @@ impl Runtime {
             &state,
             self.max_compute_wal_bytes,
         )?;
-        Self::save_state_path(&self.state_path, &state)
+        failpoint::crash("compute-after-wal-rebuild");
+        Ok(())
     }
 }

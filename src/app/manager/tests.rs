@@ -1386,3 +1386,74 @@ fn wal_maintenance_allows_50_to_100_mib_before_rotating() {
         Some("104857600")
     );
 }
+
+#[test]
+fn wal_rotation_recovers_resurrected_files_without_a_local_state_checkpoint() {
+    // Simulate a power loss that resurrects the deleted pre-rotation files.
+    // Exercise both an empty new session and commits made after the cut.
+    for append_after_rotation in [false, true] {
+        let root = TestRoot::new();
+        let id = identity("resurrected-wal");
+        let manager = RuntimeManager::open(&root.0, config(1), id.clone()).unwrap();
+        let lease = manager.acquire(id.clone()).unwrap();
+        let mut db = Some(lease.open_database().unwrap());
+        db.as_ref().unwrap().exec("CREATE TABLE data(id INTEGER PRIMARY KEY, v BLOB); INSERT INTO data VALUES(1,zeroblob(80000))").unwrap();
+        let anchor = lease.runtime().anchor_path.clone();
+        let wal = PathBuf::from(format!("{}-wal", anchor.display()));
+        let shm = PathBuf::from(format!("{}-shm", anchor.display()));
+        let old_wal = fs::read(&wal).unwrap();
+        let old_shm = fs::read(&shm).ok();
+        let state = anchor
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("wal-service/state");
+        assert!(
+            !state.exists(),
+            "Compute must not write a local state checkpoint"
+        );
+        assert!(lease
+            .maintain_wal(&mut db, std::time::Duration::ZERO)
+            .unwrap());
+        assert!(!state.exists());
+        if append_after_rotation {
+            db.as_ref()
+                .unwrap()
+                .exec("INSERT INTO data VALUES(2,zeroblob(3))")
+                .unwrap();
+        }
+        drop(db);
+        drop(lease);
+        drop(manager);
+        fs::write(&wal, old_wal).unwrap();
+        if let Some(bytes) = old_shm {
+            fs::write(&shm, bytes).unwrap();
+        }
+        fs::write(&state, b"obsolete diagnostic state, deliberately corrupt").unwrap();
+        fs::write(state.with_file_name("state.tmp"), b"torn legacy temporary").unwrap();
+
+        let manager = RuntimeManager::open(&root.0, config(1), id.clone()).unwrap();
+        let lease = manager.acquire(id).unwrap();
+        let db = lease.open_database().unwrap();
+        let expected = if append_after_rotation {
+            "2:80003"
+        } else {
+            "1:80000"
+        };
+        assert_eq!(
+            db.query_text("SELECT count(*)||':'||sum(length(v)) FROM data")
+                .unwrap()
+                .as_deref(),
+            Some(expected)
+        );
+        assert_eq!(
+            db.query_text("PRAGMA quick_check").unwrap().as_deref(),
+            Some("ok")
+        );
+        assert_eq!(
+            fs::read(&state).unwrap(),
+            b"obsolete diagnostic state, deliberately corrupt"
+        );
+    }
+}

@@ -214,7 +214,9 @@ impl Runtime {
                         .map_err(|error| format!("remove disposable compute file: {error}"))?;
                 }
             }
-            return sync_dir(compute_dir);
+            // Keeper already owns the session cut. If deletion is lost on power
+            // failure, startup removes these stale files again before opening SQLite.
+            return Ok(());
         }
 
         let mut file = OpenOptions::new()

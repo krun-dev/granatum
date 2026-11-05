@@ -37,18 +37,20 @@ drop_disposable_state() {
     "$root/wal-service/state.tmp"
 }
 
-run_state_cache_case() {
+run_compute_rebuild_case() {
   point=$1
-  root="$base/$point"
-  db_id="failpoint-$point"
+  disposable=$2
+  root="$base/$point-$disposable"
+  db_id="failpoint-$point-$disposable"
   DB_ID="$db_id" "$bin" run "$root" "$tests/setup.sql" >/dev/null
   DB_ID="$db_id" "$bin" run "$root" "$tests/commit.sql" >/dev/null
 
-  # The crash is inside replacement of a disposable local state cache. Region
-  # Raft already contains the committed transaction and is the only recovery
-  # authority; deleting every local cache must therefore be harmless.
+  # A crash around rebuilding the disposable WAL must recover from Keeper,
+  # both with leftover files and with every Compute cache missing.
   expect_crash "$point" env DB_ID="$db_id" "$bin" status "$root"
-  drop_disposable_state "$root"
+  if [ "$disposable" = drop ]; then
+    drop_disposable_state "$root"
+  fi
   DB_ID="$db_id" "$bin" run "$root" "$tests/verify-commit.sql" >/dev/null
   test ! -e "$root/page-server/main.db"
   test ! -e "$root/wal-service/commits.log"
@@ -92,12 +94,12 @@ python3 "$root_reset" --project "$project" --default "$project/.failpoint-state"
 run_empty_base_case empty-base-before-publish
 run_empty_base_case empty-base-after-publish
 run_empty_base_case empty-base-after-initialize
-run_state_cache_case state-after-temp-sync
-run_state_cache_case state-after-rename
 
 for disposable in keep drop; do
+  run_compute_rebuild_case compute-before-wal-rebuild "$disposable"
+  run_compute_rebuild_case compute-after-wal-rebuild "$disposable"
   run_compute_commit_case compute-before-keeper-commit verify-base "$disposable"
   run_compute_commit_case compute-after-keeper-commit verify-commit "$disposable"
 done
 
-printf '%s\n' 'granatum: 3 EmptyBase, 2 disposable-state and 4 Compute commit crash-boundary checks passed'
+printf '%s\n' 'granatum: 3 EmptyBase, 4 WAL rebuild and 4 Compute commit crash-boundary checks passed'

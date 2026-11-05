@@ -143,7 +143,6 @@ impl Runtime {
             state.wal_salt = [0; 8];
             state.checksum_end = [0; 2];
             state.generation_command_bytes = 0;
-            Self::save_state_path(&self.state_path, &state)?;
         }
         for suffix in ["-wal", "-shm"] {
             let path = PathBuf::from(format!("{}{}", self.anchor_path.display(), suffix));
@@ -158,7 +157,8 @@ impl Runtime {
                 }
             }
         }
-        sync_dir(&self.compute_dir)?;
+        // Disposable file deletion need not survive power loss: every open
+        // rebuilds the local session from the committed Region before SQLite opens.
         failpoint::crash("freeze-after-local-reset");
         Ok(Some(frozen))
     }
