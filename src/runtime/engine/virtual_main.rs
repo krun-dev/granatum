@@ -1,24 +1,31 @@
 //! A stable logical MAIN. Only SQLite's checkpoint may change its page references.
 //! Every reference resolves against committed Keeper history, independently of cache residency.
 use super::*;
-use std::collections::{BTreeMap, HashMap};
+use crate::storage::page_directory::PageDirectory;
+pub(super) use crate::storage::page_directory::PageRef;
+use std::collections::HashMap;
 use std::thread::ThreadId;
 
-#[derive(Debug, Clone, Copy)]
-pub(super) struct PageRef {
-    pub key: PageKey,
-    pub checksum: u32,
-    pub read_lsn: u64,
-}
-
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct MainDirectory {
     pub base: Option<Arc<BaseImage>>,
     pub logical_size: u64,
     pub view_lsn: Option<u64>,
     // Truncation permanently hides the old baseline's suffix, including after regrowth.
     pub base_limit: u64,
-    pub pages: BTreeMap<u64, PageRef>,
+    pub pages: PageDirectory,
+}
+
+impl MainDirectory {
+    pub(super) fn new(pages: PageDirectory) -> Self {
+        Self {
+            base: None,
+            logical_size: 0,
+            view_lsn: None,
+            base_limit: 0,
+            pages,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -48,17 +55,18 @@ impl FrameDirectory {
 }
 
 impl Runtime {
-    pub(super) fn reset_main(&self, base: BaseImage) {
+    pub(super) fn reset_main(&self, base: BaseImage) -> Result<(), String> {
         let size = base.logical_size();
         let view_lsn = Some(base.version());
-        *self.main.write().unwrap_or_else(|e| e.into_inner()) = MainDirectory {
-            base: Some(Arc::new(base)),
-            logical_size: size,
-            view_lsn,
-            base_limit: size,
-            pages: BTreeMap::new(),
-        };
+        let mut main = self.main.write().unwrap_or_else(|e| e.into_inner());
+        main.pages.clear()?;
+        main.base = Some(Arc::new(base));
+        main.logical_size = size;
+        main.view_lsn = view_lsn;
+        main.base_limit = size;
+        drop(main);
         *self.frames.lock().unwrap_or_else(|e| e.into_inner()) = FrameDirectory::default();
+        Ok(())
     }
 
     pub(super) fn register_committed_frames<P: AsRef<[u8]>>(&self, record: &WalTxnRecordV1<P>) {
@@ -188,7 +196,7 @@ impl Runtime {
         let _ = self.page_cache.try_put(page.key, bytes);
         let mut main = self.main.write().unwrap_or_else(|e| e.into_inner());
         main.view_lsn = None;
-        main.pages.insert(page.key.page_no, page);
+        main.pages.insert(page)?;
         main.logical_size = main.logical_size.max(offset + bytes.len() as u64);
         crate::support::failpoint::crash("compute-after-main-publish");
         Ok(())
@@ -210,7 +218,7 @@ impl Runtime {
         let mut main = self.main.write().unwrap_or_else(|e| e.into_inner());
         main.logical_size = size;
         main.base_limit = main.base_limit.min(size);
-        main.pages.split_off(&(size / SQLITE_PAGE_SIZE as u64 + 1));
+        main.pages.truncate(size / SQLITE_PAGE_SIZE as u64)?;
         Ok(())
     }
 
@@ -234,7 +242,7 @@ impl Runtime {
             let (page, base, size, base_limit, view_lsn) = {
                 let main = pinned.main.read().unwrap_or_else(|e| e.into_inner());
                 (
-                    main.pages.get(&page_no).copied(),
+                    main.pages.get(page_no)?,
                     main.base.clone(),
                     main.logical_size,
                     main.base_limit,
@@ -256,7 +264,7 @@ impl Runtime {
                 continue;
             }
             let metadata_miss = page.is_none();
-            let page = match page {
+            let mut page = match page {
                 Some(page) => page,
                 None => self.resolve_baseline(
                     pinned,
@@ -264,6 +272,9 @@ impl Runtime {
                     page_no,
                 )?,
             };
+            if let Some(base) = base.as_ref() {
+                page.read_lsn = page.read_lsn.max(base.version());
+            }
             if let Some(cut) = view_lsn {
                 let _ = self.page_cache.confirm_visible(page.key, cut);
             }
@@ -301,9 +312,14 @@ impl Runtime {
         let mut pages = vec![requested];
         {
             let main = pinned.main.read().unwrap_or_else(|e| e.into_inner());
-            for (_, page) in main.pages.range(page_no + 1..page_no + count as u64) {
-                if page.read_lsn == requested.read_lsn && !self.page_cache.contains(page.key) {
-                    pages.push(*page);
+            for number in page_no + 1..page_no + count as u64 {
+                if let Some(mut page) = main.pages.get(number)? {
+                    if let Some(base) = base {
+                        page.read_lsn = page.read_lsn.max(base.version());
+                    }
+                    if page.read_lsn == requested.read_lsn && !self.page_cache.contains(page.key) {
+                        pages.push(page);
+                    }
                 }
             }
         }
@@ -392,14 +408,14 @@ impl Runtime {
                 checksum,
                 read_lsn: base.version(),
             };
-            let mut main = pinned.main.write().unwrap_or_else(|e| e.into_inner());
+            let main = pinned.main.read().unwrap_or_else(|e| e.into_inner());
             if main
                 .base
                 .as_ref()
                 .is_some_and(|current| Arc::ptr_eq(current, base))
                 && (page_no - 1) * (SQLITE_PAGE_SIZE as u64) < main.base_limit
             {
-                return Ok(*main.pages.entry(page_no).or_insert(page));
+                return main.pages.get_or_insert(page);
             }
             return Ok(page);
         }
@@ -431,10 +447,13 @@ impl Runtime {
                 let end = (page_no + count as u64).min(u64::from(*logical_page_count) + 1);
                 let pages = {
                     let main = pinned.main.read().unwrap_or_else(|e| e.into_inner());
-                    (page_no..end)
-                        .filter(|p| *p == page_no || !main.pages.contains_key(p))
-                        .map(|p| p as u32)
-                        .collect()
+                    let mut pages = Vec::new();
+                    for number in page_no..end {
+                        if number == page_no || main.pages.get(number)?.is_none() {
+                            pages.push(number as u32);
+                        }
+                    }
+                    pages
                 };
                 let entries = self
                     .read_keeper_pages(pages, *base_lsn, *head_lsn)
@@ -476,7 +495,7 @@ impl Runtime {
             let _ = self.page_cache.try_put(key, &bytes);
             // A cache failure loses the optimization, never the committed bytes.
             let _ = self.page_cache.confirm_visible(key, base.version());
-            let mut main = pinned.main.write().unwrap_or_else(|e| e.into_inner());
+            let main = pinned.main.read().unwrap_or_else(|e| e.into_inner());
             // A late baseline response never overwrites a checkpoint update.
             if main
                 .base
@@ -484,10 +503,10 @@ impl Runtime {
                 .is_some_and(|current| Arc::ptr_eq(current, base))
                 && (number - 1) * (SQLITE_PAGE_SIZE as u64) < main.base_limit
             {
-                main.pages.entry(number).or_insert(page);
+                main.pages.get_or_insert(page)?;
             }
             if number == page_no {
-                requested = Some(main.pages.get(&number).copied().unwrap_or(page));
+                requested = Some(main.pages.get(number)?.unwrap_or(page));
             }
         }
         requested.ok_or_else(|| "Keeper batch omitted requested page".into())

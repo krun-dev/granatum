@@ -164,7 +164,7 @@ impl Runtime {
             }
         };
 
-        self.reset_main(base.clone());
+        self.reset_main(base.clone())?;
         for command in &commands {
             let RaftCommandV1::CommitWal(record) = RaftCommandV1::decode(command)?;
             self.register_committed_frames(&record);

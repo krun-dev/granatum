@@ -136,7 +136,7 @@ impl Runtime {
             page_size: frozen.page_size,
             logical_page_count: frozen.logical_page_count,
         };
-        self.reset_main(self.base.read().unwrap_or_else(|e| e.into_inner()).clone());
+        self.reset_main(self.base.read().unwrap_or_else(|e| e.into_inner()).clone())?;
         {
             let mut state = self.lock_state();
             state.generation = new_generation;

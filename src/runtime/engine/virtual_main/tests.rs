@@ -62,7 +62,7 @@ fn native_checkpoint_keeps_old_readers_and_unmodified_page_versions() {
     let f = Fixture::new();
     let writer = f.db();
     seed(&writer);
-    let before = f.runtime.main.read().unwrap().pages.clone();
+    let before = f.runtime.main.read().unwrap().pages.collect(1024);
     let pinned = f.runtime.open_main_handle();
     let reader = f.db();
     reader.exec("BEGIN").unwrap();
@@ -79,7 +79,7 @@ fn native_checkpoint_keeps_old_readers_and_unmodified_page_versions() {
     let (log, done) = writer.checkpoint().unwrap();
     assert_eq!(log, done);
     assert_eq!(sum(&reader), 24);
-    let after = f.runtime.main.read().unwrap().pages.clone();
+    let after = f.runtime.main.read().unwrap().pages.collect(1024);
     let unchanged = before
         .iter()
         .filter(|(p, r)| after.get(p).is_some_and(|n| n.key == r.key))

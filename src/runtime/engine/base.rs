@@ -119,6 +119,14 @@ impl Runtime {
         self.page_cache.stats()
     }
 
+    pub fn directory_usage(&self) -> crate::storage::page_directory::DirectoryUsage {
+        self.main
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .pages
+            .usage()
+    }
+
     #[cfg(feature = "benchmarks")]
     pub fn rpc_stats(&self) -> crate::keeper::rpc::RpcStats {
         self.keeper_rpc.stats()
@@ -254,10 +262,8 @@ impl Runtime {
         // The standalone snapshot publisher has drained MAIN handles here.
         // Native checkpoint overrides from the next WAL generation survive.
         let mut main = self.main.write().unwrap_or_else(|e| e.into_inner());
-        let cut = snapshot.manifest().head_lsn;
-        for page in main.pages.values_mut() {
-            page.read_lsn = page.read_lsn.max(cut);
-        }
+        // Resolver advancement is applied at lookup, not by rewriting every
+        // directory entry when an immutable physical Base is installed.
         main.base = Some(Arc::new(BaseImage::Remote(snapshot.clone())));
         main.base_limit = snapshot.logical_size();
         drop(main);

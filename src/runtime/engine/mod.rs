@@ -713,6 +713,11 @@ impl Runtime {
         let mut state = Self::fresh_state();
         state.bootstrapping = false;
         state.poisoned = false;
+        let directory = crate::storage::page_directory::PageDirectory::open(
+            &compute_dir.join("main.directory"),
+            env_quota_u64("GRANATUM_MAIN_METADATA_RAM_BYTES", 8 * 1024 * 1024)?,
+            env_quota_u64("GRANATUM_MAIN_METADATA_DISK_BYTES", 1024 * 1024 * 1024)?,
+        )?;
         let runtime = Self {
             compute_dir,
             anchor_path,
@@ -726,7 +731,7 @@ impl Runtime {
             page_cache,
             page_rpc_calls: std::sync::atomic::AtomicU64::new(0),
             base: RwLock::new(initial_base),
-            main: Arc::default(),
+            main: Arc::new(RwLock::new(virtual_main::MainDirectory::new(directory))),
             frames: Mutex::default(),
             wal_write_owner: Mutex::default(),
             main_lifecycle: MainLifecycle::default(),
