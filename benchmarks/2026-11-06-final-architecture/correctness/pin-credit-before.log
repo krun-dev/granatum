@@ -1,0 +1,35 @@
+warning: stripping debug info with `rust-objcopy` failed: signal: 6 (SIGABRT)
+  |
+  = note: dyld[45362]: Library not loaded: @rpath/libLLVM.dylib
+            Referenced from: <D6B3C499-A2AF-3E42-8F77-C42BD658AAB5> /Users/phantooom/work/krun-dev/.rust-toolchain/rustup/toolchains/stable-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/rust-objcopy
+            Reason: tried: '/Users/phantooom/work/krun-dev/.rust-toolchain/rustup/toolchains/stable-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/../lib/libLLVM.dylib' (no such file), '/Users/phantooom/work/krun-dev/.rust-toolchain/rustup/toolchains/stable-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/../lib/libLLVM.dylib' (no such file), '/Users/phantooom/work/krun-dev/granatum-read-path-design-20261105/target/debug/deps/libLLVM.dylib' (no such file), '/Users/phantooom/lib/libLLVM.dylib' (no such file), '/usr/local/lib/libLLVM.dylib' (no such file), '/usr/lib/libLLVM.dylib' (no such file, not in dyld cache)
+          
+
+warning: `granatum` (build script) generated 1 warning
+   Compiling granatum v0.1.0 (/Users/phantooom/work/krun-dev/granatum-read-path-design-20261105)
+warning: stripping debug info with `rust-objcopy` failed: signal: 6 (SIGABRT)
+  |
+  = note: dyld[79246]: Library not loaded: @rpath/libLLVM.dylib
+            Referenced from: <D6B3C499-A2AF-3E42-8F77-C42BD658AAB5> /Users/phantooom/work/krun-dev/.rust-toolchain/rustup/toolchains/stable-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/rust-objcopy
+            Reason: tried: '/Users/phantooom/work/krun-dev/.rust-toolchain/rustup/toolchains/stable-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/../lib/libLLVM.dylib' (no such file), '/Users/phantooom/work/krun-dev/.rust-toolchain/rustup/toolchains/stable-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/../lib/libLLVM.dylib' (no such file), '/Users/phantooom/work/krun-dev/granatum-read-path-design-20261105/target/debug/deps/libLLVM.dylib' (no such file), '/Users/phantooom/lib/libLLVM.dylib' (no such file), '/usr/local/lib/libLLVM.dylib' (no such file), '/usr/lib/libLLVM.dylib' (no such file, not in dyld cache)
+          
+
+warning: `granatum` (lib test) generated 1 warning
+    Finished `test` profile [unoptimized] target(s) in 14.40s
+     Running unittests src/lib.rs (target/debug/deps/granatum-31c49fb6eb1c7eaa)
+
+running 1 test
+
+thread 'storage::page_cache::tests::closed_pool_returns_each_released_pin_credit_to_other_owners' (37467091) panicked at src/storage/page_cache/tests.rs:857:10:
+released pin credit remained trapped in closed pool
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test storage::page_cache::tests::closed_pool_returns_each_released_pin_credit_to_other_owners ... FAILED
+
+failures:
+
+failures:
+    storage::page_cache::tests::closed_pool_returns_each_released_pin_credit_to_other_owners
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 300 filtered out; finished in 0.02s
+
+error: test failed, to rerun pass `--lib`

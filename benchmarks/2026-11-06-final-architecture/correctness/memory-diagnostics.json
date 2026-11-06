@@ -1,0 +1,16 @@
+[
+  {
+    "label": "before",
+    "peak_keeper_anonymous_bytes": 1585537024,
+    "samples": 52,
+    "source": "992e49b",
+    "binary_sha256": "03ea0da42824f628e576713ba1de8906bbe06618c3b96e9f92efd9b06cefd597"
+  },
+  {
+    "label": "after",
+    "peak_keeper_anonymous_bytes": 930541568,
+    "samples": 56,
+    "source": "1cd6a56",
+    "binary_sha256": "a45283924a2d6fbed13d73672474124f71fbdc84f8ef86ea61c459f28338ac51"
+  }
+]

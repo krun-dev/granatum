@@ -110,9 +110,9 @@ Manager 默认最多 64 个活跃 Runtime，所有库动态借用同一缓存池
 
 需要跨独立 Manager/Compute 进程共享时，设置相同的绝对路径 `GRANATUM_NODE_CACHE_ROOT`，并使用一致的 RAM、元数据、在途和磁盘预算；活跃进程之间配置不一致会拒绝打开。该池用于同一主机的合作进程，不是跨机器共享内存。owner credit 由内核文件锁保护，进程退出后可回收；淘汰后仍被引用的页继续计入物理 pin 额度。
 
-L2 使用 `extents/` 下的不可变 sealed extent，包含页身份、CRC 和可见性证明。后台有界写入与小文件合并；CLOCK 回收冷候选，文件删除必须取得排他锁，读者的共享锁阻止删除。数据/proof 分别最多 3584/512 个文件，proof 有独立的有界空间；数据预算不等于目录全部文件的精确字节数。重开先确认权威 ReadView，符合身份与可见区间的候选才可使用。`CONTROL`、`DISK`、`LIMITS` 与 `owners/` 属于共享池控制状态，不能在其他进程使用期间单独删除。旧缓存格式不迁移。
+L2 使用 `extents/` 下的不可变 sealed extent，包含页身份、CRC 和可见性证明。后台有界写入、小文件合并与磁盘压力下的大文件废页回收；合并先计费复制缓冲，在同一节点磁盘锁内封装替换文件，不扩大数据配额。CLOCK 回收冷候选，文件删除必须取得排他锁，读者的共享锁阻止删除。数据/proof 分别最多 3584/512 个文件，proof 有独立的有界空间；数据预算不等于目录全部文件的精确字节数。重开先确认权威 ReadView，符合身份与可见区间的候选才可使用。`CONTROL`、`DISK`、`LIMITS` 与 `owners/` 属于共享池控制状态，不能在其他进程使用期间单独删除。旧缓存格式不迁移。
 
-RAM、元数据、在途和 pin 额度分别核算；SQLite pager、Raft、网络、分配器保留及 OS page cache 仍影响 RSS。服务二进制使用固定版本 mimalloc，库调用方自行选择分配器。部署的总内存上限仍应使用 cgroup 等进程资源控制；[最终验收](../benchmarks/2026-11-06-final-architecture/report.md)使用聚合 4 GiB。
+RAM、元数据、在途和 pin 额度分别核算；SQLite pager、Raft、网络、分配器保留及 OS page cache 仍影响 RSS。服务二进制使用固定版本 mimalloc，库调用方自行选择分配器。部署的总内存上限仍应使用 cgroup 等进程资源控制；[最终验收计划与进度](../benchmarks/2026-11-06-final-architecture/README.md)采用聚合 4 GiB；持续压力及最终性能结果尚待汇总。
 
 以下目前是代码常量，不是可随意调整的环境变量：
 
