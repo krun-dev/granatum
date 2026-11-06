@@ -1,6 +1,6 @@
 # Granatum 当前架构与存储协议
 
-核对日期：2026-11-05。本文描述当前工作区的实现，包括 RPC 借用编码、恢复回放复用和独立恢复维护线程；测试结果仍以各轮保存的源码指纹为准。本文不把规划中的接口、部署规模或协议当成已实现能力。
+核对日期：2026-11-06。本文描述当前工作区的实现，包括节点共享缓存、分页 MAIN、WriterSession、持久 ReadView 与远端历史 GC；测试结果以各轮保存的源码指纹为准。本文不把规划中的接口、部署规模或协议当成已实现能力。
 
 Granatum 使用未修改的 upstream SQLite，通过 VFS 把完整 WAL 事务交给 Keeper；Keeper 用 Raft 日志提供提交持久性，异步把 Region Journal 归档到 S3 兼容对象存储。Compute 不保存完整本地 MAIN 数据库。当前入口是 Rust API 和 CLI，没有 HTTP SQL 服务。
 
@@ -35,7 +35,7 @@ flowchart TB
 - 一个 Region 承载多个完整数据库，数据库不按 key range 拆分。当前每个 Host 最多 64 个 Region，已打开的 group 常驻。
 - 嵌入式 `RuntimeManager::open` 启动本地 Keeper；`open_remote` 连接外部 Keeper seeds，不启动另一份 Keeper。单 voter 和多 voter 使用相同提交协议。
 - `RuntimeManager` 按逻辑 stream 管理活跃 Runtime 和 LRU；有 live lease 的 Runtime 不被淘汰。默认活跃上限为 64，新增 Region 不增加节点预算。
-- 单个数据库按单 writer 使用。状态机校验 writer epoch、LSN 和 WAL 连续性，但尚无控制面提供自动 writer lease、Compute 迁移或独立远程 reader 调度。
+- 单个数据库按单 writer 使用。WriterSession 持久化 owner/epoch、自动续租，接管提升 epoch 并从权威 head 开始。失效 Compute 即使命中 SQLite pager 也拒绝最新读；旧 epoch 的提交和会话控制操作被拒绝。自动放置/迁移控制面和独立远程 reader 调度仍未提供。
 
 主要实现：[Manager](../src/app/manager.rs)、[KeeperHost](../src/keeper/node/mod.rs)、[多节点管理](../src/keeper/node/cluster/mod.rs)。
 
@@ -43,7 +43,7 @@ flowchart TB
 
 | 位置 | 数据 | 作用与丢失后行为 |
 | --- | --- | --- |
-| Compute 本地 | anchor、当前会话 WAL/SHM、页缓存、TEMP、小状态文件 | 可重建暂存；启动时从 Keeper 确认的位置重建 WAL，不信任本地尾部 |
+| Compute 本地 | anchor、当前会话 WAL/SHM、分页 MAIN 目录、共享页缓存、TEMP | 可重建暂存；启动取得权威 head，开启新的本地 WAL session，页面按 ReadView 懒加载 |
 | 每个 Keeper 副本磁盘 | `state.raft`、`state.checkpoint` | Raft 日志与完整状态快照；未归档 ACK 的持久性依赖这些副本 |
 | Keeper 内存 | redb InMemoryBackend、共享 payload arena、索引/目录/回执、缓存 | 正常 apply 的原子多表状态；通过快照与已确认 Raft 日志恢复 |
 | 对象存储 | 不可变 Segment、ArchiveCommit、Page Base、恢复 checkpoint/root；CAS 指针 | 已归档历史与跨集群恢复；不包含尚未归档的事务尾部 |
@@ -151,9 +151,10 @@ flowchart TD
 
 Keeper 在状态锁/读事务中确定本地结果和精确的远端对象引用，释放状态锁后做 S3 I/O。先选不晚于目标 LSN 的已安装基线，再由之后的 live/归档覆盖；截断后重新扩展不能复活旧页。归档推进可以改变读计划，但不改变同一 LSN 的结果。
 
-- Compute 页缓存按 history 身份隔离，键为页号与最后修改 LSN；未修改页可跨 checkpoint 与 Page Base compaction 复用。RAM 命中直接复制已验证字节，L2 固定槽位使用 pread 和 CRC32C，CLOCK 淘汰。缓存候选与已证实的可见区间持久化；重启时只在权威固定切点覆盖该区间时复用，不能把缓存当作最新 head。
-- 显式固定 LSN 的取页请求不逐批执行 quorum barrier；接收端检查本地已应用 head 能覆盖切点。获取最新 RegionView 仍执行线性化检查。该优化不提供新的跨 Compute writer lease。
-- MAIN 目录目前是内存 BTreeMap；数据缓存配额不包含完整目录、缓存索引和 SQLite pager。全节点动态预算与目录分页见[长期设计](compute-read-path-design.md)。
+- Compute 页缓存按 history 身份隔离，键为页号与最后修改 LSN；未修改页可跨 checkpoint 与 Page Base compaction 复用。RAM 命中复制已验证字节；显式启用 xFetch 时可借用并 pin 不可变 RAM 页。L2 使用跨进程 sealed extent、pread 和 CRC32C，CLOCK 淘汰并优先回收无当前候选引用的文件。后台有界写入及小文件合并避免逐页同步落盘。
+- 连续提交先使修改页失效，再推进未修改页的可见性证明；截断或提交缺口不能继承。drain/关闭持久化固定切点证明，重开后须与权威 ReadView 核对。共享池与跨进程 owner credit 分别约束 RAM、元数据、在途和物理 pin；缓存不是最新 head 的权威来源。
+- 固定 LSN 取页不逐批执行 quorum barrier，但必须有有效的持久 ReadView token，且接收端已应用 head 覆盖切点。最新 RegionView 执行线性化检查；Compute 最新读同时受 WriterSession 的有效期约束。
+- MAIN 使用四层分页 radix 目录，脏节点写回后淘汰，RAM/磁盘分别限额；驻留节点和工作缓冲还计入节点元数据预算。配置与进程共享方式见[运行文档](operations.md)，详细生命周期见[实现说明](compute-read-path-implementation.md)。
 - extent 目录分批逆序遍历，每批最多 128 项；页号范围/Bloom/truncate 摘要跳过无关段。历史较长不会仅因超过一个固定段数而拒读。
 - 节点共享 Segment 索引 LRU 为 8 MiB/128 项；前台物理 Range 缓存另为 8 MiB/128 项，并计入在途预留。
 - 前台随机 miss 读取精确 Range；连续读取可扩大为至少 256 KiB 窗口，单次 Range 至多 1 MiB，至多 4 个在途请求。邻近页读取合并；并发相同/被覆盖的 miss 合并。
@@ -190,7 +191,7 @@ WAL 帧目录只记录 Keeper 已确认事务中每页的最终帧。VFS 通过�
 
 ## 7. 异步归档与恢复投影
 
-Journal 事件包括建库、WAL 提交、WAL 会话轮转、基线安装、无 WAL 请求完成和回执过期切点。多个 stream 的事件聚合进 Region Segment，不逐事务创建对象。
+Journal 事件包括建库、WAL 提交、WAL 会话轮转、基线安装、writer owner 变化、ReadView 保留/释放、GC floor、无 WAL 请求完成和回执过期切点。多个 stream 的事件聚合进 Region Segment，不逐事务创建对象。
 
 ```mermaid
 sequenceDiagram
@@ -246,7 +247,9 @@ flowchart LR
 
 Page Base 按 stream/timeline 隔离，使用规范二进制 Manifest、Page Index、Bundle。未变化且未被截断影响的 chunk 可复用旧引用；按有界任务生成，不物化整个数据库。当前 chunk 至多 64 KiB，codec 为不压缩。
 
-Raft apply 不读写 S3，只校验已登记 plan 和安装数据；上传后未安装的对象不能进入正常读路径，重启复用持久 plan。读取旧 LSN 时保留旧基线和归档历史。当前没有远程对象 GC，不能把安装新 base 等同于可以删除旧对象。
+Raft apply 不读写 S3，只校验已登记 plan 和安装数据；上传后未安装的对象不能进入正常读路径，同一 writer epoch 重启可复用持久 plan。writer 接管原子清除旧 owner 的 plan，新 owner 重新规划，旧安装请求仍被 epoch 拒绝。
+
+远端历史 GC 通过 Raft 推进单调 floor，受 ReadView token、已安装 Base、冻结 generation 和 PITR 锚点约束。floor 归档且可恢复的 RecoveryRoot 发布后，才允许物理删除；S3 条件更新保存删除计划和批次游标，每批最多 16 个精确引用对象，响应丢失可幂等重试。恢复构建预约、已发布分支和复用 bundle 均参与存活引用判断，不用 LIST 推断可删对象。独立历史 token/分支必须显式释放，超出控制记录/引用图限额时停止 GC。安装新 Base 本身不授权删除旧对象；维护 plan/deferred 文件也不计为用户历史回收量。
 
 实现：[计划/安装状态机](../src/keeper/state/compaction.rs)、[worker](../src/keeper/node/compaction.rs)、[合并执行器](../src/storage/compaction.rs)、[对象格式](../src/formats/page_base.rs)。
 
@@ -256,7 +259,7 @@ Raft apply 不读写 S3，只校验已登记 plan 和安装数据；上传后未
 
 恢复本地完整 checkpoint，扫描 Raft 日志重建索引；由 Raft 重新确认提交边界并有序 apply。没有单独持久化的 committed 指针，磁盘存在的尾部不自动等于已提交。外部数据读取和恢复根发布经过线性化屏障；孤立 follower 不能返回旧状态冒充最新结果。
 
-Compute 只重建 `generation_start_lsn` 之后的当前 WAL 会话，MAIN 固定视图由页面读取层提供，不下载历史完整 MAIN 或重放全部历史 WAL 到本地数据库。
+Compute 取得权威 head 与保留凭证后，以该切点开启新本地 WAL session，丢弃旧 WAL/SHM；不下载和重放活跃 WAL。MAIN 由固定 ReadView 懒加载，随后原生 checkpoint 发布新的页引用。已确认数据仍由 Keeper/S3 提供，未知提交沿原 request receipt 解析，不能因新 session 而重新执行事务。
 
 ### 整个 Region 的持久副本丢失
 
@@ -311,7 +314,7 @@ CLI 还保留 frozen-generation/catalog 路径的管理工具；它们不参与�
 - 单库逻辑大小上限 100 GiB；单 WAL record 上限 64 MiB；独立的会话、Journal、快照和缓存限制见[配置说明](operations.md)。这些限制不构成已完成最大规模压力验证的承诺。
 - RPC 用于受信任内网，尚无 TLS/RPC 鉴权；对象存储凭证由运行环境提供。
 - 没有 HTTP 服务、自动放置/扩缩容、跨 Compute reader/书签服务、在线迁移或 branch API。
-- 没有 archive generation rollover、分片 ArchiveIndex、远程对象 GC 或完整跨读计划 GC pin 协议；当前保留远端历史。
+- 没有 archive generation rollover 或分片 ArchiveIndex。历史 GC 已实现，但遗弃的显式 ReadView/分支不会自动超时回收；当前保留范围和控制记录上限见[实现说明](compute-read-path-implementation.md)。
 - Compaction 是本机 worker，尚无远程 compactor 服务；大 Region 流式快照/恢复 checkpoint 尚未实现。
 - 仅接受当前 schema/version，不支持旧持久格式自动迁移或混合版本滚动升级。对象长期格式使用显式 codec，RPC/Raft 内部结构使用 bincode；具体版本常量以代码为准。
 

@@ -100,12 +100,36 @@ def main():
             script.write_text(text)
             return command(["remote-run", str(root / f"compute-{sequence}"), str(seeds), str(script)])
 
+        def wait_application_ready():
+            # Quorum-backed Raft status can become available before Meta has
+            # republished Region routes after a whole-cluster restart. An
+            # in-flight owner change can also fence a new acquisition's CAS.
+            # Probe a fresh session without replaying any user mutation;
+            # fencing an already acquired session is never retried here.
+            deadline = time.monotonic() + 25
+            while True:
+                try:
+                    assert "application-ready" in sql("SELECT 'application-ready';")
+                    return
+                except AssertionError as error:
+                    transient = (
+                        "Keeper unavailable: Region 41 is not ready",
+                        'acquire WriterSession: Err(Rejected("writer session was fenced"))',
+                    )
+                    if not any(reason in str(error) for reason in transient):
+                        raise
+                    if time.monotonic() >= deadline:
+                        raise
+                    print(f"granatum: application readiness retry: {error}", flush=True)
+                    time.sleep(0.05)
+
         try:
             for i, sock in enumerate(ports, 1):
                 sock.close()
                 start(i)
             wait_leader("meta")
             wait_leader()
+            wait_application_ready()
             sql("CREATE TABLE items(id INTEGER PRIMARY KEY, value TEXT); BEGIN; "
                 "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<200) "
                 "INSERT INTO items SELECT x, printf('value-%d',x) FROM n; COMMIT;")
@@ -116,6 +140,7 @@ def main():
             elected = wait_leader()
             assert elected != killed
             wait_leader("meta")
+            wait_application_ready()
             assert "verified|200|20100" in sql("SELECT 'verified|'||count(*)||'|'||sum(id) FROM items;")
             sql("INSERT INTO items VALUES(201,'after-failover');")
             start(killed)
@@ -156,6 +181,7 @@ def main():
                     start(i)
             wait_leader("meta")
             wait_leader()
+            wait_application_ready()
             assert "verified|201|20301" in sql("SELECT 'verified|'||count(*)||'|'||sum(id) FROM items;")
             assert "integrity|ok" in sql("SELECT 'integrity|'||integrity_check FROM pragma_integrity_check;")
             print(f"granatum: three-process Raft SQL, SIGKILL failover, whole-cluster restart and minority read gate passed ({'S3' if args.s3 else 'local'})")

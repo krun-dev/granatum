@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import random
+import shutil
 import subprocess
 import tempfile
 from typing import Any
@@ -282,12 +283,16 @@ def main() -> int:
             for suffix in ("", "-wal", "-shm"):
                 (compute / f"main.anchor{suffix}").unlink(missing_ok=True)
             pages = database_root / "page-server" / "pages"
+            if pages.is_symlink():
+                raise ValueError(f"unexpected sparse-cache symlink: {pages}")
             if pages.exists():
-                for entry in pages.iterdir():
-                    if entry.is_symlink() or not entry.is_file():
+                # The node cache contains sealed extents and owner-credit
+                # directories. Remove the entire disposable cache, retaining
+                # the guard against following links outside this test root.
+                for entry in pages.rglob("*"):
+                    if entry.is_symlink() or not (entry.is_file() or entry.is_dir()):
                         raise ValueError(f"unexpected sparse-cache entry: {entry}")
-                    entry.unlink()
-                pages.rmdir()
+                shutil.rmtree(pages)
             (database_root / "wal-service" / "state").unlink(missing_ok=True)
             command("status", str(database_root))
             run_sql("\n".join(checks))

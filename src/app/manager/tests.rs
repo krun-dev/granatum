@@ -357,15 +357,21 @@ fn capacity_evicts_only_idle_runtime_and_lease_blocks_eviction() {
 }
 
 #[test]
-fn static_slices_never_exceed_node_budgets() {
+fn cache_borrows_full_node_budget_while_wal_and_temp_keep_hard_limits() {
     let root = TestRoot::new();
     let bootstrap = identity("budget");
     let configuration = config(4);
     let manager = RuntimeManager::open(&root.0, configuration.clone(), bootstrap.clone()).unwrap();
     let lease = manager.acquire(bootstrap).unwrap();
     let status = lease.runtime().status();
-    assert!(status.page_cache_max_bytes * 4 <= configuration.node_page_cache_bytes);
-    assert!(status.page_cache_max_pages * 4 <= configuration.node_page_cache_pages as u64);
+    assert_eq!(
+        status.page_cache_max_bytes,
+        configuration.node_page_cache_bytes
+    );
+    assert_eq!(
+        status.page_cache_max_pages,
+        configuration.node_page_cache_pages as u64
+    );
     assert!(status.max_compute_wal_bytes * 4 <= configuration.node_compute_wal_bytes);
     assert!(status.max_temp_file_bytes * 4 <= configuration.node_temp_file_bytes);
     assert!(status.max_temp_bytes * 4 <= configuration.node_temp_bytes);
@@ -548,8 +554,14 @@ fn region_journal_s3_roundtrip_recovers_multiple_regions() {
         c.cluster_id.push_str("-diagnostic");
         c
     };
-    let recovered =
-        RuntimeManager::open(&destination.0, recovery_configuration(), first.clone()).unwrap();
+    // Replay authority before any Compute can acquire a new writer epoch.
+    let recovered = crate::keeper::node::KeeperHost::start(
+        &destination.0,
+        recovery_configuration().cluster_id,
+        first.clone(),
+        crate::keeper::node::KeeperInitialization::New,
+    )
+    .unwrap();
     recovered.register_region(second.clone()).unwrap();
     for id in [&first, &second] {
         let namespace = journal::Namespace {
@@ -559,8 +571,6 @@ fn region_journal_s3_roundtrip_recovers_multiple_regions() {
         };
         assert_eq!(
             crate::storage::replay::replay_archive(&store, &namespace, |event| recovered
-                .inner
-                .connection
                 .replay_journal_event(event))
             .unwrap()
             .0,
@@ -666,11 +676,11 @@ fn region_journal_s3_roundtrip_three_layer_background_reads_survive_restart() {
             );
             thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert!(lease.runtime().archive_read_stats().range_requests > 0);
     }
     drop(manager);
     // Lose disposable Compute state and cached pages; Region contains only the directory/metadata.
     fs::remove_dir_all(root.0.join("scratch")).unwrap();
+    fs::remove_dir_all(root.0.join("node-pages")).unwrap();
     let manager = RuntimeManager::open(&root.0, configuration(), second.clone()).unwrap();
     for (id, expected) in [(first, "later"), (second, "initial")] {
         let lease = manager.acquire(id).unwrap();
@@ -686,6 +696,7 @@ fn region_journal_s3_roundtrip_three_layer_background_reads_survive_restart() {
                 .unwrap(),
             Some(expected.into())
         );
+        assert!(lease.runtime().archive_read_stats().range_requests > 0);
     }
 }
 
@@ -738,11 +749,16 @@ fn journal_roundtrip(
     let destination = TestRoot::new();
     let first = identity("journal-first");
     let second = identity("journal-second");
-    let store = LoseCommitResponse {
+    let store = Arc::new(LoseCommitResponse {
         store: objects,
         fail: AtomicBool::new(true),
-    };
+    });
     let manager = RuntimeManager::open(&source.0, configuration(), first.clone()).unwrap();
+    manager
+        .inner
+        .connection
+        .bind_archive_store(store.clone())
+        .unwrap();
     for (id, value) in [(&first, "first"), (&second, "second")] {
         manager
             .acquire(id.clone())
@@ -763,7 +779,7 @@ fn journal_roundtrip(
     assert!(manager
         .inner
         .connection
-        .archive_journal_to(&store)
+        .archive_journal_to(store.as_ref())
         .unwrap_err()
         .contains("lost commit"));
     assert_eq!(
@@ -787,7 +803,7 @@ fn journal_roundtrip(
         .unwrap()
         .unwrap();
     let mut recovered_before_confirm = 0;
-    crate::storage::replay::replay_archive(&store, &namespace, |_| {
+    crate::storage::replay::replay_archive(store.as_ref(), &namespace, |_| {
         recovered_before_confirm += 1;
         Ok(())
     })
@@ -803,11 +819,16 @@ fn journal_roundtrip(
         .unwrap();
     drop(manager);
     let manager = RuntimeManager::open(&source.0, configuration(), first.clone()).unwrap();
+    manager
+        .inner
+        .connection
+        .bind_archive_store(store.clone())
+        .unwrap();
     assert_eq!(
         manager
             .inner
             .connection
-            .archive_journal_to(&store)
+            .archive_journal_to(store.as_ref())
             .unwrap()
             .unwrap()
             .revision,
@@ -833,7 +854,7 @@ fn journal_roundtrip(
         manager
             .inner
             .connection
-            .archive_journal_to(&store)
+            .archive_journal_to(store.as_ref())
             .unwrap()
             .unwrap()
             .revision,
@@ -842,7 +863,7 @@ fn journal_roundtrip(
     assert!(manager
         .inner
         .connection
-        .archive_journal_to(&store)
+        .archive_journal_to(store.as_ref())
         .unwrap()
         .is_none());
     let expected = manager
@@ -888,12 +909,18 @@ fn journal_roundtrip(
         c.cluster_id.push_str("-diagnostic");
         c
     };
-    let recovered =
-        RuntimeManager::open(&destination.0, recovery_configuration(), first.clone()).unwrap();
-    let (revision, _) = crate::storage::replay::replay_archive(&store, &namespace, |event| {
-        recovered.inner.connection.replay_journal_event(event)
-    })
+    let recovered = crate::keeper::node::KeeperHost::start(
+        &destination.0,
+        recovery_configuration().cluster_id,
+        first.clone(),
+        crate::keeper::node::KeeperInitialization::New,
+    )
     .unwrap();
+    let (revision, _) =
+        crate::storage::replay::replay_archive(store.as_ref(), &namespace, |event| {
+            recovered.replay_journal_event(event)
+        })
+        .unwrap();
     assert_eq!(revision, 2);
     // Recovery completes before exposing Compute: discard the bootstrap Runtime view.
     drop(recovered);
@@ -1461,4 +1488,132 @@ fn wal_rotation_recovers_resurrected_files_without_a_local_state_checkpoint() {
             b"obsolete diagnostic state, deliberately corrupt"
         );
     }
+}
+
+#[cfg(feature = "test-failpoints")]
+#[test]
+#[ignore = "subprocess helper; launched only by native_checkpoint_crash_process_matrix"]
+fn native_checkpoint_crash_child() {
+    let root = std::env::var("GRANATUM_CHECKPOINT_CRASH_ROOT").unwrap();
+    let id = identity("native-crash");
+    let manager = RuntimeManager::open(root, config(1), id.clone()).unwrap();
+    let lease = manager.acquire(id).unwrap();
+    let db = lease.open_database().unwrap();
+    db.exec("UPDATE t SET v=42").unwrap();
+    db.checkpoint().unwrap();
+    db.try_reset_wal().unwrap();
+    panic!("armed checkpoint/reset crash point was not reached");
+}
+
+#[cfg(feature = "test-failpoints")]
+#[test]
+fn native_checkpoint_crash_process_matrix() {
+    for point in [
+        "compute-before-main-publish",
+        "compute-after-main-publish",
+        "compute-before-native-wal-reset",
+        "compute-after-native-wal-reset",
+    ] {
+        for lose_cache in [false, true] {
+            let root = TestRoot::new();
+            let id = identity("native-crash");
+            let compute;
+            {
+                let manager = RuntimeManager::open(&root.0, config(1), id.clone()).unwrap();
+                let lease = manager.acquire(id.clone()).unwrap();
+                compute = lease.runtime().anchor_path.parent().unwrap().to_path_buf();
+                let db = lease.open_database().unwrap();
+                db.exec("CREATE TABLE t(v INTEGER); INSERT INTO t VALUES(41)")
+                    .unwrap();
+            }
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "app::manager::tests::native_checkpoint_crash_child",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env("GRANATUM_CHECKPOINT_CRASH_ROOT", &root.0)
+                .env("GRANATUM_FAILPOINT", point)
+                .output()
+                .unwrap();
+            assert_eq!(
+                output.status.code(),
+                Some(86),
+                "{point}: {} {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            if lose_cache {
+                // Losing the entire disposable Compute tree also removes MAIN
+                // directory, WAL and SHM, so restart cannot use a lucky WAL tail.
+                fs::remove_dir_all(&compute).unwrap();
+            }
+            let manager = RuntimeManager::open(&root.0, config(1), id.clone()).unwrap();
+            let lease = manager.acquire(id).unwrap();
+            let db = lease.open_database().unwrap();
+            assert_eq!(
+                db.query_text("SELECT v FROM t").unwrap().as_deref(),
+                Some("42")
+            );
+            assert_eq!(
+                db.query_text("PRAGMA integrity_check").unwrap().as_deref(),
+                Some("ok")
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "subprocess helper; parent provides isolated node cache configuration"]
+fn configured_node_cache_child() {
+    let root = PathBuf::from(std::env::var_os("GRANATUM_MANAGER_CACHE_TEST_ROOT").unwrap());
+    let a = RuntimeManager::open(root.join("a"), config(1), identity("shared-a")).unwrap();
+    let b = RuntimeManager::open(root.join("b"), config(1), identity("shared-b")).unwrap();
+    let la = a.acquire(identity("shared-a")).unwrap();
+    let lb = b.acquire(identity("shared-b")).unwrap();
+    let da = la.open_database().unwrap();
+    let db = lb.open_database().unwrap();
+    da.exec("CREATE TABLE data(v); INSERT INTO data VALUES(11)")
+        .unwrap();
+    db.exec("CREATE TABLE data(v); INSERT INTO data VALUES(22)")
+        .unwrap();
+    assert_eq!(
+        da.query_text("SELECT v FROM data").unwrap().as_deref(),
+        Some("11")
+    );
+    assert_eq!(
+        db.query_text("SELECT v FROM data").unwrap().as_deref(),
+        Some("22")
+    );
+    assert!(root.join("shared/LIMITS").exists());
+    assert!(!root.join("a/node-pages").exists());
+    assert!(!root.join("b/node-pages").exists());
+    let owners = fs::read_dir(root.join("shared/owners")).unwrap().count();
+    assert_eq!(
+        owners, 1,
+        "same-process managers did not borrow the same node pool"
+    );
+}
+
+#[test]
+fn configured_node_cache_is_shared_by_independent_managers() {
+    let root = TestRoot::new();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "app::manager::tests::configured_node_cache_child",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("GRANATUM_MANAGER_CACHE_TEST_ROOT", &root.0)
+        .env("GRANATUM_NODE_CACHE_ROOT", root.0.join("shared"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

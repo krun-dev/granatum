@@ -39,6 +39,15 @@ pub(super) struct DurableLog {
     purged: Option<LogId<NodeId>>,
     poisoned: bool,
 }
+impl Drop for DurableLog {
+    fn drop(&mut self) {
+        // Ownership belongs to this log, not to a descriptor temporarily
+        // inherited by a concurrent fork before exec closes CLOEXEC files.
+        // Closing alone leaves flock held until that duplicate also closes.
+        let _ = self.file.unlock();
+    }
+}
+
 impl DurableLog {
     pub fn open(path: PathBuf, metadata_exists: bool) -> Result<Self, String> {
         reject_symlink_components(&path, "Raft append log", true)?;

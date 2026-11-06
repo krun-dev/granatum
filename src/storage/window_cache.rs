@@ -7,7 +7,8 @@ use crate::support::path_safety::reject_symlink_components;
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::Write;
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -51,6 +52,7 @@ struct Job {
 }
 struct State {
     entries: VecDeque<Entry>,
+    fds: VecDeque<(String, Arc<File>)>,
     jobs: Vec<(String, Arc<Job>)>,
     stats: WindowStats,
     stopped: bool,
@@ -146,6 +148,7 @@ impl WindowCache {
             store,
             state: Mutex::new(State {
                 entries,
+                fds: VecDeque::new(),
                 jobs: Vec::new(),
                 stats,
                 stopped: false,
@@ -195,7 +198,7 @@ impl WindowCache {
                 return Err("fast cache stopped".into());
             }
             if let Some(i) = state.entries.iter().position(|e| e.name == name) {
-                let result = shared.disk_read(&name, size, offset, length);
+                let result = shared.disk_read(&mut state, &name, size, offset, length);
                 if let Ok(bytes) = result {
                     if checksum(&bytes) == chunk.checksum {
                         let entry = state.entries.remove(i).unwrap();
@@ -322,6 +325,7 @@ impl Shared {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
             Err(e) => return Err(e.to_string()),
         }
+        state.fds.retain(|(name, _)| name != &entry.name);
         state.stats.resident_bytes -= entry.size;
         state.entries.remove(i);
         state.stats.evictions += 1;
@@ -329,28 +333,40 @@ impl Shared {
     }
     fn disk_read(
         &self,
+        state: &mut State,
         name: &str,
         size: u64,
         offset: usize,
         length: usize,
     ) -> Result<Vec<u8>, String> {
-        let path = self.root.join(name);
-        if !fs::symlink_metadata(&path)
-            .map_err(|e| e.to_string())?
-            .file_type()
-            .is_file()
-        {
-            return Err("cache entry is not a regular file".into());
-        }
-        let mut file = File::open(path).map_err(|e| e.to_string())?;
-        if file.metadata().map_err(|e| e.to_string())?.len() != size {
-            return Err("window size mismatch".into());
-        }
-        file.seek(SeekFrom::Start(offset as u64))
-            .map_err(|e| e.to_string())?;
+        let file = if let Some(i) = state.fds.iter().position(|(n, _)| n == name) {
+            let entry = state.fds.remove(i).unwrap();
+            let file = entry.1.clone();
+            state.fds.push_back(entry);
+            file
+        } else {
+            let path = self.root.join(name);
+            if !fs::symlink_metadata(&path)
+                .map_err(|e| e.to_string())?
+                .file_type()
+                .is_file()
+            {
+                return Err("cache entry is not a regular file".into());
+            }
+            let file = File::open(path).map_err(|e| e.to_string())?;
+            if file.metadata().map_err(|e| e.to_string())?.len() != size {
+                return Err("window size mismatch".into());
+            }
+            let file = Arc::new(file);
+            while state.fds.len() >= 64 {
+                state.fds.pop_front();
+            }
+            state.fds.push_back((name.into(), file.clone()));
+            file
+        };
         let mut bytes = vec![0; length];
-        file.read_exact(&mut bytes).map_err(|e| e.to_string())?;
-        let _ = file.set_modified(std::time::SystemTime::now());
+        file.read_exact_at(&mut bytes, offset as u64)
+            .map_err(|e| e.to_string())?;
         Ok(bytes)
     }
     fn admit_get(&self, demand: bool) -> Result<(), String> {

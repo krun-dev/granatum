@@ -426,7 +426,7 @@ pub enum ClientError {
     Invalid(String),
     Discovery(String),
     RouteUnavailable(RegionId),
-    CommitOutcomeUnknown,
+    CommitOutcomeUnknown(String),
     StalePlacement(u64),
     Fenced(u64),
     RequestConflict,
@@ -442,7 +442,9 @@ impl fmt::Display for ClientError {
             Self::RouteUnavailable(region) => {
                 write!(formatter, "no reachable Keeper for Region {region}")
             }
-            Self::CommitOutcomeUnknown => formatter.write_str("Keeper commit outcome is unknown"),
+            Self::CommitOutcomeUnknown(reason) => {
+                write!(formatter, "Keeper commit outcome is unknown: {reason}")
+            }
             Self::StalePlacement(epoch) => {
                 write!(formatter, "database placement was fenced at epoch {epoch}")
             }
@@ -622,8 +624,8 @@ impl KeeperClient {
                         return Err(ClientError::StalePlacement(current_epoch))
                     }
                     Err(RpcError::Unavailable(_)) => continue,
-                    Err(RpcError::OutcomeUnknown(_)) => {
-                        return self.resolve_unknown(request, &route);
+                    Err(RpcError::OutcomeUnknown(reason)) => {
+                        return self.resolve_unknown(request, reason);
                     }
                     Err(RpcError::Fenced {
                         current_writer_epoch,
@@ -660,7 +662,7 @@ impl KeeperClient {
     fn resolve_unknown(
         &self,
         request: &AppendCommitRequest,
-        _: &RegionRoute,
+        initial_reason: String,
     ) -> Result<CommitReceipt, ClientError> {
         #[derive(Clone, Copy)]
         enum ResolutionStep {
@@ -669,6 +671,7 @@ impl KeeperClient {
         }
 
         let mut step = ResolutionStep::QueryStatus;
+        let mut last_reason = "no authoritative status received".to_owned();
         // A single unknown outcome may require status -> append -> status.
         // Keep that recovery finite while allowing every configured route
         // refresh to make progress through both halves of the exchange.
@@ -706,12 +709,20 @@ impl KeeperClient {
                                 advanced = true;
                                 break;
                             }
-                            Ok(CommitStatus::Expired { .. }) => {
-                                return Err(ClientError::CommitOutcomeUnknown)
+                            Ok(CommitStatus::Expired { receipt_floor_lsn }) => {
+                                return Err(ClientError::CommitOutcomeUnknown(format!(
+                                    "{initial_reason}; receipt expired at LSN {receipt_floor_lsn}"
+                                )))
                             }
-                            Ok(CommitStatus::Unknown)
-                            | Err(RpcError::Unavailable(_))
-                            | Err(RpcError::HistoryCompacted { .. }) => continue,
+                            Ok(CommitStatus::Unknown) => {
+                                last_reason = format!("{endpoint}: status is unknown");
+                            }
+                            Err(
+                                error @ (RpcError::Unavailable(_)
+                                | RpcError::HistoryCompacted { .. }),
+                            ) => {
+                                last_reason = format!("{endpoint}: {error}");
+                            }
                             Err(RpcError::NotLeader {
                                 leader_hint: Some(leader),
                                 ..
@@ -739,14 +750,18 @@ impl KeeperClient {
                             Err(RpcError::Rejected(message)) => {
                                 return Err(ClientError::Rejected(message))
                             }
-                            Err(RpcError::ArchiveBackpressure { .. }) => {
+                            Err(error @ RpcError::ArchiveBackpressure { .. }) => {
                                 // A later admission timeout does not resolve an earlier uncertain attempt.
-                                return Err(ClientError::CommitOutcomeUnknown);
+                                return Err(ClientError::CommitOutcomeUnknown(format!(
+                                    "{initial_reason}; status resolution: {error}"
+                                )));
                             }
                             Err(RpcError::Protocol(message)) => {
                                 return Err(ClientError::Protocol(message))
                             }
-                            Err(RpcError::OutcomeUnknown(_)) => continue,
+                            Err(RpcError::OutcomeUnknown(reason)) => {
+                                last_reason = format!("{endpoint}: {reason}");
+                            }
                         }
                     }
                 }
@@ -769,8 +784,11 @@ impl KeeperClient {
                             }) if route.members.contains(&leader) => {
                                 self.set_leader_hint(request.region_id, leader);
                             }
-                            Err(RpcError::Unavailable(_)) => continue,
-                            Err(RpcError::OutcomeUnknown(_)) => {
+                            Err(RpcError::Unavailable(reason)) => {
+                                last_reason = format!("{endpoint}: {reason}");
+                            }
+                            Err(RpcError::OutcomeUnknown(reason)) => {
+                                last_reason = format!("{endpoint}: {reason}");
                                 step = ResolutionStep::QueryStatus;
                                 advanced = true;
                                 break;
@@ -794,9 +812,11 @@ impl KeeperClient {
                             Err(RpcError::Rejected(message)) => {
                                 return Err(ClientError::Rejected(message))
                             }
-                            Err(RpcError::ArchiveBackpressure { .. }) => {
+                            Err(error @ RpcError::ArchiveBackpressure { .. }) => {
                                 // A later admission timeout does not resolve an earlier uncertain attempt.
-                                return Err(ClientError::CommitOutcomeUnknown);
+                                return Err(ClientError::CommitOutcomeUnknown(format!(
+                                    "{initial_reason}; same-request resolution: {error}"
+                                )));
                             }
                             Err(RpcError::Protocol(message)) => {
                                 return Err(ClientError::Protocol(message))
@@ -826,7 +846,9 @@ impl KeeperClient {
             }
             break;
         }
-        Err(ClientError::CommitOutcomeUnknown)
+        Err(ClientError::CommitOutcomeUnknown(format!(
+            "{initial_reason}; resolution exhausted: {last_reason}"
+        )))
     }
 
     pub(crate) fn route_endpoints(

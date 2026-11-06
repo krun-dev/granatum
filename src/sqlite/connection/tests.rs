@@ -205,6 +205,7 @@ fn execution_limits_bound_sql_values_and_vm_work() {
             || interrupted.contains(&format!("rc={}", ffi::SQLITE_INTERRUPT)),
         "unexpected VM-budget error: {interrupted}"
     );
+    assert!(interrupted.contains("SQL VM step budget exhausted"));
     // An interrupted request must not poison the next request's budget.
     assert_eq!(
         database.query_text("SELECT 7").unwrap(),
@@ -220,15 +221,21 @@ fn progress_deadline_is_fail_closed_and_context_is_stable() {
         progress_interval_ops: 1,
         ..ExecutionLimits::default()
     };
-    let progress = Box::new(ProgressState::default());
+    let progress = Box::new(ProgressState {
+        session: crate::runtime::engine::session::SessionClock::for_test(),
+        active: Mutex::new(None),
+        interrupt_reason: AtomicU8::new(0),
+    });
     let guard = progress.arm(&limits).unwrap();
     std::thread::sleep(Duration::from_millis(1));
     let context = (&*progress as *const ProgressState)
         .cast_mut()
         .cast::<c_void>();
     assert_eq!(unsafe { progress_callback(context) }, 1);
+    assert_eq!(progress.reason(), "SQL execution deadline exceeded");
     drop(guard);
     assert_eq!(unsafe { progress_callback(context) }, 1);
+    assert_eq!(progress.reason(), "execution budget was not armed");
 }
 
 #[test]

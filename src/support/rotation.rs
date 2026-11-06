@@ -6,13 +6,11 @@ pub enum Stage {
     GetView,
     SwitchRpc,
     InstallView,
-    LocalSync,
 }
 #[derive(Clone, Copy)]
 #[repr(usize)]
 pub enum Read {
     KeeperPages,
-    RegionTail,
     S3Range,
     S3Object,
 }
@@ -33,7 +31,6 @@ mod enabled {
     pub struct Span {
         ms: f64,
         keeper_pages: Reads,
-        region_tail: Reads,
         s3_range: Reads,
         s3_object: Reads,
     }
@@ -41,7 +38,7 @@ mod enabled {
     struct Active {
         stage: Option<usize>,
         keeper_switched: bool,
-        spans: [Span; 5],
+        spans: [Span; 4],
         started: Option<Instant>,
     }
     #[derive(serde::Serialize)]
@@ -57,7 +54,6 @@ mod enabled {
         get_view: Span,
         switch_rpc: Span,
         install_view: Span,
-        local_sync: Span,
     }
     #[derive(Default, serde::Serialize)]
     pub struct History {
@@ -100,7 +96,7 @@ mod enabled {
             let active = ACTIVE.with(|a| a.replace(self.previous.take())).unwrap();
             let total_ms = self.start.elapsed().as_secs_f64() * 1000.0;
             let accounted: f64 = active.spans.iter().map(|s| s.ms).sum();
-            let [checkpoint, get_view, switch_rpc, install_view, local_sync] = active.spans;
+            let [checkpoint, get_view, switch_rpc, install_view] = active.spans;
             let sample = Sample {
                 threshold_bytes: self.threshold,
                 forced: self.forced,
@@ -113,7 +109,6 @@ mod enabled {
                 get_view,
                 switch_rpc,
                 install_view,
-                local_sync,
             };
             let mut history = HISTORY.lock().unwrap_or_else(|e| e.into_inner());
             if history.samples.len() == LIMIT {
@@ -171,7 +166,6 @@ mod enabled {
                 let s = &mut a.spans[stage];
                 let r = match kind {
                     Read::KeeperPages => &mut s.keeper_pages,
-                    Read::RegionTail => &mut s.region_tail,
                     Read::S3Range => &mut s.s3_range,
                     Read::S3Object => &mut s.s3_object,
                 };

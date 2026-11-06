@@ -131,15 +131,40 @@ python3 scripts/benchmark-read-path.py \
 
 原始每条延迟、计数快照和 stderr 保留在输出目录，不删除或覆盖已有数据库。`startup_ms`、`warmup_ms` 与计时查询分开记录。
 
-## 尚未完成的最终设计项
+## 最终架构落地进度（codex/compute-final-architecture）
 
-这版没有把以下内容包装成已经实现或验收：
+本节更新实现状态；前文性能数字来自旧版本，不能用于证明本分支的性能。
 
-1. MAIN 目录仍为内存 BTreeMap，未实现分页 radix tree 与独立元数据配额；当前数据缓存有界不代表全库目录/RSS 有界。
-2. 每 Runtime 静态预算，未实现节点动态共享预算、跨进程 sealed extent 共享与全局 pin 内存核算。
-3. 未新增可续租 WriterSession、跨 Compute handoff 和严格实时新鲜读契约；仍依赖现有 writer ownership 和 RegionView。
-4. 未新增持久 ReadView retention token 与远程 GC 协议；现有远端历史仍保留。缓存淘汰后可重建不等于已验证任意历史 GC 后可重建。
-5. 启动仍重建活跃 WAL，未实现最终设计的 lazy head ReadView 启动。xFetch/mmap、有界异步 Compute 预取、后台 L2 写入及 Keeper FD/window 热路径优化也未完成。
-6. 真实三机网络、等总内存预算、长期写读混合与长事务压力还需专门验收；当前读测试不能证明提交额外成本小于 10%。
+已落地：
 
-上述是最终方案的待实现工作，不是要长期保留的兼容模式。当前分支适合审查和继续落地，不应仅凭热读比值就宣布整个最终架构达到生产验收。
+- MAIN 使用四层分页 radix 目录；脏节点先写回再淘汰。目录 RAM/磁盘分别限额，节点和工作缓冲同时计入节点元数据预算。目录仍是可丢弃的本地派生状态，不作为恢复权威。
+- RuntimeManager 的所有库动态借用一个节点缓存池。独立 RuntimeManager 和直接 Runtime 都可设置相同的绝对路径 `GRANATUM_NODE_CACHE_ROOT`，跨进程接入同一节点池；未设置时池位于各 Manager 根目录。多个 Compute 进程通过带内核文件锁的 owner credits 共享 RAM、元数据和在途配额；进程崩溃后回收 credit，不按 PID 或心跳超时猜测。RAM pin 在条目淘汰后仍计费，最后一个引用释放后才归还。
+- L2 改为不可变 sealed extent；跨进程复用，读取持共享文件锁，删除必须取得排他锁。后台有界队列写 L2；磁盘发布使用独立 DISK 锁，不持有内存额度互斥锁或 CONTROL 锁。前台额度申请/释放不等待后台磁盘 I/O，回归测试用阻塞发布验证。仅扫描尚未封存的候选集合，空闲维护不遍历全缓存。每个条目的保守元数据计费包含该集合。自身发布的 extent 不再重复导入，CLOCK 淘汰不会触发旧文件重载；元数据配额先于页数上限耗尽时，先回收本进程冷条目再申请额度。MAIN 按实际申请字节回收并在索引锁内预留；跨进程可回收额度采用 2 秒重试窗口。后台 L2 按约 100 ms 节奏合并待写工作，使用有界元数据缓冲和 vectored I/O，避免小文件频繁与 WAL fsync 竞争；显式 drain/关闭仍立即 flush。候选索引须经权威版本或可见区间选中后才能使用。最多 4096 个 extent，数据/proof 分别保留 3584/512 个文件槽位并独立限制 proof 空间。后台每周期最多发布一个 4 MiB 批次；达到小文件维护阈值后，最多选择 32 个未被 pin 的小数据文件，使用有额度的缓冲合并，避免文件数量先于字节额度耗尽。读取 FD 缓存最多 64 个，合并额外持有最多 32 个输入 FD。
+- 每个历史身份/页号仅索引最新候选。新版本替换旧候选并跳过尚未落盘的过期队列项，避免写入旧版本挤掉未修改工作集；旧读者已持有的 RAM pin 保持有效和计费，历史 miss 仍按 ReadView 从权威存储重建。CLOCK 清理摊销执行，不在每次提交时遍历整个缓存。 连续 ACK 链以共享切点证明未修改候选在新视图仍可见；先使所有修改页失效（包括未准入新字节的页），截断和提交缺口不继承证明，迟到历史读只能认证其实际切点。drain/Runtime 关闭批量持久化固定切点证明。L2 维护 extent 的当前候选计数，优先删除过期版本占比高的文件；不在每次提交时扫描全缓存。
+- Compaction 在远端 anchor 读取期间遇到归档推进，且 Raft 明确拒绝过期计划时，最多重新取得上下文规划 8 次；未知提交结果不进入此重试。
+- WriterSession 接管时，在同一状态机更新中清除旧 owner 的持久 compaction plan；新 owner 从当前权威状态重新规划。旧 owner 的在途安装仍由 epoch 拒绝，避免接管后旧计划永久阻塞压实。
+- S3 私有缓冲 Range GET 保留 OpenDAL 临时错误分类，接收部分响应后断连会丢弃该次缓冲并按既有有界策略重试。权限错误保持永久失败，已交给流式调用方的数据不自动重试。
+- WriterSession 的 owner/epoch 经 Raft 持久化并进入归档事件。后台续租；新 Compute 接管提升 epoch。Compute 以请求发送时刻起算 4 秒有效期，Keeper 保留 5 秒，leader 换届对其他 owner 隔离 5 秒。使用包含休眠时间的 elapsed clock，不依赖 NTP 墙钟；仍要求两端 elapsed-clock 漂移不超过预留的 1 秒余量。会话过期时热 pager 也不能继续提供最新读；可经权威续租确认同一 owner/epoch 后恢复。长 SQL 在进度回调及返回边界检查会话。
+- 接管以已提交 head 开始新的本地 WAL session，打开 SQLite 前丢弃旧 WAL/SHM；删除了启动下载和重放整个活跃 WAL 的路径。未知提交仍通过原有 request receipt 机制解析。
+- xFetch/xUnfetch 借用不可变 RAM 页，引用和元数据计入节点预算；不映射本地 anchor。通过 `GRANATUM_COMPUTE_MMAP_BYTES` 显式启用，基准默认仍为 0。
+- Compute 顺序预取使用每缓存池 2 个 worker、最多 8 个排队任务，并对编码/解码缓冲预留在途 credit。迟到响应只填充不可变缓存，不修改 MAIN。显式预热 drain 等待预取和 L2 写入完成。
+- Keeper window 命中复用最多 64 个 FD，使用 pread，去掉逐次 open/seek/mtime 更新；仍按权威 chunk checksum 验证返回数据。
+- Keeper payload 回收按 MVCC 读者代际追踪退休对象，较新的重叠读者不再阻止旧对象回收；每次回收最多 1024 个对象，新发布对象由扫描高水位保护。服务二进制采用固定版本 mimalloc 管理 Rust 分配，减少跨工作线程的大缓冲释放后保留；库调用方保留选择进程分配器的权利。逻辑额度仍不能单独代表进程 RSS。
+
+阶段验证：全功能 Rust 单元测试 macOS 287 通过、11 条环境/规模或子进程辅助测试跳过，Linux release 282 通过、10 条跳过；SQLite SQLTest 2030 通过、21 条已登记跳过、0 错误。专项覆盖跨进程 extent/pin、崩溃 credit 回收、跨库元数据回收、mmap 指针生命周期、失效 Compute 热读拒绝、writer 接管、lazy head 启动、leader 切换和归档回放。最终生产实现完成后重新通过 100 MiB 事务、累计超过 128 MiB journal、完整 MinIO 故障链和六组真实 TOS 集成；11 个提交/恢复及 8 个 native checkpoint/reset 崩溃专项记录也一并保留。逐项证据与运行版本见[最终正确性验收](../benchmarks/2026-11-06-final-architecture/correctness.md)。
+
+ReadView 保留凭证已进入 Raft、快照和归档回放，批量取页校验 token 与保留切点。每个 stream 最多 64 个 token。完整 native checkpoint 后才发布新的 MAIN resolver 和 token；部分回填保持旧 floor。已复制的页引用和异步预取持有旧 token 的 Arc，后台仅在最后一个 I/O 引用释放后注销 token。发布失败仍保留旧 floor，不把成功的 SQLite checkpoint 改成失败。接管后旧 epoch 的 WAL reset/freeze 请求也被 Raft 状态机拒绝。
+
+专项验证包括：Keeper 重启后 token 仍可读取旧切点、释放后拒绝读取、未知 token 拒绝、长事务阻止推进 floor、最后一个 I/O pin 释放后注销、缓存清空后新视图重读，以及旧 epoch 的控制请求拒绝。跨进程 sealed extent 扫描在临时解码 credit 不足时保留重试，不能误记为已完整扫描。RAM、元数据、在途缓冲和磁盘分别发布回收压力，避免在途额度竞争误淘汰 L2 索引；共享缓存专项连续 12 轮通过，最后缓存专项 11 项通过。显式 drain 会等 RAM-only 候选完成落盘或返回额度超时；后台索引扫描仍可持有已计费的解码缓冲。Raft 日志 owner 关闭时主动解锁，覆盖子进程临时继承 FD 后父进程重开的情况。
+
+远端历史 GC 已落地：
+
+- Keeper 通过 Raft 推进单调 `gc_floor`，受持久 ReadView、已安装 Base、冻结 generation 和 PITR 锚点约束。新读者抢先取得保留凭证时，拒绝推进并取消未开始删除的计划。
+- 先把 floor 归档并发布可恢复的 RecoveryRoot，再允许物理删除。S3 条件更新持久化计划、删除开关和批次游标；每批最多 16 个精确引用对象，响应丢失时幂等重试。不依赖 LIST 判断对象是否可删。
+- 复用 bundle、恢复分支和 PITR lineage 都参与存活引用检查。恢复先取得带随机 nonce 的构建预约，在发布目标指针前登记持久依赖根；过期的构建者不能使用后来的预约发布。独立历史 token 和已发布分支的依赖保留属于显式保留契约，不自动超时删除。
+- 已完成的 archive revision 进入高水位；仍被分支引用的候选单独保存，后续重新检查。Keeper 元数据和恢复 checkpoint 中低于 floor 的历史索引也分批清理。
+- 本地测试实际删除对象、注入删除回包丢失，销毁所有 Keeper 本地状态后，仍能重建当前库和旧恢复分支，并拒绝已经越过保留边界的历史读取。
+
+本分支不做旧格式兼容；Keeper 状态格式为 v18，RPC 为 27/28（普通/基准）。单个 stream 最多 64 个 ReadView token；远端 GC 控制记录最多 1 MiB、恢复依赖最多 1024 个、单次引用图最多 200000 个对象，超过限额明确停止 GC，不放宽存活判断。GC plan 和 deferred 引用文件属于维护元数据，不计为用户历史数据的回收量。
+
+数据、元数据及 pin 配额不等于整个进程 RSS 上限；SQLite pager、Keeper、网络缓冲和 OS page cache 由性能验收的 cgroup 总内存上限共同约束。正式对比使用 4 GiB 聚合内存：单机与 SQLite 各 4 GiB，三机分别 2/1/1 GiB。五轮交替顺序，冷/热分开，含持续混合、长读事务和提交缓存开关对照；正式结果和原始数据生成后再填写验收结论。

@@ -103,6 +103,7 @@ impl PersistentStateMachine {
             archived_lsn: head.archived_lsn,
             commit_lsn: head.commit_lsn,
             writer_epoch: head.writer_epoch,
+            writer_owner: head.writer_owner,
             wal_generation: head.wal_generation,
             generation_start_lsn: head.generation_start_lsn,
             generation_start_page_count: head.generation_start_page_count,
@@ -274,6 +275,11 @@ impl PersistentStateMachine {
             head.base_lsn
         };
         let commit_lsn = head.commit_lsn;
+        if at_lsn < head.retention.gc_floor {
+            return Err(RpcError::HistoryCompacted {
+                compacted_lsn: head.retention.gc_floor,
+            });
+        }
         if base_lsn < compacted_lsn {
             return Err(RpcError::HistoryCompacted { compacted_lsn });
         }
@@ -388,6 +394,27 @@ impl PersistentStateMachine {
             archive_cursor,
             page_base,
         })
+    }
+
+    pub async fn validate_read_view(
+        &self,
+        identity: &WalIdentityV1,
+        token: &[u8; 32],
+        at_lsn: u64,
+    ) -> Result<(), RpcError> {
+        let state = self.state.read().await;
+        let GroupState::Region(region) = &state.group else {
+            return Err(RpcError::Protocol("Meta has no ReadView".into()));
+        };
+        let stream = Self::validate_region_identity(region, identity)?;
+        let head = self.load_head(&stream)?.ok_or(RpcError::StreamNotFound)?;
+        validate_stream_placement(&head, identity)?;
+        if at_lsn > head.commit_lsn || !head.retention.permits(token, at_lsn) {
+            return Err(RpcError::Rejected(
+                "ReadView token expired, unknown, or outside its retained cut".into(),
+            ));
+        }
+        Ok(())
     }
 
     pub async fn page_read_plan(

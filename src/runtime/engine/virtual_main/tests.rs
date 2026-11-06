@@ -62,7 +62,7 @@ fn native_checkpoint_keeps_old_readers_and_unmodified_page_versions() {
     let f = Fixture::new();
     let writer = f.db();
     seed(&writer);
-    let before = f.runtime.main.read().unwrap().pages.clone();
+    let before = f.runtime.main.read().unwrap().pages.collect(1024);
     let pinned = f.runtime.open_main_handle();
     let reader = f.db();
     reader.exec("BEGIN").unwrap();
@@ -79,7 +79,7 @@ fn native_checkpoint_keeps_old_readers_and_unmodified_page_versions() {
     let (log, done) = writer.checkpoint().unwrap();
     assert_eq!(log, done);
     assert_eq!(sum(&reader), 24);
-    let after = f.runtime.main.read().unwrap().pages.clone();
+    let after = f.runtime.main.read().unwrap().pages.collect(1024);
     let unchanged = before
         .iter()
         .filter(|(p, r)| after.get(p).is_some_and(|n| n.key == r.key))
@@ -218,6 +218,157 @@ fn restart_reuses_authorized_page_versions_without_fetching_the_working_set() {
         0,
         "restart fetched an already authorized L2 page"
     );
+    assert!(runtime.page_cache.stats().disk_hits > 0);
+    drop(db);
+    drop(vfs);
+    drop(runtime);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn mmap_pins_survive_checkpoint_replacement_and_cache_eviction() {
+    let f = Fixture::new();
+    let db = f.db();
+    seed(&db);
+    let handle = f.runtime.open_main_handle();
+    let pointer = f
+        .runtime
+        .fetch_main(&handle, 0, SQLITE_PAGE_SIZE)
+        .unwrap()
+        .unwrap();
+    let before =
+        unsafe { std::slice::from_raw_parts(pointer as *const u8, SQLITE_PAGE_SIZE) }.to_vec();
+    assert_eq!(
+        f.runtime.fetch_main(&handle, 0, SQLITE_PAGE_SIZE).unwrap(),
+        Some(pointer)
+    );
+    db.exec("UPDATE t SET v=123 WHERE id=1").unwrap();
+    db.checkpoint().unwrap();
+    f.runtime.page_cache.clear().unwrap();
+    assert_eq!(
+        unsafe { std::slice::from_raw_parts(pointer as *const u8, SQLITE_PAGE_SIZE) },
+        before
+    );
+    assert!(Runtime::unfetch_main(&handle, 0, 0).is_err());
+    Runtime::unfetch_main(&handle, 0, pointer).unwrap();
+    Runtime::unfetch_main(&handle, 0, pointer).unwrap();
+    Runtime::unfetch_main(&handle, 0, 0).unwrap();
+    assert!(Runtime::unfetch_main(&handle, 0, pointer).is_err());
+    f.runtime.close_main_handle();
+    assert_eq!(sum(&db), 123);
+    if std::env::var_os("GRANATUM_COMPUTE_MMAP_BYTES").is_some() {
+        // A backfilled WAL can still serve reads without consulting MAIN.
+        // Reset it, populate the cache, then release SQLite's own pager so the
+        // measured scan must use resident MAIN candidates through xFetch.
+        assert!(db.try_reset_wal().unwrap());
+        db.release_pager();
+        assert_eq!(sum(&db), 123);
+        db.release_pager();
+        let pins = f.runtime.page_cache.stats().pin_acquisitions;
+        assert_eq!(sum(&db), 123);
+        assert!(
+            f.runtime.page_cache.stats().pin_acquisitions > pins,
+            "SQLite never used xFetch for the resident MAIN scan"
+        );
+    }
+}
+
+#[test]
+fn checkpoint_advances_retention_only_after_full_backfill_and_retires_after_last_io() {
+    let f = Fixture::new();
+    let writer = f.db();
+    seed(&writer);
+    let old = f.runtime.main.read().unwrap().retained.clone().unwrap();
+    let reader = f.db();
+    reader.exec("BEGIN").unwrap();
+    assert_eq!(sum(&reader), 0);
+    writer.exec("UPDATE t SET v=7 WHERE id=1").unwrap();
+    let (log, done) = writer.checkpoint().unwrap();
+    assert!(done < log);
+    assert_eq!(
+        f.runtime
+            .main
+            .read()
+            .unwrap()
+            .retained
+            .as_ref()
+            .unwrap()
+            .token,
+        old.token
+    );
+    reader.exec("COMMIT").unwrap();
+    let (log, done) = writer.checkpoint().unwrap();
+    assert_eq!(log, done);
+    let current = f.runtime.main.read().unwrap().retained.clone().unwrap();
+    assert!(current.floor > old.floor);
+    assert_ne!(current.token, old.token);
+    let read = |token, cut| {
+        f.runtime.keeper_rpc.read_pages(
+            &f.runtime.keeper_endpoint,
+            &f.runtime.identity,
+            vec![1],
+            0,
+            cut,
+            token,
+        )
+    };
+    // The local Arc represents a remote foreground read or queued prefetch.
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    assert!(read(old.token, old.floor).is_ok());
+    let (token, cut) = (old.token, old.floor);
+    drop(old);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while read(token, cut).is_ok() {
+        assert!(
+            std::time::Instant::now() < until,
+            "retired view was never released"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    f.runtime.page_cache.clear().unwrap();
+    writer.release_pager();
+    assert_eq!(sum(&writer), 7);
+    assert!(read(current.token, current.floor).is_ok());
+}
+
+#[test]
+fn restart_after_hot_updates_reuses_unchanged_pages_without_a_post_write_scan() {
+    let mut f = Fixture::new();
+    {
+        let db = f.db();
+        seed(&db);
+        assert_eq!(sum(&db), 0);
+        f.runtime.page_cache.drain().unwrap();
+        for _ in 0..60 {
+            db.exec("UPDATE t SET v=v+1 WHERE id=1").unwrap();
+            db.checkpoint().unwrap();
+            assert!(db.try_reset_wal().unwrap());
+        }
+        // No full scan stamps the unchanged pages at the final cut.
+    }
+    let root = f.root.clone();
+    let identity = f.runtime.identity.clone();
+    f.keep = true;
+    drop(f);
+    let runtime = Arc::new(
+        Runtime::open(
+            &root,
+            RuntimeConfig::new_unsafe_local(identity, "native-main-test".into()).unwrap(),
+        )
+        .unwrap(),
+    );
+    let vfs = Arc::new(RegisteredVfs::new(runtime.clone()).unwrap());
+    let db = Database::open(&vfs).unwrap();
+    assert_eq!(sum(&db), 60);
+    let calls = runtime.page_rpc_calls.load(Ordering::Relaxed);
+    if cfg!(feature = "benchmarks") && std::env::var("BENCH_COMMIT_CACHE").as_deref() == Ok("false")
+    {
+        // The deliberately unadmitted modified page may need one read. All
+        // unchanged pages must still reuse their persisted visibility proof.
+        assert!(calls <= 1, "unchanged working set was fetched: {calls}");
+    } else {
+        assert_eq!(calls, 0, "restart fetched an already authorized L2 page");
+    }
     assert!(runtime.page_cache.stats().disk_hits > 0);
     drop(db);
     drop(vfs);

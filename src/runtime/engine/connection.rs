@@ -66,6 +66,14 @@ impl KeeperConnection {
     }
 
     #[cfg(test)]
+    pub(crate) fn bind_archive_store(
+        &self,
+        store: Arc<dyn crate::storage::objects::ObjectStore>,
+    ) -> Result<(), String> {
+        self.local_host()?.bind_archive_store(store)
+    }
+
+    #[cfg(test)]
     pub(crate) fn archive_journal_to(
         &self,
         store: &dyn crate::storage::objects::ObjectStore,
@@ -78,13 +86,6 @@ impl KeeperConnection {
             },
             store,
         )
-    }
-    #[cfg(test)]
-    pub(crate) fn replay_journal_event(
-        &self,
-        event: crate::formats::journal::RegionEvent,
-    ) -> Result<(), String> {
-        self.local_host()?.replay_journal_event(event)
     }
     pub(crate) fn archive_journal(
         &self,

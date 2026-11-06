@@ -1,6 +1,6 @@
 # 运行与配置
 
-按 2026-11-05 当前代码核对。架构语义见[当前架构](sqlite-remote-storage-production-design.md)，多 voter 启动和成员管理见[多节点 Keeper](multi-node-raft.md)。以下配置不是生产规模验证结论。
+按 2026-11-06 当前代码核对。架构语义见[当前架构](sqlite-remote-storage-production-design.md)，多 voter 启动和成员管理见[多节点 Keeper](multi-node-raft.md)。以下配置不是生产规模验证结论。
 
 ## 存储模式与身份
 
@@ -96,12 +96,23 @@ fast 模式先获取目标块至窗口尾部的 Range，再在后台补齐窗口
 
 | 直接 Runtime 配置 | 默认 |
 | --- | ---: |
-| `GRANATUM_PAGE_CACHE_BYTES` / `GRANATUM_PAGE_CACHE_PAGES` | L2 数据文件 64 MiB / 16384 页；同时受两项约束 |
-| `GRANATUM_PAGE_CACHE_RAM_BYTES` | 默认等于每 Runtime L2 数据预算；可为 0，实际上限为 L2 容量 |
+| `GRANATUM_PAGE_CACHE_BYTES` / `GRANATUM_PAGE_CACHE_PAGES` | 直接 Runtime 打开的缓存池 L2 数据预算 64 MiB / 16384 页；同时受两项约束 |
+| `GRANATUM_PAGE_CACHE_RAM_BYTES` | 直接 Runtime 的池 RAM 预算，默认等于 L2 数据预算；可为 0，上限为 L2 数据预算 |
+| `GRANATUM_NODE_CACHE_ROOT` | 可选共享缓存目录；不设置时，Manager 使用其根目录下 `node-pages`，直接 Runtime 使用自己的页缓存目录 |
+| `GRANATUM_NODE_METADATA_BYTES` | 每缓存池 64 MiB，包含页索引、MAIN 驻留节点和工作缓冲的额度 |
+| `GRANATUM_MAIN_METADATA_RAM_BYTES` | 每 MAIN 目录 8 MiB，同时受缓存池元数据总预算约束 |
+| `GRANATUM_MAIN_METADATA_DISK_BYTES` | 每 MAIN 派生目录文件 1 GiB，脏节点落盘后才能回收 |
+| `GRANATUM_COMPUTE_MMAP_BYTES` | 0；显式启用时通过 xFetch 借用不可变 RAM 页，不映射本地 anchor |
 | `GRANATUM_MAX_TEMP_FILE_BYTES` | 256 MiB/文件 |
 | `GRANATUM_MAX_TEMP_BYTES` | 512 MiB/库 |
 
-Manager 默认最多 64 个活跃 Runtime，节点预算为页缓存 4 GiB / 1048576 页、WAL 8 GiB、TEMP 单文件预算总额 16 GiB / 总额 32 GiB；按配置的最大活跃数分摊成每 Runtime 限额，不能把每库默认值重复乘出无限预算。有 live lease 时不淘汰；所有槽位都被使用时返回 ResourceExhausted。RAM 页预算与 L2 数据预算分别计算；另有缓存索引、可见区间、MAIN 目录和 OS page cache，不等于进程 RSS 上限。缓存包含 `cache.data`、`cache.index`、`cache.identity`，由单个 Runtime 独占；重启可复用，缺失旧身份时丢弃候选，不迁移旧格式。
+Manager 默认最多 64 个活跃 Runtime，所有库动态借用同一缓存池；默认 RAM 与 L2 数据各 4 GiB、最多 1048576 页，不按最大活跃数静态平分缓存。Manager 的缓存容量来自 `RuntimeManagerConfig`，不由直接 Runtime 的 `GRANATUM_PAGE_CACHE_*` 环境变量覆盖。WAL 8 GiB、TEMP 单文件预算总额 16 GiB / 总额 32 GiB 仍按最大活跃数分配；缓存共享没有改变这些暂存限制。有 live lease 的 Runtime 不淘汰，所有 Runtime 槽位都在使用时返回 ResourceExhausted。
+
+需要跨独立 Manager/Compute 进程共享时，设置相同的绝对路径 `GRANATUM_NODE_CACHE_ROOT`，并使用一致的 RAM、元数据、在途和磁盘预算；活跃进程之间配置不一致会拒绝打开。该池用于同一主机的合作进程，不是跨机器共享内存。owner credit 由内核文件锁保护，进程退出后可回收；淘汰后仍被引用的页继续计入物理 pin 额度。
+
+L2 使用 `extents/` 下的不可变 sealed extent，包含页身份、CRC 和可见性证明。后台有界写入与小文件合并；CLOCK 回收冷候选，文件删除必须取得排他锁，读者的共享锁阻止删除。数据/proof 分别最多 3584/512 个文件，proof 有独立的有界空间；数据预算不等于目录全部文件的精确字节数。重开先确认权威 ReadView，符合身份与可见区间的候选才可使用。`CONTROL`、`DISK`、`LIMITS` 与 `owners/` 属于共享池控制状态，不能在其他进程使用期间单独删除。旧缓存格式不迁移。
+
+RAM、元数据、在途和 pin 额度分别核算；SQLite pager、Raft、网络、分配器保留及 OS page cache 仍影响 RSS。服务二进制使用固定版本 mimalloc，库调用方自行选择分配器。部署的总内存上限仍应使用 cgroup 等进程资源控制；[最终验收](../benchmarks/2026-11-06-final-architecture/report.md)使用聚合 4 GiB。
 
 以下目前是代码常量，不是可随意调整的环境变量：
 
@@ -133,4 +144,4 @@ Manager 默认最多 64 个活跃 Runtime，节点预算为页缓存 4 GiB / 104
 | `make test-recovery-failpoints` | RecoveryRoot/导入崩溃边界 |
 | `make test-multinode` | 多进程复制、换主、重启 |
 
-这些是可运行入口，不表示本次重新执行了全部门禁。本轮完成 212 项 Rust 测试（8 项忽略）、Clippy、格式/分层、SQL 集成、本地 MinIO 的恢复与 Journal 崩溃边界检查，以及内网 TOS 单 Keeper 的自定义参数小测、三轮对照和重启长写；见[本轮报告](../benchmarks/2026-11-05-independent-recovery/README.md)。
+这些是可运行入口，不表示默认命令会执行全部环境专项。最新结果、源码与二进制指纹、ignored 专项和原始日志见[最终正确性验收](../benchmarks/2026-11-06-final-architecture/correctness.md)；早期独立恢复数据保留在[历史报告](../benchmarks/2026-11-05-independent-recovery/README.md)。

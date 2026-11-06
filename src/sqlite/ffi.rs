@@ -111,7 +111,6 @@ pub struct sqlite3_vfs {
 pub const SQLITE_OK: c_int = 0;
 pub const SQLITE_NOMEM: c_int = 7;
 pub const SQLITE_READONLY: c_int = 8;
-#[cfg(test)]
 pub const SQLITE_INTERRUPT: c_int = 9;
 pub const SQLITE_IOERR: c_int = 10;
 pub const SQLITE_CORRUPT: c_int = 11;

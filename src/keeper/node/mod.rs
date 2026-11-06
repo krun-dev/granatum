@@ -4,9 +4,11 @@ mod benchmark;
 mod cluster;
 mod compaction;
 mod config;
+mod history_gc;
 mod network;
 mod recovery;
 mod service;
+mod session;
 mod workers;
 use crate::keeper::client::{ClusterMap, KeeperNode, RegionRoute, RpcError, MAX_HOSTED_REGIONS};
 use crate::keeper::log::{FileLogStore, NodeId, RaftTypeConfig};
@@ -85,6 +87,7 @@ impl fmt::Debug for KeeperService {
 }
 
 struct RegionService {
+    writer_leases: tokio::sync::Mutex<session::LeaseAuthority>,
     node_id: NodeId,
     journal_maintenance: config::JournalMaintenanceConfig,
     ready: AtomicBool,
@@ -180,6 +183,22 @@ fn prepare_keeper_paths(root: &Path, region_id: u64) -> Result<(PathBuf, PathBuf
 }
 
 impl KeeperHost {
+    pub fn collect_history(
+        &self,
+        namespace: &crate::formats::journal::Namespace,
+        store: &dyn crate::storage::objects::ObjectStore,
+        now: i64,
+        retention_secs: u64,
+    ) -> Result<(usize, bool), String> {
+        history_gc::collect_history(
+            &self.service,
+            self.runtime.as_ref().ok_or("Keeper is stopping")?.handle(),
+            namespace,
+            store,
+            now,
+            retention_secs,
+        )
+    }
     pub fn recovery_checkpoint(
         &self,
         namespace: crate::formats::journal::Namespace,
@@ -311,11 +330,40 @@ impl KeeperHost {
                 )?;
                 RaftAppRequest::Commit { request }
             }
+            EventPayload::GcAdvanced {
+                identity, floor, ..
+            } => RaftAppRequest::AdvanceGc { identity, floor },
+            EventPayload::ReadViewChanged {
+                identity,
+                token,
+                owner,
+                floor,
+                ..
+            } => RaftAppRequest::RetainView {
+                identity,
+                token,
+                owner,
+                floor,
+            },
+            EventPayload::WriterChanged {
+                identity,
+                expected_epoch,
+                owner,
+                ..
+            } => RaftAppRequest::ChangeWriter {
+                identity,
+                expected_epoch,
+                owner,
+            },
             EventPayload::WalSessionRotated {
                 identity,
                 head_lsn,
                 head_digest,
             } => RaftAppRequest::RotateWalSession {
+                expected_writer_epoch: crate::keeper::rpc::RpcClient::default()
+                    .region_view(self.endpoint(), &identity)
+                    .map_err(|e| e.to_string())?
+                    .writer_epoch,
                 identity,
                 expected_head_lsn: head_lsn,
                 expected_head_commit_digest: head_digest,
@@ -328,7 +376,9 @@ impl KeeperHost {
             .block_on(region.write_region(request))
             .map_err(|error| error.to_string())?;
         match result {
-            RaftAppResponse::Base(Ok(_))
+            RaftAppResponse::ReadView(Ok(_))
+            | RaftAppResponse::WriterChanged(Ok(_))
+            | RaftAppResponse::Base(Ok(_))
             | RaftAppResponse::Commit(Ok(_))
             | RaftAppResponse::WalSessionRotated(Ok(_)) => Ok(()),
             response => Err(format!("journal recovery apply failed: {response:?}")),
@@ -940,6 +990,7 @@ async fn open_region(
     )
     .await?;
     Ok(Arc::new(RegionService {
+        writer_leases: tokio::sync::Mutex::default(),
         node_id: NODE_ID,
         journal_maintenance,
         ready: AtomicBool::new(false),

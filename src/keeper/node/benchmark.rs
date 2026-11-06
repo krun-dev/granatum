@@ -46,6 +46,7 @@ impl KeeperService {
                     .unwrap_or_else(|e| e.into_inner())
                     .clone();
                 json!({"node_id":self.node_id,"leader":metrics.current_leader,"term":metrics.current_term,"applied_index":metrics.last_applied.map(|l|l.index),"process_usage":crate::support::timing::process_usage(),"timing":crate::support::timing::snapshot(),
+                    "state_memory_bytes":region.region_state.memory_usage(),
                     "s3_http":crate::storage::s3::S3Store::benchmark_http_stats(),
                     "archive_reads":reader.as_ref().map(|r|r.stats()),
                     "journal":self.handle.block_on(region.region_state.journal_state()).map_err(RpcError::Protocol)?,
@@ -78,6 +79,34 @@ impl KeeperService {
                     batches += 1;
                 }
                 json!({"batches":batches})
+            }
+            "gc" => {
+                let reader = self
+                    .archive_reader
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+                    .ok_or_else(|| RpcError::Rejected("GC requires S3".into()))?;
+                let namespace = crate::formats::journal::Namespace {
+                    cluster_id: self.cluster_id.clone(),
+                    region_id,
+                    incarnation,
+                };
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(|e| RpcError::Protocol(e.to_string()))?
+                    .as_micros() as i64;
+                let (deleted, complete) = history_gc::collect_history(
+                    self,
+                    &self.handle,
+                    &namespace,
+                    reader.object_store().as_ref(),
+                    now,
+                    crate::storage::recovery::retention_secs_from_env()
+                        .map_err(RpcError::Protocol)?,
+                )
+                .map_err(RpcError::OutcomeUnknown)?;
+                json!({"deleted":deleted,"complete":complete})
             }
             "compact" => {
                 let reader = self

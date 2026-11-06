@@ -224,3 +224,25 @@ fn metadata_access_does_not_weaken_event_frame_validation() {
     *bytes.last_mut().unwrap() ^= 1;
     assert!(RegionEvent::decode(&bytes).is_err());
 }
+
+#[test]
+fn read_view_floor_roundtrip_does_not_alias_maximum_lsn_with_release() {
+    let identity = crate::model::protocol::tests::record(0, 1, 1).identity;
+    for floor in [None, Some(0), Some(u64::MAX)] {
+        let event = RegionEvent {
+            region_seq: 1,
+            committed_at_micros: 1,
+            previous_digest: [0; 32],
+            payload: EventPayload::ReadViewChanged {
+                identity: identity.clone(),
+                head_lsn: u64::MAX,
+                head_digest: [1; 32],
+                token: [2; 32],
+                owner: [3; 32],
+                floor,
+            },
+        };
+        let decoded = RegionEvent::decode(&event.encode().unwrap()).unwrap();
+        assert_eq!(event, decoded);
+    }
+}

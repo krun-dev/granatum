@@ -11,6 +11,22 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 use std::time::{Duration, Instant};
 
+// Read only at timed-loop boundaries. Unlike process-wide CPU counters, this
+// excludes Keeper, prefetch and L2 worker threads as well as blocked I/O time.
+fn frontend_cpu_ns() -> Option<u64> {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) } != 0 {
+        return None;
+    }
+    u64::try_from(time.tv_sec)
+        .ok()?
+        .checked_mul(1_000_000_000)?
+        .checked_add(u64::try_from(time.tv_nsec).ok()?)
+}
+
 struct Native(*mut ffi::sqlite3);
 impl Drop for Native {
     fn drop(&mut self) {
@@ -229,6 +245,52 @@ impl Session {
         Ok(())
     }
     fn maintain_wal(&mut self) -> Result<(), String> {
+        if let Some(Connection::Native(db)) = &self.connection {
+            let threshold = number("BENCH_ROTATE_BYTES", 64 * 1024 * 1024)? as u64;
+            if fs::metadata(self.root.join("native.sqlite-wal")).is_ok_and(|m| m.len() >= threshold)
+            {
+                let started = Instant::now();
+                let (mut log, mut backfill) = (0, 0);
+                let rc = unsafe {
+                    ffi::sqlite3_wal_checkpoint_v2(
+                        db.0,
+                        c"main".as_ptr(),
+                        ffi::SQLITE_CHECKPOINT_PASSIVE,
+                        &mut log,
+                        &mut backfill,
+                    )
+                };
+                if rc != ffi::SQLITE_OK {
+                    return Err(format!("native maintenance checkpoint rc={rc}"));
+                }
+                if log >= 0 && log == backfill {
+                    unsafe {
+                        ffi::sqlite3_busy_timeout(db.0, 0);
+                    }
+                    let rc = unsafe {
+                        ffi::sqlite3_wal_checkpoint_v2(
+                            db.0,
+                            c"main".as_ptr(),
+                            3,
+                            ptr::null_mut(),
+                            ptr::null_mut(),
+                        )
+                    };
+                    unsafe {
+                        ffi::sqlite3_busy_timeout(db.0, 5000);
+                    }
+                    if rc != ffi::SQLITE_OK && rc != ffi::SQLITE_BUSY {
+                        return Err(format!("native maintenance reset rc={rc}"));
+                    }
+                    if rc == ffi::SQLITE_OK {
+                        self.maintenance.wal_rotations += 1;
+                    }
+                }
+                let ms = started.elapsed().as_secs_f64() * 1000.0;
+                self.maintenance.wal_rotation_ms += ms;
+                self.maintenance.wal_rotation_max_ms = self.maintenance.wal_rotation_max_ms.max(ms);
+            }
+        }
         if let (Some(lease), Some(Connection::Granatum(connection))) =
             (&self.lease, &mut self.connection)
         {
@@ -313,7 +375,7 @@ impl Session {
                     "page_cache_hits":status.page_cache_hits,"page_cache_misses":status.page_cache_misses,
                     "page_cache_bytes":status.page_cache_bytes,"page_cache_max_bytes":status.page_cache_max_bytes,
                     "wal_syncs":status.wal_syncs,"wal_write_bytes":status.wal_write_bytes},
-                    "timing":crate::support::timing::snapshot(),"wal_rotation_traces":crate::support::rotation::snapshot(),"rpc":runtime.rpc_stats(),"page_cache":runtime.cache_stats(),"page_rpc_calls":runtime.page_rpc_calls(),"connection_maintenance":self.maintenance,
+                    "timing":crate::support::timing::snapshot(),"wal_rotation_traces":crate::support::rotation::snapshot(),"rpc":runtime.rpc_stats(),"page_cache":runtime.cache_stats(),"main_directory":runtime.directory_usage(),"page_rpc_calls":runtime.page_rpc_calls(),"connection_maintenance":self.maintenance,
                     "archive_reads":runtime.archive_read_stats(),
                     "s3_http":crate::storage::s3::S3Store::benchmark_http_stats(),
                     "journal":runtime.journal_state().ok(),"journal_local_bytes":runtime.journal_local_bytes().ok(),
@@ -375,6 +437,12 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     let samples = number("BENCH_SAMPLES", 500)?;
     let batch = number("BENCH_BATCH", 1)?;
     let write_pct = number("BENCH_WRITE_PCT", 10)?;
+    let minimum_seconds = number("BENCH_SECONDS", 0)?;
+    let reader_seconds = number("BENCH_LONG_READER_SECONDS", 0)?;
+    let hot_rows = number("BENCH_HOT_ROWS", rows.min(1024))?.clamp(1, rows);
+    if minimum_seconds > 600 || reader_seconds > 120 {
+        return Err("benchmark duration exceeds bounded acceptance window".into());
+    }
     if write_pct > 100 || !write_pct.is_multiple_of(10) {
         return Err("BENCH_WRITE_PCT must be 10,20,...,100".into());
     }
@@ -511,7 +579,13 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         if let Some(Connection::Native(db)) = &session.connection {
             db.query("PRAGMA wal_checkpoint(PASSIVE)")?;
         }
-        session.db().query("SELECT sum(length(payload)) FROM kv")?;
+        session
+            .db()
+            .query("SELECT sum(length(payload)) FROM kv")
+            .map_err(|e| format!("warm scan: {e}"))?;
+        if let Some(lease) = &session.lease {
+            lease.runtime().drain_page_cache()?;
+        }
     }
     let warmup_ms = warmup_started.elapsed().as_secs_f64() * 1000.0;
     let measured_before = session.stats()?;
@@ -520,17 +594,67 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         return Err("benchmark start delay exceeds 30 seconds".into());
     }
     std::thread::sleep(Duration::from_millis(delay as u64));
-    let mut rng = 0xf637_1aab_6c92_041d;
+    let mut rng = number("BENCH_SEED", 0xf637_1aab_6c92_041d)? as u64;
     let mut durations = Vec::with_capacity(samples);
     let mut read_durations = Vec::new();
     let mut write_durations = Vec::new();
     let mut expected_updates = 0u64;
+    // Hold a real second SQLite connection at a fixed snapshot across writes
+    // and PASSIVE checkpoints. Releasing it permits native reset without
+    // closing the writer; every iteration verifies snapshot isolation.
+    let mut reader = None;
+    let mut reader_value = None;
+    let mut reader_since = Instant::now();
+    let mut reader_cycles = 0;
+    let mut partial_checkpoints = 0;
+    let cpu_before = frontend_cpu_ns();
     let wall = Instant::now();
-    for index in 0..samples {
+    let mut index = 0;
+    while index < samples || wall.elapsed().as_secs() < minimum_seconds as u64 {
+        if reader_seconds > 0 && index % 100 == 0 {
+            if let Some(connection) = &reader {
+                let connection: &Connection = connection;
+                if connection
+                    .query("SELECT sum(n) FROM kv WHERE id<=1024")
+                    .map_err(|e| format!("long reader snapshot: {e}"))?
+                    != reader_value
+                {
+                    return Err("long reader observed a newer commit".into());
+                }
+                match session.db() {
+                    Connection::Native(db) => {
+                        db.query("PRAGMA wal_checkpoint(PASSIVE)")?;
+                    }
+                    Connection::Granatum(Some(db)) => {
+                        db.checkpoint()?;
+                    }
+                    _ => unreachable!(),
+                }
+                partial_checkpoints += 1;
+                if reader_since.elapsed().as_secs() >= reader_seconds as u64 {
+                    connection.exec("COMMIT")?;
+                    reader = None;
+                    session.maintain_wal()?;
+                    reader_cycles += 1;
+                }
+            }
+            if reader.is_none() {
+                let connection = match &session.lease {
+                    Some(lease) => Connection::Granatum(Some(lease.open_database()?)),
+                    None => Connection::Native(Native::open(&root.join("native.sqlite"))?),
+                };
+                connection.exec("BEGIN")?;
+                reader_value = connection
+                    .query("SELECT sum(n) FROM kv WHERE id<=1024")
+                    .map_err(|e| format!("long reader snapshot: {e}"))?;
+                reader_since = Instant::now();
+                reader = Some(connection);
+            }
+        }
         let random = next(&mut rng) as usize;
         let is_write = action == "writes" || (action == "mixed" && index % 10 < write_pct / 10);
         let (sql, expected) = if is_write {
-            let hot = rows.min(1024);
+            let hot = hot_rows;
             let mut sql = "BEGIN IMMEDIATE;".to_string();
             for offset in 0..batch {
                 let id = 1 + (index * batch + offset) % hot;
@@ -568,7 +692,10 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             session.db().exec(&sql)?;
             None
         } else {
-            session.db().query(&sql)?
+            session
+                .db()
+                .query(&sql)
+                .map_err(|e| format!("sample {index}: {e}"))?
         };
         let elapsed = start.elapsed().as_secs_f64() * 1000.0;
         if result != expected {
@@ -580,8 +707,23 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         } else {
             read_durations.push(elapsed);
         }
+        index += 1;
     }
     let wall = wall.elapsed();
+    let frontend_cpu_ns = frontend_cpu_ns()
+        .zip(cpu_before)
+        .and_then(|(end, start)| end.checked_sub(start));
+    if let Some(connection) = reader {
+        if connection
+            .query("SELECT sum(n) FROM kv WHERE id<=1024")
+            .map_err(|e| format!("long reader snapshot: {e}"))?
+            != reader_value
+        {
+            return Err("long reader final snapshot changed".into());
+        }
+        connection.exec("COMMIT")?;
+        session.maintain_wal()?;
+    }
     let measured_after = session.stats()?;
     // RuntimeManager owns a strict root; benchmark bookkeeping is its sibling.
     let state_path = root.with_extension("benchmark-increments.json");
@@ -596,10 +738,15 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     // aggregate: they exclusively modify the first min(rows, 1024) records.
     // The load phase already validated the full database's count and sum.
     let validation = if expected_updates > 0 {
-        let hot = rows.min(1024) as u64;
-        let value = session.db().query(&format!(
-            "SELECT count(*)||':'||sum(n) FROM kv WHERE id<={hot}"
-        ))?;
+        // Previous stages may have used a different hot set. Validate the
+        // whole aggregate when changing it, not only the current hot rows.
+        let hot = rows as u64;
+        let value = session
+            .db()
+            .query(&format!(
+                "SELECT count(*)||':'||sum(n) FROM kv WHERE id<={hot}"
+            ))
+            .map_err(|e| format!("final aggregate: {e}"))?;
         let expected = format!("{hot}:{}", hot * (hot + 1) / 2 + total);
         if value.as_deref() != Some(expected.as_str()) {
             return Err(format!(
@@ -614,7 +761,10 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     emit(
         json!({"rows":rows,"batch":batch,"write_pct":write_pct,"startup_ms":startup_ms,"before":before,
         "measured_before":measured_before,"measured_after":measured_after,
+        "frontend_cpu_ns":frontend_cpu_ns,
         "latency":latency(&durations,wall),"read_samples_ms":read_durations,"write_samples_ms":write_durations,
+        "hot_rows":hot_rows,"minimum_seconds":minimum_seconds,"long_reader_seconds":reader_seconds,
+        "long_reader_cycles":reader_cycles,"partial_checkpoint_attempts":partial_checkpoints,
         "maintenance_ms":0.0,"preparation_ms":preparation_ms,"warmup_ms":warmup_ms,"warm_scan":warm_scan,"validation":validation,"expected_updates":expected_updates}),
         &session,
         backend,

@@ -2,20 +2,21 @@ mod base;
 mod checkpoint;
 mod config;
 mod connection;
+mod prefetch;
 mod recovery;
+pub(crate) mod session;
 mod virtual_main;
 mod wal;
 use crate::keeper::client::{AppendCommitRequest, KeeperClient, KeeperClientConfig, RpcError};
 use crate::keeper::node::{KeeperHost, KeeperInitialization};
 use crate::keeper::rpc::{InitializeBaseParams, ReadPageResult, RpcClient, TcpKeeperTransport};
 use crate::model::protocol::{
-    FrozenGenerationV1, RaftCommandV1, WalIdentityV1, WalTxnRecordV1,
-    MAX_CHECKPOINT_GENERATION_BYTES,
+    FrozenGenerationV1, WalIdentityV1, WalTxnRecordV1, MAX_CHECKPOINT_GENERATION_BYTES,
 };
 use crate::storage::checkpoint::{
     self as snapshot, CheckpointSource, PublishResult, RemoteSnapshot,
 };
-use crate::storage::page_cache::{PageCache, PageCacheConfig, PageKey, ReadOutcome};
+use crate::storage::page_cache::{PageCache, PageCacheConfig, PageCachePool, PageKey, ReadOutcome};
 use crate::support::failpoint;
 use crate::support::path_safety::reject_symlink_components;
 pub use base::MainHandle;
@@ -191,6 +192,7 @@ impl From<&str> for AppendRecordError {
 
 #[derive(Debug)]
 pub struct Runtime {
+    session: Option<session::WriterSession>,
     pub compute_dir: PathBuf,
     pub anchor_path: PathBuf,
     pub identity: WalIdentityV1,
@@ -201,7 +203,7 @@ pub struct Runtime {
     wal_idle_rotation_ms: u64,
     temp_quota: TempQuota,
     page_cache: PageCache,
-    page_rpc_calls: std::sync::atomic::AtomicU64,
+    page_rpc_calls: Arc<std::sync::atomic::AtomicU64>,
     base: RwLock<BaseImage>,
     main: Arc<RwLock<virtual_main::MainDirectory>>,
     frames: Mutex<virtual_main::FrameDirectory>,
@@ -481,6 +483,7 @@ impl Runtime {
             None,
             runtime_resource_limits_from_env()?,
             None,
+            None,
         )
     }
 
@@ -517,6 +520,7 @@ impl Runtime {
             None,
             runtime_resource_limits_from_env()?,
             Some(connection),
+            None,
         )
     }
     pub fn recovery_checkpoint(
@@ -549,6 +553,7 @@ impl Runtime {
             Some((catalog, snapshot)),
             runtime_resource_limits_from_env()?,
             None,
+            None,
         )
     }
 
@@ -557,6 +562,7 @@ impl Runtime {
         config: RuntimeConfig,
         connection: Arc<KeeperConnection>,
         limits: RuntimeResourceLimits,
+        cache: PageCachePool,
     ) -> Result<Self, String> {
         connection.validate_runtime(&config)?;
         Self::open_inner(
@@ -565,6 +571,7 @@ impl Runtime {
             None,
             limits.validate()?,
             Some(connection),
+            Some(cache),
         )
     }
 
@@ -574,6 +581,7 @@ impl Runtime {
         restored: Option<(snapshot::ResolvedCatalogMetadata, RemoteSnapshot)>,
         resource_limits: RuntimeResourceLimits,
         shared_connection: Option<Arc<KeeperConnection>>,
+        shared_cache: Option<PageCachePool>,
     ) -> Result<Self, String> {
         let root = root.as_ref().to_path_buf();
         let RuntimeConfig {
@@ -612,12 +620,17 @@ impl Runtime {
             ))
             .map_err(|e| e.to_string())?,
         );
-        let page_cache = PageCache::open_scoped(
-            page_dir.join("pages"),
-            resource_limits.page_cache_config(),
-            ram_bytes,
-            history,
-        )?;
+        let page_cache = match shared_cache {
+            Some(pool) => pool.scoped(history),
+            None => PageCache::open_scoped(
+                std::env::var_os("GRANATUM_NODE_CACHE_ROOT")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| page_dir.join("pages")),
+                resource_limits.page_cache_config(),
+                ram_bytes,
+                history,
+            )?,
+        };
         let (connection, initial_base) = if let Some(connection) = shared_connection {
             if restored.is_some() {
                 return Err("managed Runtime restore is not implemented".to_string());
@@ -713,7 +726,14 @@ impl Runtime {
         let mut state = Self::fresh_state();
         state.bootstrapping = false;
         state.poisoned = false;
-        let runtime = Self {
+        let directory = crate::storage::page_directory::PageDirectory::open_shared(
+            &compute_dir.join("main.directory"),
+            env_quota_u64("GRANATUM_MAIN_METADATA_RAM_BYTES", 8 * 1024 * 1024)?,
+            env_quota_u64("GRANATUM_MAIN_METADATA_DISK_BYTES", 1024 * 1024 * 1024)?,
+            page_cache.clone(),
+        )?;
+        let mut runtime = Self {
+            session: None,
             compute_dir,
             anchor_path,
             identity,
@@ -724,9 +744,9 @@ impl Runtime {
             wal_idle_rotation_ms: resource_limits.wal_idle_rotation_ms,
             temp_quota,
             page_cache,
-            page_rpc_calls: std::sync::atomic::AtomicU64::new(0),
+            page_rpc_calls: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             base: RwLock::new(initial_base),
-            main: Arc::default(),
+            main: Arc::new(RwLock::new(virtual_main::MainDirectory::new(directory))),
             frames: Mutex::default(),
             wal_write_owner: Mutex::default(),
             main_lifecycle: MainLifecycle::default(),
@@ -802,6 +822,11 @@ impl Runtime {
                 .write()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = base;
         }
+        runtime.session = Some(session::WriterSession::acquire(
+            runtime.keeper_rpc.clone(),
+            runtime.keeper_endpoint.clone(),
+            runtime.identity.clone(),
+        )?);
         runtime.synchronize_from_region()?;
         Ok(runtime)
     }

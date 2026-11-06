@@ -7,6 +7,8 @@ pinned database-benchmarks harness; never changes global OS caches or services.
 import argparse
 import datetime
 import json
+import fcntl
+import re
 import os
 from pathlib import Path
 import shutil
@@ -49,18 +51,34 @@ class ReadWriteMatrix(runner.Matrix):
         # All Compute invocations have exited; only this new run's known cache
         # files may be removed. Keeper authoritative state is never removed.
         cleared = []
-        for identity in case.rglob('cache.identity'):
-            directory = identity.parent
+        for limits in case.rglob('LIMITS'):
+            directory = limits.parent
             directory.resolve().relative_to(self.directory.resolve())
             if any(x.is_symlink() for x in [directory] + list(directory.parents)):
-                raise RuntimeError('symlink in owned cache directory')
-            expected = {'cache.data', 'cache.index', 'cache.identity'}
-            if any(x.name not in expected or not x.is_file() for x in directory.iterdir()):
-                raise RuntimeError('unknown entry in disposable cache')
-            for name in expected:
-                path = directory / name
-                if path.exists(): path.unlink()
+                raise RuntimeError('symlink in owned node cache')
+            if {x.name for x in directory.iterdir()} != {'CONTROL', 'LIMITS', 'owners', 'extents'}:
+                raise RuntimeError('unknown entry in disposable node cache')
+            if any(x.is_symlink() for x in directory.rglob('*')):
+                raise RuntimeError('symlink inside disposable node cache')
+            config = json.loads(limits.read_text())
+            if config['page_size'] != 4096:
+                raise RuntimeError('unexpected cache page size')
+            with (directory/'CONTROL').open('r+b') as control:
+                fcntl.flock(control, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                for owner in (directory/'owners').iterdir():
+                    if not re.fullmatch(r'[0-9]+-[0-9]+-[0-9]+\.owner', owner.name):
+                        raise RuntimeError('unknown node cache owner')
+                    with owner.open('r+b') as lock:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                for extent in (directory/'extents').iterdir():
+                    if not re.fullmatch(r'[0-9a-f]{32}-[0-9a-f]{8}-[0-9a-f]{16}\.(data|proof|part)', extent.name):
+                        raise RuntimeError('unknown sealed extent')
+                    with extent.open('r+b') as lock:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        extent.unlink()
             cleared.append(str(directory.relative_to(self.directory)))
+        if not cleared:
+            raise RuntimeError('cold run found no node cache; cache clearing was not verified')
         with (self.directory / 'cache-preparation.jsonl').open('a') as f:
             f.write(json.dumps(dict(method='clear owned Compute candidate files', directories=cleared))+'\n')
 

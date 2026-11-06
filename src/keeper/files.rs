@@ -7,7 +7,7 @@ use redb::{ReadableTable, TableDefinition, TableHandle};
 use std::collections::BTreeMap;
 use std::ops::Deref;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 mod checkpoint;
 
@@ -86,19 +86,36 @@ impl FileRef {
 struct Writer {
     next_id: u64,
     blobs: BTreeMap<u64, Arc<Vec<u8>>>,
+    retired: BTreeMap<u64, u64>,
+}
+#[derive(Debug, Default)]
+struct Pins {
+    epoch: u64,
+    active: BTreeMap<u64, usize>,
 }
 #[derive(Debug, Default)]
 pub(crate) struct FileStore {
     writer: Mutex<Writer>,
-    gc_gate: Mutex<()>,
-    pins: AtomicUsize,
+    gc_gate: Mutex<Pins>,
+    gc_run: Mutex<()>,
     dirty: AtomicBool,
 }
 #[derive(Debug)]
-pub(crate) struct FilePin(Arc<FileStore>);
+pub(crate) struct FilePin {
+    store: Arc<FileStore>,
+    epoch: u64,
+}
 impl Drop for FilePin {
     fn drop(&mut self) {
-        self.0.pins.fetch_sub(1, Ordering::Release);
+        let mut pins = self.store.gc_gate.lock().unwrap_or_else(|e| e.into_inner());
+        let count = pins
+            .active
+            .get_mut(&self.epoch)
+            .expect("registered file pin");
+        *count -= 1;
+        if *count == 0 {
+            pins.active.remove(&self.epoch);
+        }
     }
 }
 pub(crate) struct FileBatch<'a> {
@@ -138,9 +155,13 @@ impl FileBatch<'_> {
 }
 impl FileStore {
     pub fn pin(self: &Arc<Self>) -> FilePin {
-        let _gate = self.gc_gate.lock().unwrap_or_else(|e| e.into_inner());
-        self.pins.fetch_add(1, Ordering::Acquire);
-        FilePin(self.clone())
+        let mut pins = self.gc_gate.lock().unwrap_or_else(|e| e.into_inner());
+        let epoch = pins.epoch;
+        *pins.active.entry(epoch).or_default() += 1;
+        FilePin {
+            store: self.clone(),
+            epoch,
+        }
     }
     pub fn batch(&self) -> FileBatch<'_> {
         FileBatch {
@@ -308,12 +329,24 @@ impl LocalStore {
         if !self.files.dirty.load(Ordering::Acquire) {
             return Ok(false);
         }
-        let _gate = self.files.gc_gate.lock().unwrap_or_else(|e| e.into_inner());
-        if self.files.pins.load(Ordering::Acquire) != 0 {
-            return Ok(true);
-        }
+        let _run = self.files.gc_run.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pins = self.files.gc_gate.lock().unwrap_or_else(|e| e.into_inner());
+        let epoch = pins.epoch;
+        let next_epoch = epoch.checked_add(1).ok_or("payload GC epoch exhausted")?;
+        let oldest = pins.active.first_key_value().map(|(&epoch, _)| epoch);
         self.files.dirty.store(false, Ordering::Release);
+        // Pin registration and the MVCC/high-water cut are one boundary. New
+        // readers cannot refer to already retired payloads. Pending publishers
+        // retain their old pin until after the metadata commit.
+        let cut = self
+            .files
+            .writer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .next_id;
         let tx = self.metadata.begin_read().map_err(|e| e.to_string())?;
+        pins.epoch = next_epoch;
+        drop(pins);
         #[allow(unused_mut)]
         let mut live = crate::keeper::state::retained_file_ids(&tx)?;
         #[cfg(test)]
@@ -337,17 +370,30 @@ impl LocalStore {
         }
         after_scan();
         let mut writer = self.files.writer.lock().unwrap_or_else(|e| e.into_inner());
-        let retired: Vec<_> = writer
+        writer.retired.retain(|id, _| !live.contains(id));
+        let candidates: Vec<_> = writer
             .blobs
-            .keys()
-            .filter(|id| !live.contains(id))
+            .range(..=cut)
+            .filter(|(id, _)| !live.contains(id) && !writer.retired.contains_key(id))
+            .map(|(&id, _)| id)
             .take(1025)
-            .copied()
             .collect();
-        let more = retired.len() > 1024;
-        for id in retired.into_iter().take(1024) {
-            writer.blobs.remove(&id);
+        let unmarked = candidates.len() > 1024;
+        for id in candidates.into_iter().take(1024) {
+            writer.retired.insert(id, epoch);
         }
+        let reclaim: Vec<_> = writer
+            .retired
+            .iter()
+            .filter(|(_, retired_at)| oldest.is_none_or(|first| **retired_at < first))
+            .take(1024)
+            .map(|(&id, _)| id)
+            .collect();
+        for id in reclaim {
+            writer.blobs.remove(&id);
+            writer.retired.remove(&id);
+        }
+        let more = unmarked || !writer.retired.is_empty();
         self.files.dirty.fetch_or(more, Ordering::AcqRel);
         Ok(self.files.dirty.load(Ordering::Acquire))
     }

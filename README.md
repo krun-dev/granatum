@@ -2,7 +2,7 @@
 
 Granatum 用未修改的 SQLite 执行 SQL，通过 VFS 把 WAL 事务提交到 Raft Keeper，并将日志异步归档到 S3 兼容对象存储。Compute 的 MAIN 页面按固定 LSN 从缓存、Keeper 日志和对象存储读取，不保存完整本地数据库。
 
-当前提供 Rust API 和 CLI，支持多 Region、多节点 Raft、请求幂等、页面 compaction、S3-only 恢复和时间点恢复。HTTP SQL 服务、自动放置/在线迁移、远程对象 GC 尚未实现。
+当前提供 Rust API 和 CLI，支持多 Region、多节点 Raft、请求幂等、页面 compaction、S3-only 恢复和时间点恢复。Compute 使用分页 MAIN、节点共享页缓存、可续租 WriterSession 与持久 ReadView；远端历史 GC 受保留凭证和恢复依赖约束。HTTP SQL 服务及自动放置/在线迁移控制面尚未实现。
 
 ## 架构入口
 
@@ -26,6 +26,7 @@ flowchart LR
 - [Compute 读取与缓存长期设计](docs/compute-read-path-design.md)：稳定虚拟 MAIN、页版本缓存与原生 checkpoint 的最终目标。
 - [读取路径实现与验证](docs/compute-read-path-implementation.md)：当前实现、正确性测试、性能数据和剩余边界。
 - [复测方法与历史记录](benchmarks/README.md)：相同负载对照原生 SQLite。
+- [最终架构验收与图表](benchmarks/2026-11-06-final-architecture/README.md)：正常缓存、等总内存的单机/真实三机/SQLite，以及 PostgreSQL、MySQL、Neon 单机对照。
 
 ## 构建与本地验证
 

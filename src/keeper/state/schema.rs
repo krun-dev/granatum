@@ -1,44 +1,44 @@
 //! Persisted table identities, format limits and ordered stream keys.
 use super::*;
 pub(super) const STATE_TABLE: TableDefinition<&str, &[u8]> =
-    TableDefinition::new("raft_state_machine_v15");
+    TableDefinition::new("raft_state_machine_v18");
 pub(super) const REGION_RECORD_TABLE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("region_records_v15");
+    TableDefinition::new("region_records_v18");
 pub(super) const REGION_RECEIPT_TABLE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("region_receipts_v15");
+    TableDefinition::new("region_receipts_v18");
 pub(super) const REGION_REQUEST_TABLE: TableDefinition<&[u8], u64> =
-    TableDefinition::new("region_request_index_v15");
+    TableDefinition::new("region_request_index_v18");
 pub(super) const DB_HEAD_TABLE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("db_heads_v15");
+    TableDefinition::new("db_heads_v18");
 pub(super) const DB_CATALOG_TABLE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("db_catalog_v15");
+    TableDefinition::new("db_catalog_v18");
 pub(super) const DB_RECEIPT_FLOOR_TABLE: TableDefinition<&[u8], u64> =
-    TableDefinition::new("db_receipt_floor_v15");
+    TableDefinition::new("db_receipt_floor_v18");
 pub(super) const DB_RECORD_GC_TABLE: TableDefinition<&[u8], u64> =
-    TableDefinition::new("db_record_gc_v15");
+    TableDefinition::new("db_record_gc_v18");
 pub(super) const DB_RECEIPT_GC_TABLE: TableDefinition<&[u8], u64> =
-    TableDefinition::new("db_receipt_gc_v15");
+    TableDefinition::new("db_receipt_gc_v18");
 pub(super) const JOURNAL_TABLE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("region_journal_v15");
+    TableDefinition::new("region_journal_v18");
 pub(super) const ARCHIVE_EXTENT_TABLE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("archive_extents_v15");
+    TableDefinition::new("archive_extents_v18");
 pub(super) const PAGE_BASE_TABLE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("page_bases_v15");
+    TableDefinition::new("page_bases_v18");
 pub(super) const COMPACTION_PLAN_TABLE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("compaction_plans_v15");
+    TableDefinition::new("compaction_plans_v18");
 pub(super) const STATE_KEY: &str = "state";
 pub(super) const ARCHIVE_PROJECTION_KEY: &str = "pending_archive_projection";
 pub(super) const JOURNAL_GC_KEY: &str = "journal_gc_through";
 pub(super) const JOURNAL_LOCAL_BYTES_KEY: &str = "journal_local_bytes";
-pub(super) const STATE_MACHINE_SNAPSHOT_MAGIC: [u8; 8] = *b"GRSM0015";
-pub(super) const SNAPSHOT_DATA_MAGIC: [u8; 8] = *b"GRSD0015";
+pub(super) const STATE_MACHINE_SNAPSHOT_MAGIC: [u8; 8] = *b"GRSM0018";
+pub(super) const SNAPSHOT_DATA_MAGIC: [u8; 8] = *b"GRSD0018";
 pub(super) const SNAPSHOT_DATA_HEADER_BYTES: usize = 8 + 4 + 8 + 32 + 32;
-pub(super) const STATE_MACHINE_SNAPSHOT_VERSION: u32 = 15;
+pub(super) const STATE_MACHINE_SNAPSHOT_VERSION: u32 = 18;
 #[cfg(not(test))]
 pub(super) const RECEIPT_RETENTION_LSNS: u64 = 4096;
 #[cfg(test)]
 pub(super) const RECEIPT_RETENTION_LSNS: u64 = 3;
-pub(super) const PERSISTENT_STATE_MAGIC: [u8; 8] = *b"GRST0015";
+pub(super) const PERSISTENT_STATE_MAGIC: [u8; 8] = *b"GRST0018";
 pub(super) const MAX_SNAPSHOT_ROWS: usize = 2_000_000;
 pub(super) const MAX_SNAPSHOT_BYTES: usize = 512 * 1024 * 1024;
 
@@ -129,4 +129,7 @@ pub(super) fn stream_key_range(
 }
 
 pub(super) const CLIENT_RECEIPT_TABLE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("client_receipts_v15");
+    TableDefinition::new("client_receipts_v18");
+
+pub(super) const DB_HISTORY_GC_TABLE: TableDefinition<&[u8], u64> =
+    TableDefinition::new("db_history_gc_v18");

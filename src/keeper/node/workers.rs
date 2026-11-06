@@ -213,6 +213,7 @@ pub(super) fn start_recovery(
     let signal = stop.clone();
     let worker = std::thread::spawn(move || {
         let mut due = BTreeMap::<u64, Instant>::new();
+        let mut gc_due = BTreeMap::<u64, Instant>::new();
         loop {
             let regions = service
                 .regions
@@ -227,9 +228,47 @@ pub(super) fn start_recovery(
                 }
                 if !region.ready.load(Ordering::Acquire)
                     || region.region_raft.metrics().borrow().current_leader != Some(service.node_id)
-                    || due
-                        .get(&region.region_id)
-                        .is_some_and(|t| *t > Instant::now())
+                {
+                    continue;
+                }
+                let next_gc = gc_due
+                    .entry(region.region_id)
+                    .or_insert_with(|| Instant::now() + Duration::from_secs(60));
+                if Instant::now() >= *next_gc {
+                    *next_gc = Instant::now() + Duration::from_secs(60);
+                    let namespace = crate::formats::journal::Namespace {
+                        cluster_id: service.cluster_id.clone(),
+                        region_id: region.region_id,
+                        incarnation: region.incarnation,
+                    };
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_micros() as i64);
+                    if let (Ok(now), Ok(retention)) =
+                        (now, crate::storage::recovery::retention_secs_from_env())
+                    {
+                        match history_gc::collect_history(
+                            &service,
+                            &handle,
+                            &namespace,
+                            store.as_ref(),
+                            now,
+                            retention,
+                        ) {
+                            Ok((_, false)) => {
+                                *next_gc = Instant::now() + Duration::from_millis(100)
+                            }
+                            Ok((_, true)) => (),
+                            Err(error) => eprintln!(
+                                "granatum: Region {} history GC: {error}",
+                                region.region_id
+                            ),
+                        }
+                    }
+                }
+                if due
+                    .get(&region.region_id)
+                    .is_some_and(|t| *t > Instant::now())
                 {
                     continue;
                 }

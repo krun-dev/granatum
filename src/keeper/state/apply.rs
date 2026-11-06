@@ -154,6 +154,16 @@ impl PersistentStateMachine {
         // later in bounded batches, so apply latency is independent of tail
         // length and one stream cannot stall the entire Region group.
         {
+            let mut gc = w!(transaction.open_table(DB_HISTORY_GC_TABLE));
+            for (stream, through) in &changes.gc_history_through {
+                let key = w!(encode_stream_key(stream));
+                let current = w!(gc.get(key.as_slice())).map_or(0, |v| v.value());
+                if *through > current {
+                    w!(gc.insert(key.as_slice(), *through));
+                }
+            }
+        }
+        {
             let mut gc = w!(transaction.open_table(DB_RECORD_GC_TABLE));
             for (stream, through) in &changes.gc_records_through {
                 let key = w!(encode_stream_key(stream));
@@ -644,6 +654,126 @@ impl PersistentStateMachine {
                     });
                 RaftAppResponse::MetaRevision(result.map_err(RpcError::Rejected))
             }
+            (GroupState::Region(region), RaftAppRequest::AdvanceGc { identity, floor }) => {
+                let result = (|| -> ApplyResult<()> {
+                    let stream = Self::validate_region_identity(region, &identity)?;
+                    let mut head = self.current_head_for_apply(changes, &stream, log_id)?;
+                    validate_stream_placement(&head, &identity)?;
+                    if floor > head.base_lsn
+                        || head
+                            .frozen_generation
+                            .as_ref()
+                            .is_some_and(|f| floor > f.start_lsn)
+                    {
+                        return Err(RpcError::Rejected(
+                            "GC floor has no retained materialized base".into(),
+                        )
+                        .into());
+                    }
+                    if floor > head.retention.gc_floor {
+                        head.retention
+                            .advance_gc(floor, head.commit_lsn)
+                            .map_err(RpcError::Rejected)?;
+                        append_journal_event(
+                            region,
+                            changes,
+                            EventPayload::GcAdvanced {
+                                identity,
+                                head_lsn: head.commit_lsn,
+                                head_digest: head.commit_digest,
+                                floor,
+                            },
+                        )?;
+                        changes.gc_history_through.insert(stream.clone(), floor);
+                        changes.heads.insert(stream, head);
+                    }
+                    Ok(())
+                })();
+                RaftAppResponse::ReadView(finish_apply_result(result)?)
+            }
+            (
+                GroupState::Region(region),
+                RaftAppRequest::RetainView {
+                    identity,
+                    token,
+                    owner,
+                    floor,
+                },
+            ) => {
+                let result = (|| -> ApplyResult<()> {
+                    let stream = Self::validate_region_identity(region, &identity)?;
+                    let mut head = self.current_head_for_apply(changes, &stream, log_id)?;
+                    validate_stream_placement(&head, &identity)?;
+                    if let Some(floor) = floor {
+                        if owner != [0; 32] && head.writer_owner != owner {
+                            return Err(RpcError::Fenced {
+                                current_writer_epoch: head.writer_epoch,
+                            }
+                            .into());
+                        }
+                        head.retention
+                            .pin(token, owner, floor, head.commit_lsn)
+                            .map_err(RpcError::Rejected)?;
+                    } else {
+                        head.retention
+                            .release(token, owner)
+                            .map_err(RpcError::Rejected)?;
+                    }
+                    append_journal_event(
+                        region,
+                        changes,
+                        EventPayload::ReadViewChanged {
+                            identity,
+                            head_lsn: head.commit_lsn,
+                            head_digest: head.commit_digest,
+                            token,
+                            owner,
+                            floor,
+                        },
+                    )?;
+                    changes.heads.insert(stream, head);
+                    Ok(())
+                })();
+                RaftAppResponse::ReadView(finish_apply_result(result)?)
+            }
+            (
+                GroupState::Region(region),
+                RaftAppRequest::ChangeWriter {
+                    identity,
+                    expected_epoch,
+                    owner,
+                },
+            ) => {
+                let result = (|| -> ApplyResult<u64> {
+                    let stream = Self::validate_region_identity(region, &identity)?;
+                    let mut head = self.current_head_for_apply(changes, &stream, log_id)?;
+                    validate_stream_placement(&head, &identity)?;
+                    let changed = head.writer_owner != owner;
+                    let epoch = head
+                        .change_writer(expected_epoch, owner)
+                        .map_err(RpcError::Rejected)?;
+                    if changed {
+                        // A persisted plan binds the old writer epoch. A
+                        // takeover must allow the new owner to plan again;
+                        // any in-flight old InstallBase remains fenced.
+                        changes.compaction_plans.insert(stream.clone(), None);
+                        append_journal_event(
+                            region,
+                            changes,
+                            EventPayload::WriterChanged {
+                                identity,
+                                head_lsn: head.commit_lsn,
+                                head_digest: head.commit_digest,
+                                expected_epoch,
+                                owner,
+                            },
+                        )?;
+                    }
+                    changes.heads.insert(stream, head);
+                    Ok(epoch)
+                })();
+                RaftAppResponse::WriterChanged(finish_apply_result(result)?)
+            }
             (GroupState::Region(region), RaftAppRequest::Commit { request }) => {
                 RaftAppResponse::Commit(finish_apply_result(
                     self.apply_region_commit(region, request, log_id, changes),
@@ -653,6 +783,7 @@ impl PersistentStateMachine {
                 GroupState::Region(region),
                 RaftAppRequest::FreezeGeneration {
                     identity,
+                    expected_writer_epoch,
                     expected_head_lsn,
                     expected_head_commit_digest,
                     new_generation,
@@ -667,6 +798,12 @@ impl PersistentStateMachine {
                     let stream = Self::validate_region_identity(region, &identity)?;
                     let mut head = self.current_head_for_apply(changes, &stream, log_id)?;
                     validate_stream_placement(&head, &identity)?;
+                    if expected_writer_epoch != head.writer_epoch {
+                        return Err(RpcError::Fenced {
+                            current_writer_epoch: head.writer_epoch,
+                        }
+                        .into());
+                    }
                     let idempotent = head.frozen_generation.as_ref().is_some_and(|frozen| {
                         frozen.end_lsn == expected_head_lsn
                             && frozen.end_commit_digest == expected_head_commit_digest
@@ -725,6 +862,7 @@ impl PersistentStateMachine {
                 GroupState::Region(region),
                 RaftAppRequest::RotateWalSession {
                     identity,
+                    expected_writer_epoch,
                     expected_head_lsn,
                     expected_head_commit_digest,
                 },
@@ -736,6 +874,12 @@ impl PersistentStateMachine {
                     let stream = Self::validate_region_identity(region, &identity)?;
                     let mut head = self.current_head_for_apply(changes, &stream, log_id)?;
                     validate_stream_placement(&head, &identity)?;
+                    if expected_writer_epoch != head.writer_epoch {
+                        return Err(RpcError::Fenced {
+                            current_writer_epoch: head.writer_epoch,
+                        }
+                        .into());
+                    }
                     let changes_session = head.generation_start_lsn != expected_head_lsn;
                     let generation = head
                         .rotate_wal_session(expected_head_lsn, expected_head_commit_digest)
@@ -789,6 +933,9 @@ impl PersistentStateMachine {
                     head.initialize_base(manifest_digest, page_size, logical_page_count)
                         .map_err(RpcError::Rejected)?;
                     let initialized_digest = head.base_manifest_digest;
+                    let creation_epoch = self
+                        .current_catalog_for_apply(changes, &stream, &head, log_id)?
+                        .map_or(head.writer_epoch, |c| c.sealed.writer_epoch);
                     let sealed = CheckpointDecisionV1 {
                         decision_id,
                         catalog_commit_bytes,
@@ -798,7 +945,7 @@ impl PersistentStateMachine {
                         base_manifest_digest: manifest_digest,
                         head_lsn: 0,
                         head_commit_digest: [0; 32],
-                        writer_epoch: head.writer_epoch,
+                        writer_epoch: creation_epoch,
                         wal_generation: 0,
                         page_size,
                         logical_page_count,

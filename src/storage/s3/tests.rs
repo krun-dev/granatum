@@ -96,3 +96,81 @@ fn bounded_read_size_checks_reject_limit_plus_one_and_wrong_exact_size() {
     let denied = opendal::Error::new(ErrorKind::PermissionDenied, "denied");
     assert!(!optional_not_found(true, &denied));
 }
+
+#[test]
+fn buffered_range_retries_a_partial_http_body_without_replaying_partial_bytes() {
+    use std::io::{Read, Write};
+    opendal::install_default();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        for attempt in 0..2 {
+            let mut socket = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(std::time::Instant::now() < deadline, "missing range retry");
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("accept: {error}"),
+                }
+            };
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                socket.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            let request = String::from_utf8(request).unwrap().to_lowercase();
+            assert!(request.starts_with("get "));
+            assert!(request.contains("range: bytes=4096-8191"));
+            socket.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 4096\r\nContent-Range: bytes 4096-8191/8192\r\nConnection: close\r\n\r\n").unwrap();
+            if attempt == 0 {
+                socket.write_all(&[3; 1024]).unwrap();
+                // Drop the connection mid-body. None of these bytes may escape
+                // the failed attempt's private buffer into the retry result.
+            } else {
+                socket.write_all(&[9; 4096]).unwrap();
+            }
+        }
+    });
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let op = {
+        let _guard = runtime.enter();
+        BlockingOperator::new(
+            Operator::new(
+                S3::default()
+                    .bucket("test")
+                    .region("test")
+                    .endpoint(&endpoint)
+                    .access_key_id("test")
+                    .secret_access_key("test"),
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    let store = S3Store {
+        inner: Arc::new(StoreInner {
+            namespace: "retry-test".into(),
+            op,
+            _runtime: runtime,
+        }),
+    };
+    let result = store.read_range_exact("object", 8192, 4096, 4096);
+    server.join().unwrap();
+    assert_eq!(result.unwrap(), vec![9; 4096]);
+    let denied = opendal::Error::new(ErrorKind::PermissionDenied, "denied");
+    let mapped = buffered_read_error(std::io::Error::other(denied));
+    assert_eq!(mapped.kind(), ErrorKind::PermissionDenied);
+    assert!(!mapped.is_temporary());
+}

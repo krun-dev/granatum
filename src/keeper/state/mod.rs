@@ -386,7 +386,7 @@ fn validate_catalog_state(head: &ShardStateV1, catalog: &CatalogStateV1) -> Resu
     if catalog.sealed.head_lsn > head.base_lsn
         || (catalog.sealed.head_lsn == head.base_lsn
             && catalog.sealed.manifest_digest != head.base_manifest_digest)
-        || catalog.sealed.writer_epoch != head.writer_epoch
+        || catalog.sealed.writer_epoch > head.writer_epoch
         || !generation_chain_is_valid
         || catalog.sealed.page_size != head.page_size
     {
@@ -407,7 +407,7 @@ fn validate_catalog_state(head: &ShardStateV1, catalog: &CatalogStateV1) -> Resu
         };
         if pending.base_lsn != head.base_lsn
             || pending.base_manifest_digest != head.base_manifest_digest
-            || pending.writer_epoch != head.writer_epoch
+            || pending.writer_epoch > head.writer_epoch
             || !target_matches
             || pending.revision != catalog.sealed.revision.saturating_add(1)
             || pending.previous_catalog_commit_digest != catalog.sealed.decision_id
@@ -468,6 +468,7 @@ struct StateChanges {
     receipt_floors: BTreeMap<StreamKeyV1, u64>,
     commits: BTreeMap<(StreamKeyV1, RequestId), CommitEffect>,
     gc_records_through: BTreeMap<StreamKeyV1, u64>,
+    gc_history_through: BTreeMap<StreamKeyV1, u64>,
     gc_receipts_through: BTreeMap<StreamKeyV1, u64>,
 }
 
@@ -749,6 +750,7 @@ pub struct RegionView {
     pub archived_lsn: u64,
     pub commit_lsn: u64,
     pub writer_epoch: u64,
+    pub writer_owner: [u8; 32],
     pub wal_generation: u64,
     pub generation_start_lsn: u64,
     pub generation_start_page_count: u32,

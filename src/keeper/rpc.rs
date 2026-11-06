@@ -30,10 +30,22 @@ pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 // Benchmark diagnostics add an optional status payload; all benchmark peers use
 // the same binary and a separate wire version. Archive admission adds a typed
 // backpressure response; reject old peers before they can misdecode it.
-const RPC_PROTOCOL_VERSION: u16 = if cfg!(feature = "benchmarks") { 22 } else { 21 };
+const RPC_PROTOCOL_VERSION: u16 = if cfg!(feature = "benchmarks") { 28 } else { 27 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RpcRequest<C = AppendCommitRequest> {
+    RetainView {
+        identity: WalIdentityV1,
+        token: [u8; 32],
+        owner: [u8; 32],
+        floor: Option<u64>,
+    },
+    WriterSession {
+        identity: WalIdentityV1,
+        owner: [u8; 32],
+        release: bool,
+        expected_epoch: Option<u64>,
+    },
     RaftPeer {
         cluster_id: String,
         target: NodeId,
@@ -86,12 +98,14 @@ pub enum RpcRequest<C = AppendCommitRequest> {
     },
     FreezeGeneration {
         identity: WalIdentityV1,
+        expected_writer_epoch: u64,
         expected_head_lsn: u64,
         expected_head_commit_digest: RequestDigest,
         new_generation: u64,
     },
     RotateWalSession {
         identity: WalIdentityV1,
+        expected_writer_epoch: u64,
         expected_head_lsn: u64,
         expected_head_commit_digest: RequestDigest,
     },
@@ -120,6 +134,7 @@ pub enum RpcRequest<C = AppendCommitRequest> {
         logical_page_count: u32,
     },
     ReadPages {
+        retention_token: [u8; 32],
         identity: WalIdentityV1,
         page_nos: Vec<u32>,
         base_lsn: u64,
@@ -139,7 +154,9 @@ impl<C> RpcRequest<C> {
         }
         matches!(
             self,
-            Self::CompleteRequest { .. }
+            Self::WriterSession { .. }
+                | Self::RetainView { .. }
+                | Self::CompleteRequest { .. }
                 | Self::ExpireRequests { .. }
                 | Self::AppendCommit { .. }
                 | Self::FreezeGeneration { .. }
@@ -179,6 +196,7 @@ pub struct RegionView {
     pub archived_lsn: u64,
     pub commit_lsn: u64,
     pub writer_epoch: u64,
+    pub writer_owner: [u8; 32],
     pub wal_generation: u64,
     pub generation_start_lsn: u64,
     pub generation_start_page_count: u32,
@@ -245,6 +263,14 @@ pub struct KeeperMetrics {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RpcResponse {
+    ReadViewRetained {
+        token: [u8; 32],
+    },
+    WriterSession {
+        identity: WalIdentityV1,
+        owner: [u8; 32],
+        epoch: u64,
+    },
     RaftPeer(#[serde(with = "serde_bytes")] Vec<u8>),
     RaftStatus(crate::keeper::node::RaftGroupStatus),
     ClientRequest(Option<crate::model::request::RequestReceipt>),
@@ -367,6 +393,8 @@ impl RpcClient {
                 | RpcRequest::FetchRegionRecords { identity, .. }
                 | RpcRequest::ReadPage { identity, .. }
                 | RpcRequest::ReadPages { identity, .. }
+                | RpcRequest::RetainView { identity, .. }
+                | RpcRequest::WriterSession { identity, .. }
                 | RpcRequest::RegionView { identity }
                 | RpcRequest::FreezeGeneration { identity, .. }
                 | RpcRequest::RotateWalSession { identity, .. }
@@ -517,6 +545,7 @@ impl RpcClient {
         page_nos: Vec<u32>,
         base_lsn: u64,
         at_lsn: u64,
+        retention_token: [u8; 32],
     ) -> Result<Vec<ReadPageEntry>, RpcError> {
         if page_nos.is_empty() || page_nos.len() > MAX_REGION_READ_PAGES {
             return Err(RpcError::Protocol(format!(
@@ -527,6 +556,7 @@ impl RpcClient {
         match self.call(
             endpoint,
             RpcRequest::ReadPages {
+                retention_token,
                 identity: identity.clone(),
                 page_nos,
                 base_lsn,
@@ -576,6 +606,7 @@ impl RpcClient {
         &self,
         endpoint: &str,
         identity: &WalIdentityV1,
+        expected_writer_epoch: u64,
         expected_head_lsn: u64,
         expected_head_commit_digest: RequestDigest,
         new_generation: u64,
@@ -584,6 +615,7 @@ impl RpcClient {
             endpoint,
             RpcRequest::FreezeGeneration {
                 identity: identity.clone(),
+                expected_writer_epoch,
                 expected_head_lsn,
                 expected_head_commit_digest,
                 new_generation,
@@ -614,6 +646,7 @@ impl RpcClient {
         &self,
         endpoint: &str,
         identity: &WalIdentityV1,
+        expected_writer_epoch: u64,
         expected_head_lsn: u64,
         expected_head_commit_digest: RequestDigest,
     ) -> Result<u64, RpcError> {
@@ -621,6 +654,7 @@ impl RpcClient {
             endpoint,
             RpcRequest::RotateWalSession {
                 identity: identity.clone(),
+                expected_writer_epoch,
                 expected_head_lsn,
                 expected_head_commit_digest,
             },

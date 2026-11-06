@@ -264,7 +264,7 @@ impl S3Store {
                 .by_ref()
                 .take(length + 1)
                 .read_to_end(&mut bytes)
-                .map_err(|e| opendal::Error::new(ErrorKind::Unexpected, e.to_string()))?;
+                .map_err(buffered_read_error)?;
             if bytes.len() as u64 != length {
                 return Err(opendal::Error::new(
                     ErrorKind::Unexpected,
@@ -385,6 +385,23 @@ impl S3Store {
     }
 }
 
+fn buffered_read_error(error: std::io::Error) -> opendal::Error {
+    // StdReader wraps the original OpenDAL error in io::Error. Preserve its
+    // classification: this whole-range buffer is still private and can safely
+    // be discarded before a bounded retry. Streaming consumers cannot retry.
+    let (kind, temporary) = error
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<opendal::Error>())
+        .map(|source| (source.kind(), source.is_temporary()))
+        .unwrap_or((ErrorKind::Unexpected, false));
+    let result = opendal::Error::new(kind, "read buffered immutable range").set_source(error);
+    if temporary {
+        result.set_temporary()
+    } else {
+        result
+    }
+}
+
 fn checked_range_end(max_bytes: u64) -> Result<u64, String> {
     let range_end = max_bytes
         .checked_add(1)
@@ -424,6 +441,16 @@ fn required_env(name: &str) -> Result<String, String> {
 }
 
 impl ObjectStore for crate::storage::s3::S3Store {
+    fn exists(&self, key: &str) -> Result<bool, String> {
+        match self.inner.op.stat(key) {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == opendal::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+    fn delete(&self, key: &str) -> Result<(), String> {
+        self.inner.op.delete(key).map_err(|e| e.to_string())
+    }
     fn stream_range(
         &self,
         key: &str,
@@ -486,16 +513,16 @@ impl ObjectStore for crate::storage::s3::S3Store {
         bytes: &[u8],
     ) -> Result<bool, String> {
         use opendal::options::ReadOptions;
-        if bytes.len() > 8192 || expected.is_some_and(|v| v.len() > 8192) {
-            return Err("pointer exceeds 8 KiB".into());
+        if bytes.len() > (1024 * 1024) || expected.is_some_and(|v| v.len() > (1024 * 1024)) {
+            return Err("conditional metadata exceeds 1 MiB".into());
         }
         let options = match self.inner.op.stat(key) {
             Ok(metadata) => {
                 if expected.is_none() {
                     return Ok(false);
                 }
-                if metadata.content_length() > 8192 {
-                    return Err("pointer exceeds 8 KiB".into());
+                if metadata.content_length() > (1024 * 1024) {
+                    return Err("conditional metadata exceeds 1 MiB".into());
                 }
                 let etag = metadata.etag().ok_or("S3 pointer has no ETag")?.to_owned();
                 let old = match self.inner.op.read_options(
@@ -533,7 +560,7 @@ impl ObjectStore for crate::storage::s3::S3Store {
             Ok(_) => Ok(true),
             Err(e) if e.kind() == ErrorKind::ConditionNotMatch => Ok(false),
             Err(e) => {
-                if self.read_optional_bounded(key, 8192)?.as_deref() == Some(bytes) {
+                if self.read_optional_bounded(key, 1024 * 1024)?.as_deref() == Some(bytes) {
                     Ok(true)
                 } else {
                     Err(format!("write CAS pointer: {e}"))
