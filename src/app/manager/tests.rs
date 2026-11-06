@@ -554,8 +554,14 @@ fn region_journal_s3_roundtrip_recovers_multiple_regions() {
         c.cluster_id.push_str("-diagnostic");
         c
     };
-    let recovered =
-        RuntimeManager::open(&destination.0, recovery_configuration(), first.clone()).unwrap();
+    // Replay authority before any Compute can acquire a new writer epoch.
+    let recovered = crate::keeper::node::KeeperHost::start(
+        &destination.0,
+        recovery_configuration().cluster_id,
+        first.clone(),
+        crate::keeper::node::KeeperInitialization::New,
+    )
+    .unwrap();
     recovered.register_region(second.clone()).unwrap();
     for id in [&first, &second] {
         let namespace = journal::Namespace {
@@ -565,8 +571,6 @@ fn region_journal_s3_roundtrip_recovers_multiple_regions() {
         };
         assert_eq!(
             crate::storage::replay::replay_archive(&store, &namespace, |event| recovered
-                .inner
-                .connection
                 .replay_journal_event(event))
             .unwrap()
             .0,
@@ -672,11 +676,11 @@ fn region_journal_s3_roundtrip_three_layer_background_reads_survive_restart() {
             );
             thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert!(lease.runtime().archive_read_stats().range_requests > 0);
     }
     drop(manager);
     // Lose disposable Compute state and cached pages; Region contains only the directory/metadata.
     fs::remove_dir_all(root.0.join("scratch")).unwrap();
+    fs::remove_dir_all(root.0.join("node-pages")).unwrap();
     let manager = RuntimeManager::open(&root.0, configuration(), second.clone()).unwrap();
     for (id, expected) in [(first, "later"), (second, "initial")] {
         let lease = manager.acquire(id).unwrap();
@@ -692,6 +696,7 @@ fn region_journal_s3_roundtrip_three_layer_background_reads_survive_restart() {
                 .unwrap(),
             Some(expected.into())
         );
+        assert!(lease.runtime().archive_read_stats().range_requests > 0);
     }
 }
 

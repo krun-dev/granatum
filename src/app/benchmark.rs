@@ -229,6 +229,52 @@ impl Session {
         Ok(())
     }
     fn maintain_wal(&mut self) -> Result<(), String> {
+        if let Some(Connection::Native(db)) = &self.connection {
+            let threshold = number("BENCH_ROTATE_BYTES", 64 * 1024 * 1024)? as u64;
+            if fs::metadata(self.root.join("native.sqlite-wal")).is_ok_and(|m| m.len() >= threshold)
+            {
+                let started = Instant::now();
+                let (mut log, mut backfill) = (0, 0);
+                let rc = unsafe {
+                    ffi::sqlite3_wal_checkpoint_v2(
+                        db.0,
+                        c"main".as_ptr(),
+                        ffi::SQLITE_CHECKPOINT_PASSIVE,
+                        &mut log,
+                        &mut backfill,
+                    )
+                };
+                if rc != ffi::SQLITE_OK {
+                    return Err(format!("native maintenance checkpoint rc={rc}"));
+                }
+                if log >= 0 && log == backfill {
+                    unsafe {
+                        ffi::sqlite3_busy_timeout(db.0, 0);
+                    }
+                    let rc = unsafe {
+                        ffi::sqlite3_wal_checkpoint_v2(
+                            db.0,
+                            c"main".as_ptr(),
+                            3,
+                            ptr::null_mut(),
+                            ptr::null_mut(),
+                        )
+                    };
+                    unsafe {
+                        ffi::sqlite3_busy_timeout(db.0, 5000);
+                    }
+                    if rc != ffi::SQLITE_OK && rc != ffi::SQLITE_BUSY {
+                        return Err(format!("native maintenance reset rc={rc}"));
+                    }
+                    if rc == ffi::SQLITE_OK {
+                        self.maintenance.wal_rotations += 1;
+                    }
+                }
+                let ms = started.elapsed().as_secs_f64() * 1000.0;
+                self.maintenance.wal_rotation_ms += ms;
+                self.maintenance.wal_rotation_max_ms = self.maintenance.wal_rotation_max_ms.max(ms);
+            }
+        }
         if let (Some(lease), Some(Connection::Granatum(connection))) =
             (&self.lease, &mut self.connection)
         {
