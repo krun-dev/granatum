@@ -46,7 +46,7 @@ with ExitStack() as stack, (a.input/'samples.jsonl').open('rb') as source:
     for row,line in zip(rows,source):
         name=f"{slugs[row['engine']]}-r{row['pass_number']}.jsonl.gz"
         if name not in raw_files:
-            raw_files[name]=stack.enter_context(gzip.open(raw_dir/name,'wb',compresslevel=9))
+            raw_files[name]=stack.enter_context(gzip.open(raw_dir/name,'wb',compresslevel=6))
             digests[name]=hashlib.sha256()
         raw_files[name].write(line);digests[name].update(line)
 (a.output/'samples-manifest.json').write_text(json.dumps([
