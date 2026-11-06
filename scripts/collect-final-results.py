@@ -11,25 +11,33 @@ with (a.output/'samples.jsonl').open('wb') as sample_out,(a.output/'memory.jsonl
  for index,run in enumerate(runs):
   directory=run['output']+('/formal' if run['kind']=='matrix' else '')
   if not directory.startswith('/mnt/vdb/granatum-read-path-20261105/'):raise ValueError('Unexpected fixture path')
-  command='tar -czf - -C '+shlex.quote(directory)+' status.json samples.jsonl memory.jsonl'
-  data=subprocess.check_output(['ssh','root@'+run['host'],command])
-  with tarfile.open(fileobj=io.BytesIO(data),mode='r:gz') as tar:
-   status=json.load(tar.extractfile('status.json'));assert status['status']=='complete'
-   assert status['rows']==262144 and not status.get('smoke',False)
-   raw=tar.extractfile('samples.jsonl').read();memory=tar.extractfile('memory.jsonl').read()
-   local_keys=set()
-   for line in raw.splitlines():
-    row=json.loads(line);key=(row['engine'],row['stage'],row['pass_number'])
-    assert key not in keys,'Duplicate completed round: '+str(key)
-    keys.add(key);local_keys.add(key)
-    if row['stage'] not in ('archive','compact'):assert row['validation'] is True
-    if row['engine'].startswith('Granatum'):sha.add(status['binary_sha256'])
-   if run['kind']=='matrix':assert status['object_cleanup']=='verified empty'
-   sample_out.write(raw);mem_out.write(memory)
-   status.update(collection=dict(host=run['host'],output=directory,archive_sha256=hashlib.sha256(data).hexdigest()))
-   statuses.append(status)
-   (a.output/('run-%02d-status.json'%index)).write_text(json.dumps(status,indent=2)+'\n')
-   print('COLLECTED',run['host'],directory,len(local_keys),flush=True)
+  if run.get('local'):
+   saved=Path(run['local'])
+   status=json.loads((saved/'status.json').read_text())
+   raw=(saved/'samples.jsonl').read_bytes();memory=(saved/'memory.jsonl').read_bytes()
+   archive_sha=run['archive_sha256']
+  else:
+   command='tar -czf - -C '+shlex.quote(directory)+' status.json samples.jsonl memory.jsonl'
+   data=subprocess.check_output(['ssh','root@'+run['host'],command])
+   archive_sha=hashlib.sha256(data).hexdigest()
+   with tarfile.open(fileobj=io.BytesIO(data),mode='r:gz') as tar:
+    status=json.load(tar.extractfile('status.json'))
+    raw=tar.extractfile('samples.jsonl').read();memory=tar.extractfile('memory.jsonl').read()
+  assert status['status']=='complete'
+  assert status['rows']==262144 and not status.get('smoke',False)
+  local_keys=set()
+  for line in raw.splitlines():
+   row=json.loads(line);key=(row['engine'],row['stage'],row['pass_number'])
+   assert key not in keys,'Duplicate completed round: '+str(key)
+   keys.add(key);local_keys.add(key)
+   if row['stage'] not in ('archive','compact'):assert row['validation'] is True
+   if row['engine'].startswith('Granatum'):sha.add(status['binary_sha256'])
+  if run['kind']=='matrix':assert status['object_cleanup']=='verified empty'
+  sample_out.write(raw);mem_out.write(memory)
+  status.update(collection=dict(host=run['host'],output=directory,archive_sha256=archive_sha))
+  statuses.append(status)
+  (a.output/('run-%02d-status.json'%index)).write_text(json.dumps(status,indent=2)+'\n')
+  print('COLLECTED',run['host'],directory,len(local_keys),flush=True)
 assert len(sha)==1,'Granatum binary differs across runs'
 for e in ['SQLite','Granatum-1','Granatum-3','PostgreSQL','MySQL','Neon-1']:
  for stage in ['load','cold_random','warm_random','cold_range','warm_range','write_1','write_10','write_100']:

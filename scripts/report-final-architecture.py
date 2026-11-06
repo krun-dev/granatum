@@ -58,7 +58,9 @@ def bars(ax,stages,relative=False):
     xs=np.arange(len(stages));width=.8/len(shown)
     for i,e in enumerate(shown):
         values=[median(e,s)/(median('SQLite',s) if relative else 1) for s in stages]
-        ax.bar(xs+(i-(len(shown)-1)/2)*width,values,width,label=labels[e],color=colors[i])
+        spreads=[([rate(r)/(median('SQLite',stage) if relative else 1) for r in groups[e,stage]]) for stage in stages]
+        lower=[v-min(rr) for v,rr in zip(values,spreads)];upper=[max(rr)-v for v,rr in zip(values,spreads)]
+        ax.bar(xs+(i-(len(shown)-1)/2)*width,values,width,label=labels[e],color=colors[i],yerr=[lower,upper],capsize=2,error_kw={'linewidth':.7})
     ax.set_xticks(xs,[names[s] for s in stages]);ax.grid(axis='y',alpha=.2);ax.set_axisbelow(True)
     if relative:ax.axhline(1,color='#666',linewidth=.7);ax.set_ylabel('SQLite = 1.0')
 fig,axes=plt.subplots(2,2,figsize=(11,7),layout='constrained')
@@ -114,7 +116,7 @@ text=f'''# 最终架构验收与性能报告
 
 源码 `{status['source']}`；二进制 SHA-256 `{status['binary_sha256']}`。
 
-本报告仅使用当前版本的实测数据。正式运行 {status['rounds']} 轮，单机任务分配到不同主机并行，三机任务独占三个节点，数据集 {status['rows']:,} 行 × 1 KiB payload；读取单位 QPS，写入单位 TPS。三机为 10.132.0.5 / .6 / .7 上独立 Keeper，通过真实 TCP 复制；Compute 位于 .5。
+Granatum 单机与三机均使用同一最终二进制。SQLite、PG、MySQL、Neon 使用此前已完成且路径未变的对照轮次，各自构建标识保留在 source_runs 中，不混入失败轮次。正式运行 {status['rounds']} 轮，单机任务分配到不同主机并行，三机任务独占三个节点，数据集 {status['rows']:,} 行 × 1 KiB payload；读取单位 QPS，写入单位 TPS。三机为 10.132.0.5 / .6 / .7 上独立 Keeper，通过真实 TCP 复制；Compute 位于 .5。
 
 ## 口径
 
@@ -128,7 +130,8 @@ text=f'''# 最终架构验收与性能报告
 - PostgreSQL、MySQL、Neon 均以 TCP 本机客户端计时；SQLite / Granatum 是嵌入式调用。SQL、数据和随机查询序列一致，协议和执行器成本不同。PostgreSQL 使用 Neon 镜像内 PG 16.9 分发版，未加载 Neon 扩展；MySQL 8.4.0；Neon 所有角色同机、单 Safekeeper，源码版本见各轮元数据。
 - 新增三个引擎均为 4 GiB 容器总内存；PostgreSQL shared_buffers 512 MiB，MySQL buffer pool 1 GiB，Neon shared_buffers 128 MiB / file cache 512 MiB / Pageserver page cache 512 MiB。Neon 冷读在连接建立后清空 Pageserver 历史层，并验证发生远端下载；热读预热后验证无新下载。PG/MySQL 冷读先停库、对所属文件 fadvise，再启动，关闭 MySQL buffer pool dump/load。
 - PG/MySQL/Neon 仅参加公共读写对照；持续混合、长事务和缓存消融用于 Granatum 与 SQLite 的架构验收，不把缺失项目填成零。
-- 五轮给出中位数，逐轮和逐次延迟均保留；这些是单客户端 QPS/TPS，不是多客户端饱和吞吐。机器与运行分配详见 status.json / memory.jsonl，硬件见 hardware.json。
+- SQLite 在 .7 额外做了五轮同机校准：热范围吞吐为 .6 的约 90.5%，写入约 94–95%；细节见 host-calibration.json。跨主机接近 10% 的差异不能全部归因于引擎；不做事后数值归一化。缓存开关对照在同一主机、同一轮完成。
+- 五轮给出中位数，图中细线为逐轮最小–最大值（不是置信区间），逐轮和逐次延迟均保留；这些是单客户端 QPS/TPS，不是多客户端饱和吞吐。机器与运行分配详见 status.json / memory.jsonl，硬件见 hardware.json。
 
 ## 读取
 

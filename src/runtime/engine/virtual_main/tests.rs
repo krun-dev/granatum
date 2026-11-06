@@ -257,9 +257,18 @@ fn mmap_pins_survive_checkpoint_replacement_and_cache_eviction() {
     f.runtime.close_main_handle();
     assert_eq!(sum(&db), 123);
     if std::env::var_os("GRANATUM_COMPUTE_MMAP_BYTES").is_some() {
+        // A backfilled WAL can still serve reads without consulting MAIN.
+        // Reset it, populate the cache, then release SQLite's own pager so the
+        // measured scan must use resident MAIN candidates through xFetch.
+        assert!(db.try_reset_wal().unwrap());
+        db.release_pager();
+        assert_eq!(sum(&db), 123);
+        db.release_pager();
+        let pins = f.runtime.page_cache.stats().pin_acquisitions;
+        assert_eq!(sum(&db), 123);
         assert!(
-            f.runtime.page_cache.stats().pin_acquisitions > 2,
-            "SQLite never used xFetch"
+            f.runtime.page_cache.stats().pin_acquisitions > pins,
+            "SQLite never used xFetch for the resident MAIN scan"
         );
     }
 }
