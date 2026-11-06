@@ -483,10 +483,9 @@ fn unresolved_append_is_not_blindly_retried() {
     }
     let client = KeeperClient::new(config(), transport.clone()).unwrap();
 
-    assert_eq!(
-        client.append_commit(&request),
-        Err(ClientError::CommitOutcomeUnknown)
-    );
+    let error = client.append_commit(&request).unwrap_err();
+    assert!(matches!(error, ClientError::CommitOutcomeUnknown(_)));
+    assert!(error.to_string().contains("response lost"));
     assert_eq!(
         transport
             .calls()
@@ -636,10 +635,9 @@ fn admission_timeout_cannot_turn_an_unknown_commit_into_a_definite_rejection() {
         }),
     );
     let client = KeeperClient::new(config(), transport.clone()).unwrap();
-    assert_eq!(
-        client.append_commit(&request),
-        Err(ClientError::CommitOutcomeUnknown)
-    );
+    let error = client.append_commit(&request).unwrap_err();
+    assert!(matches!(error, ClientError::CommitOutcomeUnknown(_)));
+    assert!(error.to_string().contains("response lost"));
     assert!(transport
         .requests()
         .iter()
