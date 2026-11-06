@@ -148,7 +148,7 @@ text=f'''# 最终架构验收与性能报告
 
 源码 `{status['source']}`；二进制 SHA-256 `{status['binary_sha256']}`。
 
-Granatum 单机与三机均使用同一最终二进制。SQLite、PG、MySQL、Neon 使用此前已完成且路径未变的对照轮次，各自构建标识保留在 source_runs 中，不混入失败轮次。正式运行 {status['rounds']} 轮，单机任务分配到不同主机并行，三机任务独占三个节点，数据集 {status['rows']:,} 行 × 1 KiB payload；读取单位 QPS，写入单位 TPS。三机为 10.132.0.5 / .6 / .7 上独立 Keeper，通过真实 TCP 复制；Compute 位于 .5。
+Granatum 单机、三机与 SQLite 均使用同一最终二进制。PG、MySQL、Neon 使用此前已完成且路径未变的对照轮次，各自构建标识保留在 source_runs 中，不混入失败轮次。正式运行 {status['rounds']} 轮，单机任务分配到不同主机并行，三机任务独占三个节点，数据集 {status['rows']:,} 行 × 1 KiB payload；读取单位 QPS，写入单位 TPS。三机为 10.132.0.5 / .6 / .7 上独立 Keeper，通过真实 TCP 复制；Compute 位于 .5。
 
 {' '.join(headline)}
 
@@ -164,7 +164,7 @@ Granatum 单机与三机均使用同一最终二进制。SQLite、PG、MySQL、N
 - PostgreSQL、MySQL、Neon 均以 TCP 本机客户端计时；SQLite / Granatum 是嵌入式调用。SQL、数据和随机查询序列一致，协议和执行器成本不同。PostgreSQL 使用 Neon 镜像内 PG 16.9 分发版，未加载 Neon 扩展；MySQL 8.4.0；Neon 所有角色同机、单 Safekeeper，源码版本见各轮元数据。
 - 新增三个引擎均为 4 GiB 容器总内存；PostgreSQL shared_buffers 512 MiB，MySQL buffer pool 1 GiB，Neon shared_buffers 128 MiB / file cache 512 MiB / Pageserver page cache 512 MiB。Neon 冷读在连接建立后清空 Pageserver 历史层，并验证发生远端下载；热读预热后验证无新下载。PG/MySQL 冷读先停库、对所属文件 fadvise，再启动，关闭 MySQL buffer pool dump/load。
 - PG/MySQL/Neon 仅参加公共读写对照；持续混合、长事务和缓存消融用于 Granatum 与 SQLite 的架构验收，不把缺失项目填成零。
-- SQLite 在 .7 额外做了五轮同机校准：热范围吞吐为 .6 的约 90.5%，写入约 94–95%；细节见 host-calibration.json。跨主机接近 10% 的差异不能全部归因于引擎；不做事后数值归一化。缓存开关对照在同一主机、同一轮完成。
+- Granatum 单机与 SQLite 按每轮同机配对，并交替执行顺序；三台机器之间并行，每台机器同一时间只测一种部署。先前主机校准曾观察到接近 10% 的差异（host-calibration.json，旧版本背景记录），因此本次不使用跨机校准系数事后归一化。缓存开关对照也在同一主机、同一轮完成。
 - 五轮给出中位数，图中细线为逐轮最小–最大值（不是置信区间），逐轮和逐次延迟均保留；这些是单客户端 QPS/TPS，不是多客户端饱和吞吐。机器与运行分配详见 status.json / memory.jsonl，硬件见 hardware.json。
 
 ## 读取

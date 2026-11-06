@@ -147,8 +147,9 @@ python3 scripts/benchmark-read-path.py \
 - xFetch/xUnfetch 借用不可变 RAM 页，引用和元数据计入节点预算；不映射本地 anchor。通过 `GRANATUM_COMPUTE_MMAP_BYTES` 显式启用，基准默认仍为 0。
 - Compute 顺序预取使用每缓存池 2 个 worker、最多 8 个排队任务，并对编码/解码缓冲预留在途 credit。迟到响应只填充不可变缓存，不修改 MAIN。显式预热 drain 等待预取和 L2 写入完成。
 - Keeper window 命中复用最多 64 个 FD，使用 pread，去掉逐次 open/seek/mtime 更新；仍按权威 chunk checksum 验证返回数据。
+- Keeper payload 回收按 MVCC 读者代际追踪退休对象，较新的重叠读者不再阻止旧对象回收；每次回收最多 1024 个对象，新发布对象由扫描高水位保护。服务二进制采用固定版本 mimalloc 管理 Rust 分配，减少跨工作线程的大缓冲释放后保留；库调用方保留选择进程分配器的权利。逻辑额度仍不能单独代表进程 RSS。
 
-阶段验证：全功能 Rust 单元测试 283 通过、11 条环境/规模或子进程辅助测试跳过；SQLite SQLTest 2030 通过、21 条已登记跳过、0 错误。专项覆盖跨进程 extent/pin、崩溃 credit 回收、跨库元数据回收、mmap 指针生命周期、失效 Compute 热读拒绝、writer 接管、lazy head 启动、leader 切换和归档回放。SQLTest 已在实际 GC 接入后重跑；100 MiB 事务、11 个提交/恢复崩溃边界和 8 个 native checkpoint/reset 崩溃场景均通过。远程门禁结果另见最终验收报告。
+阶段验证：全功能 Rust 单元测试 285 通过、11 条环境/规模或子进程辅助测试跳过；SQLite SQLTest 2030 通过、21 条已登记跳过、0 错误。专项覆盖跨进程 extent/pin、崩溃 credit 回收、跨库元数据回收、mmap 指针生命周期、失效 Compute 热读拒绝、writer 接管、lazy head 启动、leader 切换和归档回放。SQLTest 已在实际 GC 接入后重跑；100 MiB 事务、11 个提交/恢复崩溃边界和 8 个 native checkpoint/reset 崩溃场景均通过。远程门禁结果另见最终验收报告。
 
 ReadView 保留凭证已进入 Raft、快照和归档回放，批量取页校验 token 与保留切点。每个 stream 最多 64 个 token。完整 native checkpoint 后才发布新的 MAIN resolver 和 token；部分回填保持旧 floor。已复制的页引用和异步预取持有旧 token 的 Arc，后台仅在最后一个 I/O 引用释放后注销 token。发布失败仍保留旧 floor，不把成功的 SQLite checkpoint 改成失败。接管后旧 epoch 的 WAL reset/freeze 请求也被 Raft 状态机拒绝。
 

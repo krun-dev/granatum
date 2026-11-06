@@ -50,5 +50,5 @@ for e in ['SQLite','Granatum-1','Granatum-3']:
 base=next(s for s in statuses if s.get('engines')==['single'])
 combined=dict(base,status='complete',rounds=5,binary_sha256=next(iter(sha)),source_runs=statuses,
  object_cleanup='Granatum prefixes verified empty; Neon delete acknowledgements checked (see cleanup audit)',
- host_assignment={'Granatum-1':'see per-run collection','SQLite':'10.132.0.6','Granatum-3':['10.132.0.5','10.132.0.6','10.132.0.7'],'PostgreSQL':'10.132.0.7','MySQL':'10.132.0.7','Neon-1':'10.132.0.7'})
+ host_assignment={'Granatum-1':'see per-run collection','SQLite':'see per-run collection (paired with Granatum-1)','Granatum-3':['10.132.0.5','10.132.0.6','10.132.0.7'],'PostgreSQL':'10.132.0.7','MySQL':'10.132.0.7','Neon-1':'10.132.0.7'})
 (a.output/'status.json').write_text(json.dumps(combined,indent=2)+'\n')
