@@ -453,3 +453,71 @@ fn vectored_sealed_extent_preserves_every_page_across_multiple_iov_batches() {
         );
     }
 }
+
+#[test]
+fn superseded_versions_preserve_working_set_and_physical_reader_pins() {
+    let root = Directory::new();
+    let cache = PageCache::open_with_ram(&root.0, config(64), 64 * 512).unwrap();
+    // Keep this deterministic: explicit drains exercise the same worker path.
+    cache.pool.0.stopped.store(true, Ordering::Release);
+    std::thread::sleep(Duration::from_millis(20));
+    for n in 1..=32 {
+        cache.put_page(key(n), &[n as u8; 512]).unwrap();
+        cache.confirm_visible(key(n), 7).unwrap();
+    }
+    cache.drain().unwrap();
+    let old = cache.pin(key(1)).unwrap();
+    for version in 8..=2000 {
+        let changed = PageKey {
+            version,
+            page_no: 1,
+        };
+        assert!(cache
+            .try_put(changed, &[(version % 251) as u8; 512])
+            .unwrap());
+        cache.confirm_visible(changed, version).unwrap();
+    }
+    assert_eq!(&*old, &[1; 512]);
+    assert_eq!(cache.stats().pinned_bytes, 512);
+    let state = cache.pool.0.state.lock().unwrap();
+    assert_eq!(state.entries.len(), 32);
+    assert_eq!(state.latest.len(), 32);
+    assert!(state.clock.len() <= 1024);
+    drop(state);
+    // Looking up an old retained version must not replace the current candidate.
+    assert!(!cache.try_put(key(1), &[1; 512]).unwrap());
+    assert_eq!(
+        cache.read_through(key(1), |_| Ok(vec![1; 512])).unwrap().0,
+        vec![1; 512]
+    );
+    for n in 2..=32 {
+        assert_eq!(
+            cache
+                .read_through(key(n), |_| panic!("unchanged page evicted"))
+                .unwrap()
+                .0,
+            vec![n as u8; 512]
+        );
+    }
+    cache.drain().unwrap();
+    drop(old);
+    assert_eq!(cache.stats().pinned_bytes, 0);
+    assert_eq!(cache.known_at(2000, 1).unwrap().0.version, 2000);
+    drop(cache);
+    let cache = PageCache::open_with_ram(&root.0, config(64), 64 * 512).unwrap();
+    assert_eq!(cache.known_at(2000, 1).unwrap().0.version, 2000);
+    assert_eq!(cache.pool.0.state.lock().unwrap().entries.len(), 32);
+    assert_eq!(
+        cache
+            .read_through(
+                PageKey {
+                    version: 2000,
+                    page_no: 1
+                },
+                |_| panic!("latest sealed version missing")
+            )
+            .unwrap()
+            .0,
+        vec![(2000 % 251) as u8; 512]
+    );
+}

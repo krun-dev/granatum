@@ -563,7 +563,10 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         if let Some(Connection::Native(db)) = &session.connection {
             db.query("PRAGMA wal_checkpoint(PASSIVE)")?;
         }
-        session.db().query("SELECT sum(length(payload)) FROM kv")?;
+        session
+            .db()
+            .query("SELECT sum(length(payload)) FROM kv")
+            .map_err(|e| format!("warm scan: {e}"))?;
         if let Some(lease) = &session.lease {
             lease.runtime().drain_page_cache()?;
         }
@@ -594,7 +597,11 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         if reader_seconds > 0 && index % 100 == 0 {
             if let Some(connection) = &reader {
                 let connection: &Connection = connection;
-                if connection.query("SELECT sum(n) FROM kv WHERE id<=1024")? != reader_value {
+                if connection
+                    .query("SELECT sum(n) FROM kv WHERE id<=1024")
+                    .map_err(|e| format!("long reader snapshot: {e}"))?
+                    != reader_value
+                {
                     return Err("long reader observed a newer commit".into());
                 }
                 match session.db() {
@@ -620,7 +627,9 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
                     None => Connection::Native(Native::open(&root.join("native.sqlite"))?),
                 };
                 connection.exec("BEGIN")?;
-                reader_value = connection.query("SELECT sum(n) FROM kv WHERE id<=1024")?;
+                reader_value = connection
+                    .query("SELECT sum(n) FROM kv WHERE id<=1024")
+                    .map_err(|e| format!("long reader snapshot: {e}"))?;
                 reader_since = Instant::now();
                 reader = Some(connection);
             }
@@ -666,7 +675,10 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             session.db().exec(&sql)?;
             None
         } else {
-            session.db().query(&sql)?
+            session
+                .db()
+                .query(&sql)
+                .map_err(|e| format!("sample {index}: {e}"))?
         };
         let elapsed = start.elapsed().as_secs_f64() * 1000.0;
         if result != expected {
@@ -682,7 +694,11 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     }
     let wall = wall.elapsed();
     if let Some(connection) = reader {
-        if connection.query("SELECT sum(n) FROM kv WHERE id<=1024")? != reader_value {
+        if connection
+            .query("SELECT sum(n) FROM kv WHERE id<=1024")
+            .map_err(|e| format!("long reader snapshot: {e}"))?
+            != reader_value
+        {
             return Err("long reader final snapshot changed".into());
         }
         connection.exec("COMMIT")?;
@@ -705,9 +721,12 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         // Previous stages may have used a different hot set. Validate the
         // whole aggregate when changing it, not only the current hot rows.
         let hot = rows as u64;
-        let value = session.db().query(&format!(
-            "SELECT count(*)||':'||sum(n) FROM kv WHERE id<={hot}"
-        ))?;
+        let value = session
+            .db()
+            .query(&format!(
+                "SELECT count(*)||':'||sum(n) FROM kv WHERE id<={hot}"
+            ))
+            .map_err(|e| format!("final aggregate: {e}"))?;
         let expected = format!("{hot}:{}", hot * (hot + 1) / 2 + total);
         if value.as_deref() != Some(expected.as_str()) {
             return Err(format!(

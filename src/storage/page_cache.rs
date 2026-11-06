@@ -74,6 +74,7 @@ pub struct ReadOutcome {
 }
 #[derive(Debug, Default, Clone, Copy, serde::Serialize)]
 pub struct CacheStats {
+    pub superseded_pages: u64,
     pub ram_hits: u64,
     pub disk_hits: u64,
     pub misses: u64,
@@ -142,6 +143,7 @@ struct State {
     entries: HashMap<ScopedKey, Entry>,
     clock: VecDeque<ScopedKey>,
     views: BTreeMap<([u8; 32], u64, u64), u64>,
+    latest: HashMap<([u8; 32], u64), u64>,
     loading: HashSet<ScopedKey>,
     queue: VecDeque<Job>,
     queued: HashSet<ScopedKey>,
@@ -561,6 +563,9 @@ impl PageCache {
                 return Ok(true);
             }
         }
+        if !Pool::supersede(&mut state, key) {
+            return Ok(false);
+        }
         let visible = state.entries.get(&key).and_then(|e| e.visible);
         Pool::remove(&mut state, key);
         if state.entries.len() >= pool.capacity {
@@ -608,6 +613,9 @@ impl PageCache {
                 _charge: meta,
             },
         );
+        state
+            .latest
+            .insert((key.history, key.key.page_no), key.key.version);
         state.clock.push_back(key);
         state.unsealed.insert(key);
         if let Some(charge) = queue {
@@ -763,6 +771,7 @@ impl PageCache {
             let mut state = self.pool.0.state.lock().unwrap_or_else(|e| e.into_inner());
             state.entries.clear();
             state.unsealed.clear();
+            state.latest.clear();
             state.views.clear();
             state.clock.clear();
             state.fds.clear();
@@ -818,6 +827,31 @@ impl Pool {
             }
         }
     }
+    // One indexed candidate per history/page. Historical readers keep their
+    // pinned Arc or reconstruct the exact retained version on a miss; obsolete
+    // commit versions must not evict the unchanged current working set.
+    fn supersede(state: &mut State, key: ScopedKey) -> bool {
+        let Some(&version) = state.latest.get(&(key.history, key.key.page_no)) else {
+            return true;
+        };
+        if version > key.key.version {
+            return false;
+        }
+        if version < key.key.version {
+            Self::remove(
+                state,
+                ScopedKey {
+                    history: key.history,
+                    key: PageKey {
+                        version,
+                        page_no: key.key.page_no,
+                    },
+                },
+            );
+            state.stats.superseded_pages += 1;
+        }
+        true
+    }
     fn remove(state: &mut State, key: ScopedKey) {
         state.unsealed.remove(&key);
         if state.entries.remove(&key).is_none() {
@@ -826,7 +860,15 @@ impl Pool {
         state
             .views
             .remove(&(key.history, key.key.page_no, key.key.version));
-        state.clock.retain(|k| *k != key);
+        if state.latest.get(&(key.history, key.key.page_no)) == Some(&key.key.version) {
+            state.latest.remove(&(key.history, key.key.page_no));
+        }
+        // Leave cheap CLOCK tombstones, compacting only amortized. Filtering
+        // the whole directory on every commit would make writes O(cache size).
+        if state.clock.len() > state.entries.len().saturating_mul(2).max(1024) {
+            state.clock.clear();
+            state.clock.extend(state.entries.keys().copied());
+        }
     }
     fn evict(&self, state: &mut State, metadata: bool) {
         for _ in 0..state.clock.len().saturating_mul(2) {
@@ -846,6 +888,7 @@ impl Pool {
                 // queue here would make every admission O(cache capacity).
                 state.unsealed.remove(&key);
                 state.entries.remove(&key);
+                state.latest.remove(&(key.history, key.key.page_no));
                 state
                     .views
                     .remove(&(key.history, key.key.page_no, key.key.version));
@@ -952,9 +995,17 @@ impl Pool {
                         break;
                     };
                     state.queued.remove(&job.key);
+                    if !state.entries.contains_key(&job.key) {
+                        continue;
+                    }
                     bytes += job.data.as_ref().map_or(META, |p| p.len() + META);
                     visible.push(state.entries.get(&job.key).and_then(|e| e.visible));
                     jobs.push(job);
+                }
+                if jobs.is_empty() {
+                    state.busy = false;
+                    self.changed.notify_all();
+                    continue;
                 }
                 // Release our idle descriptor pins before attempting reclamation.
                 state.fds.clear();
@@ -1245,6 +1296,9 @@ impl Pool {
                     if !data {
                         continue;
                     }
+                    if !Self::supersede(&mut state, key) {
+                        continue;
+                    }
                     if state.entries.len() >= self.capacity {
                         self.evict(&mut state, true);
                     }
@@ -1268,6 +1322,9 @@ impl Pool {
                             _charge: charge,
                         },
                     );
+                    state
+                        .latest
+                        .insert((key.history, key.key.page_no), key.key.version);
                     state.clock.push_back(key);
                 }
                 let entry = state.entries.get_mut(&key).unwrap();

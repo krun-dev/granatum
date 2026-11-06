@@ -8,6 +8,7 @@ use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -93,6 +94,7 @@ struct ActiveExecution {
 struct ProgressState {
     session: Arc<crate::runtime::engine::session::SessionClock>,
     active: Mutex<Option<ActiveExecution>>,
+    interrupt_reason: AtomicU8,
 }
 
 impl ProgressState {
@@ -107,6 +109,7 @@ impl ProgressState {
         if active.is_some() {
             return Err("concurrent use of one SQLite connection is forbidden".to_string());
         }
+        self.interrupt_reason.store(0, Ordering::Relaxed);
         *active = Some(ActiveExecution {
             callbacks_remaining: limits.callback_budget(),
             deadline,
@@ -117,6 +120,7 @@ impl ProgressState {
 
     fn interrupt_now(&self) -> bool {
         if !self.session.valid() {
+            self.interrupt_reason.store(1, Ordering::Relaxed);
             return true;
         }
         let mut active = self
@@ -124,13 +128,29 @@ impl ProgressState {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let Some(budget) = active.as_mut() else {
+            self.interrupt_reason.store(2, Ordering::Relaxed);
             return true;
         };
-        if Instant::now() >= budget.deadline || budget.callbacks_remaining <= 1 {
+        if Instant::now() >= budget.deadline {
+            self.interrupt_reason.store(3, Ordering::Relaxed);
+            return true;
+        }
+        if budget.callbacks_remaining <= 1 {
+            self.interrupt_reason.store(4, Ordering::Relaxed);
             return true;
         }
         budget.callbacks_remaining -= 1;
         false
+    }
+
+    fn reason(&self) -> &'static str {
+        match self.interrupt_reason.load(Ordering::Relaxed) {
+            1 => "WriterSession lease expired or fenced",
+            2 => "execution budget was not armed",
+            3 => "SQL execution deadline exceeded",
+            4 => "SQL VM step budget exhausted",
+            _ => "SQLite interruption",
+        }
     }
 
     fn clear(&self) {
@@ -529,6 +549,7 @@ impl Database {
             progress: Box::new(ProgressState {
                 session: runtime.session_clock(),
                 active: Mutex::new(None),
+                interrupt_reason: AtomicU8::new(0),
             }),
             limits_enabled: false,
         };
@@ -824,7 +845,12 @@ impl Database {
             unsafe { ffi::sqlite3_free(error.cast::<c_void>()) };
             message
         };
-        Err(format!("execute SQL: rc={rc}: {message}"))
+        let reason = if rc == ffi::SQLITE_INTERRUPT {
+            self.progress.reason()
+        } else {
+            "SQLite error"
+        };
+        Err(format!("execute SQL: rc={rc}: {message} ({reason})"))
     }
 
     pub fn exec_printing(&self, sql: &str) -> Result<(), String> {
@@ -855,7 +881,12 @@ impl Database {
                 unsafe { ffi::sqlite3_free(error.cast::<c_void>()) };
                 message
             };
-            return Err(format!("query SQL: rc={rc}: {message}"));
+            let reason = if rc == ffi::SQLITE_INTERRUPT {
+                self.progress.reason()
+            } else {
+                "SQLite error"
+            };
+            return Err(format!("query SQL: rc={rc}: {message} ({reason})"));
         }
         self._runtime.check_session()?;
         Ok(value)
