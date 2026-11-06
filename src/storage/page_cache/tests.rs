@@ -886,3 +886,50 @@ fn idle_pool_lends_cached_credits_when_another_owner_requests_them() {
     other.reclaim_idle_credits().unwrap();
     assert!(budget.reserve(Kind::Ram, 4096).is_some());
 }
+
+#[test]
+fn version_replacement_reuses_exclusive_bytes_but_preserves_shared_bytes_and_pins() {
+    let root = Directory::new();
+    let cache = PageCache::open_with_ram(&root.0, config(8), 512).unwrap();
+    let key = |version| PageKey {
+        version,
+        page_no: 1,
+    };
+    cache.try_put(key(1), &[1; 512]).unwrap();
+    cache.drain().unwrap();
+    let address = cache.pin(key(1)).unwrap().as_ptr();
+    let metadata = cache.stats().metadata_bytes;
+    cache.try_put(key(2), &[2; 512]).unwrap();
+    assert_eq!(cache.pin(key(2)).unwrap().as_ptr(), address);
+    assert_eq!(cache.stats().metadata_bytes, metadata);
+    // A flushing L2 job shares Bytes without holding a RAM pin. Its original
+    // bytes must survive replacement even though the MemoryPage is exclusive.
+    let queued_bytes = {
+        let state = cache.pool.0.state.lock().unwrap();
+        state.entries[&cache.scoped(key(2))]
+            .ram
+            .as_ref()
+            .unwrap()
+            .data
+            .clone()
+    };
+    cache.try_put(key(3), &[3; 512]).unwrap();
+    assert_eq!(&queued_bytes[..], &[2; 512]);
+    let pinned = cache.pin(key(3)).unwrap();
+    assert_ne!(pinned.as_ptr(), queued_bytes.as_ptr());
+    drop(queued_bytes);
+    cache.drain().unwrap();
+    assert!(cache.try_put(key(4), &[4; 512]).unwrap());
+    assert_eq!(&*pinned, &[3; 512]);
+    assert_eq!(cache.stats().pinned_bytes, 512);
+    cache.drain().unwrap();
+    assert_eq!(
+        cache
+            .read_through(key(4), |_| panic!("replacement lost"))
+            .unwrap()
+            .0,
+        vec![4; 512]
+    );
+    drop(pinned);
+    assert_eq!(cache.stats().pinned_bytes, 0);
+}

@@ -683,19 +683,45 @@ impl PageCache {
                 return Ok(true);
             }
         }
-        if !Pool::supersede(&mut state, key) {
-            return Ok(false);
-        }
         let visible = state
             .entries
             .get(&key)
             .and_then(|e| e.visible)
             .max(committed_view);
-        Pool::remove(&mut state, key);
+        let previous = state.latest.get(&(key.history, key.key.page_no)).copied();
+        if previous.is_some_and(|version| version > key.key.version) {
+            return Ok(false);
+        }
+        let old = previous.and_then(|version| {
+            if version < key.key.version {
+                state.stats.superseded_pages += 1;
+            }
+            Pool::detach(
+                &mut state,
+                ScopedKey {
+                    history: key.history,
+                    key: PageKey { version, ..key.key },
+                },
+            )
+        });
+        // The directory slot survives a version replacement. Reuse its credit
+        // and an exclusively owned RAM allocation; pinned readers retain their
+        // original allocation and charge. Queued L2 jobs may still share Bytes,
+        // so only try_into_mut may authorize reusing the underlying bytes.
+        let (mut meta, mut resident) = old.map_or((None, None), |entry| {
+            (
+                Some(entry._charge),
+                entry
+                    .ram
+                    .and_then(|mut page| Arc::get_mut(&mut page).is_some().then_some(page)),
+            )
+        });
         if state.entries.len() >= pool.capacity {
             pool.evict(&mut state, true);
         }
-        let mut meta = pool.budget.reserve(Kind::Metadata, ENTRY_CHARGE);
+        if meta.is_none() {
+            meta = pool.budget.reserve(Kind::Metadata, ENTRY_CHARGE);
+        }
         if meta.is_none() {
             // Independent metadata quotas can fill before the page-count cap.
             // Recycle our own cold index entry rather than reject every new page.
@@ -706,26 +732,43 @@ impl PageCache {
             state.stats.admission_drops += 1;
             return Ok(false);
         };
-        let mut ram = pool.budget.reserve(Kind::Ram, page.len() as u64);
-        if ram.is_none() && pool.budget.limits.ram != 0 {
+        let mut ram = if resident.is_none() {
+            pool.budget.reserve(Kind::Ram, page.len() as u64)
+        } else {
+            None
+        };
+        if resident.is_none() && ram.is_none() && pool.budget.limits.ram != 0 {
             pool.evict(&mut state, false);
             ram = pool.budget.reserve(Kind::Ram, page.len() as u64);
         }
         let queue = pool
             .budget
             .reserve(Kind::Inflight, (page.len() + META) as u64);
-        if ram.is_none() && queue.is_none() {
+        if resident.is_none() && ram.is_none() && queue.is_none() {
             state.stats.admission_drops += 1;
             return Ok(false);
         }
-        let data = bytes::Bytes::copy_from_slice(page);
-        let resident = ram.map(|charge| {
-            Arc::new(MemoryPage {
-                data: data.clone(),
-                _charge: charge,
-                pins: AtomicUsize::new(0),
-            })
-        });
+        let buffer = resident
+            .as_mut()
+            .map(|page| std::mem::take(&mut Arc::get_mut(page).expect("exclusive page").data));
+        let data = match buffer.and_then(|bytes| bytes.try_into_mut().ok()) {
+            Some(mut bytes) => {
+                bytes.copy_from_slice(page);
+                bytes.freeze()
+            }
+            None => bytes::Bytes::copy_from_slice(page),
+        };
+        if let Some(page) = &mut resident {
+            Arc::get_mut(page).expect("exclusive page").data = data.clone();
+        } else {
+            resident = ram.map(|charge| {
+                Arc::new(MemoryPage {
+                    data: data.clone(),
+                    _charge: charge,
+                    pins: AtomicUsize::new(0),
+                })
+            });
+        }
         state.entries.insert(
             key,
             Entry {
@@ -1033,10 +1076,11 @@ impl Pool {
         true
     }
     fn remove(state: &mut State, key: ScopedKey) {
+        drop(Self::detach(state, key));
+    }
+    fn detach(state: &mut State, key: ScopedKey) -> Option<Entry> {
         state.unsealed.remove(&key);
-        let Some(entry) = state.entries.remove(&key) else {
-            return;
-        };
+        let entry = state.entries.remove(&key)?;
         if let Some(location) = &entry.disk {
             Self::unindex_location(state, location);
         }
@@ -1049,6 +1093,7 @@ impl Pool {
             state.clock.clear();
             state.clock.extend(state.entries.keys().copied());
         }
+        Some(entry)
     }
     fn evict(&self, state: &mut State, metadata: bool) {
         for _ in 0..state.clock.len().saturating_mul(2) {
