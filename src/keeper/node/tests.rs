@@ -497,6 +497,15 @@ fn cold_page_in_300_segments_needs_only_one_index_and_one_page_range() {
 
 #[test]
 fn compaction_resumes_persisted_plan_and_snapshot_preserves_new_page_base() {
+    resume_compaction_plan_after_restart(false);
+}
+
+#[test]
+fn writer_takeover_discards_persisted_compaction_plan_and_replans() {
+    resume_compaction_plan_after_restart(true);
+}
+
+fn resume_compaction_plan_after_restart(takeover: bool) {
     use crate::storage::objects::ObjectStore;
     use crate::storage::objects::TestStore;
     use openraft::storage::{RaftSnapshotBuilder, RaftStateMachine};
@@ -584,6 +593,33 @@ fn compaction_resumes_persisted_plan_and_snapshot_preserves_new_page_base() {
                 .unwrap(),
             plan
         );
+    }
+    if takeover {
+        let region = host.service.region(id.storage_shard_id).unwrap();
+        let runtime = host.runtime.as_ref().unwrap();
+        assert_eq!(
+            runtime
+                .block_on(region.write_region(RaftAppRequest::ChangeWriter {
+                    identity: id.clone(),
+                    expected_epoch: plan.timeline_epoch,
+                    owner: [42; 32],
+                }))
+                .unwrap(),
+            RaftAppResponse::WriterChanged(Ok(plan.timeline_epoch + 1))
+        );
+        assert!(runtime
+            .block_on(region.region_state.compaction_context(&id))
+            .unwrap()
+            .pending
+            .is_none());
+        assert!(matches!(
+            runtime
+                .block_on(
+                    region.write_region(RaftAppRequest::PlanCompaction { plan: plan.clone() })
+                )
+                .unwrap(),
+            RaftAppResponse::Compaction(Err(RpcError::Rejected(_)))
+        ));
     }
     assert_eq!(host.compact(&id).unwrap().unwrap().base_lsn, 1);
     let path = root.join("transferred.redb");

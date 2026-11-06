@@ -5,6 +5,7 @@ finish on a host; compression and transfers must not overlap its timed stages.
 """
 import argparse,gzip,hashlib,io,json,shlex,subprocess,tarfile
 from pathlib import Path
+from benchmark_result_validation import validate_row
 p=argparse.ArgumentParser();p.add_argument('--manifest',type=Path,required=True);p.add_argument('--output',type=Path,required=True);a=p.parse_args()
 a.output.mkdir(parents=True,exist_ok=False);runs=json.loads(a.manifest.read_text());statuses=[];keys=set();sha=set();sqlite_ids=set()
 with (a.output/'samples.jsonl').open('wb') as sample_out,(a.output/'memory.jsonl').open('wb') as mem_out:
@@ -25,12 +26,12 @@ with (a.output/'samples.jsonl').open('wb') as sample_out,(a.output/'memory.jsonl
     raw=tar.extractfile('samples.jsonl').read();memory=tar.extractfile('memory.jsonl').read()
   assert status['status']=='complete'
   assert status['rows']==262144 and not status.get('smoke',False)
-  local_keys=set()
+  local_keys=set();updates=0
   for line in raw.splitlines():
    row=json.loads(line);key=(row['engine'],row['stage'],row['pass_number'])
    assert key not in keys,'Duplicate completed round: '+str(key)
    keys.add(key);local_keys.add(key)
-   if row['stage'] not in ('archive','compact'):assert row['validation'] is True
+   updates=validate_row(row,updates)
    if row['engine'].startswith('Granatum'):sha.add(status['binary_sha256'])
    if row['stage']=='load' and row['engine'] in ['SQLite','Granatum-1','Granatum-3']:sqlite_ids.add(row['sqlite_sourceid'])
   if run['kind']=='matrix':assert status['object_cleanup']=='verified empty'

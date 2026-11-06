@@ -337,9 +337,10 @@ done
 
 # A large logical database must remain remote. Restore records only immutable
 # base metadata; point reads use verified immutable packs and a hard-bounded
-# disposable page cache. Region tail recovery is forced through one-record RPC
-# pages, then a frozen-generation checkpoint must compact every archived
-# record without losing the S3 base needed after another cache deletion.
+# disposable page cache. Opening the committed head must fetch pages lazily
+# without rebuilding the active WAL; a frozen-generation checkpoint must then
+# compact every archived record without losing the S3 base needed after
+# another cache deletion.
 export S3_ROOT="$suite_prefix/sparse-cache"
 export DB_ID=sparse-cache
 export GRANATUM_PAGE_CACHE_BYTES=$sparse_cache_bytes
@@ -360,8 +361,7 @@ rm -rf "$sparse_restore/page-server/pages"
 rm -f "$sparse_restore/compute/main.anchor" \
   "$sparse_restore/compute/main.anchor-wal" \
   "$sparse_restore/compute/main.anchor-shm"
-GRANATUM_REGION_FETCH_MAX_RECORDS=1 \
-  "$bin" run "$sparse_restore" "$tests/sparse-cache-tail-verify.sql" \
+"$bin" run "$sparse_restore" "$tests/sparse-cache-tail-verify.sql" \
   >"$sparse_rebuild_output"
 python3 "$sparse_guard" "$sparse_restore" "$sparse_rebuild_output" \
   --max-cache-bytes "$sparse_cache_bytes" \
@@ -372,7 +372,11 @@ import sys
 
 lines = [line for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
 result = json.loads(lines[-1])
-assert result["fetch_rpc_requests"] >= 16, result
+assert result["fetch_rpc_requests"] == 0, result
+assert result["replayed_frames"] == 0, result
+assert result["wal_session_bytes"] == 0, result
+assert result["wal_session_start_lsn"] == result["commit_lsn"], result
+assert result["page_read_requests"] > 0, result
 assert result["page_cache_misses"] > 0, result
 assert result["retained_records"] >= 16, result
 PY

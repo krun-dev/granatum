@@ -753,6 +753,10 @@ impl PersistentStateMachine {
                         .change_writer(expected_epoch, owner)
                         .map_err(RpcError::Rejected)?;
                     if changed {
+                        // A persisted plan binds the old writer epoch. A
+                        // takeover must allow the new owner to plan again;
+                        // any in-flight old InstallBase remains fenced.
+                        changes.compaction_plans.insert(stream.clone(), None);
                         append_journal_event(
                             region,
                             changes,
