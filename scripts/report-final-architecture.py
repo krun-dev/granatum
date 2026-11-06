@@ -7,6 +7,8 @@ import gzip
 import json
 from pathlib import Path
 import statistics as st
+import hashlib
+from contextlib import ExitStack
 
 p=argparse.ArgumentParser()
 p.add_argument('--input',type=Path,required=True)
@@ -14,7 +16,8 @@ p.add_argument('--output',type=Path,required=True)
 a=p.parse_args()
 status=json.loads((a.input/'status.json').read_text())
 if status['status']!='complete': raise SystemExit('Cannot publish a complete report from an incomplete matrix')
-rows=[json.loads(line) for line in (a.input/'samples.jsonl').read_text().splitlines()]
+with (a.input/'samples.jsonl').open() as source:
+    rows=[json.loads(line) for line in source]
 a.output.mkdir(parents=True,exist_ok=True)
 primary=['SQLite','Granatum-1','Granatum-3']
 engines=primary+[e for e in ['PostgreSQL','MySQL','Neon-1'] if any(r['engine']==e for r in rows)]
@@ -35,7 +38,20 @@ with (a.output/'rounds.csv').open('w') as f:
     for r in rows:
         if 'latency' in r:
             x=r['latency'];w.writerow([r['engine'],r['stage'],r['pass_number'],rate(r),x['p50_ms'],x['p95_ms'],x['p99_ms'],x['wall_seconds'],r['validation']])
-with gzip.open(a.output/'samples.jsonl.gz','wb',compresslevel=9) as f:f.write((a.input/'samples.jsonl').read_bytes())
+# Keep each raw round independently downloadable and below repository limits.
+raw_dir=a.output/'samples';raw_dir.mkdir(exist_ok=True)
+slugs={'SQLite':'sqlite','Granatum-1':'granatum-single','Granatum-3':'granatum-three','PostgreSQL':'postgres','MySQL':'mysql','Neon-1':'neon'}
+raw_files={};digests={}
+with ExitStack() as stack, (a.input/'samples.jsonl').open('rb') as source:
+    for row,line in zip(rows,source):
+        name=f"{slugs[row['engine']]}-r{row['pass_number']}.jsonl.gz"
+        if name not in raw_files:
+            raw_files[name]=stack.enter_context(gzip.open(raw_dir/name,'wb',compresslevel=9))
+            digests[name]=hashlib.sha256()
+        raw_files[name].write(line);digests[name].update(line)
+(a.output/'samples-manifest.json').write_text(json.dumps([
+    dict(path='samples/'+name,raw_sha256=digest.hexdigest(),gzip_sha256=hashlib.sha256((raw_dir/name).read_bytes()).hexdigest(),gzip_bytes=(raw_dir/name).stat().st_size)
+    for name,digest in sorted(digests.items())],indent=2)+'\n')
 for name in ['status.json','memory.jsonl']:
     (a.output/name).write_bytes((a.input/name).read_bytes())
 summary=[]
@@ -163,7 +179,7 @@ Granatum 单机与三机均使用同一最终二进制。SQLite、PG、MySQL、N
 
 {chr(10).join(commit)}
 
-关闭组仅跳过 ACK 后的可选缓存写入；仍保留 WAL、Raft、页版本目录及 checkpoint 正确性路径。`配对额外时间 = 关闭组 TPS / 正常组 TPS - 1`，正负值都会保留。发布计时包含提交帧目录与缓存写入，用于直接归因；它不代表整个新架构对旧架构的全部成本。五轮是本次环境的测量，不能证明所有硬件、数据量和负载都满足 10%。
+关闭组仅跳过 ACK 后的可选缓存写入；仍保留 WAL、Raft、页版本目录及 checkpoint 正确性路径。`配对额外时间 = 关闭组 TPS / 正常组 TPS - 1`，正负值都会保留。关闭准入会改变后续读缺页，因此这项对照测的是端到端净影响；负值可能来自缓存避免了缺页，并不表示缓存执行没有成本。发布计时包含提交帧目录与缓存写入，用于直接归因；它不代表整个新架构对旧架构的全部成本。五轮是本次环境的测量，不能证明所有硬件、数据量和负载都满足 10%。
 
 ## 实际内存
 
@@ -173,7 +189,7 @@ Granatum 单机与三机均使用同一最终二进制。SQLite、PG、MySQL、N
 
 ## 数据与复现
 
-- [正确性验收](correctness.md)、[每轮汇总 CSV](rounds.csv)、[中位数与范围](summary.json)、[完整原始样本 gzip](samples.jsonl.gz)、[运行参数与哈希](status.json)、[cgroup 原始记录](memory.jsonl)。
+- [正确性验收](correctness.md)、[每轮汇总 CSV](rounds.csv)、[中位数与范围](summary.json)、[逐轮原始样本及 SHA-256](samples-manifest.json)、[运行参数与哈希](status.json)、[cgroup 原始记录](memory.jsonl)。
 - `scripts/benchmark-final-architecture.py` 执行矩阵；`scripts/report-final-architecture.py` 从原始数据生成本报告和图。
 - 所有查询返回值与写入总和均校验；正式对象前缀清理结果：{status.get('object_cleanup','unknown')}。
 - 本报告性能结论限于上述数据规模与拓扑；稀疏 100 GiB 页号目录测试属于正确性/配额测试，不等同于 100 GiB SQL 性能测试。
