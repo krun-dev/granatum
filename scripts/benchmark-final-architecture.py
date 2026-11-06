@@ -105,10 +105,13 @@ class Matrix(runner.Matrix):
 
     def close_groups(self, topology, round_no):
         usage = []
+        oom_kills = 0
         for host, limit in self.groups:
-            code = "from pathlib import Path; import json; p=Path(%r); print(json.dumps({k:(p/k).read_text().strip() for k in ['memory.limit_in_bytes','memory.max_usage_in_bytes','memory.failcnt','memory.stat','cgroup.procs']}))" % self.group
+            code = "from pathlib import Path; import json; p=Path(%r); print(json.dumps({k:(p/k).read_text().strip() for k in ['memory.limit_in_bytes','memory.max_usage_in_bytes','memory.failcnt','memory.memsw.failcnt','memory.oom_control','memory.stat','cgroup.procs'] if (p/k).exists()}))" % self.group
             stat = json.loads(host_code(host,code))
             usage.append(dict(host=host,limit=limit,stats=stat))
+            oom = dict(line.split() for line in stat.get('memory.oom_control','').splitlines())
+            oom_kills += int(oom.get('oom_kill',0))
             if stat['cgroup.procs']: raise RuntimeError('owned cgroup still contains live processes')
             if int(stat['memory.max_usage_in_bytes']) == 0:
                 raise RuntimeError('binary launcher did not attach to the memory cgroup')
@@ -116,6 +119,7 @@ class Matrix(runner.Matrix):
         with (self.directory/'memory.jsonl').open('a') as f:
             f.write(json.dumps(dict(topology=topology,round=round_no,hosts=usage))+'\n')
         self.groups=[]
+        if oom_kills: raise RuntimeError('owned cgroups recorded %d OOM kills'%oom_kills)
 
     def clear_compute(self, case):
         found = 0

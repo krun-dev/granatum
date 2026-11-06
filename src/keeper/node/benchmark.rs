@@ -46,6 +46,7 @@ impl KeeperService {
                     .unwrap_or_else(|e| e.into_inner())
                     .clone();
                 json!({"node_id":self.node_id,"leader":metrics.current_leader,"term":metrics.current_term,"applied_index":metrics.last_applied.map(|l|l.index),"process_usage":crate::support::timing::process_usage(),"timing":crate::support::timing::snapshot(),
+                    "state_memory_bytes":region.region_state.memory_usage(),
                     "s3_http":crate::storage::s3::S3Store::benchmark_http_stats(),
                     "archive_reads":reader.as_ref().map(|r|r.stats()),
                     "journal":self.handle.block_on(region.region_state.journal_state()).map_err(RpcError::Protocol)?,

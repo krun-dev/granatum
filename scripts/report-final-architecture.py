@@ -112,7 +112,7 @@ for e in primary[1:]:
         commit_results.append(dict(engine=e,batch=batch,paired_overhead_pct=overhead,publish_share_pct=share))
         commit.append('| %s | %d | %.1f | %.1f | %+.2f%% | %.2f%% |'%(labels[e],batch,median(e,'admission_off_write_'+str(batch)),median(e,'write_'+str(batch)),overhead,share))
 mem=[json.loads(x) for x in (a.input/'memory.jsonl').read_text().splitlines()]
-memlines=['| 部署 | 各主机内存上限 | 各主机观测峰值（跨轮取最大） | memory.failcnt 最大值 |','|---|---|---|---|']
+memlines=['| 部署 | 各主机内存上限 | 各主机观测峰值（跨轮取最大） | memory.failcnt 最大值 | memsw.failcnt 最大值 | OOM kills |','|---|---|---|---|---|---|']
 for topology,e in [('sqlite','SQLite'),('single','Granatum-1'),('three','Granatum-3'),('postgres','PostgreSQL'),('mysql','MySQL'),('neon','Neon-1')]:
     records=[r for r in mem if r['topology']==topology]
     if not records:continue
@@ -120,7 +120,10 @@ for topology,e in [('sqlite','SQLite'),('single','Granatum-1'),('three','Granatu
     peaks=[max(int(r['hosts'][i]['stats']['memory.max_usage_in_bytes']) for r in records)/1024**2 for i in range(count)]
     limits=[records[0]['hosts'][i]['limit']/1024**2 for i in range(count)]
     fails=[max(int(r['hosts'][i]['stats']['memory.failcnt']) for r in records) for i in range(count)]
-    memlines.append('| %s | %s MiB | %s MiB | %s |'%(labels[e],'/'.join('%.0f'%x for x in limits),'/'.join('%.1f'%x for x in peaks),'/'.join(str(x) for x in fails)))
+    memsw=[max((int(r['hosts'][i]['stats']['memory.memsw.failcnt']) for r in records if 'memory.memsw.failcnt' in r['hosts'][i]['stats']),default=None) for i in range(count)]
+    oom=[max((int(dict(line.split() for line in r['hosts'][i]['stats']['memory.oom_control'].splitlines()).get('oom_kill',0)) for r in records if 'memory.oom_control' in r['hosts'][i]['stats']),default=None) for i in range(count)]
+    counter=lambda values:'/'.join('未采集' if x is None else str(x) for x in values)
+    memlines.append('| %s | %s MiB | %s MiB | %s | %s | %s |'%(labels[e],'/'.join('%.0f'%x for x in limits),'/'.join('%.1f'%x for x in peaks),counter(fails),counter(memsw),counter(oom)))
 longs=[r for r in rows if r['stage']=='long_reader']
 read_groups=['cold_random','warm_random','cold_range','warm_range']
 write_groups=['write_1','write_10','write_100']
@@ -206,7 +209,7 @@ Granatum 单机与三机均使用同一最终二进制。SQLite、PG、MySQL、N
 
 {chr(10).join(memlines)}
 
-峰值包含 OS page cache；MySQL / PostgreSQL / Neon 记录包含容器内服务器和客户端；其 cgroup.procs 在停止服务后、销毁容器前采集，可能保留容器 init。三机各节点峰值未必同时发生，不能把峰值之和当作同步观测的节点总峰值。目录、pin 等组件配额仍分别存在；组件额度不冒充 RSS 上限。
+memory.failcnt 单独为零不能证明没有 OOM；验收中曾出现 memsw 限额触发 OOM 而 memory.failcnt 仍为零的失败轮次，已排除。新增 Granatum 轮次同时检查 memsw.failcnt 和 oom_control；较早对照未采集的计数明确留空。峰值包含 OS page cache；MySQL / PostgreSQL / Neon 记录包含容器内服务器和客户端；其 cgroup.procs 在停止服务后、销毁容器前采集，可能保留容器 init。三机各节点峰值未必同时发生，不能把峰值之和当作同步观测的节点总峰值。目录、pin 等组件配额仍分别存在；组件额度不冒充 RSS 上限。
 
 ## 数据与复现
 
