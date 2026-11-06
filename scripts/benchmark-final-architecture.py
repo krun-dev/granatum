@@ -26,6 +26,9 @@ p.add_argument('--smoke', action='store_true')
 p.add_argument('--rounds', type=int, default=5)
 p.add_argument('--seconds', type=int, default=60)
 p.add_argument('--rows', type=int, default=262144)
+p.add_argument('--topologies', nargs='+', choices=['sqlite','single','three'], default=['sqlite','single','three'])
+p.add_argument('--host', choices=['10.132.0.5','10.132.0.6','10.132.0.7'], default='10.132.0.5')
+p.add_argument('--first-round', type=int, default=1)
 a = p.parse_args()
 sys.path.insert(0, a.harness)
 import runner
@@ -47,6 +50,8 @@ SSH = ['ssh','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','UserKno
 
 
 def host_code(host, code):
+    if host == a.host:
+        return subprocess.check_output([sys.executable,'-c',code], universal_newlines=True).strip()
     return subprocess.check_output(SSH+['root@'+host,'python3','-c',__import__('shlex').quote(code)], universal_newlines=True).strip()
 
 
@@ -91,7 +96,7 @@ class Matrix(runner.Matrix):
         self.group = '/sys/fs/cgroup/memory/granatum-final-'+self.private['run_id']+'-'+str(round_no)+'-'+topology
         self.groups = []
         limits = [4*1024**3] if topology != 'three' else [2*1024**3,1024**3,1024**3]
-        for host, limit in zip(RemoteNodes.hosts, limits):
+        for host, limit in zip(RemoteNodes.hosts if topology=='three' else [a.host], limits):
             code = "from pathlib import Path; p=Path(%r); p.mkdir(); (p/'memory.limit_in_bytes').write_text(%r); (p/'memory.memsw.limit_in_bytes').write_text(%r) if (p/'memory.memsw.limit_in_bytes').exists() else None; print((p/'memory.limit_in_bytes').read_text())" % (self.group,str(limit),str(limit))
             actual = int(host_code(host,code))
             if actual != limit: raise RuntimeError('cgroup limit not applied')
@@ -190,21 +195,23 @@ class Matrix(runner.Matrix):
 
     def execute(self):
         try:
-            for round_no in range(1,(1 if a.smoke else a.rounds)+1):
+            for round_no in range(a.first_round,a.first_round+(1 if a.smoke else a.rounds)):
                 order=['sqlite','single','three'] if round_no%2 else ['three','single','sqlite']
-                for topology in order: self.one(topology,round_no)
+                for topology in order:
+                    if topology in a.topologies: self.one(topology,round_no)
             self.status['status']='complete'
         except BaseException as e:
             self.status.update(status='failed',error=self.redact(str(e)))
             raise
         finally: self.save()
 
-m=Matrix(a.smoke,['sqlite','single','three'],a.rows,True,a.binary_artifact,a.source,
+m=Matrix(a.smoke,a.topologies,a.rows,True,a.binary_artifact,a.source,
          dict(disk_bytes=512*1024**2,window_bytes=8*1024**2,gets_per_second=32))
 m.status.update(protocol='final-architecture-v1',aggregate_memory_bytes=4*1024**3,
     compute_ram_bytes=512*1024**2,compute_l2_bytes=512*1024**2,sqlite_pager_bytes=2000*1024,
     rounds=1 if a.smoke else a.rounds,mixed_seconds=a.seconds,
-    topology_hosts=RemoteNodes.hosts,cold_method='owned caches removed; per-file fadvise for SQLite',
+    topology_hosts=RemoteNodes.hosts if 'three' in a.topologies else [a.host],first_round=a.first_round,
+    cold_method='owned caches removed; per-file fadvise for SQLite',
     warm_method='full scan plus cache drain in measured process, excluded from SQL time')
 prepared=False
 try:
