@@ -139,6 +139,13 @@ for stage in ['warm_random','warm_range']+write_groups+mixed_groups:
         durations=[r['warmup_ms']/1000 for r in groups[e,stage]]
         values.append('%.3f / %.3f'%(st.median(durations),max(durations)))
     warmup_lines.append('| '+names[stage]+' | '+' | '.join(values)+' |')
+startup_lines=['| 场景 | '+' | '.join(labels[e] for e in primary)+' |','|---|'+'---:|'*len(primary)]
+for stage in ['cold_random','warm_random','mixed_hot_100','long_reader']:
+    values=[]
+    for e in primary:
+        durations=[r['startup_ms']/1000 for r in groups[e,stage]]
+        values.append('%.3f / %.3f'%(st.median(durations),max(durations)))
+    startup_lines.append('| '+names[stage]+' | '+' | '.join(values)+' |')
 headline=[]
 for e in primary[1:]:
     headline.append('%s 热点查/热范围吞吐分别为 SQLite 的 %.1f%% / %.1f%%；1/10/100 行事务吞吐为 %.1f%% / %.1f%% / %.1f%%。'%(
@@ -196,6 +203,10 @@ Granatum 单机、三机与 SQLite 均使用同一最终二进制。PG、MySQL�
 以上热读、写入和混合吞吐均不包含全表预热。下表单列预热秒数，每格为五轮中位数 / 最大值；重开后缓存缺失需要从权威存储重读，也计入这里。不能用热缓存 QPS 代替恢复工作集所需的时间。更长的持续压力结果另见 [稳定性补充验收](stress.md)，不混入五轮中位数。
 
 {chr(10).join(warmup_lines)}
+
+每次新进程内打开数据库的启动秒数另列如下（中位数 / 最大值），包括取得权威 head 等打开路径，不包含后续全表预热和外部进程启动成本。完整进程耗时也保留在原始样本的 `process_wall_seconds` 中。
+
+{chr(10).join(startup_lines)}
 
 ## 提交缓存额外成本
 
