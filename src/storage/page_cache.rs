@@ -16,6 +16,9 @@ const HEADER: usize = 16;
 const ENTRY_CHARGE: u64 = 512;
 const MAX_FDS: usize = 64;
 const MAX_EXTENTS: usize = 4096;
+const MAX_PROOF_EXTENTS: usize = 512;
+const MAX_DATA_EXTENTS: usize = MAX_EXTENTS - MAX_PROOF_EXTENTS;
+const COMPACT_FILE_THRESHOLD: usize = 256;
 const POOL_METADATA_BYTES: u64 = 4 * 1024 * 1024;
 pub(crate) trait PrefetchWork: std::fmt::Debug + Send {
     fn run(self: Box<Self>);
@@ -74,6 +77,7 @@ pub struct ReadOutcome {
 }
 #[derive(Debug, Default, Clone, Copy, serde::Serialize)]
 pub struct CacheStats {
+    pub compacted_extents: u64,
     pub superseded_pages: u64,
     pub ram_hits: u64,
     pub disk_hits: u64,
@@ -313,7 +317,8 @@ impl PageCachePool {
                     if std::time::Instant::now() >= next_flush {
                         // Cache persistence is optional. Coalesce background writes
                         // to avoid a stream of tiny files competing with WAL fsync.
-                        let _ = pool.flush();
+                        let _ = pool.compact_small_extents();
+                        let _ = pool.flush_mode(false);
                         let _ = pool.refresh();
                         next_flush = std::time::Instant::now() + Duration::from_millis(100);
                     }
@@ -1091,7 +1096,133 @@ impl Pool {
         }
         Ok(bytes)
     }
+    /// Rewrite small immutable data files into bounded packed batches. Inputs
+    /// are exclusively locked, copied with in-flight credits, then unlinked.
+    /// Cache loss at any boundary is recoverable from the retained authority.
+    fn compact_small_extents(&self) -> Result<(), String> {
+        if self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .seen
+            .len()
+            < COMPACT_FILE_THRESHOLD
+        {
+            return Ok(());
+        }
+        self.budget.with_disk_lock(|root| {
+            let mut candidates = Vec::new();
+            for item in fs::read_dir(root).map_err(|e| e.to_string())? {
+                let item = item.map_err(|e| e.to_string())?;
+                let name = item.file_name().to_string_lossy().into_owned();
+                if !valid_extent_name(&name)
+                    || !item.file_type().map_err(|e| e.to_string())?.is_file()
+                {
+                    return Err("invalid cache compaction input".into());
+                }
+                if name.ends_with(".data") {
+                    let size = item.metadata().map_err(|e| e.to_string())?.len();
+                    if size < BATCH_BYTES as u64 / 2 {
+                        candidates.push((size, name, item.path()));
+                    }
+                }
+                if candidates.len() > MAX_EXTENTS {
+                    return Err("too many cache compaction inputs".into());
+                }
+            }
+            candidates.sort();
+            let mut selected = HashMap::new();
+            let mut bytes = 0;
+            for (size, name, path) in candidates {
+                if selected.len() == 32 || bytes + size > BATCH_BYTES as u64 {
+                    break;
+                }
+                let file = OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(&path)
+                    .map_err(|e| e.to_string())?;
+                if file.try_lock().is_err() {
+                    continue;
+                }
+                selected.insert(name, (file, path));
+                bytes += size;
+            }
+            if selected.len() < 8 {
+                return Ok(());
+            }
+            let mut copies = Vec::new();
+            {
+                let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                for (&key, entry) in &state.entries {
+                    let Some(location) = &entry.disk else {
+                        continue;
+                    };
+                    if !selected.contains_key(location.name.as_ref()) {
+                        continue;
+                    }
+                    let Some(charge) = self
+                        .budget
+                        .reserve(Kind::Inflight, (self.config.page_size + META + 96) as u64)
+                    else {
+                        return Ok(());
+                    };
+                    copies.push((key, entry.digest, location.clone(), charge));
+                }
+            }
+            let mut jobs = Vec::new();
+            for (key, digest, location, charge) in copies {
+                let mut page = vec![0; self.config.page_size];
+                selected[location.name.as_ref()]
+                    .0
+                    .read_exact_at(&mut page, location.offset)
+                    .map_err(|e| e.to_string())?;
+                if crc32c::crc32c(&page) != digest {
+                    return Err("cache compaction checksum mismatch".into());
+                }
+                jobs.push((
+                    location,
+                    Job {
+                        key,
+                        digest,
+                        data: Some(bytes::Bytes::from(page)),
+                        _charge: charge,
+                    },
+                ));
+            }
+            for (_, path) in selected.values() {
+                fs::remove_file(path).map_err(|e| e.to_string())?;
+            }
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            for (location, job) in jobs {
+                let Some(entry) = state.entries.get_mut(&job.key) else {
+                    continue;
+                };
+                if entry
+                    .disk
+                    .as_ref()
+                    .is_none_or(|current| current.name != location.name)
+                {
+                    continue;
+                }
+                entry.disk = None;
+                entry.published = None;
+                state.unsealed.insert(job.key);
+                state.queued.insert(job.key);
+                state.queue.push_back(job);
+            }
+            for name in selected.keys() {
+                state.live_extents.remove(name.as_str());
+                state.seen.remove(name);
+            }
+            state.stats.compacted_extents += selected.len() as u64;
+            Ok(())
+        })
+    }
     fn flush(&self) -> Result<(), String> {
+        self.flush_mode(true)
+    }
+    fn flush_mode(&self, all: bool) -> Result<(), String> {
         loop {
             let (jobs, visible) = {
                 let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -1181,6 +1312,9 @@ impl Pool {
             // Cache disk failures never become transaction failures. Explicit
             // drain reports them so diagnostics cannot silently claim L2 reuse.
             result?;
+            if !all {
+                return Ok(());
+            }
         }
     }
     fn publish(
@@ -1243,18 +1377,25 @@ impl Pool {
             let incoming_proof =
                 incoming_proof + if incoming_proof > 0 { HEADER as u64 } else { 0 };
             let proof_limit = self.capacity as u64 * (META as u64 + HEADER as u64) * 2;
-            let incoming_files = usize::from(incoming > 0) + usize::from(incoming_proof > 0);
-            let mut file_count = files.len();
+            let incoming_data_files = usize::from(incoming > 0);
+            let incoming_proof_files = usize::from(incoming_proof > 0);
+            let mut data_files = files.iter().filter(|f| f.0.ends_with(".data")).count();
+            let mut proof_files = files.len() - data_files;
             for (name, path, charge, size) in files {
                 if data_bytes + incoming <= self.budget.limits.disk
                     && proof_bytes + incoming_proof <= proof_limit
-                    && file_count + incoming_files <= MAX_EXTENTS
+                    && data_files + incoming_data_files <= MAX_DATA_EXTENTS
+                    && proof_files + incoming_proof_files <= MAX_PROOF_EXTENTS
                 {
                     break;
                 }
-                if file_count + incoming_files <= MAX_EXTENTS
-                    && ((charge > 0 && data_bytes + incoming <= self.budget.limits.disk)
-                        || (charge == 0 && proof_bytes + incoming_proof <= proof_limit))
+                let data = name.ends_with(".data");
+                if (data
+                    && data_bytes + incoming <= self.budget.limits.disk
+                    && data_files + incoming_data_files <= MAX_DATA_EXTENTS)
+                    || (!data
+                        && proof_bytes + incoming_proof <= proof_limit
+                        && proof_files + incoming_proof_files <= MAX_PROOF_EXTENTS)
                 {
                     continue;
                 }
@@ -1272,7 +1413,11 @@ impl Pool {
                     .unwrap_or_else(|e| e.into_inner())
                     .live_extents
                     .remove(name.as_str());
-                file_count -= 1;
+                if data {
+                    data_files -= 1;
+                } else {
+                    proof_files -= 1;
+                }
                 data_bytes -= charge;
                 if charge == 0 {
                     proof_bytes -= size;
@@ -1280,7 +1425,8 @@ impl Pool {
             }
             if data_bytes + incoming > self.budget.limits.disk
                 || proof_bytes + incoming_proof > proof_limit
-                || file_count + incoming_files > MAX_EXTENTS
+                || data_files + incoming_data_files > MAX_DATA_EXTENTS
+                || proof_files + incoming_proof_files > MAX_PROOF_EXTENTS
             {
                 return Err("sealed extents are pinned or disk quota exhausted".into());
             }

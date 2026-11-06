@@ -618,3 +618,95 @@ fn l2_evicts_obsolete_extents_before_unchanged_current_pages() {
         );
     }
 }
+
+#[test]
+fn packing_small_sealed_files_preserves_candidates_and_bounded_file_count() {
+    let root = Directory::new();
+    let cache = PageCache::open_with_ram(&root.0, config(512), 8 * 1024 * 1024).unwrap();
+    cache.pool.0.stopped.store(true, Ordering::Release);
+    std::thread::sleep(Duration::from_millis(20));
+    for n in 1..=300 {
+        cache.put_page(key(n), &[(n % 251) as u8; 512]).unwrap();
+        cache.confirm_visible(key(n), 7).unwrap();
+        cache.drain().unwrap();
+    }
+    let before = fs::read_dir(root.0.join("extents")).unwrap().count();
+    cache.pool.0.compact_small_extents().unwrap();
+    cache.drain().unwrap();
+    let after = fs::read_dir(root.0.join("extents")).unwrap().count();
+    assert!(after + 20 < before, "small extents did not coalesce");
+    assert!(cache.stats().compacted_extents >= 32);
+    drop(cache);
+    let cache = PageCache::open_with_ram(&root.0, config(512), 8 * 1024 * 1024).unwrap();
+    for n in 1..=300 {
+        assert_eq!(cache.known_at(7, n).unwrap().0, key(n));
+        assert_eq!(
+            cache
+                .read_through(key(n), |_| panic!("compacted cache candidate lost"))
+                .unwrap()
+                .0,
+            vec![(n % 251) as u8; 512]
+        );
+    }
+}
+
+#[test]
+fn proof_file_quota_keeps_the_latest_certificate_and_data_file() {
+    let root = Directory::new();
+    let cache = PageCache::open_with_ram(&root.0, config(512), 8 * 1024 * 1024).unwrap();
+    cache.pool.0.stopped.store(true, Ordering::Release);
+    std::thread::sleep(Duration::from_millis(20));
+    cache.put_page(key(1), &[3; 512]).unwrap();
+    cache.confirm_visible(key(1), 7).unwrap();
+    cache.drain().unwrap();
+    for view in 8..550 {
+        cache.confirm_visible(key(1), view).unwrap();
+        cache.drain().unwrap();
+    }
+    let files: Vec<_> = fs::read_dir(root.0.join("extents"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(
+        files
+            .iter()
+            .filter(|p| p.extension().is_some_and(|s| s == "data"))
+            .count(),
+        1
+    );
+    assert!(
+        files
+            .iter()
+            .filter(|p| p.extension().is_some_and(|s| s == "proof"))
+            .count()
+            <= MAX_PROOF_EXTENTS
+    );
+    drop(cache);
+    let cache = PageCache::open_with_ram(&root.0, config(512), 8 * 1024 * 1024).unwrap();
+    assert_eq!(cache.known_at(549, 1).unwrap().0, key(1));
+    assert_eq!(
+        cache
+            .read_through(key(1), |_| panic!("proof publication evicted data"))
+            .unwrap()
+            .0,
+        vec![3; 512]
+    );
+}
+
+#[test]
+fn background_flush_stops_after_one_bounded_batch() {
+    let root = Directory::new();
+    let cache = PageCache::open_with_ram(&root.0, config(10000), 64 * 1024 * 1024).unwrap();
+    cache.pool.0.stopped.store(true, Ordering::Release);
+    std::thread::sleep(Duration::from_millis(20));
+    for n in 1..=9000 {
+        cache.put_page(key(n), &[3; 512]).unwrap();
+    }
+    cache.pool.0.flush_mode(false).unwrap();
+    assert!(
+        !cache.pool.0.state.lock().unwrap().queue.is_empty(),
+        "background flush consumed future coalescing work"
+    );
+    cache.drain().unwrap();
+    assert!(cache.pool.0.state.lock().unwrap().queue.is_empty());
+}
