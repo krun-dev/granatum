@@ -334,3 +334,58 @@ fn prefetch_workers_and_queue_are_bounded_and_drain_waits_for_completion() {
     assert!(peak.load(Ordering::SeqCst) <= 2);
     assert_eq!(cache.stats().inflight_bytes, 0);
 }
+
+#[test]
+fn background_discovery_does_not_resurrect_evicted_candidates() {
+    let root = Directory::new();
+    let cache = PageCache::open(&root.0, config(8)).unwrap();
+    cache.put_page(key(1), &[1; 512]).unwrap();
+    cache.confirm_visible(key(1), 10).unwrap();
+    cache.drain().unwrap();
+    {
+        let mut state = cache.pool.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(
+            !state.seen.is_empty(),
+            "publisher should mark its own extents known"
+        );
+        Pool::remove(&mut state, cache.scoped(key(1)));
+        state.scanned = None; // Force discovery even without an mtime change.
+    }
+    cache.pool.0.refresh().unwrap();
+    assert!(
+        !cache.contains(key(1)),
+        "background indexing undid CLOCK eviction"
+    );
+    // Eviction is local policy, not corruption/deletion: a fresh process can
+    // still discover the immutable file and reuse its authoritative candidate.
+    drop(cache);
+    let reopened = PageCache::open(&root.0, config(8)).unwrap();
+    assert_eq!(reopened.known_at(10, 1).unwrap().0, key(1));
+    assert_eq!(
+        reopened
+            .read_through(key(1), |_| panic!("sealed candidate lost"))
+            .unwrap()
+            .0,
+        vec![1; 512]
+    );
+}
+
+#[test]
+fn metadata_pressure_recycles_a_cold_entry_before_page_count_capacity() {
+    let root = Directory::new();
+    let cache = PageCache::open(&root.0, config(8)).unwrap();
+    cache.put_page(key(1), &[1; 512]).unwrap();
+    cache.drain().unwrap();
+    let budget = &cache.pool.0.budget;
+    let occupied = budget
+        .reserve(
+            Kind::Metadata,
+            budget.limits.metadata - budget.used()[Kind::Metadata as usize],
+        )
+        .unwrap();
+    assert!(cache.put_page(key(2), &[2; 512]).unwrap());
+    assert!(!cache.contains(key(1)));
+    assert!(cache.contains(key(2)));
+    drop(occupied);
+    cache.drain().unwrap();
+}

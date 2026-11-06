@@ -538,7 +538,14 @@ impl PageCache {
         if state.entries.len() >= pool.capacity {
             pool.evict(&mut state, true);
         }
-        let Some(meta) = pool.budget.reserve(Kind::Metadata, ENTRY_CHARGE) else {
+        let mut meta = pool.budget.reserve(Kind::Metadata, ENTRY_CHARGE);
+        if meta.is_none() {
+            // Independent metadata quotas can fill before the page-count cap.
+            // Recycle our own cold index entry rather than reject every new page.
+            pool.evict(&mut state, true);
+            meta = pool.budget.reserve(Kind::Metadata, ENTRY_CHARGE);
+        }
+        let Some(meta) = meta else {
             state.stats.admission_drops += 1;
             return Ok(false);
         };
@@ -785,12 +792,8 @@ impl Pool {
     }
     fn remove(state: &mut State, key: ScopedKey) {
         state.unsealed.remove(&key);
-        let Some(entry) = state.entries.remove(&key) else {
+        if state.entries.remove(&key).is_none() {
             return;
-        };
-        if let Some(location) = entry.disk {
-            state.seen.remove(location.name.as_ref());
-            state.scanned = None;
         }
         state
             .views
@@ -814,12 +817,7 @@ impl Pool {
                 // The CLOCK key has already been popped; retaining the entire
                 // queue here would make every admission O(cache capacity).
                 state.unsealed.remove(&key);
-                if let Some(entry) = state.entries.remove(&key) {
-                    if let Some(location) = entry.disk {
-                        state.seen.remove(location.name.as_ref());
-                        state.scanned = None;
-                    }
-                }
+                state.entries.remove(&key);
                 state
                     .views
                     .remove(&(key.history, key.key.page_no, key.key.version));
@@ -1092,6 +1090,13 @@ impl Pool {
                 }
                 drop(file);
                 fs::rename(part, root.join(name.as_ref())).map_err(|e| e.to_string())?;
+                // This process already knows every published candidate. Replaying
+                // its own extent only adds lock contention and defeats CLOCK.
+                self.state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .seen
+                    .insert(name.to_string());
             }
             Ok(locations)
         })
@@ -1200,7 +1205,12 @@ impl Pool {
                     if state.entries.len() >= self.capacity {
                         self.evict(&mut state, true);
                     }
-                    let Some(charge) = self.budget.reserve(Kind::Metadata, ENTRY_CHARGE) else {
+                    let mut charge = self.budget.reserve(Kind::Metadata, ENTRY_CHARGE);
+                    if charge.is_none() {
+                        self.evict(&mut state, true);
+                        charge = self.budget.reserve(Kind::Metadata, ENTRY_CHARGE);
+                    }
+                    let Some(charge) = charge else {
                         indexed = false;
                         continue;
                     };
