@@ -122,11 +122,10 @@ impl Runtime {
                 },
             );
             // Cache admission is optional after ACK. It cannot turn a durable commit into a failure.
-            if admit {
-                let _ = self.page_cache.try_put(key, frame.page_bytes.as_ref());
-                if frame.page_no <= record.db_size_after_commit {
-                    let _ = self.page_cache.confirm_visible(key, record.commit_lsn);
-                }
+            if admit && frame.page_no <= record.db_size_after_commit {
+                let _ =
+                    self.page_cache
+                        .admit_committed(key, frame.page_bytes.as_ref(), page.checksum);
             }
         }
         self.page_cache.advance_view(

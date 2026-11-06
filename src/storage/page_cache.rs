@@ -1,7 +1,7 @@
 //! Node-shared immutable page cache. RAM and metadata credits are global;
 //! writers publish sealed extents and never overwrite a reader's disk slot.
 use super::node_budget::{Charge, Kind, Limits, NodeBudget};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{IoSlice, Write};
 use std::ops::Deref;
@@ -157,7 +157,6 @@ struct Job {
 struct State {
     entries: HashMap<ScopedKey, Entry>,
     clock: VecDeque<ScopedKey>,
-    views: BTreeMap<([u8; 32], u64, u64), u64>,
     latest: HashMap<([u8; 32], u64), u64>,
     live_extents: HashMap<Arc<str>, usize>,
     loading: HashSet<ScopedKey>,
@@ -535,10 +534,13 @@ impl PageCache {
     }
     pub fn known_at(&self, view: u64, page_no: u64) -> Option<(PageKey, u32)> {
         let state = self.pool.0.state.lock().unwrap_or_else(|e| e.into_inner());
-        let (&(_, _, version), _) = state
-            .views
-            .range((self.history, page_no, 0)..=(self.history, page_no, view))
-            .next_back()?;
+        // There is exactly one indexed candidate per history/page. A second
+        // ordered version index duplicates latest and adds O(log N) churn to
+        // every committed page without making historical candidates available.
+        let &version = state.latest.get(&(self.history, page_no))?;
+        if version > view {
+            return None;
+        }
         let key = PageKey { version, page_no };
         let entry = state.entries.get(&self.scoped(key))?;
         let through = entry.through()?;
@@ -567,9 +569,6 @@ impl PageCache {
         }
         entry.visible = Some(view);
         let digest = entry.digest;
-        state
-            .views
-            .insert((key.history, key.key.page_no, key.key.version), view);
         if !state.queued.contains(&key) {
             if let Some(charge) = pool.budget.reserve(Kind::Inflight, META as u64) {
                 state.queued.insert(key);
@@ -631,17 +630,35 @@ impl PageCache {
         Ok(hit)
     }
     pub fn try_put(&self, key: PageKey, page: &[u8]) -> Result<bool, String> {
-        self.install(key, page)
+        self.install(key, page, None)
     }
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn put_page(&self, key: PageKey, page: &[u8]) -> Result<bool, String> {
-        self.install(key, page)
+        self.install(key, page, None)
     }
-    fn install(&self, key: PageKey, page: &[u8]) -> Result<bool, String> {
+    /// Admit a final, in-bounds WAL page after ACK. The caller has already
+    /// computed this checksum for FrameRef and follows with advance_view for
+    /// the complete changed-page set, including any rejected admissions.
+    pub(crate) fn admit_committed(
+        &self,
+        key: PageKey,
+        page: &[u8],
+        checksum: u32,
+    ) -> Result<bool, String> {
+        debug_assert_eq!(crc32c::crc32c(page), checksum);
+        self.install(key, page, Some(checksum))
+    }
+    fn install(
+        &self,
+        key: PageKey,
+        page: &[u8],
+        committed_digest: Option<u32>,
+    ) -> Result<bool, String> {
         if key.page_no == 0 || page.len() != self.page_size() {
             return Err("invalid immutable cache page".into());
         }
-        let digest = crc32c::crc32c(page);
+        let digest = committed_digest.unwrap_or_else(|| crc32c::crc32c(page));
+        let committed_view = committed_digest.map(|_| key.version);
         let key = self.scoped(key);
         let pool = &self.pool.0;
         let mut state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -650,6 +667,7 @@ impl PageCache {
                 return Err("immutable PageKey has different content".into());
             }
             entry.referenced = true;
+            entry.visible = entry.visible.max(committed_view);
             if entry.ram.is_some() || entry.disk.is_some() {
                 return Ok(true);
             }
@@ -657,7 +675,11 @@ impl PageCache {
         if !Pool::supersede(&mut state, key) {
             return Ok(false);
         }
-        let visible = state.entries.get(&key).and_then(|e| e.visible);
+        let visible = state
+            .entries
+            .get(&key)
+            .and_then(|e| e.visible)
+            .max(committed_view);
         Pool::remove(&mut state, key);
         if state.entries.len() >= pool.capacity {
             pool.evict(&mut state, true);
@@ -870,7 +892,6 @@ impl PageCache {
             state.unsealed.clear();
             state.latest.clear();
             state.live_extents.clear();
-            state.views.clear();
             state.clock.clear();
             state.fds.clear();
             state.seen.clear();
@@ -1003,9 +1024,6 @@ impl Pool {
         if let Some(location) = &entry.disk {
             Self::unindex_location(state, location);
         }
-        state
-            .views
-            .remove(&(key.history, key.key.page_no, key.key.version));
         if state.latest.get(&(key.history, key.key.page_no)) == Some(&key.key.version) {
             state.latest.remove(&(key.history, key.key.page_no));
         }
@@ -1039,9 +1057,6 @@ impl Pool {
                     }
                 }
                 state.latest.remove(&(key.history, key.key.page_no));
-                state
-                    .views
-                    .remove(&(key.history, key.key.page_no, key.key.version));
                 return;
             }
             let released = entry.ram.take().is_some();
@@ -1705,7 +1720,6 @@ impl Pool {
                 }
                 entry.visible = entry.visible.max(visible);
                 entry.published = entry.published.max(visible);
-                let through = entry.visible;
                 if data {
                     Self::set_location(
                         &mut state,
@@ -1715,11 +1729,6 @@ impl Pool {
                             offset: (HEADER + count * META + i * self.config.page_size) as u64,
                         },
                     );
-                }
-                if let Some(through) = through {
-                    state
-                        .views
-                        .insert((key.history, key.key.page_no, key.key.version), through);
                 }
                 if data {
                     state.unsealed.remove(&key);

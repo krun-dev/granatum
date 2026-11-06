@@ -774,3 +774,52 @@ fn fragmented_large_extents_retain_the_current_working_set_after_reopen() {
         );
     }
 }
+
+#[test]
+fn acknowledged_admission_preserves_proofs_pins_and_rejects_late_history() {
+    let root = Directory::new();
+    let cache = PageCache::open(&root.0, config(8)).unwrap();
+    let first = PageKey {
+        version: 1,
+        page_no: 1,
+    };
+    let second = PageKey {
+        version: 2,
+        page_no: 1,
+    };
+    cache.begin_view(0, 0);
+    // A concurrently fetched candidate may already exist without a certificate.
+    cache.try_put(first, &[1; 512]).unwrap();
+    assert!(cache.known_at(1, 1).is_none());
+    cache
+        .admit_committed(first, &[1; 512], crc32c::crc32c(&[1; 512]))
+        .unwrap();
+    cache.advance_view(0, 1, 1, [1]);
+    let old = cache.pin(first).unwrap();
+    cache.drain().unwrap();
+    cache
+        .admit_committed(second, &[2; 512], crc32c::crc32c(&[2; 512]))
+        .unwrap();
+    cache.advance_view(1, 2, 1, [1]);
+    assert_eq!(&*old, &[1; 512]);
+    assert!(!cache.try_put(first, &[1; 512]).unwrap());
+    cache.confirm_visible(first, 1).unwrap();
+    assert!(cache.known_at(1, 1).is_none());
+    assert_eq!(cache.known_at(2, 1).unwrap().0, second);
+    assert!(cache
+        .admit_committed(second, &[3; 512], crc32c::crc32c(&[3; 512]))
+        .is_err());
+    drop(old);
+    cache.drain().unwrap();
+    drop(cache);
+    let cache = PageCache::open(&root.0, config(8)).unwrap();
+    assert_eq!(cache.known_at(2, 1).unwrap().0, second);
+    assert_eq!(
+        cache
+            .read_through(second, |_| panic!("acknowledged page lost after reopen"))
+            .unwrap()
+            .0,
+        vec![2; 512]
+    );
+    assert!(cache.known_at(3, 1).is_none());
+}
