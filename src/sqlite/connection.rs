@@ -845,12 +845,12 @@ impl Database {
             unsafe { ffi::sqlite3_free(error.cast::<c_void>()) };
             message
         };
-        let reason = if rc == ffi::SQLITE_INTERRUPT {
-            self.progress.reason()
+        let message = if rc == ffi::SQLITE_INTERRUPT {
+            format!("{message} ({})", self.progress.reason())
         } else {
-            "SQLite error"
+            message
         };
-        Err(format!("execute SQL: rc={rc}: {message} ({reason})"))
+        Err(format!("execute SQL: rc={rc}: {message}"))
     }
 
     pub fn exec_printing(&self, sql: &str) -> Result<(), String> {
@@ -881,12 +881,12 @@ impl Database {
                 unsafe { ffi::sqlite3_free(error.cast::<c_void>()) };
                 message
             };
-            let reason = if rc == ffi::SQLITE_INTERRUPT {
-                self.progress.reason()
+            let message = if rc == ffi::SQLITE_INTERRUPT {
+                format!("{message} ({})", self.progress.reason())
             } else {
-                "SQLite error"
+                message
             };
-            return Err(format!("query SQL: rc={rc}: {message} ({reason})"));
+            return Err(format!("query SQL: rc={rc}: {message}"));
         }
         self._runtime.check_session()?;
         Ok(value)

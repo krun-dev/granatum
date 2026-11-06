@@ -501,8 +501,7 @@ pub fn prepare(
         protect_borrow(store, b, &mut protected)?;
     }
     let (deferred, objects): (Vec<_>, Vec<_>) = candidates
-        .into_iter()
-        .map(|(_, r)| r)
+        .into_values()
         .partition(|r| protected.contains_key(&r.key));
     if objects.is_empty() && anchor.cursor.revision <= progress.archive_revision {
         return Ok(None);

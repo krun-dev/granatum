@@ -87,13 +87,6 @@ impl KeeperConnection {
             store,
         )
     }
-    #[cfg(test)]
-    pub(crate) fn replay_journal_event(
-        &self,
-        event: crate::formats::journal::RegionEvent,
-    ) -> Result<(), String> {
-        self.local_host()?.replay_journal_event(event)
-    }
     pub(crate) fn archive_journal(
         &self,
     ) -> Result<Option<crate::formats::journal::ArchiveResult>, String> {

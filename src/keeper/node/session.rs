@@ -43,17 +43,17 @@ impl RegionService {
                     current_writer_epoch: head.writer_epoch,
                 });
             }
-        } else if head.writer_owner != owner && head.writer_owner != [0; 32] {
-            if started < leases.quarantine_until
+        } else if head.writer_owner != owner
+            && head.writer_owner != [0; 32]
+            && (started < leases.quarantine_until
                 || leases
                     .grants
                     .get(&stream)
-                    .is_some_and(|(_, end)| started < *end)
-            {
-                return Err(RpcError::Unavailable(
-                    "writer session is held by another Compute".into(),
-                ));
-            }
+                    .is_some_and(|(_, end)| started < *end))
+        {
+            return Err(RpcError::Unavailable(
+                "writer session is held by another Compute".into(),
+            ));
         }
         let target = if release { [0; 32] } else { owner };
         let epoch = if head.writer_owner != target {
