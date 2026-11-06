@@ -166,97 +166,113 @@ fn compact_database_inner(
     handle
         .block_on(region.linearizable_region())
         .map_err(|e| e.to_string())?;
-    let context = handle.block_on(region.region_state.compaction_context(identity))?;
     let reader = service
         .archive_reader
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .clone()
         .ok_or("compaction page reader is not configured")?;
-    let previous = context
-        .previous
-        .as_ref()
-        .map(|b| b.manifest())
-        .transpose()?;
-    let plan = if let Some(pending) = context.pending {
-        pending
-    } else {
-        if context.target.lsn <= context.expected_base.lsn {
-            return Ok(None);
-        }
-        let namespace = crate::formats::journal::Namespace {
-            cluster_id: service.cluster_id.clone(),
-            region_id: identity.storage_shard_id,
-            incarnation: identity.shard_incarnation,
-        };
-        let key = namespace.commit_key(context.journal.archive_revision)?;
-        let bytes = store
-            .read_optional(&key, crate::formats::journal::MAX_COMMIT_BYTES)?
-            .ok_or("compaction archive anchor is missing")?;
-        if crate::model::objects::digest(&bytes) != context.journal.archive_commit_digest {
-            return Err("compaction archive anchor differs from Raft".into());
-        }
-        let mut inputs = vec![crate::model::objects::ObjectRef {
-            key,
-            size: bytes.len() as u64,
-            digest: context.journal.archive_commit_digest,
-        }];
-        if let Some(base) = &context.previous {
-            inputs.push(base.reference.clone());
-        }
-        let mut plan_id = [0; 16];
-        std::io::Read::read_exact(
-            &mut std::fs::File::open("/dev/urandom").map_err(|e| e.to_string())?,
-            &mut plan_id,
-        )
-        .map_err(|e| e.to_string())?;
-        let mut plan = CompactionPlan {
-            plan_id,
-            identity: identity.clone(),
-            timeline_epoch: handle
-                .block_on(region.region_state.region_view(identity))
+    let mut retries = 0;
+    let (plan, previous) = loop {
+        let context = handle.block_on(region.region_state.compaction_context(identity))?;
+        let previous = context
+            .previous
+            .as_ref()
+            .map(|b| b.manifest())
+            .transpose()?;
+        let plan = if let Some(pending) = context.pending {
+            pending
+        } else {
+            if context.target.lsn <= context.expected_base.lsn {
+                return Ok(None);
+            }
+            let namespace = crate::formats::journal::Namespace {
+                cluster_id: service.cluster_id.clone(),
+                region_id: identity.storage_shard_id,
+                incarnation: identity.shard_incarnation,
+            };
+            let key = namespace.commit_key(context.journal.archive_revision)?;
+            let bytes = store
+                .read_optional(&key, crate::formats::journal::MAX_COMMIT_BYTES)?
+                .ok_or("compaction archive anchor is missing")?;
+            if crate::model::objects::digest(&bytes) != context.journal.archive_commit_digest {
+                return Err("compaction archive anchor differs from Raft".into());
+            }
+            let mut inputs = vec![crate::model::objects::ObjectRef {
+                key,
+                size: bytes.len() as u64,
+                digest: context.journal.archive_commit_digest,
+            }];
+            if let Some(base) = &context.previous {
+                inputs.push(base.reference.clone());
+            }
+            let mut plan_id = [0; 16];
+            std::io::Read::read_exact(
+                &mut std::fs::File::open("/dev/urandom").map_err(|e| e.to_string())?,
+                &mut plan_id,
+            )
+            .map_err(|e| e.to_string())?;
+            let mut plan = CompactionPlan {
+                plan_id,
+                identity: identity.clone(),
+                timeline_epoch: handle
+                    .block_on(region.region_state.region_view(identity))
+                    .map_err(|e| e.to_string())?
+                    .writer_epoch,
+                expected_base: context.expected_base,
+                target: context.target,
+                archived_lsn: context.target.lsn,
+                archive_revision: context.journal.archive_revision,
+                archive_commit_digest: context.journal.archive_commit_digest,
+                logical_page_count: context.logical_page_count,
+                inputs,
+                tasks: Vec::new(),
+            };
+            let root = plan.input_root()?;
+            let mut first = 1;
+            while first <= plan.logical_page_count {
+                let end = (first + crate::formats::page_base::TASK_PAGES)
+                    .min(plan.logical_page_count + 1);
+                let mut value = plan.plan_id.to_vec();
+                value.extend_from_slice(&first.to_be_bytes());
+                let hash = crate::model::objects::digest(&value);
+                plan.tasks.push(CompactionTask {
+                    output_id: hash[..16].try_into().unwrap(),
+                    pages: crate::model::compaction::PageRange {
+                        first,
+                        end_exclusive: end,
+                    },
+                    input_root: root,
+                });
+                first = end;
+            }
+            plan.validate()?;
+            match handle
+                .block_on(
+                    region.write_region(RaftAppRequest::PlanCompaction { plan: plan.clone() }),
+                )
                 .map_err(|e| e.to_string())?
-                .writer_epoch,
-            expected_base: context.expected_base,
-            target: context.target,
-            archived_lsn: context.target.lsn,
-            archive_revision: context.journal.archive_revision,
-            archive_commit_digest: context.journal.archive_commit_digest,
-            logical_page_count: context.logical_page_count,
-            inputs,
-            tasks: Vec::new(),
+            {
+                RaftAppResponse::Compaction(Ok(_)) => {}
+                RaftAppResponse::Compaction(Err(RpcError::Rejected(reason)))
+                    if reason == "compaction plan has a stale input cut/base/epoch"
+                        && retries < 8 =>
+                {
+                    // Explicit rejection proves this plan was not installed.
+                    // Archival may advance during the remote anchor read; take
+                    // a fresh authoritative context without retrying ambiguity.
+                    retries += 1;
+                    continue;
+                }
+                other => return Err(format!("compaction plan rejected: {other:?}")),
+            }
+            plan
         };
-        let root = plan.input_root()?;
-        let mut first = 1;
-        while first <= plan.logical_page_count {
-            let end =
-                (first + crate::formats::page_base::TASK_PAGES).min(plan.logical_page_count + 1);
-            let mut value = plan.plan_id.to_vec();
-            value.extend_from_slice(&first.to_be_bytes());
-            let hash = crate::model::objects::digest(&value);
-            plan.tasks.push(CompactionTask {
-                output_id: hash[..16].try_into().unwrap(),
-                pages: crate::model::compaction::PageRange {
-                    first,
-                    end_exclusive: end,
-                },
-                input_root: root,
-            });
-            first = end;
-        }
-        plan.validate()?;
-        match handle
-            .block_on(region.write_region(RaftAppRequest::PlanCompaction { plan: plan.clone() }))
-            .map_err(|e| e.to_string())?
-        {
-            RaftAppResponse::Compaction(Ok(_)) => {}
-            other => return Err(format!("compaction plan rejected: {other:?}")),
-        }
-        plan
+        break (plan, previous);
     };
     crate::support::failpoint::crash("compaction-after-plan");
     // The confirmed ArchiveCommit anchor pins its entire immutable prefix.
-    // Remote GC is not enabled; future GC must honor this persisted plan too.
+    // Remote GC includes this persisted plan in its retained root set.
     let mut read = handle
         .block_on(region.region_state.page_read_plan(
             identity,

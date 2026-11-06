@@ -1996,3 +1996,75 @@ fn exercise_physical_history_gc(objects: Arc<dyn crate::storage::objects::Object
         fs::remove_dir_all(directory).unwrap();
     }
 }
+
+#[test]
+fn compaction_replans_after_archive_advances_during_anchor_read() {
+    use crate::storage::objects::{ObjectStore, TestStore};
+    struct AdvancingStore {
+        inner: TestStore,
+        advance: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    }
+    impl ObjectStore for AdvancingStore {
+        fn compare_and_swap(
+            &self,
+            key: &str,
+            expected: Option<&[u8]>,
+            bytes: &[u8],
+        ) -> Result<bool, String> {
+            self.inner.compare_and_swap(key, expected, bytes)
+        }
+        fn put_immutable(&self, key: &str, bytes: &[u8]) -> Result<(), String> {
+            self.inner.put_immutable(key, bytes)
+        }
+        fn read_optional(&self, key: &str, max: usize) -> Result<Option<Vec<u8>>, String> {
+            let advance = self.advance.lock().unwrap().take();
+            if let Some(advance) = advance {
+                advance();
+            }
+            self.inner.read_optional(key, max)
+        }
+        fn read_range(
+            &self,
+            key: &str,
+            size: u64,
+            offset: u64,
+            len: u64,
+        ) -> Result<Vec<u8>, String> {
+            self.inner.read_range(key, size, offset, len)
+        }
+    }
+    let root = test_root();
+    let id = identity();
+    let store = Arc::new(AdvancingStore {
+        inner: TestStore::default(),
+        advance: std::sync::Mutex::new(None),
+    });
+    let host = Arc::new(
+        KeeperHost::start(
+            &root,
+            "keeper-node-test".into(),
+            id.clone(),
+            KeeperInitialization::New,
+        )
+        .unwrap(),
+    );
+    host.bind_archive_store(store.clone()).unwrap();
+    initialize_indexed_stream(&host, &id);
+    append_indexed(&host, &id, 0, 2, 2, 7);
+    host.archive_journal(indexed_namespace(&id), store.as_ref())
+        .unwrap();
+    let (writer, writer_store, writer_id) = (host.clone(), store.clone(), id.clone());
+    *store.advance.lock().unwrap() = Some(Box::new(move || {
+        append_indexed(&writer, &writer_id, 1, 2, 2, 9);
+        writer
+            .archive_journal(indexed_namespace(&writer_id), writer_store.as_ref())
+            .unwrap();
+    }));
+    let result = host.compact(&id).unwrap().unwrap();
+    assert_eq!(result.base_lsn, 2);
+    assert!(
+        matches!(RpcClient::default().read_page(host.endpoint(), &id, 2, 0, 2).unwrap(), ReadPageResult::Found { page, source_lsn: 2 } if page == vec![9; 4096])
+    );
+    drop(host);
+    fs::remove_dir_all(root).unwrap();
+}
