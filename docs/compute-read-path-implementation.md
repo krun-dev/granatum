@@ -138,7 +138,7 @@ python3 scripts/benchmark-read-path.py \
 已落地：
 
 - MAIN 使用四层分页 radix 目录；脏节点先写回再淘汰。目录 RAM/磁盘分别限额，节点和工作缓冲同时计入节点元数据预算。目录仍是可丢弃的本地派生状态，不作为恢复权威。
-- RuntimeManager 的所有库动态借用一个节点缓存池。多个 Compute 进程通过带内核文件锁的 owner credits 共享 RAM、元数据和在途配额；进程崩溃后回收 credit，不按 PID 或心跳超时猜测。RAM pin 在条目淘汰后仍计费，最后一个引用释放后才归还。
+- RuntimeManager 的所有库动态借用一个节点缓存池。独立 RuntimeManager 和直接 Runtime 都可设置相同的绝对路径 `GRANATUM_NODE_CACHE_ROOT`，跨进程接入同一节点池；未设置时池位于各 Manager 根目录。多个 Compute 进程通过带内核文件锁的 owner credits 共享 RAM、元数据和在途配额；进程崩溃后回收 credit，不按 PID 或心跳超时猜测。RAM pin 在条目淘汰后仍计费，最后一个引用释放后才归还。
 - L2 改为不可变 sealed extent；跨进程复用，读取持共享文件锁，删除必须取得排他锁。后台有界队列写 L2，不在提交 ACK 路径等待缓存落盘。候选索引须经权威版本或可见区间选中后才能使用。最多 4096 个 extent，独立限制 proof 空间；短小 extent 可能先受文件数限制。
 - WriterSession 的 owner/epoch 经 Raft 持久化并进入归档事件。后台续租；新 Compute 接管提升 epoch。Compute 以请求发送时刻起算 4 秒有效期，Keeper 保留 5 秒，leader 换届对其他 owner 隔离 5 秒。使用包含休眠时间的 elapsed clock，不依赖 NTP 墙钟；仍要求两端 elapsed-clock 漂移不超过预留的 1 秒余量。会话过期时热 pager 也不能继续提供最新读；可经权威续租确认同一 owner/epoch 后恢复。长 SQL 在进度回调及返回边界检查会话。
 - 接管以已提交 head 开始新的本地 WAL session，打开 SQLite 前丢弃旧 WAL/SHM；删除了启动下载和重放整个活跃 WAL 的路径。未知提交仍通过原有 request receipt 机制解析。
@@ -146,7 +146,7 @@ python3 scripts/benchmark-read-path.py \
 - Compute 顺序预取使用每缓存池 2 个 worker、最多 8 个排队任务，并对编码/解码缓冲预留在途 credit。迟到响应只填充不可变缓存，不修改 MAIN。显式预热 drain 等待预取和 L2 写入完成。
 - Keeper window 命中复用最多 64 个 FD，使用 pread，去掉逐次 open/seek/mtime 更新；仍按权威 chunk checksum 验证返回数据。
 
-阶段验证：全功能 Rust 单元测试 267 通过、10 条环境/规模或子进程辅助测试跳过；SQLite SQLTest 2030 通过、21 条已登记跳过、0 错误。专项覆盖跨进程 extent/pin、崩溃 credit 回收、跨库元数据回收、mmap 指针生命周期、失效 Compute 热读拒绝、writer 接管、lazy head 启动、leader 切换和归档回放。SQLTest 已在实际 GC 接入后重跑；100 MiB 事务、11 个提交/恢复崩溃边界和 8 个 native checkpoint/reset 崩溃场景均通过。远程门禁结果另见最终验收报告。
+阶段验证：全功能 Rust 单元测试 268 通过、11 条环境/规模或子进程辅助测试跳过；SQLite SQLTest 2030 通过、21 条已登记跳过、0 错误。专项覆盖跨进程 extent/pin、崩溃 credit 回收、跨库元数据回收、mmap 指针生命周期、失效 Compute 热读拒绝、writer 接管、lazy head 启动、leader 切换和归档回放。SQLTest 已在实际 GC 接入后重跑；100 MiB 事务、11 个提交/恢复崩溃边界和 8 个 native checkpoint/reset 崩溃场景均通过。远程门禁结果另见最终验收报告。
 
 ReadView 保留凭证已进入 Raft、快照和归档回放，批量取页校验 token 与保留切点。每个 stream 最多 64 个 token。完整 native checkpoint 后才发布新的 MAIN resolver 和 token；部分回填保持旧 floor。已复制的页引用和异步预取持有旧 token 的 Arc，后台仅在最后一个 I/O 引用释放后注销 token。发布失败仍保留旧 floor，不把成功的 SQLite checkpoint 改成失败。接管后旧 epoch 的 WAL reset/freeze 请求也被 Raft 状态机拒绝。
 

@@ -369,7 +369,9 @@ impl RuntimeManager {
         )
         .map_err(RuntimeManagerError::Storage)?;
         let cache = PageCachePool::open(
-            root.join("node-pages"),
+            std::env::var_os("GRANATUM_NODE_CACHE_ROOT")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| root.join("node-pages")),
             PageCacheConfig {
                 page_size: 4096,
                 max_bytes: config.node_page_cache_bytes,
@@ -420,7 +422,9 @@ impl RuntimeManager {
         )
         .map_err(RuntimeManagerError::Storage)?;
         let cache = PageCachePool::open(
-            root.join("node-pages"),
+            std::env::var_os("GRANATUM_NODE_CACHE_ROOT")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| root.join("node-pages")),
             PageCacheConfig {
                 page_size: 4096,
                 max_bytes: config.node_page_cache_bytes,

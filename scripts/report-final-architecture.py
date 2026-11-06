@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Render a reproducible report from the final acceptance matrix's raw samples."""
+import argparse
+import collections
+import csv
+import gzip
+import json
+from pathlib import Path
+import statistics as st
+
+p=argparse.ArgumentParser()
+p.add_argument('--input',type=Path,required=True)
+p.add_argument('--output',type=Path,required=True)
+a=p.parse_args()
+status=json.loads((a.input/'status.json').read_text())
+if status['status']!='complete': raise SystemExit('Cannot publish a complete report from an incomplete matrix')
+rows=[json.loads(line) for line in (a.input/'samples.jsonl').read_text().splitlines()]
+a.output.mkdir(parents=True,exist_ok=True)
+engines=['SQLite','Granatum-1','Granatum-3']
+labels={'SQLite':'SQLite','Granatum-1':'Granatum 单机','Granatum-3':'Granatum 三机'}
+names={'cold_random':'冷启动点查','warm_random':'热缓存点查','cold_range':'冷启动范围查','warm_range':'热缓存范围查',
+       'write_1':'1 行 / 事务','write_10':'10 行 / 事务','write_100':'100 行 / 事务',
+       'mixed_hot_1':'修改 1% 热集合','mixed_hot_10':'修改 10% 热集合','mixed_hot_100':'修改 100% 热集合','long_reader':'长读事务 + 重复修改同页'}
+groups=collections.defaultdict(list)
+for r in rows: groups[r['engine'],r['stage']].append(r)
+def rate(r):
+    return r['latency']['wall_ops_per_second'] if 'latency' in r else r['rows']/r['load_wall_seconds']
+def median(engine,stage):return st.median(rate(r) for r in groups[engine,stage])
+for stage in names:
+    for e in engines:
+        if len(groups[e,stage])!=status['rounds']:raise SystemExit('Missing paired rounds: '+e+' '+stage)
+with (a.output/'rounds.csv').open('w') as f:
+    w=csv.writer(f);w.writerow(['engine','stage','round','rate_ops_sec','p50_ms','p95_ms','p99_ms','wall_seconds','validation'])
+    for r in rows:
+        if 'latency' in r:
+            x=r['latency'];w.writerow([r['engine'],r['stage'],r['pass_number'],rate(r),x['p50_ms'],x['p95_ms'],x['p99_ms'],x['wall_seconds'],r['validation']])
+with gzip.open(a.output/'samples.jsonl.gz','wb',compresslevel=9) as f:f.write((a.input/'samples.jsonl').read_bytes())
+for name in ['status.json','memory.jsonl']:
+    (a.output/name).write_bytes((a.input/name).read_bytes())
+summary=[]
+for (engine,stage), rr in groups.items():
+    if not any(k in rr[0] for k in ['latency','load_wall_seconds']):continue
+    values=[rate(r) for r in rr]
+    summary.append(dict(engine=engine,stage=stage,median=st.median(values),minimum=min(values),maximum=max(values),rounds=len(values)))
+(a.output/'summary.json').write_text(json.dumps(summary,ensure_ascii=False,indent=2))
+import matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
+from matplotlib.font_manager import FontProperties
+font=Path('/System/Library/Fonts/STHeiti Light.ttc')
+if font.exists():plt.rcParams['font.family']=FontProperties(fname=str(font)).get_name()
+plt.rcParams.update({'axes.unicode_minus':False,'figure.dpi':140,'savefig.dpi':180,'font.size':10,'axes.spines.top':False,'axes.spines.right':False})
+colors=['#707784','#247ba0','#e69c35']
+def bars(ax,stages,relative=False):
+    import numpy as np
+    xs=np.arange(len(stages));width=.23
+    for i,e in enumerate(engines):
+        values=[median(e,s)/(median('SQLite',s) if relative else 1) for s in stages]
+        ax.bar(xs+(i-1)*width,values,width,label=labels[e],color=colors[i])
+    ax.set_xticks(xs,[names[s] for s in stages]);ax.grid(axis='y',alpha=.2);ax.set_axisbelow(True)
+    if relative:ax.axhline(1,color='#666',linewidth=.7);ax.set_ylabel('SQLite = 1.0')
+fig,axes=plt.subplots(2,2,figsize=(11,7),layout='constrained')
+for ax,stage in zip(axes.flat,['cold_random','warm_random','cold_range','warm_range']):
+    bars(ax,[stage]);ax.set_ylabel('QPS');ax.set_title(names[stage]+' · 五轮中位数')
+axes[0,0].legend(fontsize=9)
+fig.suptitle('读取：相同 256 MiB 负载，独立冷热状态');fig.savefig(a.output/'reads.png');plt.close(fig)
+fig,axes=plt.subplots(1,2,figsize=(12,4.6),layout='constrained')
+bars(axes[0],['write_1','write_10','write_100']);axes[0].set_ylabel('事务 / 秒');axes[0].set_title('持久写入 TPS');axes[0].legend()
+bars(axes[1],['write_1','write_10','write_100'],True);axes[1].set_title('相对 SQLite 吞吐')
+fig.savefig(a.output/'writes.png');plt.close(fig)
+fig,ax=plt.subplots(figsize=(12,4.7),layout='constrained')
+bars(ax,['mixed_hot_1','mixed_hot_10','mixed_hot_100','long_reader'],True);ax.set_title('持续混合负载：90% 读 + 10% 写，五轮中位数');ax.legend();fig.savefig(a.output/'mixed.png');plt.close(fig)
+
+def table(stages):
+    out=['| 场景 | SQLite | Granatum 单机 | 单机 / SQLite | Granatum 三机 | 三机 / SQLite |','|---|---:|---:|---:|---:|---:|']
+    for stage in stages:
+        v=[median(e,stage) for e in engines]
+        out.append('| %s | %s | %s | %.1f%% | %s | %.1f%% |'%(names.get(stage,stage),format(v[0],',.1f'),format(v[1],',.1f'),100*v[1]/v[0],format(v[2],',.1f'),100*v[2]/v[0]))
+    return '\n'.join(out)
+commit=['| 部署 | 行 / 事务 | 关闭缓存写入 TPS | 正常 TPS | 配对额外时间中位数 | 提交后目录与缓存发布 / SQL 时间 |','|---|---:|---:|---:|---:|---:|']
+commit_results=[]
+for e in engines[1:]:
+    for batch in [1,10,100]:
+        enabled=sorted(groups[e,'write_'+str(batch)],key=lambda r:r['pass_number'])
+        disabled=sorted(groups[e,'admission_off_write_'+str(batch)],key=lambda r:r['pass_number'])
+        overhead=st.median((rate(off)/rate(on)-1)*100 for on,off in zip(enabled,disabled))
+        shares=[]
+        for r in enabled:
+            before,after=r['measured_before']['timing']['compute_publish'],r['measured_after']['timing']['compute_publish']
+            shares.append((after['ms']-before['ms'])/(r['latency']['wall_seconds']*1000)*100)
+        share=st.median(shares)
+        commit_results.append(dict(engine=e,batch=batch,paired_overhead_pct=overhead,publish_share_pct=share))
+        commit.append('| %s | %d | %.1f | %.1f | %+.2f%% | %.2f%% |'%(labels[e],batch,median(e,'admission_off_write_'+str(batch)),median(e,'write_'+str(batch)),overhead,share))
+mem=[json.loads(x) for x in (a.input/'memory.jsonl').read_text().splitlines()]
+memlines=['| 部署 | 各主机内存上限 | 各主机观测峰值（跨轮取最大） |','|---|---|---|']
+for topology,e in [('sqlite','SQLite'),('single','Granatum-1'),('three','Granatum-3')]:
+    records=[r for r in mem if r['topology']==topology]
+    count=len(records[0]['hosts'])
+    peaks=[max(int(r['hosts'][i]['stats']['memory.max_usage_in_bytes']) for r in records)/1024**2 for i in range(count)]
+    limits=[records[0]['hosts'][i]['limit']/1024**2 for i in range(count)]
+    memlines.append('| %s | %s MiB | %s MiB |'%(labels[e],'/'.join('%.0f'%x for x in limits),'/'.join('%.1f'%x for x in peaks)))
+longs=[r for r in rows if r['stage']=='long_reader']
+read_groups=['cold_random','warm_random','cold_range','warm_range']
+write_groups=['write_1','write_10','write_100']
+mixed_groups=['mixed_hot_1','mixed_hot_10','mixed_hot_100','long_reader']
+pass_commit=all(r['paired_overhead_pct']<10 for r in commit_results)
+text=f'''# 最终架构验收与性能报告
+
+源码 `{status['source']}`；二进制 SHA-256 `{status['binary_sha256']}`。
+
+本报告仅使用当前版本的实测数据。正式运行 {status['rounds']} 轮，三个部署交替顺序，数据集 {status['rows']:,} 行 × 1 KiB payload；读取单位 QPS，写入单位 TPS。三机为 10.132.0.5 / .6 / .7 上独立 Keeper，通过真实 TCP 复制；Compute 位于 .5。
+
+## 口径
+
+- 相同内嵌 SQLite sourceid、4096 字节页、WAL / synchronous=FULL、约 2 MiB pager、mmap=0。SQLite 为本地单副本；Granatum 三机需要多数派确认，两者耐久性拓扑不同。
+- 总内存均为 4 GiB cgroup 上限，覆盖进程和归属该 cgroup 的 OS page cache。Compute RAM/L2 各 512 MiB，Keeper 磁盘缓存各 512 MiB、窗口各 8 MiB。总内存相同不代表缓存与计算角色相同。
+- 冷读每次重启 Keeper 并清空本次运行的 Compute/L2/Keeper 对象缓存；SQLite 对本次数据库文件执行 fadvise。冷读结果是冷启动查询序列吞吐，不是每条查询都清缓存。每次 Granatum 冷读均验证访问了权威远端 Base。
+- 热读在同一测量进程预先全扫描并 drain；预热不计入 SQL 时间。每组热读均检查查询期间页 RPC 增量为 0。
+- 持续混合每组至少 {status['mixed_seconds']} 秒、90% 查询和 10% 单行事务；热点集合分别为全表 1% / 10% / 100%。长事务每次固定快照 10 秒，期间反复 checkpoint；逐次校验快照、结束时校验所有更新的总和。
+- 每种引擎在写入前检查 64 MiB WAL 维护阈值；SQLite 和 Granatum 均使用 PASSIVE 与不等待读者的 reset。所有 SQL、提交、维护和执行循环计入吞吐分母。延迟分位数是每条 SQL（含写前维护）的耗时；长读校验等循环外工作只计入总吞吐。
+
+## 读取
+
+{table(read_groups)}
+
+![读取对比](reads.png)
+
+## 写入
+
+{table(write_groups)}
+
+![写入对比](writes.png)
+
+## 持续混合与长读事务
+
+{table(mixed_groups)}
+
+长读测试共完成 {sum(r['long_reader_cycles'] for r in longs)} 次快照周期、{sum(r['partial_checkpoint_attempts'] for r in longs)} 次持有读者期间的 checkpoint 尝试，全部逐次验证快照不变。此统计是尝试次数，不把每次尝试都声称为存在未回填页的 partial checkpoint。
+
+![混合负载对比](mixed.png)
+
+## 提交缓存额外成本
+
+{'本次配对缓存写入对照的各组中位数均低于 10%。' if pass_commit else '本次配对缓存写入对照存在中位数达到或超过 10% 的场景，不能宣称该性能门禁全部通过。'}
+
+{chr(10).join(commit)}
+
+关闭组仅跳过 ACK 后的可选缓存写入；仍保留 WAL、Raft、页版本目录及 checkpoint 正确性路径。`配对额外时间 = 关闭组 TPS / 正常组 TPS - 1`，正负值都会保留。发布计时包含提交帧目录与缓存写入，用于直接归因；它不代表整个新架构对旧架构的全部成本。五轮是本次环境的测量，不能证明所有硬件、数据量和负载都满足 10%。
+
+## 实际内存
+
+{chr(10).join(memlines)}
+
+峰值包含 OS page cache；三机各节点峰值未必同时发生，不能把峰值之和当作同步观测的节点总峰值。目录、pin 等组件配额仍分别存在；组件额度不冒充 RSS 上限。
+
+## 数据与复现
+
+- [每轮汇总 CSV](rounds.csv)、[中位数与范围](summary.json)、[完整原始样本 gzip](samples.jsonl.gz)、[运行参数与哈希](status.json)、[cgroup 原始记录](memory.jsonl)。
+- `scripts/benchmark-final-architecture.py` 执行矩阵；`scripts/report-final-architecture.py` 从原始数据生成本报告和图。
+- 所有查询返回值与写入总和均校验；正式对象前缀清理结果：{status.get('object_cleanup','unknown')}。
+- 本报告性能结论限于上述数据规模与拓扑；稀疏 100 GiB 页号目录测试属于正确性/配额测试，不等同于 100 GiB SQL 性能测试。
+'''
+(a.output/'report.md').write_text(text)
+print(a.output/'report.md')

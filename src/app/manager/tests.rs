@@ -1563,3 +1563,57 @@ fn native_checkpoint_crash_process_matrix() {
         }
     }
 }
+
+#[test]
+#[ignore = "subprocess helper; parent provides isolated node cache configuration"]
+fn configured_node_cache_child() {
+    let root = PathBuf::from(std::env::var_os("GRANATUM_MANAGER_CACHE_TEST_ROOT").unwrap());
+    let a = RuntimeManager::open(root.join("a"), config(1), identity("shared-a")).unwrap();
+    let b = RuntimeManager::open(root.join("b"), config(1), identity("shared-b")).unwrap();
+    let la = a.acquire(identity("shared-a")).unwrap();
+    let lb = b.acquire(identity("shared-b")).unwrap();
+    let da = la.open_database().unwrap();
+    let db = lb.open_database().unwrap();
+    da.exec("CREATE TABLE data(v); INSERT INTO data VALUES(11)")
+        .unwrap();
+    db.exec("CREATE TABLE data(v); INSERT INTO data VALUES(22)")
+        .unwrap();
+    assert_eq!(
+        da.query_text("SELECT v FROM data").unwrap().as_deref(),
+        Some("11")
+    );
+    assert_eq!(
+        db.query_text("SELECT v FROM data").unwrap().as_deref(),
+        Some("22")
+    );
+    assert!(root.join("shared/LIMITS").exists());
+    assert!(!root.join("a/node-pages").exists());
+    assert!(!root.join("b/node-pages").exists());
+    let owners = fs::read_dir(root.join("shared/owners")).unwrap().count();
+    assert_eq!(
+        owners, 1,
+        "same-process managers did not borrow the same node pool"
+    );
+}
+
+#[test]
+fn configured_node_cache_is_shared_by_independent_managers() {
+    let root = TestRoot::new();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "app::manager::tests::configured_node_cache_child",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("GRANATUM_MANAGER_CACHE_TEST_ROOT", &root.0)
+        .env("GRANATUM_NODE_CACHE_ROOT", root.0.join("shared"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
