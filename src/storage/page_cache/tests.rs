@@ -631,7 +631,7 @@ fn packing_small_sealed_files_preserves_candidates_and_bounded_file_count() {
         cache.drain().unwrap();
     }
     let before = fs::read_dir(root.0.join("extents")).unwrap().count();
-    cache.pool.0.compact_small_extents().unwrap();
+    cache.pool.0.compact_extents().unwrap();
     cache.drain().unwrap();
     let after = fs::read_dir(root.0.join("extents")).unwrap().count();
     assert!(after + 20 < before, "small extents did not coalesce");
@@ -709,4 +709,68 @@ fn background_flush_stops_after_one_bounded_batch() {
     );
     cache.drain().unwrap();
     assert!(cache.pool.0.state.lock().unwrap().queue.is_empty());
+}
+
+#[test]
+fn fragmented_large_extents_retain_the_current_working_set_after_reopen() {
+    let root = Directory::new();
+    let cfg = PageCacheConfig {
+        page_size: 4096,
+        max_bytes: 12 * 1024 * 1024,
+        max_pages: 3072,
+    };
+    let cache = PageCache::open_with_ram(&root.0, cfg, 128 * 1024 * 1024).unwrap();
+    cache.pool.0.stopped.store(true, Ordering::Release);
+    std::thread::sleep(Duration::from_millis(20));
+    for n in 1..=2048 {
+        cache.put_page(key(n), &[(n % 251) as u8; 4096]).unwrap();
+        cache.confirm_visible(key(n), 7).unwrap();
+    }
+    cache.begin_view(7, 2048);
+    cache.drain().unwrap();
+    let mut versions = vec![7; 2049];
+    // Spread updates across every old extent: no whole file becomes garbage.
+    for version in 8..=19 {
+        let changed: Vec<_> = (1..=2048).filter(|n| n % 4 == version % 3 + 1).collect();
+        for &n in &changed {
+            let updated = PageKey {
+                version,
+                page_no: n,
+            };
+            cache.put_page(updated, &[(n % 251) as u8; 4096]).unwrap();
+            cache.confirm_visible(updated, version).unwrap();
+            versions[n as usize] = version;
+        }
+        cache.advance_view(
+            version - 1,
+            version,
+            2048,
+            changed.into_iter().map(|n| n as u32),
+        );
+        cache.pool.0.compact_extents().unwrap();
+        cache.drain().unwrap();
+        assert!(cache.pool.0.disk_usage().unwrap() <= cfg.max_bytes);
+    }
+    drop(cache);
+    let cache = PageCache::open_with_ram(&root.0, cfg, 128 * 1024 * 1024).unwrap();
+    for n in 1..=2048 {
+        let expected = PageKey {
+            version: versions[n as usize],
+            page_no: n,
+        };
+        assert_eq!(
+            cache.known_at(19, n).map(|v| v.0),
+            Some(expected),
+            "page {n} lost"
+        );
+        assert_eq!(
+            cache
+                .read_through(expected, |_| panic!(
+                    "current page evicted from fragmented L2"
+                ))
+                .unwrap()
+                .0,
+            vec![(n % 251) as u8; 4096]
+        );
+    }
 }

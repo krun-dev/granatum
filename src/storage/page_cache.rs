@@ -317,7 +317,7 @@ impl PageCachePool {
                     if std::time::Instant::now() >= next_flush {
                         // Cache persistence is optional. Coalesce background writes
                         // to avoid a stream of tiny files competing with WAL fsync.
-                        let _ = pool.compact_small_extents();
+                        let _ = pool.compact_extents();
                         let _ = pool.flush_mode(false);
                         let _ = pool.refresh();
                         next_flush = std::time::Instant::now() + Duration::from_millis(100);
@@ -1096,128 +1096,173 @@ impl Pool {
         }
         Ok(bytes)
     }
-    /// Rewrite small immutable data files into bounded packed batches. Inputs
-    /// are exclusively locked, copied with in-flight credits, then unlinked.
-    /// Cache loss at any boundary is recoverable from the retained authority.
-    fn compact_small_extents(&self) -> Result<(), String> {
-        if self
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .seen
-            .len()
-            < COMPACT_FILE_THRESHOLD
+    /// Repack live records, including fragmented large extents. Scratch is
+    /// charged before reading, exclusive file locks protect active readers, and
+    /// the replacement is sealed before releasing the node-wide disk lock.
+    fn compact_extents(&self) -> Result<(), String> {
         {
-            return Ok(());
-        }
-        self.budget.with_disk_lock(|root| {
-            let mut candidates = Vec::new();
-            for item in fs::read_dir(root).map_err(|e| e.to_string())? {
-                let item = item.map_err(|e| e.to_string())?;
-                let name = item.file_name().to_string_lossy().into_owned();
-                if !valid_extent_name(&name)
-                    || !item.file_type().map_err(|e| e.to_string())?.is_file()
-                {
-                    return Err("invalid cache compaction input".into());
-                }
-                if name.ends_with(".data") {
-                    let size = item.metadata().map_err(|e| e.to_string())?.len();
-                    if size < BATCH_BYTES as u64 / 2 {
-                        candidates.push((size, name, item.path()));
-                    }
-                }
-                if candidates.len() > MAX_EXTENTS {
-                    return Err("too many cache compaction inputs".into());
-                }
-            }
-            candidates.sort();
-            let mut selected = HashMap::new();
-            let mut bytes = 0;
-            for (size, name, path) in candidates {
-                if selected.len() == 32 || bytes + size > BATCH_BYTES as u64 {
-                    break;
-                }
-                let file = OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .open(&path)
-                    .map_err(|e| e.to_string())?;
-                if file.try_lock().is_err() {
-                    continue;
-                }
-                selected.insert(name, (file, path));
-                bytes += size;
-            }
-            if selected.len() < 8 {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.busy {
                 return Ok(());
             }
-            let mut copies = Vec::new();
-            {
-                let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                for (&key, entry) in &state.entries {
-                    let Some(location) = &entry.disk else {
-                        continue;
-                    };
-                    if !selected.contains_key(location.name.as_ref()) {
-                        continue;
-                    }
-                    let Some(charge) = self
-                        .budget
-                        .reserve(Kind::Inflight, (self.config.page_size + META + 96) as u64)
-                    else {
-                        return Ok(());
-                    };
-                    copies.push((key, entry.digest, location.clone(), charge));
-                }
-            }
-            let mut jobs = Vec::new();
-            for (key, digest, location, charge) in copies {
-                let mut page = vec![0; self.config.page_size];
-                selected[location.name.as_ref()]
-                    .0
-                    .read_exact_at(&mut page, location.offset)
-                    .map_err(|e| e.to_string())?;
-                if crc32c::crc32c(&page) != digest {
-                    return Err("cache compaction checksum mismatch".into());
-                }
-                jobs.push((
-                    location,
-                    Job {
-                        key,
-                        digest,
-                        data: Some(bytes::Bytes::from(page)),
-                        _charge: charge,
-                    },
-                ));
-            }
-            for (_, path) in selected.values() {
-                fs::remove_file(path).map_err(|e| e.to_string())?;
-            }
+            state.busy = true;
+        }
+        let result = self
+            .budget
+            .with_disk_lock(|root| self.compact_extents_locked(root, 0));
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.busy = false;
+        self.changed.notify_all();
+        result
+    }
+    fn compact_extents_locked(&self, root: &Path, incoming: u64) -> Result<(), String> {
+        let (live, seen) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            for (location, job) in jobs {
-                let Some(entry) = state.entries.get_mut(&job.key) else {
+            // Only idle descriptors are dropped; readers retain their Arc/lock.
+            state.fds.clear();
+            (state.live_extents.clone(), state.seen.clone())
+        };
+        let mut candidates = Vec::new();
+        let mut total = 0;
+        for item in fs::read_dir(root).map_err(|e| e.to_string())? {
+            let item = item.map_err(|e| e.to_string())?;
+            let name = item.file_name().to_string_lossy().into_owned();
+            if !valid_extent_name(&name) || !item.file_type().map_err(|e| e.to_string())?.is_file()
+            {
+                return Err("invalid cache compaction input".into());
+            }
+            if name.ends_with(".data") {
+                let size = item.metadata().map_err(|e| e.to_string())?.len();
+                let pages =
+                    size.saturating_sub(HEADER as u64) / (self.config.page_size + META) as u64;
+                total += pages * self.config.page_size as u64;
+                // An unimported extent may belong to another process. Do not
+                // infer garbage from an index that has never seen its records.
+                if seen.contains(&name) {
+                    let retained = *live.get(name.as_str()).unwrap_or(&0) as u64;
+                    candidates.push((retained, pages, size, name, item.path()));
+                }
+            }
+            if candidates.len() > MAX_EXTENTS {
+                return Err("too many cache compaction inputs".into());
+            }
+        }
+        let pressure = total.saturating_add(incoming) > self.budget.limits.disk * 3 / 4;
+        let pack_small = incoming == 0 && seen.len() >= COMPACT_FILE_THRESHOLD;
+        candidates.retain(|&(live, pages, size, _, _)| {
+            (pressure && live < pages) || (pack_small && size < BATCH_BYTES as u64 / 2)
+        });
+        // Reclaim the most dead bytes per copied live page first.
+        candidates.sort_by(|a, b| {
+            (u128::from(a.0) * u128::from(b.1.max(1)))
+                .cmp(&(u128::from(b.0) * u128::from(a.1.max(1))))
+                .then_with(|| a.2.cmp(&b.2))
+                .then_with(|| a.3.cmp(&b.3))
+        });
+        let mut selected = HashMap::new();
+        let mut copy_bytes = 0;
+        let mut garbage = 0;
+        for (retained, pages, _, name, path) in candidates {
+            let bytes = retained * (self.config.page_size + META + 96) as u64;
+            if selected.len() == 32 {
+                break;
+            }
+            if copy_bytes + bytes > BATCH_BYTES as u64 {
+                continue;
+            }
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .map_err(|e| e.to_string())?;
+            if file.try_lock().is_err() {
+                continue;
+            }
+            selected.insert(name, (file, path));
+            copy_bytes += bytes;
+            garbage += pages.saturating_sub(retained);
+        }
+        if selected.is_empty() || (garbage == 0 && selected.len() < 8) {
+            return Ok(());
+        }
+        let mut copies = Vec::new();
+        {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            for (&key, entry) in &state.entries {
+                let Some(location) = &entry.disk else {
                     continue;
                 };
-                if entry
-                    .disk
-                    .as_ref()
-                    .is_none_or(|current| current.name != location.name)
-                {
+                if !selected.contains_key(location.name.as_ref()) {
                     continue;
                 }
-                entry.disk = None;
-                entry.published = None;
-                state.unsealed.insert(job.key);
-                state.queued.insert(job.key);
-                state.queue.push_back(job);
+                let Some(charge) = self
+                    .budget
+                    .reserve(Kind::Inflight, (self.config.page_size + META + 96) as u64)
+                else {
+                    return Ok(());
+                };
+                copies.push((key, entry.digest, entry.through(), location.clone(), charge));
             }
-            for name in selected.keys() {
-                state.live_extents.remove(name.as_str());
-                state.seen.remove(name);
+        }
+        let mut jobs = Vec::new();
+        let mut visible = Vec::new();
+        let mut old_locations = Vec::new();
+        for (key, digest, through, location, charge) in copies {
+            let mut page = vec![0; self.config.page_size];
+            selected[location.name.as_ref()]
+                .0
+                .read_exact_at(&mut page, location.offset)
+                .map_err(|e| e.to_string())?;
+            if crc32c::crc32c(&page) != digest {
+                return Err("cache compaction checksum mismatch".into());
             }
-            state.stats.compacted_extents += selected.len() as u64;
-            Ok(())
-        })
+            jobs.push(Job {
+                key,
+                digest,
+                data: Some(bytes::Bytes::from(page)),
+                _charge: charge,
+            });
+            visible.push(through);
+            old_locations.push(location);
+        }
+        // No temporary disk-quota expansion: retained bytes are protected by
+        // charged scratch until the replacement is sealed. Cache loss on crash
+        // remains recoverable from authority, as for ordinary cache eviction.
+        for (_, path) in selected.values() {
+            fs::remove_file(path).map_err(|e| e.to_string())?;
+        }
+        let result = self.write_extents(root, &jobs, &visible);
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        for (i, job) in jobs.iter().enumerate() {
+            let Some(entry) = state.entries.get_mut(&job.key) else {
+                continue;
+            };
+            if entry
+                .disk
+                .as_ref()
+                .is_none_or(|loc| loc.name != old_locations[i].name)
+            {
+                continue;
+            }
+            match &result {
+                Ok(locations) => {
+                    entry.published = entry.published.max(visible[i]);
+                    Self::set_location(&mut state, job.key, locations[i].clone().unwrap());
+                    state.stats.disk_write_bytes += (self.config.page_size + META) as u64;
+                }
+                Err(_) => {
+                    entry.disk = None;
+                    entry.published = None;
+                    state.unsealed.insert(job.key);
+                }
+            }
+        }
+        for name in selected.keys() {
+            state.live_extents.remove(name.as_str());
+            state.seen.remove(name);
+        }
+        state.stats.compacted_extents += selected.len() as u64;
+        result.map(|_| ())
     }
     fn flush(&self) -> Result<(), String> {
         self.flush_mode(true)
@@ -1323,6 +1368,9 @@ impl Pool {
         visible: &[Option<u64>],
     ) -> Result<Vec<Option<Location>>, String> {
         self.budget.with_disk_lock(|root| {
+            let incoming = jobs.iter().filter(|j| j.data.is_some()).count() as u64
+                * self.config.page_size as u64;
+            self.compact_extents_locked(root, incoming)?;
             let mut files = Vec::new();
             let mut data_bytes = 0;
             let mut proof_bytes = 0;
@@ -1430,85 +1478,91 @@ impl Pool {
             {
                 return Err("sealed extents are pinned or disk quota exhausted".into());
             }
-            let mut locations = vec![None; jobs.len()];
-            for data in [true, false] {
-                let indices: Vec<_> = jobs
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, j)| j.data.is_some() == data)
-                    .map(|(i, _)| i)
-                    .collect();
-                if indices.is_empty() {
-                    continue;
-                }
-                static NEXT: AtomicU64 = AtomicU64::new(0);
-                let time = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_err(|e| e.to_string())?
-                    .as_nanos();
-                let stem = format!(
-                    "{time:032x}-{:08x}-{:016x}",
-                    std::process::id(),
-                    NEXT.fetch_add(1, Ordering::Relaxed)
-                );
-                let name: Arc<str> =
-                    format!("{stem}.{}", if data { "data" } else { "proof" }).into();
-                let part = root.join(format!("{stem}.part"));
-                let mut file = OpenOptions::new()
-                    .create_new(true)
-                    .write(true)
-                    .open(&part)
-                    .map_err(|e| e.to_string())?;
-                let mut header = [0; HEADER];
-                header[..4].copy_from_slice(b"GCX1");
-                header[4..8].copy_from_slice(&(indices.len() as u32).to_le_bytes());
-                header[8..12].copy_from_slice(&(self.config.page_size as u32).to_le_bytes());
-                header[12] = u8::from(data);
-                // Job in-flight credits include META bytes per encoded index.
-                let mut metadata = Vec::with_capacity(HEADER + indices.len() * META);
-                metadata.extend_from_slice(&header);
-                for &i in &indices {
-                    metadata.extend_from_slice(&encode(jobs[i].key, jobs[i].digest, visible[i]));
-                }
-                file.write_all(&metadata).map_err(|e| e.to_string())?;
-                if data {
-                    for chunk in indices.chunks(512) {
-                        let mut slices: Vec<_> = chunk
-                            .iter()
-                            .map(|&i| IoSlice::new(jobs[i].data.as_ref().unwrap().as_ref()))
-                            .collect();
-                        let mut pending = slices.as_mut_slice();
-                        while !pending.is_empty() {
-                            match file.write_vectored(pending) {
-                                Ok(0) => return Err("zero-length sealed extent write".into()),
-                                Ok(n) => IoSlice::advance_slices(&mut pending, n),
-                                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                                Err(e) => return Err(e.to_string()),
-                            }
+            self.write_extents(root, jobs, visible)
+        })
+    }
+    // The caller holds the node-wide disk lock and has made quota room.
+    fn write_extents(
+        &self,
+        root: &Path,
+        jobs: &[Job],
+        visible: &[Option<u64>],
+    ) -> Result<Vec<Option<Location>>, String> {
+        let mut locations = vec![None; jobs.len()];
+        for data in [true, false] {
+            let indices: Vec<_> = jobs
+                .iter()
+                .enumerate()
+                .filter(|(_, j)| j.data.is_some() == data)
+                .map(|(i, _)| i)
+                .collect();
+            if indices.is_empty() {
+                continue;
+            }
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let time = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|e| e.to_string())?
+                .as_nanos();
+            let stem = format!(
+                "{time:032x}-{:08x}-{:016x}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            );
+            let name: Arc<str> = format!("{stem}.{}", if data { "data" } else { "proof" }).into();
+            let part = root.join(format!("{stem}.part"));
+            let mut file = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&part)
+                .map_err(|e| e.to_string())?;
+            let mut header = [0; HEADER];
+            header[..4].copy_from_slice(b"GCX1");
+            header[4..8].copy_from_slice(&(indices.len() as u32).to_le_bytes());
+            header[8..12].copy_from_slice(&(self.config.page_size as u32).to_le_bytes());
+            header[12] = u8::from(data);
+            // Job in-flight credits include META bytes per encoded index.
+            let mut metadata = Vec::with_capacity(HEADER + indices.len() * META);
+            metadata.extend_from_slice(&header);
+            for &i in &indices {
+                metadata.extend_from_slice(&encode(jobs[i].key, jobs[i].digest, visible[i]));
+            }
+            file.write_all(&metadata).map_err(|e| e.to_string())?;
+            if data {
+                for chunk in indices.chunks(512) {
+                    let mut slices: Vec<_> = chunk
+                        .iter()
+                        .map(|&i| IoSlice::new(jobs[i].data.as_ref().unwrap().as_ref()))
+                        .collect();
+                    let mut pending = slices.as_mut_slice();
+                    while !pending.is_empty() {
+                        match file.write_vectored(pending) {
+                            Ok(0) => return Err("zero-length sealed extent write".into()),
+                            Ok(n) => IoSlice::advance_slices(&mut pending, n),
+                            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                            Err(e) => return Err(e.to_string()),
                         }
                     }
-                    for (position, &i) in indices.iter().enumerate() {
-                        locations[i] = Some(Location {
-                            name: name.clone(),
-                            offset: (HEADER
-                                + indices.len() * META
-                                + position * self.config.page_size)
-                                as u64,
-                        });
-                    }
                 }
-                drop(file);
-                fs::rename(part, root.join(name.as_ref())).map_err(|e| e.to_string())?;
-                // This process already knows every published candidate. Replaying
-                // its own extent only adds lock contention and defeats CLOCK.
-                self.state
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .seen
-                    .insert(name.to_string());
+                for (position, &i) in indices.iter().enumerate() {
+                    locations[i] = Some(Location {
+                        name: name.clone(),
+                        offset: (HEADER + indices.len() * META + position * self.config.page_size)
+                            as u64,
+                    });
+                }
             }
-            Ok(locations)
-        })
+            drop(file);
+            fs::rename(part, root.join(name.as_ref())).map_err(|e| e.to_string())?;
+            // This process already knows every published candidate. Replaying
+            // its own extent only adds lock contention and defeats CLOCK.
+            self.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .seen
+                .insert(name.to_string());
+        }
+        Ok(locations)
     }
     fn refresh(&self) -> Result<(), String> {
         let modified = fs::metadata(self.root.join("extents"))
