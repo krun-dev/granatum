@@ -64,6 +64,43 @@ fn mvcc_reader_pins_payload_until_its_view_is_released() {
     assert!(store.files.read(&reference).is_err());
 }
 #[test]
+fn newer_overlapping_readers_do_not_keep_retired_payloads_alive() {
+    let root = Root::new();
+    let store = LocalStore::open(root.db()).unwrap();
+    let reference = put(&store, 1, &vec![7; 1024 * 1024]);
+    let old = store.begin_read().unwrap();
+    let tx = store.begin_write().unwrap();
+    tx.open_table(INDEX).unwrap().remove(1).unwrap();
+    tx.commit().unwrap();
+    store.files.request_gc();
+    assert!(store.gc_files().unwrap());
+    let newer = store.begin_read().unwrap();
+    assert!(newer.open_table(INDEX).unwrap().get(1).unwrap().is_none());
+    assert_eq!(store.files.read(&reference).unwrap().len(), 1024 * 1024);
+    drop(old);
+    // There is always a reader, but the remaining view cannot reference the
+    // retired payload. Requiring a globally reader-free instant leaks backlog.
+    assert!(!store.gc_files().unwrap());
+    assert_eq!(store.memory_bytes().1, 0);
+    drop(newer);
+}
+#[test]
+fn payload_published_after_gc_cut_is_not_reclaimed_from_an_older_scan() {
+    let root = Root::new();
+    let store = LocalStore::open(root.db()).unwrap();
+    put(&store, 1, b"before cut");
+    store.files.request_gc();
+    let mut added = None;
+    store
+        .gc_files_with_hook(|| {
+            added = Some(put(&store, 2, b"after cut"));
+            store.files.request_gc();
+        })
+        .unwrap();
+    assert_eq!(store.files.read(&added.unwrap()).unwrap(), b"after cut");
+    assert!(!store.gc_files().unwrap());
+}
+#[test]
 fn shared_slices_are_bounded_and_pin_their_original_payload() {
     let root = Root::new();
     let store = LocalStore::open(root.db()).unwrap();
