@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Equal aggregate cgroup memory; independent cold/warm stages; five paired rounds.
 Runs only in the task-owned Linux benchmark fixture. Credentials stay in env.
+The binary launcher must join BENCH_CGROUP before exec, on every host.
 """
 import argparse
 import importlib.util
@@ -103,6 +104,8 @@ class Matrix(runner.Matrix):
             stat = json.loads(host_code(host,code))
             usage.append(dict(host=host,limit=limit,stats=stat))
             if stat['cgroup.procs']: raise RuntimeError('owned cgroup still contains live processes')
+            if int(stat['memory.max_usage_in_bytes']) == 0:
+                raise RuntimeError('binary launcher did not attach to the memory cgroup')
             host_code(host,"from pathlib import Path; Path(%r).rmdir()" % self.group)
         with (self.directory/'memory.jsonl').open('a') as f:
             f.write(json.dumps(dict(topology=topology,round=round_no,hosts=usage))+'\n')

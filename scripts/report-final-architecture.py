@@ -61,15 +61,15 @@ def bars(ax,stages,relative=False):
     if relative:ax.axhline(1,color='#666',linewidth=.7);ax.set_ylabel('SQLite = 1.0')
 fig,axes=plt.subplots(2,2,figsize=(11,7),layout='constrained')
 for ax,stage in zip(axes.flat,['cold_random','warm_random','cold_range','warm_range']):
-    bars(ax,[stage]);ax.set_ylabel('QPS');ax.set_title(names[stage]+' · 五轮中位数')
+    bars(ax,[stage]);ax.set_ylabel('QPS');ax.set_title(names[stage]+f' · {status["rounds"]} 轮中位数')
 axes[0,0].legend(fontsize=9)
-fig.suptitle('读取：相同 256 MiB 负载，独立冷热状态');fig.savefig(a.output/'reads.png');plt.close(fig)
+fig.suptitle(f'读取：相同 {status["payload_bytes"]/1024**2:g} MiB 负载，独立冷热状态');fig.savefig(a.output/'reads.png');plt.close(fig)
 fig,axes=plt.subplots(1,2,figsize=(12,4.6),layout='constrained')
 bars(axes[0],['write_1','write_10','write_100']);axes[0].set_ylabel('事务 / 秒');axes[0].set_title('持久写入 TPS');axes[0].legend()
 bars(axes[1],['write_1','write_10','write_100'],True);axes[1].set_title('相对 SQLite 吞吐')
 fig.savefig(a.output/'writes.png');plt.close(fig)
 fig,ax=plt.subplots(figsize=(12,4.7),layout='constrained')
-bars(ax,['mixed_hot_1','mixed_hot_10','mixed_hot_100','long_reader'],True);ax.set_title('持续混合负载：90% 读 + 10% 写，五轮中位数');ax.legend();fig.savefig(a.output/'mixed.png');plt.close(fig)
+bars(ax,['mixed_hot_1','mixed_hot_10','mixed_hot_100','long_reader'],True);ax.set_title(f'持续混合负载：90% 读 + 10% 写，{status["rounds"]} 轮中位数');ax.legend();fig.savefig(a.output/'mixed.png');plt.close(fig)
 
 def table(stages):
     out=['| 场景 | SQLite | Granatum 单机 | 单机 / SQLite | Granatum 三机 | 三机 / SQLite |','|---|---:|---:|---:|---:|---:|']
@@ -103,6 +103,9 @@ longs=[r for r in rows if r['stage']=='long_reader']
 read_groups=['cold_random','warm_random','cold_range','warm_range']
 write_groups=['write_1','write_10','write_100']
 mixed_groups=['mixed_hot_1','mixed_hot_10','mixed_hot_100','long_reader']
+load_lines=['| 部署 | 批量装载耗时中位数 | Payload 吞吐 |','|---|---:|---:|']
+for e in engines:
+    load_lines.append('| %s | %.2f 秒 | %.2f MiB/s |'%(labels[e],st.median(r['load_wall_seconds'] for r in groups[e,'load']),median(e,'load')/1024))
 pass_commit=all(r['paired_overhead_pct']<10 for r in commit_results)
 text=f'''# 最终架构验收与性能报告
 
@@ -126,6 +129,10 @@ text=f'''# 最终架构验收与性能报告
 ![读取对比](reads.png)
 
 ## 写入
+
+批量装载为每事务插入 100 行，并校验行数与总和；吞吐只按用户 payload 计算，未把 WAL、索引和副本字节算成有效吞吐。
+
+{chr(10).join(load_lines)}
 
 {table(write_groups)}
 
