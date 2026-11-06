@@ -146,16 +146,20 @@ python3 scripts/benchmark-read-path.py \
 - Compute 顺序预取使用每缓存池 2 个 worker、最多 8 个排队任务，并对编码/解码缓冲预留在途 credit。迟到响应只填充不可变缓存，不修改 MAIN。显式预热 drain 等待预取和 L2 写入完成。
 - Keeper window 命中复用最多 64 个 FD，使用 pread，去掉逐次 open/seek/mtime 更新；仍按权威 chunk checksum 验证返回数据。
 
-阶段验证：全功能 Rust 单元测试 264 通过、8 条环境/规模相关测试跳过；SQLite SQLTest 2030 通过、21 条已登记跳过、0 错误。专项覆盖跨进程 extent/pin、崩溃 credit 回收、跨库元数据回收、mmap 指针生命周期、失效 Compute 热读拒绝、writer 接管、lazy head 启动、leader 切换和归档回放。SQLTest 已在 ReadView 接入后重跑；最后的缓存 drain 与归档 Option 编码改动由 Rust 回归覆盖，远程门禁仍未完成。
+阶段验证：全功能 Rust 单元测试 267 通过、10 条环境/规模或子进程辅助测试跳过；SQLite SQLTest 2030 通过、21 条已登记跳过、0 错误。专项覆盖跨进程 extent/pin、崩溃 credit 回收、跨库元数据回收、mmap 指针生命周期、失效 Compute 热读拒绝、writer 接管、lazy head 启动、leader 切换和归档回放。SQLTest 已在实际 GC 接入后重跑；100 MiB 事务、11 个提交/恢复崩溃边界和 8 个 native checkpoint/reset 崩溃场景均通过。远程门禁结果另见最终验收报告。
 
 ReadView 保留凭证已进入 Raft、快照和归档回放，批量取页校验 token 与保留切点。每个 stream 最多 64 个 token。完整 native checkpoint 后才发布新的 MAIN resolver 和 token；部分回填保持旧 floor。已复制的页引用和异步预取持有旧 token 的 Arc，后台仅在最后一个 I/O 引用释放后注销 token。发布失败仍保留旧 floor，不把成功的 SQLite checkpoint 改成失败。接管后旧 epoch 的 WAL reset/freeze 请求也被 Raft 状态机拒绝。
 
 专项验证包括：Keeper 重启后 token 仍可读取旧切点、释放后拒绝读取、未知 token 拒绝、长事务阻止推进 floor、最后一个 I/O pin 释放后注销、缓存清空后新视图重读，以及旧 epoch 的控制请求拒绝。跨进程 sealed extent 扫描在临时解码 credit 不足时保留重试，不能误记为已完整扫描。RAM、元数据、在途缓冲和磁盘分别发布回收压力，避免在途额度竞争误淘汰 L2 索引；共享缓存专项连续 12 轮通过，最后缓存专项 11 项通过。显式 drain 会等 RAM-only 候选完成落盘或返回额度超时；后台索引扫描仍可持有已计费的解码缓冲。Raft 日志 owner 关闭时主动解锁，覆盖子进程临时继承 FD 后父进程重开的情况。
 
-尚在实施：
+远端历史 GC 已落地：
 
-1. 远程历史 GC 协议，以及删除历史后丢失全部缓存的重建验收。当前远端历史仍保留；新增 token 和单调 GC floor 校验本身不等于实际执行过 GC。独立历史 token 当前显式释放，无自动到期。GC 还必须保护 PITR 窗口及借用源对象的恢复分支，并先持久发布可恢复的删除计划。
-2. 新版单机、真实三机网络和 SQLite 的等总内存预算性能对比，以及持续混合负载、长事务/大事务压力；必须单独测量缓存增加的提交成本，不能由读 QPS 推导小于 10%。
-3. 最终故障、S3 恢复与长事务门禁，以及新 RPC/持久格式的整体审核。本分支未做旧格式兼容；Keeper 状态格式升至 v17，RPC 升至 25/26（普通/基准）。
+- Keeper 通过 Raft 推进单调 `gc_floor`，受持久 ReadView、已安装 Base、冻结 generation 和 PITR 锚点约束。新读者抢先取得保留凭证时，拒绝推进并取消未开始删除的计划。
+- 先把 floor 归档并发布可恢复的 RecoveryRoot，再允许物理删除。S3 条件更新持久化计划、删除开关和批次游标；每批最多 16 个精确引用对象，响应丢失时幂等重试。不依赖 LIST 判断对象是否可删。
+- 复用 bundle、恢复分支和 PITR lineage 都参与存活引用检查。恢复先取得带随机 nonce 的构建预约，在发布目标指针前登记持久依赖根；过期的构建者不能使用后来的预约发布。独立历史 token 和已发布分支的依赖保留属于显式保留契约，不自动超时删除。
+- 已完成的 archive revision 进入高水位；仍被分支引用的候选单独保存，后续重新检查。Keeper 元数据和恢复 checkpoint 中低于 floor 的历史索引也分批清理。
+- 本地测试实际删除对象、注入删除回包丢失，销毁所有 Keeper 本地状态后，仍能重建当前库和旧恢复分支，并拒绝已经越过保留边界的历史读取。
 
-数据、元数据及 pin 的配额不等于整个进程 RSS 的精确上限：SQLite pager、Keeper、网络缓冲和线程也要纳入后续整机 cgroup 验收。此阶段不标记整个最终方案完成，也没有把旧版图表冒充新结果。
+本分支不做旧格式兼容；Keeper 状态格式为 v18，RPC 为 27/28（普通/基准）。单个 stream 最多 64 个 ReadView token；远端 GC 控制记录最多 1 MiB、恢复依赖最多 1024 个、单次引用图最多 200000 个对象，超过限额明确停止 GC，不放宽存活判断。GC plan 和 deferred 引用文件属于维护元数据，不计为用户历史数据的回收量。
+
+数据、元数据及 pin 配额不等于整个进程 RSS 上限；SQLite pager、Keeper、网络缓冲和 OS page cache 由性能验收的 cgroup 总内存上限共同约束。正式对比使用 4 GiB 聚合内存：单机与 SQLite 各 4 GiB，三机分别 2/1/1 GiB。五轮交替顺序，冷/热分开，含持续混合、长读事务和提交缓存开关对照；正式结果和原始数据生成后再填写验收结论。

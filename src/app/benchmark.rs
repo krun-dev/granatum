@@ -529,7 +529,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         return Err("benchmark start delay exceeds 30 seconds".into());
     }
     std::thread::sleep(Duration::from_millis(delay as u64));
-    let mut rng = 0xf637_1aab_6c92_041d;
+    let mut rng = number("BENCH_SEED", 0xf637_1aab_6c92_041d)? as u64;
     let mut durations = Vec::with_capacity(samples);
     let mut read_durations = Vec::new();
     let mut write_durations = Vec::new();

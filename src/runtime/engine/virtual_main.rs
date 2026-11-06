@@ -84,6 +84,15 @@ impl Runtime {
     }
 
     pub(super) fn register_committed_frames<P: AsRef<[u8]>>(&self, record: &WalTxnRecordV1<P>) {
+        // Benchmark ablation disables only optional cache admission. Frame
+        // provenance, durable ACKs and all checkpoint invariants stay active.
+        #[cfg(feature = "benchmarks")]
+        let admit = {
+            static ADMIT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            *ADMIT.get_or_init(|| std::env::var("BENCH_COMMIT_CACHE").as_deref() != Ok("false"))
+        };
+        #[cfg(not(feature = "benchmarks"))]
+        let admit = true;
         let mut frames = self.frames.lock().unwrap_or_else(|e| e.into_inner());
         // Nonfinal occurrences of a page within a transaction are never shared versions.
         let mut final_frames = HashMap::new();
@@ -111,9 +120,11 @@ impl Runtime {
                 },
             );
             // Cache admission is optional after ACK. It cannot turn a durable commit into a failure.
-            let _ = self.page_cache.try_put(key, frame.page_bytes.as_ref());
-            if frame.page_no <= record.db_size_after_commit {
-                let _ = self.page_cache.confirm_visible(key, record.commit_lsn);
+            if admit {
+                let _ = self.page_cache.try_put(key, frame.page_bytes.as_ref());
+                if frame.page_no <= record.db_size_after_commit {
+                    let _ = self.page_cache.confirm_visible(key, record.commit_lsn);
+                }
             }
         }
     }

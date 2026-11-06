@@ -1887,6 +1887,47 @@ fn exercise_physical_history_gc(objects: Arc<dyn crate::storage::objects::Object
     {}
     host.recovery_checkpoint(ns.clone(), store.as_ref())
         .unwrap();
+    // A new reader can win Raft ordering after planning but before floor
+    // advancement. Cancel the unstarted delete plan, preserve its history,
+    // and unblock restoration; merely having a remote plan grants no delete.
+    let raced_plan = gc::prepare(store.as_ref(), &ns, now, 60).unwrap().unwrap();
+    assert_eq!(raced_plan.floors[0].lsn, 2);
+    client
+        .call(
+            host.endpoint(),
+            RpcRequest::RetainView {
+                identity: id.clone(),
+                token: [92; 32],
+                owner: [0; 32],
+                floor: Some(1),
+            },
+        )
+        .unwrap();
+    assert!(host.collect_history(&ns, store.as_ref(), now, 60).is_err());
+    assert!(client
+        .read_pages(host.endpoint(), &id, vec![17], 0, 1, [92; 32])
+        .is_ok());
+    let temporary = crate::formats::journal::Namespace {
+        cluster_id: "gc-after-abort".into(),
+        ..ns.clone()
+    };
+    drop(gc::begin_borrow(store.as_ref(), &ns, &temporary, now, 60).unwrap());
+    client
+        .call(
+            host.endpoint(),
+            RpcRequest::RetainView {
+                identity: id.clone(),
+                token: [92; 32],
+                owner: [0; 32],
+                floor: None,
+            },
+        )
+        .unwrap();
+    while host
+        .archive_journal(ns.clone(), store.as_ref())
+        .unwrap()
+        .is_some()
+    {}
     // No live historical token remains. Retire the first Base metadata while
     // the second Base continues to reuse its unchanged page-17 bundle.
     loop {

@@ -60,10 +60,20 @@ class Matrix(runner.Matrix):
         env.update(BENCH_CACHE_BYTES=str(512*1024**2), GRANATUM_PAGE_CACHE_RAM_BYTES=str(512*1024**2),
                    BENCH_WARM_SCAN=str(self.warm).lower(), BENCH_ARCHIVE_INTERVAL_MS='1000',
                    GRANATUM_ARCHIVE_INTERVAL_MS='1000', BENCH_CGROUP=self.group,
+                   BENCH_SEED=str(0xf6371aab6c92041d ^ self.round_no),
                    GRANATUM_COMPUTE_MMAP_BYTES='0',
                    S3_ROOT=self.private['prefix']+'/'+case.parent.name)
         env.update(self.extra)
         return env
+
+    def sqlite_call(self, *args, **kwargs):
+        before = self.keeper_stats() if self.nodes else None
+        result = super().sqlite_call(*args, **kwargs)
+        if self.nodes:
+            after = self.keeper_stats()
+            result['s3_http_total'] = {key:value-before['s3_http'].get(key,0)
+                                      for key,value in after['s3_http'].items()}
+        return result
 
     def keeper_stats(self):
         stats = [json.loads(self.nodes.admin(i, {'benchmark': {'operation': 'stats'}})['benchmark']) for i in range(self.nodes.count)]
@@ -118,6 +128,7 @@ class Matrix(runner.Matrix):
 
     def one(self, topology, round_no):
         self.topology=topology
+        self.round_no=round_no
         self.cgroups(topology,round_no)
         engine='sqlite' if topology=='sqlite' else 'granatum'
         label=dict(sqlite='SQLite',single='Granatum-1',three='Granatum-3')[topology]
@@ -158,11 +169,15 @@ class Matrix(runner.Matrix):
             if self.nodes: self.nodes.restart(True)
             self.warm=True
             for batch in (1,10,100):
-                record('write_'+str(batch),self.sqlite_call(engine,'writes',case,self.status['transactions_per_batch'],batch))
+                variants = [True,False] if engine=='granatum' else [True]
+                if round_no%2==0: variants.reverse()
+                for enabled in variants:
+                    self.extra={'BENCH_COMMIT_CACHE':str(enabled).lower()}
+                    record(('write_' if enabled else 'admission_off_write_')+str(batch),self.sqlite_call(engine,'writes',case,self.status['transactions_per_batch'],batch))
             for pct in (1,10,100):
                 self.extra=dict(BENCH_SECONDS=str(1 if a.smoke else a.seconds),BENCH_WRITE_PCT='10',BENCH_HOT_ROWS=str(max(1,self.rows*pct//100)))
                 record('mixed_hot_'+str(pct),self.sqlite_call(engine,'mixed',case,20 if a.smoke else 1000,1))
-            self.extra=dict(BENCH_SECONDS=str(2 if a.smoke else a.seconds),BENCH_LONG_READER_SECONDS=str(1 if a.smoke else 10),BENCH_WRITE_PCT='10',BENCH_HOT_ROWS='1',GRANATUM_MAX_COMPUTE_WAL_BYTES=str(512*1024**2))
+            self.extra=dict(BENCH_SECONDS=str(2 if a.smoke else a.seconds),BENCH_LONG_READER_SECONDS=str(1 if a.smoke else 10),BENCH_WRITE_PCT='10',BENCH_HOT_ROWS='1')
             result=self.sqlite_call(engine,'mixed',case,20 if a.smoke else 1000,1)
             if not result['long_reader_cycles']: raise RuntimeError('long reader did not complete a snapshot cycle')
             record('long_reader',result)
