@@ -823,3 +823,66 @@ fn acknowledged_admission_preserves_proofs_pins_and_rejects_late_history() {
     );
     assert!(cache.known_at(3, 1).is_none());
 }
+
+#[test]
+fn closed_pool_returns_each_released_pin_credit_to_other_owners() {
+    let root = Directory::new();
+    let cache = PageCache::open_with_ram(&root.0, config(8), 4096).unwrap();
+    let limits = cache.pool.0.budget.limits;
+    for n in [1, 2] {
+        cache.put_page(key(n), &[n as u8; 512]).unwrap();
+    }
+    cache.drain().unwrap();
+    let first = cache.pin(key(1)).unwrap();
+    let second = cache.pin(key(2)).unwrap();
+    cache.pool.0.budget.reclaim_idle_credits().unwrap();
+    let weak = Arc::downgrade(&cache.pool.0);
+    drop(cache);
+    let until = std::time::Instant::now() + Duration::from_secs(2);
+    while weak.strong_count() > 0 && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(weak.strong_count(), 0);
+    let other = NodeBudget::open(&root.0, limits).unwrap();
+    let shared = other
+        .reserve(Kind::Ram, 3072)
+        .expect("closed pool hoarded unused credits");
+    assert!(
+        other.reserve(Kind::Ram, 1).is_none(),
+        "live pins must remain charged"
+    );
+    drop(first);
+    let released = other
+        .reserve(Kind::Ram, 512)
+        .expect("released pin credit remained trapped in closed pool");
+    assert_eq!(&*second, &[2; 512]);
+    drop(second);
+    let last = other.reserve(Kind::Ram, 512).unwrap();
+    drop((shared, released, last, other));
+}
+
+#[test]
+fn idle_pool_lends_cached_credits_when_another_owner_requests_them() {
+    let root = Directory::new();
+    let cache = PageCache::open_with_ram(&root.0, config(8), 4096).unwrap();
+    let budget = &cache.pool.0.budget;
+    let held = budget.reserve(Kind::Ram, 4096).unwrap();
+    drop(held);
+    let other = NodeBudget::open(&root.0, budget.limits).unwrap();
+    assert!(other.reserve(Kind::Ram, 4096).is_none());
+    let until = std::time::Instant::now() + Duration::from_secs(2);
+    let lent = loop {
+        if let Some(charge) = other.reserve(Kind::Ram, 4096) {
+            break charge;
+        }
+        assert!(
+            std::time::Instant::now() < until,
+            "idle credits were not lent"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert!(budget.reserve(Kind::Ram, 1).is_none());
+    drop(lent);
+    other.reclaim_idle_credits().unwrap();
+    assert!(budget.reserve(Kind::Ram, 4096).is_some());
+}

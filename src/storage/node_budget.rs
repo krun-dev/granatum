@@ -6,7 +6,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -48,6 +48,7 @@ pub struct NodeBudget {
     pub limits: Limits,
     local: Mutex<Local>,
     disk_control: Mutex<File>,
+    retired: AtomicBool,
 }
 #[derive(Debug)]
 pub struct Charge {
@@ -59,6 +60,12 @@ impl Drop for Charge {
     fn drop(&mut self) {
         let mut local = self.budget.local.lock().unwrap_or_else(|e| e.into_inner());
         local.used[self.kind as usize] -= self.bytes;
+        drop(local);
+        // Once the pool is gone, surviving pins are the only users. Return
+        // their credits as each pin dies; there is no worker left to do it.
+        if self.budget.retired.load(Ordering::Acquire) {
+            let _ = self.budget.reclaim_idle_credits();
+        }
     }
 }
 
@@ -135,6 +142,7 @@ impl NodeBudget {
             root: root.into(),
             owner_path,
             limits,
+            retired: AtomicBool::new(false),
             disk_control: Mutex::new(
                 OpenOptions::new()
                     .create(true)
@@ -209,6 +217,9 @@ impl NodeBudget {
         let k = kind as usize;
         let mut local = self.local.lock().unwrap_or_else(|e| e.into_inner());
         let required = local.used[k].checked_add(bytes)?;
+        if required > self.limits.memory()[k] {
+            return None;
+        }
         if required > local.granted[k] {
             // Only credit refill needs a cross-process lock, never cache hits.
             let control = local.control.try_clone().ok()?;
@@ -250,6 +261,11 @@ impl NodeBudget {
         let _unlock = Unlock(&control);
         local.granted = local.used;
         Self::publish(&mut local)
+    }
+
+    pub fn retire(&self) {
+        self.retired.store(true, Ordering::Release);
+        let _ = self.reclaim_idle_credits();
     }
 
     pub fn used(&self) -> [u64; 3] {
@@ -327,6 +343,32 @@ mod tests {
             disk: 4096,
             page_size: 512,
         }
+    }
+    #[test]
+    fn locally_exhausted_budget_does_not_wait_for_other_owners() {
+        let root = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("granatum-budget-full-{}", std::process::id()));
+        let budget = NodeBudget::open(&root, limits()).unwrap();
+        let held = budget.reserve(Kind::Ram, limits().ram).unwrap();
+        let control = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(root.join("CONTROL"))
+            .unwrap();
+        control.lock().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let other = budget.clone();
+        let worker = std::thread::spawn(move || {
+            tx.send(other.reserve(Kind::Ram, 1).is_none()).unwrap();
+        });
+        let result = rx.recv_timeout(std::time::Duration::from_secs(2));
+        control.unlock().unwrap();
+        worker.join().unwrap();
+        assert_eq!(result, Ok(true));
+        drop((held, budget));
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn disk_publication_does_not_block_memory_credit_refill() {

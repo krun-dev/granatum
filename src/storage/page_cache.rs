@@ -185,6 +185,16 @@ struct Pool {
     clients: AtomicUsize,
     stopped: AtomicBool,
     directories: Mutex<Vec<Weak<dyn MetadataReclaimer>>>,
+    // Fields drop in declaration order: retire only after all pool-owned
+    // charges have been released, leaving external pins accurately charged.
+    _retire_budget: RetireBudget,
+}
+#[derive(Debug)]
+struct RetireBudget(Arc<NodeBudget>);
+impl Drop for RetireBudget {
+    fn drop(&mut self) {
+        self.0.retire();
+    }
 }
 #[derive(Debug)]
 pub struct PageCachePool(Arc<Pool>);
@@ -254,6 +264,7 @@ impl PageCachePool {
         let index_charge = budget
             .reserve(Kind::Metadata, POOL_METADATA_BYTES)
             .ok_or("node cache metadata budget cannot hold bounded scan/worker structures")?;
+        let retire_budget = RetireBudget(budget.clone());
         let pool = Arc::new(Pool {
             root: root.clone(),
             config,
@@ -266,6 +277,7 @@ impl PageCachePool {
             clients: AtomicUsize::new(1),
             stopped: AtomicBool::new(false),
             directories: Mutex::default(),
+            _retire_budget: retire_budget,
         });
         pool.refresh()?;
         registry.insert(root, Arc::downgrade(&pool));
@@ -321,7 +333,6 @@ impl PageCachePool {
                         let _ = pool.refresh();
                         next_flush = std::time::Instant::now() + Duration::from_millis(100);
                     }
-                    let _ = pool.budget.reclaim_idle_credits();
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -945,6 +956,11 @@ impl Pool {
                 self.evict(&mut state, metadata);
             }
         }
+        drop(state);
+        // Keep reusable local credits until another owner requests them.
+        // Returning them every worker tick forces filesystem refills on the
+        // commit path even when this is the only Compute on the node.
+        let _ = self.budget.reclaim_idle_credits();
     }
     // One indexed candidate per history/page. Historical readers keep their
     // pinned Arc or reconstruct the exact retained version on a miss; obsolete
