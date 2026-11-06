@@ -60,6 +60,8 @@ impl Runtime {
     pub(super) fn reset_main(&self, base: BaseImage) -> Result<(), String> {
         let size = base.logical_size();
         let view_lsn = Some(base.version());
+        self.page_cache
+            .begin_view(base.version(), (size / SQLITE_PAGE_SIZE as u64) as u32);
         let initial = self
             .main
             .read()
@@ -127,6 +129,12 @@ impl Runtime {
                 }
             }
         }
+        self.page_cache.advance_view(
+            record.previous_lsn,
+            record.commit_lsn,
+            record.db_size_after_commit,
+            final_frames.keys().copied(),
+        );
     }
 
     pub(crate) fn checkpoint_progress(&self, salt: [u8; 8], log: i32, backfill: i32) {

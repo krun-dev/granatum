@@ -126,10 +126,21 @@ struct Location {
 struct Entry {
     digest: u32,
     visible: Option<u64>,
+    published: Option<u64>,
+    certificate: Option<Arc<AtomicU64>>,
     ram: Option<Arc<MemoryPage>>,
     disk: Option<Location>,
     referenced: bool,
     _charge: Charge,
+}
+impl Entry {
+    fn through(&self) -> Option<u64> {
+        self.visible.max(
+            self.certificate
+                .as_ref()
+                .map(|cut| cut.load(Ordering::Relaxed)),
+        )
+    }
 }
 #[derive(Debug)]
 struct Job {
@@ -144,6 +155,7 @@ struct State {
     clock: VecDeque<ScopedKey>,
     views: BTreeMap<([u8; 32], u64, u64), u64>,
     latest: HashMap<([u8; 32], u64), u64>,
+    live_extents: HashMap<Arc<str>, usize>,
     loading: HashSet<ScopedKey>,
     queue: VecDeque<Job>,
     queued: HashSet<ScopedKey>,
@@ -191,6 +203,7 @@ impl Drop for PageCachePool {
 pub struct PageCache {
     pool: PageCachePool,
     history: [u8; 32],
+    current: Arc<Mutex<(Arc<AtomicU64>, u32)>>,
 }
 static POOLS: OnceLock<Mutex<HashMap<PathBuf, Weak<Pool>>>> = OnceLock::new();
 
@@ -314,10 +327,18 @@ impl PageCachePool {
         PageCache {
             pool: self.clone(),
             history,
+            current: Arc::new(Mutex::new((Arc::new(AtomicU64::new(0)), 0))),
         }
     }
 }
 
+impl Drop for PageCache {
+    fn drop(&mut self) {
+        if Arc::strong_count(&self.current) == 1 {
+            self.pool.0.queue_certificates(self.history);
+        }
+    }
+}
 impl PageCache {
     #[cfg(test)]
     pub fn open(root: impl AsRef<Path>, config: PageCacheConfig) -> Result<Self, String> {
@@ -446,20 +467,80 @@ impl PageCache {
             .entries
             .contains_key(&self.scoped(key))
     }
+    /// Bind cached candidates only after acquiring the authoritative head.
+    pub(crate) fn begin_view(&self, head: u64, pages: u32) {
+        let mut state = self.pool.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        let cut = Arc::new(AtomicU64::new(head));
+        for (key, entry) in &mut state.entries {
+            if key.history == self.history
+                && key.key.version <= head
+                && key.key.page_no <= u64::from(pages)
+                && entry.through().is_some_and(|end| head <= end)
+            {
+                entry.visible = entry.through();
+                entry.certificate = Some(cut.clone());
+            }
+        }
+        *self.current.lock().unwrap_or_else(|e| e.into_inner()) = (cut, pages);
+    }
+    /// Called only after durable ACK, with every modified page, including pages
+    /// whose optional cache admission failed. Changing pages are invalidated
+    /// before advancing the shared certificate for all unchanged candidates.
+    pub(crate) fn advance_view(
+        &self,
+        previous: u64,
+        head: u64,
+        pages: u32,
+        changed: impl IntoIterator<Item = u32>,
+    ) {
+        let mut state = self.pool.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
+        if current.0.load(Ordering::Relaxed) != previous || head <= previous {
+            // A gap provides no unchanged-page proof. Old certificates keep
+            // their old, fixed cut; only known new commit pages join this one.
+            *current = (Arc::new(AtomicU64::new(head)), pages);
+        }
+        if pages < current.1 {
+            for (key, entry) in &mut state.entries {
+                if key.history == self.history && key.key.page_no > u64::from(pages) {
+                    entry.visible = entry.through();
+                    entry.certificate = None;
+                }
+            }
+        }
+        for number in changed {
+            let Some(&version) = state.latest.get(&(self.history, u64::from(number))) else {
+                continue;
+            };
+            let key = ScopedKey {
+                history: self.history,
+                key: PageKey {
+                    version,
+                    page_no: u64::from(number),
+                },
+            };
+            if version != head || number > pages {
+                Pool::remove(&mut state, key);
+            } else if let Some(entry) = state.entries.get_mut(&key) {
+                entry.certificate = Some(current.0.clone());
+            }
+        }
+        current.0.store(head, Ordering::Relaxed);
+        current.1 = pages;
+    }
     pub fn known_at(&self, view: u64, page_no: u64) -> Option<(PageKey, u32)> {
         let state = self.pool.0.state.lock().unwrap_or_else(|e| e.into_inner());
-        let (&(_, _, version), &through) = state
+        let (&(_, _, version), _) = state
             .views
             .range((self.history, page_no, 0)..=(self.history, page_no, view))
             .next_back()?;
+        let key = PageKey { version, page_no };
+        let entry = state.entries.get(&self.scoped(key))?;
+        let through = entry.through()?;
         if view > through || (version == 0 && through != view) {
             return None;
         }
-        let key = PageKey { version, page_no };
-        state
-            .entries
-            .get(&self.scoped(key))
-            .map(|e| (key, e.digest))
+        Some((key, entry.digest))
     }
     pub fn confirm_visible(&self, key: PageKey, view: u64) -> Result<(), String> {
         if view < key.version {
@@ -471,7 +552,12 @@ impl PageCache {
         let Some(entry) = state.entries.get_mut(&key) else {
             return Ok(());
         };
-        if entry.visible.is_some_and(|v| v >= view) {
+        let current = self.current.lock().unwrap_or_else(|e| e.into_inner());
+        if current.0.load(Ordering::Relaxed) == view && key.key.page_no <= u64::from(current.1) {
+            entry.certificate = Some(current.0.clone());
+        }
+        drop(current);
+        if entry.through().is_some_and(|v| v >= view) && entry.visible.is_some() {
             return Ok(());
         }
         entry.visible = Some(view);
@@ -607,6 +693,8 @@ impl PageCache {
             Entry {
                 digest,
                 visible,
+                published: None,
+                certificate: None,
                 ram: resident,
                 disk: None,
                 referenced: true,
@@ -745,14 +833,18 @@ impl PageCache {
         drop(state);
         let until = std::time::Instant::now() + Duration::from_secs(5);
         loop {
+            pool.queue_certificates(self.history);
             pool.flush()?;
             let state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
             let pending = state.busy
                 || !state.queue.is_empty()
-                || state
-                    .entries
-                    .values()
-                    .any(|entry| entry.ram.is_some() && entry.disk.is_none());
+                || state.entries.iter().any(|(key, entry)| {
+                    (entry.ram.is_some() && entry.disk.is_none())
+                        || (key.history == self.history
+                            && entry.disk.is_some()
+                            && entry.certificate.is_some()
+                            && entry.published < entry.through())
+                });
             drop(state);
             if !pending {
                 return Ok(());
@@ -772,6 +864,7 @@ impl PageCache {
             state.entries.clear();
             state.unsealed.clear();
             state.latest.clear();
+            state.live_extents.clear();
             state.views.clear();
             state.clock.clear();
             state.fds.clear();
@@ -830,6 +923,51 @@ impl Pool {
     // One indexed candidate per history/page. Historical readers keep their
     // pinned Arc or reconstruct the exact retained version on a miss; obsolete
     // commit versions must not evict the unchanged current working set.
+    fn unindex_location(state: &mut State, location: &Location) {
+        if let Some(count) = state.live_extents.get_mut(&location.name) {
+            *count -= 1;
+            if *count == 0 {
+                state.live_extents.remove(&location.name);
+            }
+        }
+    }
+    fn set_location(state: &mut State, key: ScopedKey, location: Location) {
+        let Some(entry) = state.entries.get_mut(&key) else {
+            return;
+        };
+        let old = entry.disk.replace(location.clone());
+        if let Some(old) = old {
+            Self::unindex_location(state, &old);
+        }
+        *state.live_extents.entry(location.name).or_default() += 1;
+    }
+    // Materialize proof metadata at explicit drain / Runtime close, never by
+    // scanning the entire working set on every commit or idle worker tick.
+    fn queue_certificates(&self, history: [u8; 32]) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut jobs = Vec::new();
+        for (&key, entry) in &state.entries {
+            if key.history != history
+                || entry.disk.is_none()
+                || entry.certificate.is_none()
+                || entry.published >= entry.through()
+                || state.queued.contains(&key)
+            {
+                continue;
+            }
+            let Some(charge) = self.budget.reserve(Kind::Inflight, META as u64) else {
+                break;
+            };
+            jobs.push(Job {
+                key,
+                digest: entry.digest,
+                data: None,
+                _charge: charge,
+            });
+        }
+        state.queued.extend(jobs.iter().map(|job| job.key));
+        state.queue.extend(jobs);
+    }
     fn supersede(state: &mut State, key: ScopedKey) -> bool {
         let Some(&version) = state.latest.get(&(key.history, key.key.page_no)) else {
             return true;
@@ -854,8 +992,11 @@ impl Pool {
     }
     fn remove(state: &mut State, key: ScopedKey) {
         state.unsealed.remove(&key);
-        if state.entries.remove(&key).is_none() {
+        let Some(entry) = state.entries.remove(&key) else {
             return;
+        };
+        if let Some(location) = &entry.disk {
+            Self::unindex_location(state, location);
         }
         state
             .views
@@ -887,7 +1028,11 @@ impl Pool {
                 // The CLOCK key has already been popped; retaining the entire
                 // queue here would make every admission O(cache capacity).
                 state.unsealed.remove(&key);
-                state.entries.remove(&key);
+                if let Some(entry) = state.entries.remove(&key) {
+                    if let Some(location) = &entry.disk {
+                        Self::unindex_location(state, location);
+                    }
+                }
                 state.latest.remove(&(key.history, key.key.page_no));
                 state
                     .views
@@ -999,7 +1144,7 @@ impl Pool {
                         continue;
                     }
                     bytes += job.data.as_ref().map_or(META, |p| p.len() + META);
-                    visible.push(state.entries.get(&job.key).and_then(|e| e.visible));
+                    visible.push(state.entries.get(&job.key).and_then(Entry::through));
                     jobs.push(job);
                 }
                 if jobs.is_empty() {
@@ -1014,12 +1159,13 @@ impl Pool {
             let result = self.publish(&jobs, &visible);
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if let Ok(locations) = &result {
-                for (job, location) in jobs.iter().zip(locations) {
+                for ((job, location), through) in jobs.iter().zip(locations).zip(&visible) {
+                    if let Some(entry) = state.entries.get_mut(&job.key) {
+                        entry.published = entry.published.max(*through);
+                    }
                     if let Some(location) = location {
                         state.unsealed.remove(&job.key);
-                        if let Some(entry) = state.entries.get_mut(&job.key) {
-                            entry.disk = Some(location.clone());
-                        }
+                        Self::set_location(&mut state, job.key, location.clone());
                         state.stats.disk_write_bytes += (self.config.page_size + META) as u64;
                     } else {
                         state.stats.disk_write_bytes += META as u64;
@@ -1077,7 +1223,19 @@ impl Pool {
                 }
                 files.push((name, item.path(), charge, size));
             }
-            files.sort_by(|a, b| a.0.cmp(&b.0));
+            let live = self
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .live_extents
+                .clone();
+            files.sort_by(|a, b| {
+                let left = *live.get(a.0.as_str()).unwrap_or(&0) as u128;
+                let right = *live.get(b.0.as_str()).unwrap_or(&0) as u128;
+                (left * u128::from(b.2.max(1)))
+                    .cmp(&(right * u128::from(a.2.max(1))))
+                    .then_with(|| a.0.cmp(&b.0))
+            });
             let incoming = jobs.iter().filter(|j| j.data.is_some()).count() as u64
                 * self.config.page_size as u64;
             let incoming_proof =
@@ -1087,12 +1245,18 @@ impl Pool {
             let proof_limit = self.capacity as u64 * (META as u64 + HEADER as u64) * 2;
             let incoming_files = usize::from(incoming > 0) + usize::from(incoming_proof > 0);
             let mut file_count = files.len();
-            for (_, path, charge, size) in files {
+            for (name, path, charge, size) in files {
                 if data_bytes + incoming <= self.budget.limits.disk
                     && proof_bytes + incoming_proof <= proof_limit
                     && file_count + incoming_files <= MAX_EXTENTS
                 {
                     break;
+                }
+                if file_count + incoming_files <= MAX_EXTENTS
+                    && ((charge > 0 && data_bytes + incoming <= self.budget.limits.disk)
+                        || (charge == 0 && proof_bytes + incoming_proof <= proof_limit))
+                {
+                    continue;
                 }
                 let file = OpenOptions::new()
                     .read(true)
@@ -1103,6 +1267,11 @@ impl Pool {
                     continue;
                 }
                 fs::remove_file(path).map_err(|e| e.to_string())?;
+                self.state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .live_extents
+                    .remove(name.as_str());
                 file_count -= 1;
                 data_bytes -= charge;
                 if charge == 0 {
@@ -1222,6 +1391,7 @@ impl Pool {
         {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             state.seen.retain(|n| names.contains(n));
+            state.live_extents.retain(|n, _| names.contains(n.as_ref()));
         }
         let mut complete = true;
         for (name, path) in files {
@@ -1316,6 +1486,8 @@ impl Pool {
                         Entry {
                             digest,
                             visible,
+                            published: visible,
+                            certificate: None,
                             ram: None,
                             disk: None,
                             referenced: false,
@@ -1332,13 +1504,19 @@ impl Pool {
                     continue;
                 }
                 entry.visible = entry.visible.max(visible);
+                entry.published = entry.published.max(visible);
+                let through = entry.visible;
                 if data {
-                    entry.disk = Some(Location {
-                        name: Arc::from(name.as_str()),
-                        offset: (HEADER + count * META + i * self.config.page_size) as u64,
-                    });
+                    Self::set_location(
+                        &mut state,
+                        key,
+                        Location {
+                            name: Arc::from(name.as_str()),
+                            offset: (HEADER + count * META + i * self.config.page_size) as u64,
+                        },
+                    );
                 }
-                if let Some(through) = entry.visible {
+                if let Some(through) = through {
                     state
                         .views
                         .insert((key.history, key.key.page_no, key.key.version), through);

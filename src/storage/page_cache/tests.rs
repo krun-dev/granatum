@@ -521,3 +521,100 @@ fn superseded_versions_preserve_working_set_and_physical_reader_pins() {
         vec![(2000 % 251) as u8; 512]
     );
 }
+
+#[test]
+fn continuous_commit_certificates_persist_unchanged_candidates() {
+    let root = Directory::new();
+    let cache = PageCache::open(&root.0, config(16)).unwrap();
+    for n in 1..=4 {
+        cache.put_page(key(n), &[n as u8; 512]).unwrap();
+        cache.confirm_visible(key(n), 7).unwrap();
+    }
+    cache.begin_view(7, 4);
+    let updated = PageKey {
+        version: 8,
+        page_no: 1,
+    };
+    cache.put_page(updated, &[9; 512]).unwrap();
+    cache.confirm_visible(updated, 8).unwrap();
+    cache.advance_view(7, 8, 4, [1]);
+    assert_eq!(cache.known_at(8, 2).unwrap().0, key(2));
+    assert_eq!(cache.known_at(8, 1).unwrap().0, updated);
+    cache.drain().unwrap();
+    drop(cache);
+    let cache = PageCache::open(&root.0, config(16)).unwrap();
+    for n in 2..=4 {
+        assert_eq!(cache.known_at(8, n).unwrap().0, key(n));
+    }
+    assert!(cache.known_at(9, 2).is_none());
+}
+
+#[test]
+fn certificates_reject_admission_gaps_late_old_reads_and_truncated_pages() {
+    let root = Directory::new();
+    let cache = PageCache::open(&root.0, config(16)).unwrap();
+    for n in 1..=4 {
+        cache.put_page(key(n), &[n as u8; 512]).unwrap();
+        cache.confirm_visible(key(n), 7).unwrap();
+    }
+    cache.begin_view(7, 4);
+    // Page 1 changed but its new bytes were not admitted.
+    cache.advance_view(7, 8, 4, [1]);
+    assert!(cache.known_at(8, 1).is_none());
+    cache.put_page(key(1), &[1; 512]).unwrap();
+    cache.confirm_visible(key(1), 7).unwrap(); // delayed historical reader
+    cache.advance_view(8, 9, 4, []);
+    assert!(cache.known_at(9, 1).is_none());
+    assert_eq!(cache.known_at(9, 2).unwrap().0, key(2));
+    cache.advance_view(9, 10, 2, []);
+    cache.advance_view(10, 11, 4, []);
+    assert!(
+        cache.known_at(11, 3).is_none(),
+        "truncate/regrow lifted stale bytes"
+    );
+    cache.advance_view(20, 21, 4, []);
+    assert!(
+        cache.known_at(21, 2).is_none(),
+        "missing commits were assumed unchanged"
+    );
+    cache.drain().unwrap();
+    drop(cache);
+    let cache = PageCache::open(&root.0, config(16)).unwrap();
+    assert!(cache.known_at(21, 2).is_none());
+    assert!(cache.known_at(11, 3).is_none());
+    assert!(cache.known_at(9, 1).is_none());
+}
+
+#[test]
+fn l2_evicts_obsolete_extents_before_unchanged_current_pages() {
+    let root = Directory::new();
+    let cache = PageCache::open(&root.0, config(8)).unwrap();
+    for n in 1..=5 {
+        cache.put_page(key(n), &[n as u8; 512]).unwrap();
+        cache.confirm_visible(key(n), 7).unwrap();
+    }
+    cache.begin_view(7, 5);
+    cache.drain().unwrap();
+    for version in 8..=40 {
+        let hot = PageKey {
+            version,
+            page_no: 5,
+        };
+        cache.put_page(hot, &[(version % 251) as u8; 512]).unwrap();
+        cache.confirm_visible(hot, version).unwrap();
+        cache.advance_view(version - 1, version, 5, [5]);
+        cache.drain().unwrap();
+    }
+    drop(cache);
+    let cache = PageCache::open(&root.0, config(8)).unwrap();
+    for n in 1..=4 {
+        assert_eq!(cache.known_at(40, n).unwrap().0, key(n));
+        assert_eq!(
+            cache
+                .read_through(key(n), |_| panic!("live cold extent was evicted"))
+                .unwrap()
+                .0,
+            vec![n as u8; 512]
+        );
+    }
+}

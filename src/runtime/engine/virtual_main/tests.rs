@@ -330,3 +330,44 @@ fn checkpoint_advances_retention_only_after_full_backfill_and_retires_after_last
     assert_eq!(sum(&writer), 7);
     assert!(read(current.token, current.floor).is_ok());
 }
+
+#[test]
+fn restart_after_hot_updates_reuses_unchanged_pages_without_a_post_write_scan() {
+    let mut f = Fixture::new();
+    {
+        let db = f.db();
+        seed(&db);
+        assert_eq!(sum(&db), 0);
+        f.runtime.page_cache.drain().unwrap();
+        for _ in 0..60 {
+            db.exec("UPDATE t SET v=v+1 WHERE id=1").unwrap();
+            db.checkpoint().unwrap();
+            assert!(db.try_reset_wal().unwrap());
+        }
+        // No full scan stamps the unchanged pages at the final cut.
+    }
+    let root = f.root.clone();
+    let identity = f.runtime.identity.clone();
+    f.keep = true;
+    drop(f);
+    let runtime = Arc::new(
+        Runtime::open(
+            &root,
+            RuntimeConfig::new_unsafe_local(identity, "native-main-test".into()).unwrap(),
+        )
+        .unwrap(),
+    );
+    let vfs = Arc::new(RegisteredVfs::new(runtime.clone()).unwrap());
+    let db = Database::open(&vfs).unwrap();
+    assert_eq!(sum(&db), 60);
+    assert_eq!(
+        runtime.page_rpc_calls.load(Ordering::Relaxed),
+        0,
+        "restart fetched an already authorized L2 page"
+    );
+    assert!(runtime.page_cache.stats().disk_hits > 0);
+    drop(db);
+    drop(vfs);
+    drop(runtime);
+    fs::remove_dir_all(root).unwrap();
+}
