@@ -1,6 +1,6 @@
 # Granatum Compute 读取与缓存长期设计
 
-状态：长期目标设计；稳定 MAIN、原生 checkpoint 和两级页版本缓存已实现首版，其余边界见[实现与验证报告](compute-read-path-implementation.md)。设计日期：2026-11-05。
+状态：长期目标设计；2026-11-06 已落地分页 MAIN、节点缓存池、WriterSession、ReadView 保留及远端 GC 等协议。实际接口、能力边界和性能门禁见[实现与验证报告](compute-read-path-implementation.md)及[最终验收](../benchmarks/2026-11-06-final-architecture/README.md)，不把设计中的所有目标自动视为实测通过。设计日期：2026-11-05。
 
 推荐将 Compute 改为稳定的虚拟 MAIN 文件、SQLite 原生 WAL checkpoint，以及按不可变页版本寻址的节点缓存。Keeper 多数派持久提交继续承担事务持久性，S3 继续保存归档和页面历史。Compute 的 RAM、磁盘缓存、MAIN 目录和 WAL 均可重建。
 

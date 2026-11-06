@@ -128,6 +128,16 @@ longs=[r for r in rows if r['stage']=='long_reader']
 read_groups=['cold_random','warm_random','cold_range','warm_range']
 write_groups=['write_1','write_10','write_100']
 mixed_groups=['mixed_hot_1','mixed_hot_10','mixed_hot_100','long_reader']
+read_gates=[]
+read_gate_lines=['| 部署 | 热读场景 | 耗时 / SQLite | 耗时上限 | p99 / SQLite | p99 上限 | 结果 |','|---|---|---:|---:|---:|---:|---|']
+for e in primary[1:]:
+    for stage,limit in [('warm_random',1.25),('warm_range',1.35)]:
+        ratio=median('SQLite',stage)/median(e,stage)
+        p99=st.median(r['latency']['p99_ms'] for r in groups[e,stage])/st.median(r['latency']['p99_ms'] for r in groups['SQLite',stage])
+        passed=ratio<=limit and p99<=1.5
+        read_gates.append(dict(engine=e,stage=stage,time_ratio=ratio,time_limit=limit,p99_ratio=p99,p99_limit=1.5,passed=passed))
+        read_gate_lines.append('| %s | %s | %.3f | %.2f | %.3f | 1.50 | %s |'%(labels[e],names[stage],ratio,limit,p99,'通过' if passed else '未通过'))
+(a.output/'acceptance.json').write_text(json.dumps(dict(resident_reads=read_gates,cache_admission_net=commit_results),ensure_ascii=False,indent=2)+'\n')
 load_lines=['| 部署 | 批量装载耗时中位数 | Payload 吞吐 |','|---|---:|---:|']
 for e in engines:
     load_lines.append('| %s | %.2f 秒 | %.2f MiB/s |'%(labels[e],st.median(r['load_wall_seconds'] for r in groups[e,'load']),median(e,'load')/1024))
@@ -180,6 +190,10 @@ Granatum 单机、三机与 SQLite 均使用同一最终二进制。PG、MySQL�
 
 ![读取对比](reads.png)
 
+驻留 RAM 读取按设计阈值核对如下：总耗时与 p99 分别取五轮中位数后作比值。这里不把冷启动序列当作纯 L2 命中测试，也不推断本轮未单独测量的纯 L2 重启门槛。
+
+{chr(10).join(read_gate_lines)}
+
 ## 写入
 
 批量装载为每事务插入 100 行，并校验行数与总和；吞吐只按用户 payload 计算，未把 WAL、索引和副本字节算成有效吞吐。
@@ -189,6 +203,8 @@ Granatum 单机、三机与 SQLite 均使用同一最终二进制。PG、MySQL�
 {table(write_groups)}
 
 ![写入对比](writes.png)
+
+写入路径的 Compute、RPC、Raft 和持久化分段计时见[写入耗时分析](write-timing.md)。各阶段存在嵌套与并行，不能直接相加。
 
 ## 持续混合与长读事务
 
