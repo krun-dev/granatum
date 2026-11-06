@@ -264,7 +264,7 @@ impl S3Store {
                 .by_ref()
                 .take(length + 1)
                 .read_to_end(&mut bytes)
-                .map_err(|e| opendal::Error::new(ErrorKind::Unexpected, e.to_string()))?;
+                .map_err(buffered_read_error)?;
             if bytes.len() as u64 != length {
                 return Err(opendal::Error::new(
                     ErrorKind::Unexpected,
@@ -382,6 +382,23 @@ impl S3Store {
             }
             Err(error) => Err(format!("OpenDAL conditional PUT {key}: {error}")),
         }
+    }
+}
+
+fn buffered_read_error(error: std::io::Error) -> opendal::Error {
+    // StdReader wraps the original OpenDAL error in io::Error. Preserve its
+    // classification: this whole-range buffer is still private and can safely
+    // be discarded before a bounded retry. Streaming consumers cannot retry.
+    let (kind, temporary) = error
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<opendal::Error>())
+        .map(|source| (source.kind(), source.is_temporary()))
+        .unwrap_or((ErrorKind::Unexpected, false));
+    let result = opendal::Error::new(kind, "read buffered immutable range").set_source(error);
+    if temporary {
+        result.set_temporary()
+    } else {
+        result
     }
 }
 
