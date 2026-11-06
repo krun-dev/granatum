@@ -47,6 +47,7 @@ pub struct NodeBudget {
     owner_path: PathBuf,
     pub limits: Limits,
     local: Mutex<Local>,
+    disk_control: Mutex<File>,
 }
 #[derive(Debug)]
 pub struct Charge {
@@ -77,7 +78,10 @@ impl NodeBudget {
             let entry = entry.map_err(|e| e.to_string())?;
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if !matches!(name.as_ref(), "CONTROL" | "LIMITS" | "owners" | "extents") {
+            if !matches!(
+                name.as_ref(),
+                "CONTROL" | "DISK" | "LIMITS" | "owners" | "extents"
+            ) {
                 return Err(format!("node cache contains an unknown entry: {name}"));
             }
             reject_symlink_components(&entry.path(), "node cache entry", false)?;
@@ -131,6 +135,15 @@ impl NodeBudget {
             root: root.into(),
             owner_path,
             limits,
+            disk_control: Mutex::new(
+                OpenOptions::new()
+                    .create(true)
+                    .truncate(false)
+                    .read(true)
+                    .write(true)
+                    .open(root.join("DISK"))
+                    .map_err(|e| e.to_string())?,
+            ),
             local: Mutex::new(Local {
                 control,
                 owner,
@@ -264,11 +277,18 @@ impl NodeBudget {
         &self,
         work: impl FnOnce(&Path) -> Result<T, String>,
     ) -> Result<T, String> {
-        let local = self.local.lock().unwrap_or_else(|e| e.into_inner());
-        local.control.lock().map_err(|e| e.to_string())?;
-        let _unlock = Unlock(&local.control);
-        let result = work(&self.root.join("extents"));
+        // Disk I/O must never hold the memory credit mutex or CONTROL flock:
+        // releasing a page and renewing admission must progress during a slow write.
+        let result = {
+            let disk = self.disk_control.lock().unwrap_or_else(|e| e.into_inner());
+            disk.lock().map_err(|e| e.to_string())?;
+            let _unlock = Unlock(&disk);
+            work(&self.root.join("extents"))
+        };
         if result.is_err() {
+            let local = self.local.lock().unwrap_or_else(|e| e.into_inner());
+            local.control.lock().map_err(|e| e.to_string())?;
+            let _unlock = Unlock(&local.control);
             Self::signal_pressure(&local.control, 3);
         }
         result
@@ -307,6 +327,41 @@ mod tests {
             disk: 4096,
             page_size: 512,
         }
+    }
+    #[test]
+    fn disk_publication_does_not_block_memory_credit_refill() {
+        let root = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("granatum-budget-disk-{}", std::process::id()));
+        let budget = NodeBudget::open(&root, limits()).unwrap();
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let disk = budget.clone();
+        let worker = std::thread::spawn(move || {
+            disk.with_disk_lock(|_| {
+                entered_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                Ok(())
+            })
+        });
+        entered_rx.recv().unwrap();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let memory = budget.clone();
+        let refill = std::thread::spawn(move || {
+            let charge = memory.reserve(Kind::Ram, 1024).unwrap();
+            drop(charge);
+            done_tx.send(()).unwrap();
+        });
+        let progressed = done_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .is_ok();
+        release_tx.send(()).unwrap();
+        worker.join().unwrap().unwrap();
+        refill.join().unwrap();
+        assert!(progressed, "memory credits blocked behind disk publication");
+        drop(budget);
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn budget_process_probe() {

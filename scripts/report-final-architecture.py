@@ -16,8 +16,9 @@ status=json.loads((a.input/'status.json').read_text())
 if status['status']!='complete': raise SystemExit('Cannot publish a complete report from an incomplete matrix')
 rows=[json.loads(line) for line in (a.input/'samples.jsonl').read_text().splitlines()]
 a.output.mkdir(parents=True,exist_ok=True)
-engines=['SQLite','Granatum-1','Granatum-3']
-labels={'SQLite':'SQLite','Granatum-1':'Granatum 单机','Granatum-3':'Granatum 三机'}
+primary=['SQLite','Granatum-1','Granatum-3']
+engines=primary+[e for e in ['PostgreSQL','MySQL','Neon-1'] if any(r['engine']==e for r in rows)]
+labels={'SQLite':'SQLite','Granatum-1':'Granatum 单机','Granatum-3':'Granatum 三机','PostgreSQL':'PostgreSQL','MySQL':'MySQL','Neon-1':'Neon 单机'}
 names={'cold_random':'冷启动点查','warm_random':'热缓存点查','cold_range':'冷启动范围查','warm_range':'热缓存范围查',
        'write_1':'1 行 / 事务','write_10':'10 行 / 事务','write_100':'100 行 / 事务',
        'mixed_hot_1':'修改 1% 热集合','mixed_hot_10':'修改 10% 热集合','mixed_hot_100':'修改 100% 热集合','long_reader':'长读事务 + 重复修改同页'}
@@ -27,7 +28,7 @@ def rate(r):
     return r['latency']['wall_ops_per_second'] if 'latency' in r else r['rows']/r['load_wall_seconds']
 def median(engine,stage):return st.median(rate(r) for r in groups[engine,stage])
 for stage in names:
-    for e in engines:
+    for e in (primary if stage.startswith('mixed_') or stage=='long_reader' else engines):
         if len(groups[e,stage])!=status['rounds']:raise SystemExit('Missing paired rounds: '+e+' '+stage)
 with (a.output/'rounds.csv').open('w') as f:
     w=csv.writer(f);w.writerow(['engine','stage','round','rate_ops_sec','p50_ms','p95_ms','p99_ms','wall_seconds','validation'])
@@ -50,13 +51,14 @@ from matplotlib.font_manager import FontProperties
 font=Path('/System/Library/Fonts/STHeiti Light.ttc')
 if font.exists():plt.rcParams['font.family']=FontProperties(fname=str(font)).get_name()
 plt.rcParams.update({'axes.unicode_minus':False,'figure.dpi':140,'savefig.dpi':180,'font.size':10,'axes.spines.top':False,'axes.spines.right':False})
-colors=['#707784','#247ba0','#e69c35']
+colors=['#707784','#247ba0','#e69c35','#6c61ae','#3b9d70','#d66774']
 def bars(ax,stages,relative=False):
+    shown=primary if stages[0].startswith('mixed_') or stages[0]=='long_reader' else engines
     import numpy as np
-    xs=np.arange(len(stages));width=.23
-    for i,e in enumerate(engines):
+    xs=np.arange(len(stages));width=.8/len(shown)
+    for i,e in enumerate(shown):
         values=[median(e,s)/(median('SQLite',s) if relative else 1) for s in stages]
-        ax.bar(xs+(i-1)*width,values,width,label=labels[e],color=colors[i])
+        ax.bar(xs+(i-(len(shown)-1)/2)*width,values,width,label=labels[e],color=colors[i])
     ax.set_xticks(xs,[names[s] for s in stages]);ax.grid(axis='y',alpha=.2);ax.set_axisbelow(True)
     if relative:ax.axhline(1,color='#666',linewidth=.7);ax.set_ylabel('SQLite = 1.0')
 fig,axes=plt.subplots(2,2,figsize=(11,7),layout='constrained')
@@ -72,14 +74,14 @@ fig,ax=plt.subplots(figsize=(12,4.7),layout='constrained')
 bars(ax,['mixed_hot_1','mixed_hot_10','mixed_hot_100','long_reader'],True);ax.set_title(f'持续混合负载：90% 读 + 10% 写，{status["rounds"]} 轮中位数');ax.legend();fig.savefig(a.output/'mixed.png');plt.close(fig)
 
 def table(stages):
-    out=['| 场景 | SQLite | Granatum 单机 | 单机 / SQLite | Granatum 三机 | 三机 / SQLite |','|---|---:|---:|---:|---:|---:|']
+    shown=primary if stages[0].startswith('mixed_') or stages[0]=='long_reader' else engines
+    out=['| 场景 | '+' | '.join(labels[e] for e in shown)+' |','|---|'+'---:|'*len(shown)]
     for stage in stages:
-        v=[median(e,stage) for e in engines]
-        out.append('| %s | %s | %s | %.1f%% | %s | %.1f%% |'%(names.get(stage,stage),format(v[0],',.1f'),format(v[1],',.1f'),100*v[1]/v[0],format(v[2],',.1f'),100*v[2]/v[0]))
+        out.append('| '+names.get(stage,stage)+' | '+' | '.join(format(median(e,stage),',.1f') for e in shown)+' |')
     return '\n'.join(out)
 commit=['| 部署 | 行 / 事务 | 关闭缓存写入 TPS | 正常 TPS | 配对额外时间中位数 | 提交后目录与缓存发布 / SQL 时间 |','|---|---:|---:|---:|---:|---:|']
 commit_results=[]
-for e in engines[1:]:
+for e in primary[1:]:
     for batch in [1,10,100]:
         enabled=sorted(groups[e,'write_'+str(batch)],key=lambda r:r['pass_number'])
         disabled=sorted(groups[e,'admission_off_write_'+str(batch)],key=lambda r:r['pass_number'])
@@ -93,8 +95,9 @@ for e in engines[1:]:
         commit.append('| %s | %d | %.1f | %.1f | %+.2f%% | %.2f%% |'%(labels[e],batch,median(e,'admission_off_write_'+str(batch)),median(e,'write_'+str(batch)),overhead,share))
 mem=[json.loads(x) for x in (a.input/'memory.jsonl').read_text().splitlines()]
 memlines=['| 部署 | 各主机内存上限 | 各主机观测峰值（跨轮取最大） |','|---|---|---|']
-for topology,e in [('sqlite','SQLite'),('single','Granatum-1'),('three','Granatum-3')]:
+for topology,e in [('sqlite','SQLite'),('single','Granatum-1'),('three','Granatum-3'),('postgres','PostgreSQL'),('mysql','MySQL'),('neon','Neon-1')]:
     records=[r for r in mem if r['topology']==topology]
+    if not records:continue
     count=len(records[0]['hosts'])
     peaks=[max(int(r['hosts'][i]['stats']['memory.max_usage_in_bytes']) for r in records)/1024**2 for i in range(count)]
     limits=[records[0]['hosts'][i]['limit']/1024**2 for i in range(count)]
@@ -111,16 +114,21 @@ text=f'''# 最终架构验收与性能报告
 
 源码 `{status['source']}`；二进制 SHA-256 `{status['binary_sha256']}`。
 
-本报告仅使用当前版本的实测数据。正式运行 {status['rounds']} 轮，三个部署交替顺序，数据集 {status['rows']:,} 行 × 1 KiB payload；读取单位 QPS，写入单位 TPS。三机为 10.132.0.5 / .6 / .7 上独立 Keeper，通过真实 TCP 复制；Compute 位于 .5。
+本报告仅使用当前版本的实测数据。正式运行 {status['rounds']} 轮，单机任务分配到不同主机并行，三机任务独占三个节点，数据集 {status['rows']:,} 行 × 1 KiB payload；读取单位 QPS，写入单位 TPS。三机为 10.132.0.5 / .6 / .7 上独立 Keeper，通过真实 TCP 复制；Compute 位于 .5。
 
 ## 口径
 
-- 相同内嵌 SQLite sourceid、4096 字节页、WAL / synchronous=FULL、约 2 MiB pager、mmap=0。SQLite 为本地单副本；Granatum 三机需要多数派确认，两者耐久性拓扑不同。
+- SQLite 与 Granatum 使用相同内嵌 SQLite sourceid、4096 字节页、WAL / synchronous=FULL、约 2 MiB pager、mmap=0。SQLite 为本地单副本；Granatum 三机需要多数派确认，两者耐久性拓扑不同。
 - 总内存均为 4 GiB cgroup 上限，覆盖进程和归属该 cgroup 的 OS page cache。Compute RAM/L2 各 512 MiB，Keeper 磁盘缓存各 512 MiB、窗口各 8 MiB。总内存相同不代表缓存与计算角色相同。
 - 冷读每次重启 Keeper 并清空本次运行的 Compute/L2/Keeper 对象缓存；SQLite 对本次数据库文件执行 fadvise。冷读结果是冷启动查询序列吞吐，不是每条查询都清缓存。每次 Granatum 冷读均验证访问了权威远端 Base。
 - 热读在同一测量进程预先全扫描并 drain；预热不计入 SQL 时间。每组热读均检查查询期间页 RPC 增量为 0。
 - 持续混合每组至少 {status['mixed_seconds']} 秒、90% 查询和 10% 单行事务；热点集合分别为全表 1% / 10% / 100%。长事务每次固定快照 10 秒，期间反复 checkpoint；逐次校验快照、结束时校验所有更新的总和。
-- 每种引擎在写入前检查 64 MiB WAL 维护阈值；SQLite 和 Granatum 均使用 PASSIVE 与不等待读者的 reset。所有 SQL、提交、维护和执行循环计入吞吐分母。延迟分位数是每条 SQL（含写前维护）的耗时；长读校验等循环外工作只计入总吞吐。
+- SQLite 与 Granatum 在写入前检查 64 MiB WAL 维护阈值；SQLite 和 Granatum 均使用 PASSIVE 与不等待读者的 reset。所有 SQL、提交、维护和执行循环计入吞吐分母。延迟分位数是每条 SQL（含写前维护）的耗时；长读校验等循环外工作只计入总吞吐。
+
+- PostgreSQL、MySQL、Neon 均以 TCP 本机客户端计时；SQLite / Granatum 是嵌入式调用。SQL、数据和随机查询序列一致，协议和执行器成本不同。PostgreSQL 使用 Neon 镜像内 PG 16.9 分发版，未加载 Neon 扩展；MySQL 8.4.0；Neon 所有角色同机、单 Safekeeper，源码版本见各轮元数据。
+- 新增三个引擎均为 4 GiB 容器总内存；PostgreSQL shared_buffers 512 MiB，MySQL buffer pool 1 GiB，Neon shared_buffers 128 MiB / file cache 512 MiB / Pageserver page cache 512 MiB。Neon 冷读在连接建立后清空 Pageserver 历史层，并验证发生远端下载；热读预热后验证无新下载。PG/MySQL 冷读先停库、对所属文件 fadvise，再启动，关闭 MySQL buffer pool dump/load。
+- PG/MySQL/Neon 仅参加公共读写对照；持续混合、长事务和缓存消融用于 Granatum 与 SQLite 的架构验收，不把缺失项目填成零。
+- 五轮给出中位数，逐轮和逐次延迟均保留；这些是单客户端 QPS/TPS，不是多客户端饱和吞吐。机器与运行分配详见 status.json / memory.jsonl，硬件见 hardware.json。
 
 ## 读取
 

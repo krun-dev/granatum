@@ -13,7 +13,7 @@ use std::time::Duration;
 
 const META: usize = 64;
 const HEADER: usize = 16;
-const ENTRY_CHARGE: u64 = 384;
+const ENTRY_CHARGE: u64 = 512;
 const MAX_FDS: usize = 64;
 const MAX_EXTENTS: usize = 4096;
 const POOL_METADATA_BYTES: u64 = 4 * 1024 * 1024;
@@ -145,6 +145,7 @@ struct State {
     loading: HashSet<ScopedKey>,
     queue: VecDeque<Job>,
     queued: HashSet<ScopedKey>,
+    unsealed: HashSet<ScopedKey>,
     busy: bool,
     stats: CacheStats,
     fds: VecDeque<(Arc<str>, Arc<File>)>,
@@ -573,6 +574,7 @@ impl PageCache {
             },
         );
         state.clock.push_back(key);
+        state.unsealed.insert(key);
         if let Some(charge) = queue {
             state.queued.insert(key);
             state.queue.push_back(Job {
@@ -725,6 +727,7 @@ impl PageCache {
         {
             let mut state = self.pool.0.state.lock().unwrap_or_else(|e| e.into_inner());
             state.entries.clear();
+            state.unsealed.clear();
             state.views.clear();
             state.clock.clear();
             state.fds.clear();
@@ -781,6 +784,7 @@ impl Pool {
         }
     }
     fn remove(state: &mut State, key: ScopedKey) {
+        state.unsealed.remove(&key);
         let Some(entry) = state.entries.remove(&key) else {
             return;
         };
@@ -809,6 +813,7 @@ impl Pool {
             if metadata {
                 // The CLOCK key has already been popped; retaining the entire
                 // queue here would make every admission O(cache capacity).
+                state.unsealed.remove(&key);
                 if let Some(entry) = state.entries.remove(&key) {
                     if let Some(location) = entry.disk {
                         state.seen.remove(location.name.as_ref());
@@ -821,6 +826,7 @@ impl Pool {
                 return;
             }
             let released = entry.ram.take().is_some();
+            state.unsealed.remove(&key);
             state.clock.push_back(key);
             if released {
                 return;
@@ -882,7 +888,10 @@ impl Pool {
                     // RAM admission is independent of the bounded L2 queue.
                     // Catch up RAM-only pages after transient queue saturation.
                     let mut jobs = Vec::new();
-                    for (&key, entry) in &state.entries {
+                    for &key in &state.unsealed {
+                        let Some(entry) = state.entries.get(&key) else {
+                            continue;
+                        };
                         if entry.disk.is_some() {
                             continue;
                         }
@@ -930,6 +939,7 @@ impl Pool {
             if let Ok(locations) = &result {
                 for (job, location) in jobs.iter().zip(locations) {
                     if let Some(location) = location {
+                        state.unsealed.remove(&job.key);
                         if let Some(entry) = state.entries.get_mut(&job.key) {
                             entry.disk = Some(location.clone());
                         }
@@ -1222,6 +1232,9 @@ impl Pool {
                     state
                         .views
                         .insert((key.history, key.key.page_no, key.key.version), through);
+                }
+                if data {
+                    state.unsealed.remove(&key);
                 }
             }
             if indexed {
