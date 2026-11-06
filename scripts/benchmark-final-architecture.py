@@ -23,6 +23,7 @@ p.add_argument('--binary-artifact', required=True)
 p.add_argument('--source', required=True)
 p.add_argument('--out', type=Path, required=True)
 p.add_argument('--smoke', action='store_true')
+p.add_argument('--core-only', action='store_true', help='Read/write host calibration without mixed stages')
 p.add_argument('--rounds', type=int, default=5)
 p.add_argument('--seconds', type=int, default=60)
 p.add_argument('--rows', type=int, default=262144)
@@ -182,6 +183,7 @@ class Matrix(runner.Matrix):
                 for enabled in variants:
                     self.extra={'BENCH_COMMIT_CACHE':str(enabled).lower()}
                     record(('write_' if enabled else 'admission_off_write_')+str(batch),self.sqlite_call(engine,'writes',case,self.status['transactions_per_batch'],batch))
+            if a.core_only: return
             for pct in (1,10,100):
                 self.extra=dict(BENCH_SECONDS=str(1 if a.smoke else a.seconds),BENCH_WRITE_PCT='10',BENCH_HOT_ROWS=str(max(1,self.rows*pct//100)))
                 record('mixed_hot_'+str(pct),self.sqlite_call(engine,'mixed',case,20 if a.smoke else 1000,1))
@@ -207,7 +209,7 @@ class Matrix(runner.Matrix):
 
 m=Matrix(a.smoke,a.topologies,a.rows,True,a.binary_artifact,a.source,
          dict(disk_bytes=512*1024**2,window_bytes=8*1024**2,gets_per_second=32))
-m.status.update(protocol='final-architecture-v1',aggregate_memory_bytes=4*1024**3,
+m.status.update(protocol='final-architecture-v1',core_only=a.core_only,aggregate_memory_bytes=4*1024**3,
     compute_ram_bytes=512*1024**2,compute_l2_bytes=512*1024**2,sqlite_pager_bytes=2000*1024,
     rounds=1 if a.smoke else a.rounds,mixed_seconds=a.seconds,
     topology_hosts=RemoteNodes.hosts if 'three' in a.topologies else [a.host],first_round=a.first_round,

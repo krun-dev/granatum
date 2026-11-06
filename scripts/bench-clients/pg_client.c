@@ -1,4 +1,4 @@
-/* Derived from krun-dev/database-benchmarks e8adb5cf72b6572fc39a5a65a60697358e083147 (MIT). */
+/* Derived from krun-dev/database-benchmarks e8adb5cf72b6572fc39a5a65a60697358e083147 (Apache-2.0; modified for warm scans, round seeds, and isolated setup). */
 /* PostgreSQL wire-protocol counterpart of src/app/benchmark.rs.
  * Build: cc -std=c11 -O2 -Wall -Wextra -o neon-performance-client this-file.c -ldl
  * Uses the tested PostgreSQL distribution's libpq at runtime. */

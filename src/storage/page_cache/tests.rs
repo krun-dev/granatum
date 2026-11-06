@@ -389,3 +389,67 @@ fn metadata_pressure_recycles_a_cold_entry_before_page_count_capacity() {
     drop(occupied);
     cache.drain().unwrap();
 }
+
+#[test]
+fn mandatory_directory_credit_reclaims_more_than_sixteen_entries() {
+    let root = Directory::new();
+    let cache = PageCache::open(&root.0, config(64)).unwrap();
+    for n in 1..=64 {
+        cache.put_page(key(n), &[1; 512]).unwrap();
+    }
+    cache.drain().unwrap();
+    let budget = &cache.pool.0.budget;
+    let occupied = budget
+        .reserve(
+            Kind::Metadata,
+            budget.limits.metadata - budget.used()[Kind::Metadata as usize],
+        )
+        .unwrap();
+    let scratch = cache.metadata_credit(16 * ENTRY_CHARGE + 528).unwrap();
+    assert!(cache.usage().unwrap().pages <= 46);
+    drop(scratch);
+    drop(occupied);
+}
+
+#[test]
+fn mandatory_metadata_waits_for_another_owner_to_yield_credits() {
+    let root = Directory::new();
+    let cache = PageCache::open(&root.0, config(64)).unwrap();
+    cache.pool.0.budget.reclaim_idle_credits().unwrap();
+    let other = NodeBudget::open(&root.0, cache.pool.0.budget.limits).unwrap();
+    let held = other
+        .reserve(
+            Kind::Metadata,
+            other.limits.metadata - cache.pool.0.budget.used()[Kind::Metadata as usize],
+        )
+        .unwrap();
+    let worker = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(30));
+        drop(held);
+        other.reclaim_idle_credits().unwrap();
+    });
+    let scratch = cache.metadata_credit(8720).unwrap();
+    worker.join().unwrap();
+    drop(scratch);
+}
+
+#[test]
+fn vectored_sealed_extent_preserves_every_page_across_multiple_iov_batches() {
+    let root = Directory::new();
+    let cache = PageCache::open_with_ram(&root.0, config(2048), 64 * 1024 * 1024).unwrap();
+    for n in 1..=2048 {
+        cache.put_page(key(n), &[(n % 251) as u8; 512]).unwrap();
+    }
+    cache.drain().unwrap();
+    drop(cache);
+    let cache = PageCache::open_with_ram(&root.0, config(2048), 64 * 1024 * 1024).unwrap();
+    for n in 1..=2048 {
+        assert_eq!(
+            cache
+                .read_through(key(n), |_| panic!("sealed page missing"))
+                .unwrap()
+                .0,
+            vec![(n % 251) as u8; 512]
+        );
+    }
+}

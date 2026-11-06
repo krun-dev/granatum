@@ -3,7 +3,7 @@
 use super::node_budget::{Charge, Kind, Limits, NodeBudget};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{IoSlice, Write};
 use std::ops::Deref;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
@@ -286,16 +286,24 @@ impl PageCachePool {
         let weak = Arc::downgrade(&pool);
         std::thread::Builder::new()
             .name("sealed-page-cache".into())
-            .spawn(move || loop {
-                std::thread::sleep(Duration::from_millis(10));
-                let Some(pool) = weak.upgrade() else { break };
-                if pool.stopped.load(Ordering::Acquire) {
-                    break;
+            .spawn(move || {
+                let mut next_flush = std::time::Instant::now();
+                loop {
+                    std::thread::sleep(Duration::from_millis(10));
+                    let Some(pool) = weak.upgrade() else { break };
+                    if pool.stopped.load(Ordering::Acquire) {
+                        break;
+                    }
+                    pool.reclaim_pressure();
+                    if std::time::Instant::now() >= next_flush {
+                        // Cache persistence is optional. Coalesce background writes
+                        // to avoid a stream of tiny files competing with WAL fsync.
+                        let _ = pool.flush();
+                        let _ = pool.refresh();
+                        next_flush = std::time::Instant::now() + Duration::from_millis(100);
+                    }
+                    let _ = pool.budget.reclaim_idle_credits();
                 }
-                pool.reclaim_pressure();
-                let _ = pool.flush();
-                let _ = pool.refresh();
-                let _ = pool.budget.reclaim_idle_credits();
             })
             .map_err(|e| e.to_string())?;
         Ok(Self(pool))
@@ -353,17 +361,37 @@ impl PageCache {
 
     pub(crate) fn metadata_credit(&self, bytes: u64) -> Option<Charge> {
         let pool = &self.pool.0;
-        if let Some(charge) = pool.budget.reserve(Kind::Metadata, bytes) {
-            return Some(charge);
-        }
-        {
-            let mut state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
-            for _ in 0..16.min(state.entries.len()) {
-                pool.evict(&mut state, true);
+        let until = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            if let Some(charge) = pool.budget.reserve(Kind::Metadata, bytes) {
+                return Some(charge);
             }
+            {
+                let mut state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
+                let count = bytes
+                    .div_ceil(ENTRY_CHARGE)
+                    .max(1)
+                    .min(state.entries.len() as u64);
+                for _ in 0..count {
+                    pool.evict(&mut state, true);
+                }
+                // Reserve before releasing the index mutex: background discovery
+                // must not consume the mandatory directory's reclaimed credits.
+                if let Some(charge) = pool.budget.reserve(Kind::Metadata, bytes) {
+                    return Some(charge);
+                }
+            }
+            pool.reclaim_directories();
+            if let Some(charge) = pool.budget.reserve(Kind::Metadata, bytes) {
+                return Some(charge);
+            }
+            // Another process may own reclaimable credits. Its pressure worker
+            // gets a bounded opportunity to yield them; pinned bytes never move.
+            if std::time::Instant::now() >= until {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
-        pool.reclaim_directories();
-        pool.budget.reserve(Kind::Metadata, bytes)
     }
 
     fn scoped(&self, key: PageKey) -> ScopedKey {
@@ -1070,15 +1098,30 @@ impl Pool {
                 header[4..8].copy_from_slice(&(indices.len() as u32).to_le_bytes());
                 header[8..12].copy_from_slice(&(self.config.page_size as u32).to_le_bytes());
                 header[12] = u8::from(data);
-                file.write_all(&header).map_err(|e| e.to_string())?;
+                // Job in-flight credits include META bytes per encoded index.
+                let mut metadata = Vec::with_capacity(HEADER + indices.len() * META);
+                metadata.extend_from_slice(&header);
                 for &i in &indices {
-                    file.write_all(&encode(jobs[i].key, jobs[i].digest, visible[i]))
-                        .map_err(|e| e.to_string())?;
+                    metadata.extend_from_slice(&encode(jobs[i].key, jobs[i].digest, visible[i]));
                 }
+                file.write_all(&metadata).map_err(|e| e.to_string())?;
                 if data {
+                    for chunk in indices.chunks(512) {
+                        let mut slices: Vec<_> = chunk
+                            .iter()
+                            .map(|&i| IoSlice::new(jobs[i].data.as_ref().unwrap().as_ref()))
+                            .collect();
+                        let mut pending = slices.as_mut_slice();
+                        while !pending.is_empty() {
+                            match file.write_vectored(pending) {
+                                Ok(0) => return Err("zero-length sealed extent write".into()),
+                                Ok(n) => IoSlice::advance_slices(&mut pending, n),
+                                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                                Err(e) => return Err(e.to_string()),
+                            }
+                        }
+                    }
                     for (position, &i) in indices.iter().enumerate() {
-                        file.write_all(jobs[i].data.as_ref().unwrap())
-                            .map_err(|e| e.to_string())?;
                         locations[i] = Some(Location {
                             name: name.clone(),
                             offset: (HEADER

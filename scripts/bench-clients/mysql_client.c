@@ -1,4 +1,4 @@
-/* Derived from krun-dev/database-benchmarks e8adb5cf72b6572fc39a5a65a60697358e083147 (MIT). */
+/* Derived from krun-dev/database-benchmarks e8adb5cf72b6572fc39a5a65a60697358e083147 (Apache-2.0; modified for warm scans, round seeds, and isolated setup). */
 /* Same deterministic SQL workload as pg_client.c and Granatum's benchmark.
  * No client headers required: resolve the official libmysqlclient dynamically. */
 #define _POSIX_C_SOURCE 200809L

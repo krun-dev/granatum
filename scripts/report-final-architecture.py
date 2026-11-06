@@ -119,7 +119,7 @@ text=f'''# 最终架构验收与性能报告
 ## 口径
 
 - SQLite 与 Granatum 使用相同内嵌 SQLite sourceid、4096 字节页、WAL / synchronous=FULL、约 2 MiB pager、mmap=0。SQLite 为本地单副本；Granatum 三机需要多数派确认，两者耐久性拓扑不同。
-- 总内存均为 4 GiB cgroup 上限，覆盖进程和归属该 cgroup 的 OS page cache。Compute RAM/L2 各 512 MiB，Keeper 磁盘缓存各 512 MiB、窗口各 8 MiB。总内存相同不代表缓存与计算角色相同。
+- 总内存均为 4 GiB cgroup 上限，覆盖进程和归属该 cgroup 的 OS page cache。Compute RAM/L2 各 512 MiB，Keeper 磁盘缓存各 512 MiB、窗口各 8 MiB，窗口缺页读取沿用默认每 Keeper 32 GET/s 上限。总内存相同不代表缓存与计算角色相同。
 - 冷读每次重启 Keeper 并清空本次运行的 Compute/L2/Keeper 对象缓存；SQLite 对本次数据库文件执行 fadvise。冷读结果是冷启动查询序列吞吐，不是每条查询都清缓存。每次 Granatum 冷读均验证访问了权威远端 Base。
 - 热读在同一测量进程预先全扫描并 drain；预热不计入 SQL 时间。每组热读均检查查询期间页 RPC 增量为 0。
 - 持续混合每组至少 {status['mixed_seconds']} 秒、90% 查询和 10% 单行事务；热点集合分别为全表 1% / 10% / 100%。长事务每次固定快照 10 秒，期间反复 checkpoint；逐次校验快照、结束时校验所有更新的总和。
@@ -166,11 +166,11 @@ text=f'''# 最终架构验收与性能报告
 
 {chr(10).join(memlines)}
 
-峰值包含 OS page cache；三机各节点峰值未必同时发生，不能把峰值之和当作同步观测的节点总峰值。目录、pin 等组件配额仍分别存在；组件额度不冒充 RSS 上限。
+峰值包含 OS page cache；MySQL / PostgreSQL / Neon 记录包含容器内服务器和客户端；其 cgroup.procs 在停止服务后、销毁容器前采集，可能保留容器 init。三机各节点峰值未必同时发生，不能把峰值之和当作同步观测的节点总峰值。目录、pin 等组件配额仍分别存在；组件额度不冒充 RSS 上限。
 
 ## 数据与复现
 
-- [每轮汇总 CSV](rounds.csv)、[中位数与范围](summary.json)、[完整原始样本 gzip](samples.jsonl.gz)、[运行参数与哈希](status.json)、[cgroup 原始记录](memory.jsonl)。
+- [正确性验收](correctness.md)、[每轮汇总 CSV](rounds.csv)、[中位数与范围](summary.json)、[完整原始样本 gzip](samples.jsonl.gz)、[运行参数与哈希](status.json)、[cgroup 原始记录](memory.jsonl)。
 - `scripts/benchmark-final-architecture.py` 执行矩阵；`scripts/report-final-architecture.py` 从原始数据生成本报告和图。
 - 所有查询返回值与写入总和均校验；正式对象前缀清理结果：{status.get('object_cleanup','unknown')}。
 - 本报告性能结论限于上述数据规模与拓扑；稀疏 100 GiB 页号目录测试属于正确性/配额测试，不等同于 100 GiB SQL 性能测试。
