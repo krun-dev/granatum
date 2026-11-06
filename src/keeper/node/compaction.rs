@@ -272,7 +272,7 @@ fn compact_database_inner(
     };
     crate::support::failpoint::crash("compaction-after-plan");
     // The confirmed ArchiveCommit anchor pins its entire immutable prefix.
-    // Remote GC includes this persisted plan in its retained root set.
+    // GC retains the installed input base and all page history above its cut.
     let mut read = handle
         .block_on(region.region_state.page_read_plan(
             identity,
