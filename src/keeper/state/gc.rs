@@ -283,6 +283,9 @@ impl PersistentStateMachine {
         {
             return Ok(true);
         }
+        if let Some(marker) = Self::next_gc_marker_on(database, DB_HISTORY_GC_TABLE)? {
+            return Self::gc_history_batch_on(database, marker, max_records, max_bytes);
+        }
         if let Some(marker) = Self::next_gc_marker_on(database, DB_RECORD_GC_TABLE)? {
             return Self::gc_record_batch_on(database, marker, max_records, max_bytes);
         }
@@ -364,6 +367,73 @@ impl PersistentStateMachine {
         database
             .gc_files()
             .map_err(|e| storage_error(ErrorSubject::StateMachine, ErrorVerb::Delete, e))
+    }
+
+    fn gc_history_batch_on(
+        database: &LocalStore,
+        marker: GcMarker,
+        max_rows: usize,
+        max_bytes: usize,
+    ) -> Result<bool, StorageError<NodeId>> {
+        let (stream, key, floor) = marker;
+        let subject = ErrorSubject::StateMachine;
+        macro_rules! w {
+            ($e:expr) => {
+                $e.map_err(|e| storage_error(subject.clone(), ErrorVerb::Write, e))?
+            };
+        }
+        let mut tx = w!(database.begin_write());
+        w!(tx.set_durability(Durability::Immediate));
+        if !Self::gc_marker_is_current(&tx, DB_HISTORY_GC_TABLE, &key, floor)? {
+            return Ok(true);
+        }
+        let (first, last) = w!(stream_key_range(&stream, 0, floor));
+        let mut complete = true;
+        let mut total_rows = 0;
+        let mut total_bytes = 0usize;
+        for (definition, is_extent) in [(PAGE_BASE_TABLE, false), (ARCHIVE_EXTENT_TABLE, true)] {
+            let keys = {
+                let table = w!(tx.open_table(definition));
+                let mut keys = Vec::new();
+                for row in w!(table.range(first.as_slice()..=last.as_slice())) {
+                    let (key, value) = w!(row);
+                    let obsolete = if is_extent {
+                        w!(bincode::deserialize::<journal::ArchiveExtent>(
+                            value.value()
+                        ))
+                        .last_lsn
+                            <= floor
+                    } else {
+                        w!(record_key_lsn(&stream, key.value())) < floor
+                    };
+                    if !obsolete {
+                        continue;
+                    }
+                    if total_rows >= max_rows
+                        || (total_rows > 0
+                            && total_bytes.saturating_add(value.value().len()) > max_bytes)
+                    {
+                        complete = false;
+                        break;
+                    }
+                    total_rows += 1;
+                    total_bytes += value.value().len();
+                    keys.push(key.value().to_vec());
+                }
+                keys
+            };
+            let mut table = w!(tx.open_table(definition));
+            for key in keys {
+                w!(table.remove(key.as_slice()));
+            }
+        }
+        if complete {
+            w!(tx.open_table(DB_HISTORY_GC_TABLE))
+                .remove(key.as_slice())
+                .map_err(|e| storage_error(subject.clone(), ErrorVerb::Write, e))?;
+        }
+        w!(tx.commit());
+        Ok(true)
     }
 
     pub(super) fn schedule_gc(&self) {

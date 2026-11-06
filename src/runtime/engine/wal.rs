@@ -193,6 +193,8 @@ impl Runtime {
         state.durable_log_appends += 1;
         state.committed_frames += u64::from(end_frame - start_frame + 1);
         drop(state);
+        let _publish_timer =
+            crate::support::timing::Timer::start(crate::support::timing::Phase::ComputePublish);
         self.register_committed_frames(&record);
         Ok(())
     }

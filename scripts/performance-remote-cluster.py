@@ -19,7 +19,7 @@ def remote_nodes_type(base):
             self.background=background
             self.endpoints=['tcp://{}:{}'.format(host,self.keeper_port) for host in self.hosts]
             members={i+1:endpoint for i,endpoint in enumerate(self.endpoints)}
-            env={k:v for k,v in self.env.items() if k.startswith(('S3_', 'GRANATUM_'))}
+            env={k:v for k,v in self.env.items() if k.startswith(('S3_', 'GRANATUM_')) or k == 'BENCH_CGROUP'}
             env.update(GRANATUM_ARCHIVE_INTERVAL_MS=self.env.get('BENCH_ARCHIVE_INTERVAL_MS', '1000') if background else '0',GRANATUM_COMPACTION_INTERVAL_MS='0')
             helper=str(Path(__file__).with_name('performance-remote-node.py').resolve())
             for i,host in enumerate(self.hosts):

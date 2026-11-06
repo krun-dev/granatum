@@ -1,4 +1,12 @@
 pub trait ObjectStore: Send + Sync {
+    fn exists(&self, key: &str) -> Result<bool, String> {
+        self.read_optional(key, crate::formats::journal::MAX_SEGMENT_BYTES)
+            .map(|v| v.is_some())
+    }
+    /// Idempotent deletion of an exact key selected by a durable GC plan.
+    fn delete(&self, _key: &str) -> Result<(), String> {
+        Err("object deletion is unsupported".into())
+    }
     /// Stream one immutable range in order. Consumers may use independently
     /// verified blocks before EOF; an error must never imply full residency.
     /// Implementations must not replay bytes on an internal retry.
@@ -54,6 +62,13 @@ pub(crate) struct TestStore(pub std::sync::Arc<std::sync::Mutex<BTreeMap<String,
 
 #[cfg(test)]
 impl ObjectStore for TestStore {
+    fn exists(&self, key: &str) -> Result<bool, String> {
+        Ok(self.0.lock().unwrap().contains_key(key))
+    }
+    fn delete(&self, key: &str) -> Result<(), String> {
+        self.0.lock().unwrap().remove(key);
+        Ok(())
+    }
     fn compare_and_swap(
         &self,
         key: &str,

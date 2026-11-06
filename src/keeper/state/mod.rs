@@ -468,6 +468,7 @@ struct StateChanges {
     receipt_floors: BTreeMap<StreamKeyV1, u64>,
     commits: BTreeMap<(StreamKeyV1, RequestId), CommitEffect>,
     gc_records_through: BTreeMap<StreamKeyV1, u64>,
+    gc_history_through: BTreeMap<StreamKeyV1, u64>,
     gc_receipts_through: BTreeMap<StreamKeyV1, u64>,
 }
 

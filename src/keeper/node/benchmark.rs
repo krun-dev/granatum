@@ -79,6 +79,34 @@ impl KeeperService {
                 }
                 json!({"batches":batches})
             }
+            "gc" => {
+                let reader = self
+                    .archive_reader
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+                    .ok_or_else(|| RpcError::Rejected("GC requires S3".into()))?;
+                let namespace = crate::formats::journal::Namespace {
+                    cluster_id: self.cluster_id.clone(),
+                    region_id,
+                    incarnation,
+                };
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(|e| RpcError::Protocol(e.to_string()))?
+                    .as_micros() as i64;
+                let (deleted, complete) = history_gc::collect_history(
+                    self,
+                    &self.handle,
+                    &namespace,
+                    reader.object_store().as_ref(),
+                    now,
+                    crate::storage::recovery::retention_secs_from_env()
+                        .map_err(RpcError::Protocol)?,
+                )
+                .map_err(RpcError::OutcomeUnknown)?;
+                json!({"deleted":deleted,"complete":complete})
+            }
             "compact" => {
                 let reader = self
                     .archive_reader

@@ -158,6 +158,7 @@ pub fn prepare_restore(
     now: i64,
     retention_secs: u64,
 ) -> Result<(RecoveryState, RecoveryRoot), String> {
+    let restore_started = std::time::Instant::now();
     if !(60..=DEFAULT_RETENTION_SECS).contains(&retention_secs) {
         return Err("invalid PITR retention".into());
     }
@@ -179,6 +180,8 @@ pub fn prepare_restore(
     {
         return Err("restore requires a fresh target cluster namespace".into());
     }
+    let _borrow_guard =
+        super::history_gc::begin_borrow(store, source, &target, now, retention_secs)?;
     let latest = match current_root(store, source)? {
         Some(root) => root,
         None => {
@@ -201,6 +204,11 @@ pub fn prepare_restore(
             root
         }
     };
+    let source_floors = checkpoint(store, &latest)?
+        .streams
+        .into_iter()
+        .map(|(key, stream)| (key, stream.head.retention.gc_floor))
+        .collect::<std::collections::BTreeMap<_, _>>();
     let lineage = Some(latest.reference()?);
     let generation = latest
         .generation
@@ -276,7 +284,19 @@ pub fn prepare_restore(
         return Err("PitrBeforeDatabaseCreation".into());
     }
     state.namespace = target;
-    for stream in state.streams.values_mut() {
+    for (key, stream) in &mut state.streams {
+        // Recovery starts a new authority domain. Historical session tokens
+        // are not live clients; the source GC floor remains a physical fact.
+        stream.head.writer_owner = [0; 32];
+        stream.head.retention.views.clear();
+        stream.head.retention.gc_floor = stream
+            .head
+            .retention
+            .gc_floor
+            .max(*source_floors.get(key).unwrap_or(&0));
+        if stream.head.retention.gc_floor > stream.head.commit_lsn {
+            return Err("PITR cut precedes collected history".into());
+        }
         stream
             .head
             .rotate_wal_session(stream.head.commit_lsn, stream.head.commit_digest)?;
@@ -295,6 +315,9 @@ pub fn prepare_restore(
         cursor: state.cursor.clone(),
         previous: lineage,
     };
+    let finished_at = now
+        .saturating_add(i64::try_from(restore_started.elapsed().as_micros()).unwrap_or(i64::MAX));
+    super::history_gc::finish_borrow(store, source, &root, finished_at, &_borrow_guard)?;
     publish_root(store, &root, None)?;
     Ok((state, root))
 }

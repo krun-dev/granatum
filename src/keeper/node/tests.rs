@@ -1723,3 +1723,235 @@ fn durable_read_view_survives_keeper_restart_and_release_revokes_page_reads() {
     drop(host);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn physical_history_gc_preserves_pins_and_restore_branches_after_all_local_state_is_lost() {
+    exercise_physical_history_gc(Arc::new(crate::storage::objects::TestStore::default()));
+}
+#[test]
+#[ignore = "requires configured S3 endpoint and a fresh isolated S3_ROOT; physically deletes history"]
+fn physical_history_gc_s3_roundtrip_after_all_local_state_is_lost() {
+    exercise_physical_history_gc(Arc::new(crate::storage::s3::S3Store::from_env().unwrap()));
+}
+fn exercise_physical_history_gc(objects: Arc<dyn crate::storage::objects::ObjectStore>) {
+    use crate::storage::{history_gc as gc, objects::ObjectStore, recovery as remote};
+    let path = test_root();
+    let id = identity();
+    let ns = indexed_namespace(&id);
+    struct LostDeleteAck {
+        inner: Arc<dyn ObjectStore>,
+        armed: AtomicBool,
+    }
+    impl ObjectStore for LostDeleteAck {
+        fn exists(&self, k: &str) -> Result<bool, String> {
+            self.inner.exists(k)
+        }
+        fn delete(&self, k: &str) -> Result<(), String> {
+            self.inner.delete(k)?;
+            if self.armed.swap(false, Ordering::SeqCst) {
+                Err("injected GC delete acknowledgement loss".into())
+            } else {
+                Ok(())
+            }
+        }
+        fn cache_namespace(&self) -> Option<String> {
+            self.inner.cache_namespace()
+        }
+        fn read_range(&self, k: &str, s: u64, o: u64, n: u64) -> Result<Vec<u8>, String> {
+            self.inner.read_range(k, s, o, n)
+        }
+        fn read_optional(&self, k: &str, n: usize) -> Result<Option<Vec<u8>>, String> {
+            self.inner.read_optional(k, n)
+        }
+        fn put_immutable(&self, k: &str, b: &[u8]) -> Result<(), String> {
+            self.inner.put_immutable(k, b)
+        }
+        fn compare_and_swap(&self, k: &str, e: Option<&[u8]>, b: &[u8]) -> Result<bool, String> {
+            self.inner.compare_and_swap(k, e, b)
+        }
+    }
+    let store = Arc::new(LostDeleteAck {
+        inner: objects,
+        armed: AtomicBool::new(false),
+    });
+    let host = KeeperHost::start(
+        &path,
+        ns.cluster_id.clone(),
+        id.clone(),
+        KeeperInitialization::New,
+    )
+    .unwrap();
+    host.bind_archive_store(store.clone()).unwrap();
+    let empty = crate::storage::checkpoint::canonical_empty_base_metadata(
+        &id,
+        &crate::model::sqlite_image::empty_sqlite_page(),
+    )
+    .unwrap();
+    RpcClient::default()
+        .initialize_base(
+            host.endpoint(),
+            &id,
+            InitializeBaseParams {
+                decision_id: empty.decision_id,
+                catalog_commit_bytes: empty.catalog_commit_bytes,
+                manifest_digest: empty.manifest_digest,
+                page_size: 4096,
+                logical_page_count: 1,
+            },
+        )
+        .unwrap();
+    let publish = |value, previous| {
+        append_indexed(
+            &host,
+            &id,
+            previous,
+            if previous == 0 { 17 } else { 1 },
+            17,
+            value,
+        );
+        while host
+            .archive_journal(ns.clone(), store.as_ref())
+            .unwrap()
+            .is_some()
+        {}
+        host.compact(&id).unwrap().unwrap();
+        while host
+            .archive_journal(ns.clone(), store.as_ref())
+            .unwrap()
+            .is_some()
+        {}
+        host.recovery_checkpoint(ns.clone(), store.as_ref())
+            .unwrap()
+            .unwrap()
+    };
+    publish(11, 0);
+    let client = RpcClient::default();
+    client
+        .call(
+            host.endpoint(),
+            RpcRequest::RetainView {
+                identity: id.clone(),
+                token: [91; 32],
+                owner: [0; 32],
+                floor: Some(1),
+            },
+        )
+        .unwrap();
+    let second = publish(22, 1);
+    let now = second.cursor.time + 60_000_001;
+    let plan = gc::prepare(store.as_ref(), &ns, now, 60).unwrap().unwrap();
+    assert_eq!(plan.floors[0].lsn, 1, "GC crossed a live historical view");
+    assert!(
+        gc::collect(store.as_ref(), &plan, 1).is_err(),
+        "deleted without recoverable Raft floor"
+    );
+    store.armed.store(true, Ordering::SeqCst);
+    assert!(host
+        .collect_history(&ns, store.as_ref(), now, 60)
+        .unwrap_err()
+        .contains("acknowledgement loss"));
+    assert!(gc::abort_uncollected(store.as_ref(), &plan).is_err());
+    assert!(
+        remote::prepare_restore(store.as_ref(), &ns, "gc-racing-restore", None, now, 60).is_err()
+    );
+    loop {
+        if host
+            .collect_history(&ns, store.as_ref(), now, 60)
+            .unwrap()
+            .1
+        {
+            break;
+        }
+    }
+    let old = client
+        .read_pages(host.endpoint(), &id, vec![17], 0, 1, [91; 32])
+        .unwrap();
+    assert!(
+        matches!(&old[0].result,ReadPageResult::Found {page,source_lsn:1} if *page==vec![11;4096])
+    );
+    client
+        .call(
+            host.endpoint(),
+            RpcRequest::RetainView {
+                identity: id.clone(),
+                token: [91; 32],
+                owner: [0; 32],
+                floor: None,
+            },
+        )
+        .unwrap();
+    while host
+        .archive_journal(ns.clone(), store.as_ref())
+        .unwrap()
+        .is_some()
+    {}
+    host.recovery_checkpoint(ns.clone(), store.as_ref())
+        .unwrap();
+    // No live historical token remains. Retire the first Base metadata while
+    // the second Base continues to reuse its unchanged page-17 bundle.
+    loop {
+        if host
+            .collect_history(&ns, store.as_ref(), now, 60)
+            .unwrap()
+            .1
+        {
+            break;
+        }
+    }
+    let (branch_state, branch_root) =
+        remote::prepare_restore(store.as_ref(), &ns, "gc-retained-branch", None, now, 60).unwrap();
+    let third = publish(33, 2);
+    let now = third.cursor.time + 60_000_001;
+    let plan = gc::prepare(store.as_ref(), &ns, now, 60).unwrap().unwrap();
+    assert_eq!(plan.floors[0].lsn, 3);
+    assert!(
+        !plan.objects.is_empty(),
+        "test failed to select real objects for deletion"
+    );
+    // Resume bounded physical deletion through the durable plan.
+    let mut deleted = 0;
+    loop {
+        let (n, done) = host.collect_history(&ns, store.as_ref(), now, 60).unwrap();
+        deleted += n;
+        if done {
+            break;
+        }
+    }
+    assert!(deleted > 0);
+    for object in &plan.objects {
+        assert!(!store.exists(&object.key).unwrap());
+    }
+    assert!(client.read_page(host.endpoint(), &id, 1, 0, 1).is_err());
+    drop(host);
+    fs::remove_dir_all(&path).unwrap();
+    // Both Keepers are entirely new: no Compute cache, window cache, WAL,
+    // redb state, or local Raft log can hide a missing remote object.
+    let (state, root) =
+        remote::prepare_restore(store.as_ref(), &ns, "gc-disaster-recovery", None, now, 60)
+            .unwrap();
+    for (state, root, expected, cut) in [(state, root, 33, 3), (branch_state, branch_root, 22, 2)] {
+        let directory = test_root();
+        let recovered = KeeperHost::start(
+            &directory,
+            state.namespace.cluster_id.clone(),
+            id.clone(),
+            KeeperInitialization::Recovered {
+                state: Box::new(state),
+                root: Box::new(root),
+            },
+        )
+        .unwrap();
+        recovered.bind_archive_store(store.clone()).unwrap();
+        assert!(
+            matches!(client.read_page(recovered.endpoint(),&id,1,0,cut).unwrap(),ReadPageResult::Found {page,..} if page==vec![expected;4096])
+        );
+        assert!(
+            matches!(client.read_page(recovered.endpoint(),&id,17,0,cut).unwrap(),ReadPageResult::Found {page,source_lsn:1} if page==vec![11;4096])
+        );
+        assert!(client
+            .read_page(recovered.endpoint(), &id, 1, 0, 1)
+            .is_err());
+        drop(recovered);
+        fs::remove_dir_all(directory).unwrap();
+    }
+}

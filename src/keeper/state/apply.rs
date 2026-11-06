@@ -154,6 +154,16 @@ impl PersistentStateMachine {
         // later in bounded batches, so apply latency is independent of tail
         // length and one stream cannot stall the entire Region group.
         {
+            let mut gc = w!(transaction.open_table(DB_HISTORY_GC_TABLE));
+            for (stream, through) in &changes.gc_history_through {
+                let key = w!(encode_stream_key(stream));
+                let current = w!(gc.get(key.as_slice())).map_or(0, |v| v.value());
+                if *through > current {
+                    w!(gc.insert(key.as_slice(), *through));
+                }
+            }
+        }
+        {
             let mut gc = w!(transaction.open_table(DB_RECORD_GC_TABLE));
             for (stream, through) in &changes.gc_records_through {
                 let key = w!(encode_stream_key(stream));
@@ -643,6 +653,43 @@ impl PersistentStateMachine {
                         }
                     });
                 RaftAppResponse::MetaRevision(result.map_err(RpcError::Rejected))
+            }
+            (GroupState::Region(region), RaftAppRequest::AdvanceGc { identity, floor }) => {
+                let result = (|| -> ApplyResult<()> {
+                    let stream = Self::validate_region_identity(region, &identity)?;
+                    let mut head = self.current_head_for_apply(changes, &stream, log_id)?;
+                    validate_stream_placement(&head, &identity)?;
+                    if floor > head.base_lsn
+                        || head
+                            .frozen_generation
+                            .as_ref()
+                            .is_some_and(|f| floor > f.start_lsn)
+                    {
+                        return Err(RpcError::Rejected(
+                            "GC floor has no retained materialized base".into(),
+                        )
+                        .into());
+                    }
+                    if floor > head.retention.gc_floor {
+                        head.retention
+                            .advance_gc(floor, head.commit_lsn)
+                            .map_err(RpcError::Rejected)?;
+                        append_journal_event(
+                            region,
+                            changes,
+                            EventPayload::GcAdvanced {
+                                identity,
+                                head_lsn: head.commit_lsn,
+                                head_digest: head.commit_digest,
+                                floor,
+                            },
+                        )?;
+                        changes.gc_history_through.insert(stream.clone(), floor);
+                        changes.heads.insert(stream, head);
+                    }
+                    Ok(())
+                })();
+                RaftAppResponse::ReadView(finish_apply_result(result)?)
             }
             (
                 GroupState::Region(region),

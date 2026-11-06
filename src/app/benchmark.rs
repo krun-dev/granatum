@@ -375,6 +375,12 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     let samples = number("BENCH_SAMPLES", 500)?;
     let batch = number("BENCH_BATCH", 1)?;
     let write_pct = number("BENCH_WRITE_PCT", 10)?;
+    let minimum_seconds = number("BENCH_SECONDS", 0)?;
+    let reader_seconds = number("BENCH_LONG_READER_SECONDS", 0)?;
+    let hot_rows = number("BENCH_HOT_ROWS", rows.min(1024))?.clamp(1, rows);
+    if minimum_seconds > 600 || reader_seconds > 120 {
+        return Err("benchmark duration exceeds bounded acceptance window".into());
+    }
     if write_pct > 100 || !write_pct.is_multiple_of(10) {
         return Err("BENCH_WRITE_PCT must be 10,20,...,100".into());
     }
@@ -528,12 +534,55 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     let mut read_durations = Vec::new();
     let mut write_durations = Vec::new();
     let mut expected_updates = 0u64;
+    // Hold a real second SQLite connection at a fixed snapshot across writes
+    // and PASSIVE checkpoints. Releasing it permits native reset without
+    // closing the writer; every iteration verifies snapshot isolation.
+    let mut reader = None;
+    let mut reader_value = None;
+    let mut reader_since = Instant::now();
+    let mut reader_cycles = 0;
+    let mut partial_checkpoints = 0;
     let wall = Instant::now();
-    for index in 0..samples {
+    let mut index = 0;
+    while index < samples || wall.elapsed().as_secs() < minimum_seconds as u64 {
+        if reader_seconds > 0 && index % 100 == 0 {
+            if let Some(connection) = &reader {
+                let connection: &Connection = connection;
+                if connection.query("SELECT sum(n) FROM kv WHERE id<=1024")? != reader_value {
+                    return Err("long reader observed a newer commit".into());
+                }
+                match session.db() {
+                    Connection::Native(db) => {
+                        db.query("PRAGMA wal_checkpoint(PASSIVE)")?;
+                    }
+                    Connection::Granatum(Some(db)) => {
+                        db.checkpoint()?;
+                    }
+                    _ => unreachable!(),
+                }
+                partial_checkpoints += 1;
+                if reader_since.elapsed().as_secs() >= reader_seconds as u64 {
+                    connection.exec("COMMIT")?;
+                    reader = None;
+                    session.maintain_wal()?;
+                    reader_cycles += 1;
+                }
+            }
+            if reader.is_none() {
+                let connection = match &session.lease {
+                    Some(lease) => Connection::Granatum(Some(lease.open_database()?)),
+                    None => Connection::Native(Native::open(&root.join("native.sqlite"))?),
+                };
+                connection.exec("BEGIN")?;
+                reader_value = connection.query("SELECT sum(n) FROM kv WHERE id<=1024")?;
+                reader_since = Instant::now();
+                reader = Some(connection);
+            }
+        }
         let random = next(&mut rng) as usize;
         let is_write = action == "writes" || (action == "mixed" && index % 10 < write_pct / 10);
         let (sql, expected) = if is_write {
-            let hot = rows.min(1024);
+            let hot = hot_rows;
             let mut sql = "BEGIN IMMEDIATE;".to_string();
             for offset in 0..batch {
                 let id = 1 + (index * batch + offset) % hot;
@@ -583,8 +632,16 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         } else {
             read_durations.push(elapsed);
         }
+        index += 1;
     }
     let wall = wall.elapsed();
+    if let Some(connection) = reader {
+        if connection.query("SELECT sum(n) FROM kv WHERE id<=1024")? != reader_value {
+            return Err("long reader final snapshot changed".into());
+        }
+        connection.exec("COMMIT")?;
+        session.maintain_wal()?;
+    }
     let measured_after = session.stats()?;
     // RuntimeManager owns a strict root; benchmark bookkeeping is its sibling.
     let state_path = root.with_extension("benchmark-increments.json");
@@ -599,7 +656,9 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     // aggregate: they exclusively modify the first min(rows, 1024) records.
     // The load phase already validated the full database's count and sum.
     let validation = if expected_updates > 0 {
-        let hot = rows.min(1024) as u64;
+        // Previous stages may have used a different hot set. Validate the
+        // whole aggregate when changing it, not only the current hot rows.
+        let hot = rows as u64;
         let value = session.db().query(&format!(
             "SELECT count(*)||':'||sum(n) FROM kv WHERE id<={hot}"
         ))?;
@@ -618,6 +677,8 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         json!({"rows":rows,"batch":batch,"write_pct":write_pct,"startup_ms":startup_ms,"before":before,
         "measured_before":measured_before,"measured_after":measured_after,
         "latency":latency(&durations,wall),"read_samples_ms":read_durations,"write_samples_ms":write_durations,
+        "hot_rows":hot_rows,"minimum_seconds":minimum_seconds,"long_reader_seconds":reader_seconds,
+        "long_reader_cycles":reader_cycles,"partial_checkpoint_attempts":partial_checkpoints,
         "maintenance_ms":0.0,"preparation_ms":preparation_ms,"warmup_ms":warmup_ms,"warm_scan":warm_scan,"validation":validation,"expected_updates":expected_updates}),
         &session,
         backend,

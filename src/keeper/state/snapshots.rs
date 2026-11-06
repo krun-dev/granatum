@@ -317,7 +317,10 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
                 .offset
                 .checked_add(extent.index.length)
                 .is_none_or(|end| end > extent.segment.size)
-            || extent_ends.get(head_key).copied().unwrap_or(0) + 1 != extent.first_lsn
+            || match extent_ends.get(head_key).copied() {
+                Some(end) => end + 1 != extent.first_lsn,
+                None => extent.first_lsn > head.retention.gc_floor.saturating_add(1),
+            }
         {
             return Err("snapshot archive extent range/coverage conflict".into());
         }
@@ -325,7 +328,12 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
     }
     if region.journal.archive_revision > 0 {
         for (key, head) in &heads {
-            if extent_ends.get(key).copied().unwrap_or(0) != head.archived_lsn {
+            if extent_ends
+                .get(key)
+                .copied()
+                .unwrap_or(head.retention.gc_floor)
+                != head.archived_lsn
+            {
                 return Err("snapshot archived database has incomplete extent coverage".into());
             }
         }
@@ -866,7 +874,7 @@ impl PersistentStateMachine {
         replace_bytes!(DB_CATALOG_TABLE, &payload.catalogs);
         replace_bytes!(REGION_RECORD_TABLE, &payload.records);
         replace_bytes!(REGION_RECEIPT_TABLE, &payload.receipts);
-        for definition in [DB_RECORD_GC_TABLE, DB_RECEIPT_GC_TABLE] {
+        for definition in [DB_RECORD_GC_TABLE, DB_RECEIPT_GC_TABLE, DB_HISTORY_GC_TABLE] {
             let keys = {
                 let table = w!(transaction.open_table(definition));
                 w!(table.iter())
@@ -880,6 +888,15 @@ impl PersistentStateMachine {
             let mut table = w!(transaction.open_table(definition));
             for key in keys {
                 w!(table.remove(key.as_slice()));
+            }
+        }
+        {
+            let mut gc = w!(transaction.open_table(DB_HISTORY_GC_TABLE));
+            for (key, bytes) in &payload.heads {
+                let head: ShardStateV1 = w!(bincode::deserialize(bytes));
+                if head.retention.gc_floor > 0 {
+                    w!(gc.insert(key.as_slice(), head.retention.gc_floor));
+                }
             }
         }
         {
@@ -1056,7 +1073,8 @@ impl RaftStateMachine<RaftTypeConfig> for PersistentStateMachine {
             responses.push(encode_response(&response).map_err(|error| {
                 storage_error(ErrorSubject::Apply(entry.log_id), ErrorVerb::Write, error)
             })?);
-            let gc_needed = changes.gc_journal_through.is_some()
+            let gc_needed = !changes.gc_history_through.is_empty()
+                || changes.gc_journal_through.is_some()
                 || !changes.gc_records_through.is_empty()
                 || !changes.gc_receipts_through.is_empty();
             self.persist_state_and_changes(&state, &changes)?;

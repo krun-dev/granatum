@@ -1484,3 +1484,77 @@ fn wal_rotation_recovers_resurrected_files_without_a_local_state_checkpoint() {
         );
     }
 }
+
+#[cfg(feature = "test-failpoints")]
+#[test]
+#[ignore = "subprocess helper; launched only by native_checkpoint_crash_process_matrix"]
+fn native_checkpoint_crash_child() {
+    let root = std::env::var("GRANATUM_CHECKPOINT_CRASH_ROOT").unwrap();
+    let id = identity("native-crash");
+    let manager = RuntimeManager::open(root, config(1), id.clone()).unwrap();
+    let lease = manager.acquire(id).unwrap();
+    let db = lease.open_database().unwrap();
+    db.exec("UPDATE t SET v=42").unwrap();
+    db.checkpoint().unwrap();
+    db.try_reset_wal().unwrap();
+    panic!("armed checkpoint/reset crash point was not reached");
+}
+
+#[cfg(feature = "test-failpoints")]
+#[test]
+fn native_checkpoint_crash_process_matrix() {
+    for point in [
+        "compute-before-main-publish",
+        "compute-after-main-publish",
+        "compute-before-native-wal-reset",
+        "compute-after-native-wal-reset",
+    ] {
+        for lose_cache in [false, true] {
+            let root = TestRoot::new();
+            let id = identity("native-crash");
+            let compute;
+            {
+                let manager = RuntimeManager::open(&root.0, config(1), id.clone()).unwrap();
+                let lease = manager.acquire(id.clone()).unwrap();
+                compute = lease.runtime().anchor_path.parent().unwrap().to_path_buf();
+                let db = lease.open_database().unwrap();
+                db.exec("CREATE TABLE t(v INTEGER); INSERT INTO t VALUES(41)")
+                    .unwrap();
+            }
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "app::manager::tests::native_checkpoint_crash_child",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env("GRANATUM_CHECKPOINT_CRASH_ROOT", &root.0)
+                .env("GRANATUM_FAILPOINT", point)
+                .output()
+                .unwrap();
+            assert_eq!(
+                output.status.code(),
+                Some(86),
+                "{point}: {} {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            if lose_cache {
+                // Losing the entire disposable Compute tree also removes MAIN
+                // directory, WAL and SHM, so restart cannot use a lucky WAL tail.
+                fs::remove_dir_all(&compute).unwrap();
+            }
+            let manager = RuntimeManager::open(&root.0, config(1), id.clone()).unwrap();
+            let lease = manager.acquire(id).unwrap();
+            let db = lease.open_database().unwrap();
+            assert_eq!(
+                db.query_text("SELECT v FROM t").unwrap().as_deref(),
+                Some("42")
+            );
+            assert_eq!(
+                db.query_text("PRAGMA integrity_check").unwrap().as_deref(),
+                Some("ok")
+            );
+        }
+    }
+}

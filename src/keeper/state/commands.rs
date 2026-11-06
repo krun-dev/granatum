@@ -2,6 +2,10 @@
 use super::*;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum RaftAppRequest {
+    AdvanceGc {
+        identity: WalIdentityV1,
+        floor: u64,
+    },
     RetainView {
         identity: WalIdentityV1,
         token: [u8; 32],

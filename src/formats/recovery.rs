@@ -174,6 +174,29 @@ impl RecoveryState {
                     ))?;
                 }
             }
+            EventPayload::GcAdvanced {
+                head_lsn,
+                head_digest,
+                floor,
+                ..
+            } => {
+                let state = self.streams.get_mut(&stream).ok_or("GC has no stream")?;
+                if state.head.commit_lsn != *head_lsn || state.head.commit_digest != *head_digest {
+                    return Err("GC event head mismatch".into());
+                }
+                state
+                    .head
+                    .retention
+                    .advance_gc(*floor, state.head.commit_lsn)?;
+                state.extents.retain(|e| e.last_lsn > *floor);
+                let mut bases = Vec::new();
+                for base in std::mem::take(&mut state.bases) {
+                    if base.manifest()?.position.lsn >= *floor {
+                        bases.push(base);
+                    }
+                }
+                state.bases = bases;
+            }
             EventPayload::ReadViewChanged {
                 head_lsn,
                 head_digest,
@@ -306,11 +329,13 @@ impl RecoveryState {
             return Err("recovery archive does not reach its declared cut".into());
         }
         for (stream, extent) in extents {
-            self.streams
+            let state = self
+                .streams
                 .get_mut(&stream)
-                .ok_or("extent has no stream")?
-                .extents
-                .push(extent);
+                .ok_or("extent has no stream")?;
+            if extent.last_lsn > state.head.retention.gc_floor {
+                state.extents.push(extent);
+            }
         }
         self.cursor.revision = commit.revision;
         self.cursor.commit_digest = digest(&commit.encode()?);
@@ -340,10 +365,13 @@ impl RecoveryState {
             {
                 return Err("recovery stream identity/watermark mismatch".into());
             }
-            let mut end = 0;
-            for extent in &state.extents {
-                if extent.first_lsn != end + 1
-                    || extent.last_lsn < extent.first_lsn
+            let mut end = head.retention.gc_floor;
+            for (index, extent) in state.extents.iter().enumerate() {
+                if (if index == 0 {
+                    extent.first_lsn > end.saturating_add(1) || extent.last_lsn <= end
+                } else {
+                    extent.first_lsn != end.saturating_add(1)
+                }) || extent.last_lsn < extent.first_lsn
                     || extent.last_lsn > head.archived_lsn
                     || !extent.pages.is_valid()
                     || extent.index.length == 0

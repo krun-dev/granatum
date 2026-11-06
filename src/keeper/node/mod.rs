@@ -4,6 +4,7 @@ mod benchmark;
 mod cluster;
 mod compaction;
 mod config;
+mod history_gc;
 mod network;
 mod recovery;
 mod service;
@@ -182,6 +183,22 @@ fn prepare_keeper_paths(root: &Path, region_id: u64) -> Result<(PathBuf, PathBuf
 }
 
 impl KeeperHost {
+    pub fn collect_history(
+        &self,
+        namespace: &crate::formats::journal::Namespace,
+        store: &dyn crate::storage::objects::ObjectStore,
+        now: i64,
+        retention_secs: u64,
+    ) -> Result<(usize, bool), String> {
+        history_gc::collect_history(
+            &self.service,
+            self.runtime.as_ref().ok_or("Keeper is stopping")?.handle(),
+            namespace,
+            store,
+            now,
+            retention_secs,
+        )
+    }
     pub fn recovery_checkpoint(
         &self,
         namespace: crate::formats::journal::Namespace,
@@ -313,6 +330,9 @@ impl KeeperHost {
                 )?;
                 RaftAppRequest::Commit { request }
             }
+            EventPayload::GcAdvanced {
+                identity, floor, ..
+            } => RaftAppRequest::AdvanceGc { identity, floor },
             EventPayload::ReadViewChanged {
                 identity,
                 token,
