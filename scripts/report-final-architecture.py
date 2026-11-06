@@ -129,11 +129,25 @@ load_lines=['| 部署 | 批量装载耗时中位数 | Payload 吞吐 |','|---|--
 for e in engines:
     load_lines.append('| %s | %.2f 秒 | %.2f MiB/s |'%(labels[e],st.median(r['load_wall_seconds'] for r in groups[e,'load']),median(e,'load')/1024))
 pass_commit=all(r['paired_overhead_pct']<10 for r in commit_results)
+warmup_lines=['| 场景 | '+' | '.join(labels[e] for e in primary)+' |','|---|'+'---:|'*len(primary)]
+for stage in ['warm_random','warm_range']+write_groups+mixed_groups:
+    values=[]
+    for e in primary:
+        durations=[r['warmup_ms']/1000 for r in groups[e,stage]]
+        values.append('%.3f / %.3f'%(st.median(durations),max(durations)))
+    warmup_lines.append('| '+names[stage]+' | '+' | '.join(values)+' |')
+headline=[]
+for e in primary[1:]:
+    headline.append('%s 热点查/热范围吞吐分别为 SQLite 的 %.1f%% / %.1f%%；1/10/100 行事务吞吐为 %.1f%% / %.1f%% / %.1f%%。'%(
+        labels[e],100*median(e,'warm_random')/median('SQLite','warm_random'),100*median(e,'warm_range')/median('SQLite','warm_range'),
+        *(100*median(e,s)/median('SQLite',s) for s in write_groups)))
 text=f'''# 最终架构验收与性能报告
 
 源码 `{status['source']}`；二进制 SHA-256 `{status['binary_sha256']}`。
 
 Granatum 单机与三机均使用同一最终二进制。SQLite、PG、MySQL、Neon 使用此前已完成且路径未变的对照轮次，各自构建标识保留在 source_runs 中，不混入失败轮次。正式运行 {status['rounds']} 轮，单机任务分配到不同主机并行，三机任务独占三个节点，数据集 {status['rows']:,} 行 × 1 KiB payload；读取单位 QPS，写入单位 TPS。三机为 10.132.0.5 / .6 / .7 上独立 Keeper，通过真实 TCP 复制；Compute 位于 .5。
+
+{' '.join(headline)}
 
 ## 口径
 
@@ -173,6 +187,12 @@ Granatum 单机与三机均使用同一最终二进制。SQLite、PG、MySQL、N
 长读测试共完成 {sum(r['long_reader_cycles'] for r in longs)} 次快照周期、{sum(r['partial_checkpoint_attempts'] for r in longs)} 次持有读者期间的 checkpoint 尝试，全部逐次验证快照不变。此统计是尝试次数，不把每次尝试都声称为存在未回填页的 partial checkpoint。
 
 ![混合负载对比](mixed.png)
+
+## 预热成本
+
+以上热读、写入和混合吞吐均不包含全表预热。下表单列预热秒数，每格为五轮中位数 / 最大值；重开后缓存缺失需要从权威存储重读，也计入这里。不能用热缓存 QPS 代替恢复工作集所需的时间。更长的持续压力结果另见 [稳定性补充验收](stress.md)，不混入五轮中位数。
+
+{chr(10).join(warmup_lines)}
 
 ## 提交缓存额外成本
 
