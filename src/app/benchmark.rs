@@ -11,6 +11,22 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 use std::time::{Duration, Instant};
 
+// Read only at timed-loop boundaries. Unlike process-wide CPU counters, this
+// excludes Keeper, prefetch and L2 worker threads as well as blocked I/O time.
+fn frontend_cpu_ns() -> Option<u64> {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) } != 0 {
+        return None;
+    }
+    u64::try_from(time.tv_sec)
+        .ok()?
+        .checked_mul(1_000_000_000)?
+        .checked_add(u64::try_from(time.tv_nsec).ok()?)
+}
+
 struct Native(*mut ffi::sqlite3);
 impl Drop for Native {
     fn drop(&mut self) {
@@ -591,6 +607,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     let mut reader_since = Instant::now();
     let mut reader_cycles = 0;
     let mut partial_checkpoints = 0;
+    let cpu_before = frontend_cpu_ns();
     let wall = Instant::now();
     let mut index = 0;
     while index < samples || wall.elapsed().as_secs() < minimum_seconds as u64 {
@@ -693,6 +710,9 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         index += 1;
     }
     let wall = wall.elapsed();
+    let frontend_cpu_ns = frontend_cpu_ns()
+        .zip(cpu_before)
+        .and_then(|(end, start)| end.checked_sub(start));
     if let Some(connection) = reader {
         if connection
             .query("SELECT sum(n) FROM kv WHERE id<=1024")
@@ -741,6 +761,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     emit(
         json!({"rows":rows,"batch":batch,"write_pct":write_pct,"startup_ms":startup_ms,"before":before,
         "measured_before":measured_before,"measured_after":measured_after,
+        "frontend_cpu_ns":frontend_cpu_ns,
         "latency":latency(&durations,wall),"read_samples_ms":read_durations,"write_samples_ms":write_durations,
         "hot_rows":hot_rows,"minimum_seconds":minimum_seconds,"long_reader_seconds":reader_seconds,
         "long_reader_cycles":reader_cycles,"partial_checkpoint_attempts":partial_checkpoints,
