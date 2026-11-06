@@ -112,14 +112,15 @@ for e in primary[1:]:
         commit_results.append(dict(engine=e,batch=batch,paired_overhead_pct=overhead,publish_share_pct=share))
         commit.append('| %s | %d | %.1f | %.1f | %+.2f%% | %.2f%% |'%(labels[e],batch,median(e,'admission_off_write_'+str(batch)),median(e,'write_'+str(batch)),overhead,share))
 mem=[json.loads(x) for x in (a.input/'memory.jsonl').read_text().splitlines()]
-memlines=['| 部署 | 各主机内存上限 | 各主机观测峰值（跨轮取最大） |','|---|---|---|']
+memlines=['| 部署 | 各主机内存上限 | 各主机观测峰值（跨轮取最大） | memory.failcnt 最大值 |','|---|---|---|---|']
 for topology,e in [('sqlite','SQLite'),('single','Granatum-1'),('three','Granatum-3'),('postgres','PostgreSQL'),('mysql','MySQL'),('neon','Neon-1')]:
     records=[r for r in mem if r['topology']==topology]
     if not records:continue
     count=len(records[0]['hosts'])
     peaks=[max(int(r['hosts'][i]['stats']['memory.max_usage_in_bytes']) for r in records)/1024**2 for i in range(count)]
     limits=[records[0]['hosts'][i]['limit']/1024**2 for i in range(count)]
-    memlines.append('| %s | %s MiB | %s MiB |'%(labels[e],'/'.join('%.0f'%x for x in limits),'/'.join('%.1f'%x for x in peaks)))
+    fails=[max(int(r['hosts'][i]['stats']['memory.failcnt']) for r in records) for i in range(count)]
+    memlines.append('| %s | %s MiB | %s MiB | %s |'%(labels[e],'/'.join('%.0f'%x for x in limits),'/'.join('%.1f'%x for x in peaks),'/'.join(str(x) for x in fails)))
 longs=[r for r in rows if r['stage']=='long_reader']
 read_groups=['cold_random','warm_random','cold_range','warm_range']
 write_groups=['write_1','write_10','write_100']

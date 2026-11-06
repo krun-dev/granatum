@@ -6,7 +6,7 @@ finish on a host; compression and transfers must not overlap its timed stages.
 import argparse,gzip,hashlib,io,json,shlex,subprocess,tarfile
 from pathlib import Path
 p=argparse.ArgumentParser();p.add_argument('--manifest',type=Path,required=True);p.add_argument('--output',type=Path,required=True);a=p.parse_args()
-a.output.mkdir(parents=True,exist_ok=False);runs=json.loads(a.manifest.read_text());statuses=[];keys=set();sha=set()
+a.output.mkdir(parents=True,exist_ok=False);runs=json.loads(a.manifest.read_text());statuses=[];keys=set();sha=set();sqlite_ids=set()
 with (a.output/'samples.jsonl').open('wb') as sample_out,(a.output/'memory.jsonl').open('wb') as mem_out:
  for index,run in enumerate(runs):
   directory=run['output']+('/formal' if run['kind']=='matrix' else '')
@@ -32,6 +32,7 @@ with (a.output/'samples.jsonl').open('wb') as sample_out,(a.output/'memory.jsonl
    keys.add(key);local_keys.add(key)
    if row['stage'] not in ('archive','compact'):assert row['validation'] is True
    if row['engine'].startswith('Granatum'):sha.add(status['binary_sha256'])
+   if row['stage']=='load' and row['engine'] in ['SQLite','Granatum-1','Granatum-3']:sqlite_ids.add(row['sqlite_sourceid'])
   if run['kind']=='matrix':assert status['object_cleanup']=='verified empty'
   sample_out.write(raw);mem_out.write(memory)
   status.update(collection=dict(host=run['host'],output=directory,archive_sha256=archive_sha))
@@ -39,6 +40,7 @@ with (a.output/'samples.jsonl').open('wb') as sample_out,(a.output/'memory.jsonl
   (a.output/('run-%02d-status.json'%index)).write_text(json.dumps(status,indent=2)+'\n')
   print('COLLECTED',run['host'],directory,len(local_keys),flush=True)
 assert len(sha)==1,'Granatum binary differs across runs'
+assert len(sqlite_ids)==1,'Embedded SQLite sourceid differs across engines'
 for e in ['SQLite','Granatum-1','Granatum-3','PostgreSQL','MySQL','Neon-1']:
  for stage in ['load','cold_random','warm_random','cold_range','warm_range','write_1','write_10','write_100']:
   assert {r for engine,s,r in keys if engine==e and s==stage}==set(range(1,6)),(e,stage)
