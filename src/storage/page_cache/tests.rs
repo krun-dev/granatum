@@ -481,7 +481,6 @@ fn superseded_versions_preserve_working_set_and_physical_reader_pins() {
     assert_eq!(cache.stats().pinned_bytes, 512);
     let state = cache.pool.0.state.lock().unwrap();
     assert_eq!(state.entries.len(), 32);
-    assert_eq!(state.latest.len(), 32);
     assert!(state.clock.len() <= 1024);
     drop(state);
     // Looking up an old retained version must not replace the current candidate.
@@ -805,6 +804,9 @@ fn acknowledged_admission_preserves_proofs_pins_and_rejects_late_history() {
     assert!(!cache.try_put(first, &[1; 512]).unwrap());
     cache.confirm_visible(first, 1).unwrap();
     assert!(cache.known_at(1, 1).is_none());
+    // A late failed read / CLOCK tombstone for the old version must not
+    // remove the current candidate at the same history/page address.
+    Pool::remove(&mut cache.pool.0.state.lock().unwrap(), cache.scoped(first));
     assert_eq!(cache.known_at(2, 1).unwrap().0, second);
     assert!(cache
         .admit_committed(second, &[3; 512], crc32c::crc32c(&[3; 512]))

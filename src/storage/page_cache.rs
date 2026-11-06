@@ -11,6 +11,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
+mod index;
+use index::Candidates;
+
 const META: usize = 64;
 const HEADER: usize = 16;
 const ENTRY_CHARGE: u64 = 512;
@@ -155,9 +158,8 @@ struct Job {
 }
 #[derive(Debug, Default)]
 struct State {
-    entries: HashMap<ScopedKey, Entry>,
+    entries: Candidates,
     clock: VecDeque<ScopedKey>,
-    latest: HashMap<([u8; 32], u64), u64>,
     live_extents: HashMap<Arc<str>, usize>,
     loading: HashSet<ScopedKey>,
     queue: VecDeque<Job>,
@@ -486,7 +488,7 @@ impl PageCache {
     pub(crate) fn begin_view(&self, head: u64, pages: u32) {
         let mut state = self.pool.0.state.lock().unwrap_or_else(|e| e.into_inner());
         let cut = Arc::new(AtomicU64::new(head));
-        for (key, entry) in &mut state.entries {
+        for (key, entry) in state.entries.iter_mut() {
             if key.history == self.history
                 && key.key.version <= head
                 && key.key.page_no <= u64::from(pages)
@@ -516,7 +518,7 @@ impl PageCache {
             *current = (Arc::new(AtomicU64::new(head)), pages);
         }
         if pages < current.1 {
-            for (key, entry) in &mut state.entries {
+            for (key, entry) in state.entries.iter_mut() {
                 if key.history == self.history && key.key.page_no > u64::from(pages) {
                     entry.visible = entry.through();
                     entry.certificate = None;
@@ -524,20 +526,23 @@ impl PageCache {
             }
         }
         for number in changed {
-            let Some(&version) = state.latest.get(&(self.history, u64::from(number))) else {
+            let Some((version, entry)) = state.entries.current_mut(self.history, u64::from(number))
+            else {
                 continue;
             };
-            let key = ScopedKey {
-                history: self.history,
-                key: PageKey {
-                    version,
-                    page_no: u64::from(number),
-                },
-            };
-            if version != head || number > pages {
-                Pool::remove(&mut state, key);
-            } else if let Some(entry) = state.entries.get_mut(&key) {
+            if version == head && number <= pages {
                 entry.certificate = Some(current.0.clone());
+            } else {
+                Pool::remove(
+                    &mut state,
+                    ScopedKey {
+                        history: self.history,
+                        key: PageKey {
+                            version,
+                            page_no: u64::from(number),
+                        },
+                    },
+                );
             }
         }
         current.0.store(head, Ordering::Relaxed);
@@ -545,15 +550,11 @@ impl PageCache {
     }
     pub fn known_at(&self, view: u64, page_no: u64) -> Option<(PageKey, u32)> {
         let state = self.pool.0.state.lock().unwrap_or_else(|e| e.into_inner());
-        // There is exactly one indexed candidate per history/page. A second
-        // ordered version index duplicates latest and adds O(log N) churn to
-        // every committed page without making historical candidates available.
-        let &version = state.latest.get(&(self.history, page_no))?;
+        let (version, entry) = state.entries.current(self.history, page_no)?;
         if version > view {
             return None;
         }
         let key = PageKey { version, page_no };
-        let entry = state.entries.get(&self.scoped(key))?;
         let through = entry.through()?;
         if view > through || (version == 0 && through != view) {
             return None;
@@ -673,25 +674,22 @@ impl PageCache {
         let key = self.scoped(key);
         let pool = &self.pool.0;
         let mut state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = state.entries.get_mut(&key) {
-            if entry.digest != digest {
-                return Err("immutable PageKey has different content".into());
+        let (previous, visible) = match state.entries.current_mut(key.history, key.key.page_no) {
+            Some((version, entry)) if version == key.key.version => {
+                if entry.digest != digest {
+                    return Err("immutable PageKey has different content".into());
+                }
+                entry.referenced = true;
+                entry.visible = entry.visible.max(committed_view);
+                if entry.ram.is_some() || entry.disk.is_some() {
+                    return Ok(true);
+                }
+                (Some(version), entry.visible)
             }
-            entry.referenced = true;
-            entry.visible = entry.visible.max(committed_view);
-            if entry.ram.is_some() || entry.disk.is_some() {
-                return Ok(true);
-            }
-        }
-        let visible = state
-            .entries
-            .get(&key)
-            .and_then(|e| e.visible)
-            .max(committed_view);
-        let previous = state.latest.get(&(key.history, key.key.page_no)).copied();
-        if previous.is_some_and(|version| version > key.key.version) {
-            return Ok(false);
-        }
+            Some((version, _)) if version > key.key.version => return Ok(false),
+            Some((version, _)) => (Some(version), committed_view),
+            None => (None, committed_view),
+        };
         let old = previous.and_then(|version| {
             if version < key.key.version {
                 state.stats.superseded_pages += 1;
@@ -782,9 +780,6 @@ impl PageCache {
                 _charge: meta,
             },
         );
-        state
-            .latest
-            .insert((key.history, key.key.page_no), key.key.version);
         state.clock.push_back(key);
         state.unsealed.insert(key);
         if let Some(charge) = queue {
@@ -944,7 +939,6 @@ impl PageCache {
             let mut state = self.pool.0.state.lock().unwrap_or_else(|e| e.into_inner());
             state.entries.clear();
             state.unsealed.clear();
-            state.latest.clear();
             state.live_extents.clear();
             state.clock.clear();
             state.fds.clear();
@@ -1031,7 +1025,7 @@ impl Pool {
     fn queue_certificates(&self, history: [u8; 32]) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let mut jobs = Vec::new();
-        for (&key, entry) in &state.entries {
+        for (key, entry) in state.entries.iter() {
             if key.history != history
                 || entry.disk.is_none()
                 || entry.certificate.is_none()
@@ -1054,7 +1048,7 @@ impl Pool {
         state.queue.extend(jobs);
     }
     fn supersede(state: &mut State, key: ScopedKey) -> bool {
-        let Some(&version) = state.latest.get(&(key.history, key.key.page_no)) else {
+        let Some(version) = state.entries.version(key) else {
             return true;
         };
         if version > key.key.version {
@@ -1084,14 +1078,11 @@ impl Pool {
         if let Some(location) = &entry.disk {
             Self::unindex_location(state, location);
         }
-        if state.latest.get(&(key.history, key.key.page_no)) == Some(&key.key.version) {
-            state.latest.remove(&(key.history, key.key.page_no));
-        }
         // Leave cheap CLOCK tombstones, compacting only amortized. Filtering
         // the whole directory on every commit would make writes O(cache size).
         if state.clock.len() > state.entries.len().saturating_mul(2).max(1024) {
             state.clock.clear();
-            state.clock.extend(state.entries.keys().copied());
+            state.clock.extend(state.entries.keys());
         }
         Some(entry)
     }
@@ -1117,7 +1108,6 @@ impl Pool {
                         Self::unindex_location(state, location);
                     }
                 }
-                state.latest.remove(&(key.history, key.key.page_no));
                 return;
             }
             let released = entry.ram.take().is_some();
@@ -1264,7 +1254,7 @@ impl Pool {
         let mut copies = Vec::new();
         {
             let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            for (&key, entry) in &state.entries {
+            for (key, entry) in state.entries.iter() {
                 let Some(location) = &entry.disk else {
                     continue;
                 };
@@ -1770,9 +1760,6 @@ impl Pool {
                             _charge: charge,
                         },
                     );
-                    state
-                        .latest
-                        .insert((key.history, key.key.page_no), key.key.version);
                     state.clock.push_back(key);
                 }
                 let entry = state.entries.get_mut(&key).unwrap();
