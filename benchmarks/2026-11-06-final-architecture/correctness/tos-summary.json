@@ -1,0 +1,44 @@
+[
+  {
+    "name": "app::manager::tests::region_journal_s3_roundtrip_recovers_two_databases",
+    "returncode": 0,
+    "test_binary_sha256": "c94b6bc41c062b84132134d05243470c6afdca40b43a3deae521be8c69667475",
+    "prefix": "database-benchmarks/runs/6ebafbe2d5a34d0c9e919ba7aa906035",
+    "object_cleanup": "verified empty"
+  },
+  {
+    "name": "app::manager::tests::region_journal_s3_roundtrip_recovers_multiple_regions",
+    "returncode": 0,
+    "test_binary_sha256": "c94b6bc41c062b84132134d05243470c6afdca40b43a3deae521be8c69667475",
+    "prefix": "database-benchmarks/runs/4ae781a3160f4b7db5e2710ef3bda8f3",
+    "object_cleanup": "verified empty"
+  },
+  {
+    "name": "app::manager::tests::region_journal_s3_roundtrip_three_layer_background_reads_survive_restart",
+    "returncode": 0,
+    "test_binary_sha256": "c94b6bc41c062b84132134d05243470c6afdca40b43a3deae521be8c69667475",
+    "prefix": "database-benchmarks/runs/e36b9f51bd4445abadc5e08819368765",
+    "object_cleanup": "verified empty"
+  },
+  {
+    "name": "app::manager::tests::region_journal_s3_roundtrip_compaction_keeps_old_readers_and_reopens_from_bundles",
+    "returncode": 0,
+    "test_binary_sha256": "c94b6bc41c062b84132134d05243470c6afdca40b43a3deae521be8c69667475",
+    "prefix": "database-benchmarks/runs/600d3acb04cd4b6193e957233f60444b",
+    "object_cleanup": "verified empty"
+  },
+  {
+    "name": "app::manager::tests::region_journal_s3_roundtrip_formal_recovery_pitr_and_request_receipts",
+    "returncode": 0,
+    "test_binary_sha256": "c94b6bc41c062b84132134d05243470c6afdca40b43a3deae521be8c69667475",
+    "prefix": "database-benchmarks/runs/f9ada7b08d5b45cc9c1b08a78ec7fbb8",
+    "object_cleanup": "verified empty"
+  },
+  {
+    "name": "keeper::node::tests::physical_history_gc_s3_roundtrip_after_all_local_state_is_lost",
+    "returncode": 0,
+    "test_binary_sha256": "c94b6bc41c062b84132134d05243470c6afdca40b43a3deae521be8c69667475",
+    "prefix": "database-benchmarks/runs/46f9f6433b0f406fbbe47e2cc562c6bc",
+    "object_cleanup": "verified empty"
+  }
+]

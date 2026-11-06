@@ -1,0 +1,21 @@
+   Compiling granatum v0.1.0 (/Users/phantooom/work/krun-dev/granatum-read-path-design-20261105)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 10.45s
+     Running unittests src/lib.rs (target/debug/deps/granatum-b4a939be18f63d29)
+
+running 1 test
+
+thread 'storage::page_cache::tests::fragmented_large_extents_retain_the_current_working_set_after_reopen' (36997724) panicked at src/storage/page_cache/tests.rs:756:9:
+assertion `left == right` failed: page 4 lost
+  left: None
+ right: Some(PageKey { version: 7, page_no: 4 })
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test storage::page_cache::tests::fragmented_large_extents_retain_the_current_working_set_after_reopen ... FAILED
+
+failures:
+
+failures:
+    storage::page_cache::tests::fragmented_large_extents_retain_the_current_working_set_after_reopen
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 290 filtered out; finished in 0.85s
+
+error: test failed, to rerun pass `--lib`

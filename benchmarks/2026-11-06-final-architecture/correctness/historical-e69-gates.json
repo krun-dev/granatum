@@ -1,0 +1,22 @@
+{
+  "status": "passed",
+  "source": "e69c38e087fb61341d9a5503c17f13b59ea6a67c",
+  "binary_sha256": "8440eb3374fc07f8ffc77992c530f008d105a8da3a4ebdee856851db8aedf467",
+  "macos_tests": 288,
+  "linux_tests": 283,
+  "sqltest": {
+    "total": 2051,
+    "passed": 2030,
+    "failed": 0,
+    "skipped": 21,
+    "errors": 0,
+    "duration_ms": 154425
+  },
+  "tos_tests": 6,
+  "minio_ci_run": 42170136887,
+  "minio_ci_job": 127735778996,
+  "clippy": "passed",
+  "fmt": "passed",
+  "large_transaction": "passed",
+  "cumulative_journal": "passed"
+}

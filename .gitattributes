@@ -1,2 +1,3 @@
 vendor/sqlite/* linguist-vendored
 vendor/sqlite/* -whitespace
+benchmarks/2026-11-06-final-architecture/correctness/*.log -whitespace
