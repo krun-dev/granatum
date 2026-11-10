@@ -62,6 +62,35 @@ def summary(root, records):
     (root / 'summary.md').write_text('\n'.join(lines) + '\n')
 
 
+def clear_compute_page_cache(root, case):
+    """Drop the Compute node-pages disk cache the way benchmark-final-architecture.py does.
+
+    Page cache keys are immutable page versions, so a Keeper restart alone no
+    longer invalidates them; cold stages must explicitly remove the extents."""
+    import fcntl
+    import re
+    found = 0
+    for limits in case.rglob('LIMITS'):
+        directory = limits.parent
+        directory.resolve().relative_to(root.resolve())
+        if any(x.is_symlink() for x in directory.rglob('*')):
+            raise RuntimeError('symlink cache')
+        with (directory / 'CONTROL').open('r+b') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            for owner in (directory / 'owners').iterdir():
+                with owner.open('r+b') as owner_lock:
+                    fcntl.flock(owner_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            for extent in (directory / 'extents').iterdir():
+                if not re.fullmatch(r'[0-9a-f]{32}-[0-9a-f]{8}-[0-9a-f]{16}\.(data|proof|part)', extent.name):
+                    raise RuntimeError('unknown cache entry')
+                with extent.open('r+b') as extent_lock:
+                    fcntl.flock(extent_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    extent.unlink()
+        found += 1
+    if not found:
+        raise RuntimeError('cold cache was not found')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-keepers', nargs=3, help='three hosts for topology three; one remains local')
@@ -411,6 +440,7 @@ def main():
                             nodes.start(False)
                         else:
                             nodes.restart(False)
+                        clear_compute_page_cache(root, case)
                     execute(mode, stage, action, case, repeat, count, BENCH_ROTATE_BYTES=1, GRANATUM_WAL_IDLE_ROTATION_BYTES=1, BENCH_RANGE=1000)
                     if nodes and args.cache_reuse_probes:
                         execute(mode, stage + '_compute_restart', action, case, repeat, count, BENCH_ROTATE_BYTES=1, GRANATUM_WAL_IDLE_ROTATION_BYTES=1, BENCH_RANGE=1000)
