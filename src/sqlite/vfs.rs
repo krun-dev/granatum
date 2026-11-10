@@ -30,6 +30,12 @@ struct RemoteFile {
     // Successful writes since the last capture, not the physical WAL length:
     // SQLite restarts a WAL by overwriting its header without truncating it.
     wal_written_end: u64,
+    // In-memory mirror of the uncaptured WAL bytes (header + new frames),
+    // filled by xWrite so xSync never reads the disposable local WAL back.
+    // Overwrites at the same offset replace the mirrored bytes, matching the
+    // file semantics FULL synchronous mode relies on for repeated commit
+    // frames. All-zero init keeps the empty Vec valid for the C-side memset.
+    wal_capture: Vec<u8>,
     mmap_limit: i64,
 }
 
@@ -260,37 +266,32 @@ unsafe fn capture_commits(file: &mut RemoteFile) -> c_int {
     }
     let methods = unsafe { file.methods() };
     let runtime = unsafe { file.runtime() };
-    let mut sqlite_size = 0_i64;
-    let Some(file_size) = methods.xFileSize else {
-        return ffi::SQLITE_IOERR_FSTAT;
-    };
-    let rc = unsafe { file_size(file.real, &mut sqlite_size) };
-    if rc != ffi::SQLITE_OK {
-        return rc;
-    }
-    if sqlite_size == 0 {
-        return ffi::SQLITE_OK;
-    }
-    if sqlite_size < 32
-        || (sqlite_size as u64) < file.wal_written_end
-        || sqlite_size as u64 > runtime.max_compute_wal_bytes()
+    let capture_len = file.wal_capture.len() as u64;
+    if capture_len < file.wal_written_end
+        || file.wal_written_end < 32
+        || file.wal_written_end > runtime.max_compute_wal_bytes()
     {
         return ffi::SQLITE_IOERR_DATA;
     }
-    let Some(read) = methods.xRead else {
-        return ffi::SQLITE_IOERR_READ;
-    };
     let mut header = [0_u8; 32];
     let rc = unsafe {
-        read(
-            file.real,
-            header.as_mut_ptr().cast::<c_void>(),
-            header.len() as c_int,
-            0,
-        )
+        match methods.xRead {
+            Some(read) => read(
+                file.real,
+                header.as_mut_ptr().cast::<c_void>(),
+                header.len() as c_int,
+                0,
+            ),
+            None => return ffi::SQLITE_IOERR_READ,
+        }
     };
     if rc != ffi::SQLITE_OK {
         return rc;
+    }
+    // The mirror already holds the authoritative bytes; the file read only
+    // proves the underlying handle still serves the same header.
+    if &file.wal_capture[..32] != header {
+        return ffi::SQLITE_IOERR_DATA;
     }
     let parsed_header = match parse_wal_header(&header) {
         Ok(header) => header,
@@ -298,6 +299,7 @@ unsafe fn capture_commits(file: &mut RemoteFile) -> c_int {
     };
     let (last_frame, prior_salt, prior_checksum, poisoned) = {
         let state = runtime.lock_state();
+
         (
             state.last_frame,
             state.wal_salt,
@@ -316,23 +318,19 @@ unsafe fn capture_commits(file: &mut RemoteFile) -> c_int {
     else {
         return ffi::SQLITE_OK;
     };
-    let mut tail = vec![0_u8; tail_len];
-    let rc = unsafe {
-        read(
-            file.real,
-            tail.as_mut_ptr().cast::<c_void>(),
-            tail.len() as c_int,
-            tail_offset,
-        )
+    let (Ok(tail_offset), Ok(tail_len)) =
+        (usize::try_from(tail_offset), usize::try_from(tail_len))
+    else {
+        return ffi::SQLITE_IOERR_DATA;
     };
-    if rc != ffi::SQLITE_OK {
-        return rc;
+    if tail_offset + tail_len > file.wal_capture.len() {
+        return ffi::SQLITE_IOERR_DATA;
     }
 
     let captured = match decode_new_wal_frames(
         &header,
         parsed_header,
-        &tail,
+        &file.wal_capture[tail_offset..tail_offset + tail_len],
         last_frame,
         prior_salt,
         prior_checksum,
@@ -350,6 +348,9 @@ unsafe fn capture_commits(file: &mut RemoteFile) -> c_int {
         &captured.payload,
     ) {
         Ok(()) => {
+            // Keep the mirrored bytes: the next frames overwrite their own
+            // offsets, and the retained header spare a re-read; only the
+            // high-water mark resets.
             file.wal_written_end = 0;
             crate::support::failpoint::crash("compute-after-keeper-commit");
             ffi::SQLITE_OK
@@ -443,6 +444,7 @@ unsafe extern "C" fn remote_close(file: *mut ffi::sqlite3_file) -> c_int {
             unsafe { file.runtime() }.release_temp_file(file.temp_size);
             file.temp_size = 0;
         }
+
         unsafe { ffi::sqlite3_free(file.real.cast::<c_void>()) };
         file.real = ptr::null_mut();
         if !file.main_handle.is_null() {
@@ -597,11 +599,15 @@ unsafe extern "C" fn remote_write(
             }
             if rc == ffi::SQLITE_OK {
                 if file.is_wal() {
+                    let previous_end = file.wal_written_end;
                     file.wal_written_end = if offset == 0 && amount == 32 {
                         end
                     } else {
                         file.wal_written_end.max(end)
                     };
+mirror_wal_write(file, offset as u64, previous_end, unsafe {
+                        slice::from_raw_parts(buffer.cast::<u8>(), amount as usize)
+                    });
                 }
                 let mut state = unsafe { file.runtime() }.lock_state();
                 if file.is_wal() {
@@ -678,10 +684,32 @@ unsafe extern "C" fn remote_truncate(file: *mut ffi::sqlite3_file, size: i64) ->
         }
         if rc == ffi::SQLITE_OK && file.is_wal() {
             file.wal_written_end = file.wal_written_end.min(size as u64);
+            if file.wal_capture.len() as u64 > file.wal_written_end {
+                file.wal_capture.truncate(file.wal_written_end as usize);
+            }
             unsafe { file.runtime() }.lock_state().wal_truncates += 1;
         }
         rc
     })
+}
+
+/// Mirror a successful WAL xWrite into the in-memory capture buffer.
+///
+/// The buffer holds `wal_written_end` bytes of the uncaptured WAL (header at
+/// offset 0 plus every frame since the last capture). Appends extend it;
+/// same-offset overwrites (FULL-mode commit-frame rewrites, WAL header
+/// restarts) replace bytes in place, exactly like the underlying file.
+fn mirror_wal_write(file: &mut RemoteFile, offset: u64, previous_end: u64, bytes: &[u8]) {
+    let end = offset + bytes.len() as u64;
+    if end > file.wal_capture.len() as u64 {
+        file.wal_capture.resize(end as usize, 0);
+    }
+    file.wal_capture[offset as usize..end as usize].copy_from_slice(bytes);
+    if previous_end > end {
+        // A WAL header rewrite resets the logical stream even though the file
+        // is not truncated; stale mirrored frames must not survive capture.
+        file.wal_capture.truncate(end as usize);
+    }
 }
 
 unsafe extern "C" fn remote_sync(file: *mut ffi::sqlite3_file, flags: c_int) -> c_int {
