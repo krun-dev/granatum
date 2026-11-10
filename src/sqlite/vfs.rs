@@ -65,7 +65,10 @@ impl RemoteFile {
             != 0
     }
 
-    unsafe fn runtime(&self) -> &Runtime {
+    unsafe fn runtime(&self) -> &'static Runtime {
+        // The VfsContext outlives every registered file; rebinding the
+        // reference away from &self lets capture code mutate the mirror while
+        // still holding the runtime handle.
         unsafe { &(*self.context).runtime }
     }
 }
@@ -123,7 +126,10 @@ struct CapturedCommit {
     end_frame: u32,
     page_size: u32,
     db_pages: u32,
-    payload: Vec<u8>,
+    /// Full bytes of a final commit frame whose physical write only partially
+    /// reached the WAL (sector-aligned rewrite). The caller completes the
+    /// mirror with these bytes so the capture prefix is contiguous.
+    reconstructed: Option<Vec<u8>>,
 }
 
 fn parse_wal_header(header: &[u8; 32]) -> Result<ParsedWalHeader, c_int> {
@@ -159,7 +165,7 @@ fn parse_wal_header(header: &[u8; 32]) -> Result<ParsedWalHeader, c_int> {
 }
 
 fn decode_new_wal_frames(
-    header_bytes: &[u8; 32],
+    _header_bytes: &[u8; 32],
     header: ParsedWalHeader,
     tail: &[u8],
     last_frame: u32,
@@ -226,9 +232,7 @@ fn decode_new_wal_frames(
             return Err(ffi::SQLITE_IOERR_DATA);
         }
     }
-    let mut payload = Vec::with_capacity(32 + committed_new_frames * header.frame_size);
-    payload.extend_from_slice(header_bytes);
-    payload.extend_from_slice(&tail[..committed_new_frames * header.frame_size]);
+    let mut reconstructed: Option<Vec<u8>> = None;
     if !partial.is_empty() && !stopped_at_stale_tail {
         let template = commit_template.ok_or(ffi::SQLITE_IOERR_DATA)?;
         let mut padding = template;
@@ -240,7 +244,7 @@ fn decode_new_wal_frames(
         if partial != &padding[..partial.len()] {
             return Err(ffi::SQLITE_IOERR_DATA);
         }
-        payload.extend_from_slice(&padding);
+        reconstructed = Some(padding);
         committed_new_frames = committed_new_frames
             .checked_add(1)
             .ok_or(ffi::SQLITE_IOERR_DATA)?;
@@ -256,7 +260,7 @@ fn decode_new_wal_frames(
         end_frame,
         page_size: header.page_size,
         db_pages: last_db_pages,
-        payload,
+        reconstructed,
     }))
 }
 
@@ -339,14 +343,38 @@ unsafe fn capture_commits(file: &mut RemoteFile) -> c_int {
         Ok(None) => return ffi::SQLITE_OK,
         Err(rc) => return rc,
     };
+    // Complete the mirror when the physical write of the final commit frame
+    // only partially landed; the reconstructed bytes are authoritative.
+    if let Some(frame) = &captured.reconstructed {
+        let end = 32_u64 + u64::from(captured.end_frame) * (24 + captured.page_size as u64);
+        file.wal_capture.resize(end as usize, 0);
+        let start = end - frame.len() as u64;
+        file.wal_capture[start as usize..end as usize].copy_from_slice(frame);
+        file.wal_written_end = file.wal_written_end.max(end);
+    }
+    // Protocol payload layout is [32-byte header | this transaction's frames];
+    // the mirror is physical ([header | all frames since the last reset]), so
+    // transactions past the first still need one exact-size splice. The win
+    // over HEAD is the dropped read-back IO, not zero-copy.
+    let frame_size = 24 + captured.page_size as usize;
+    let first_frame_offset = 32 + (captured.start_frame as usize - 1) * frame_size;
+    let payload_end = first_frame_offset
+        + (captured.end_frame as usize - captured.start_frame as usize + 1) * frame_size;
+    if payload_end > file.wal_capture.len() {
+        return ffi::SQLITE_IOERR_DATA;
+    }
+    let mut payload = Vec::with_capacity(32 + payload_end - first_frame_offset);
+    payload.extend_from_slice(&file.wal_capture[..32]);
+    payload.extend_from_slice(&file.wal_capture[first_frame_offset..payload_end]);
     crate::support::failpoint::crash("compute-before-keeper-commit");
-    match runtime.append_record(
+    let result = runtime.append_record(
         captured.start_frame,
         captured.end_frame,
         captured.page_size,
         captured.db_pages,
-        &captured.payload,
-    ) {
+        &payload,
+    );
+    match result {
         Ok(()) => {
             // Keep the mirrored bytes: the next frames overwrite their own
             // offsets, and the retained header spare a re-read; only the
