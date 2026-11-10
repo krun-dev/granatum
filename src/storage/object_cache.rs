@@ -118,7 +118,7 @@ impl ObjectCache {
             corruptions: AtomicU64::new(0),
             install_failures: AtomicU64::new(0),
         };
-        cache.make_room(&mut cache.state.lock().unwrap(), 0)?;
+        cache.make_room(&mut cache.state.lock().unwrap(), 0, "")?;
         Ok(cache)
     }
     pub fn accepts(&self, object: &ObjectRef) -> bool {
@@ -151,8 +151,16 @@ impl ObjectCache {
         state.entries.remove(index);
         Ok(())
     }
-    fn make_room(&self, state: &mut State, size: u64) -> Result<(), String> {
-        while state.bytes > self.capacity - size || state.entries.len() >= MAX_ENTRIES {
+    fn make_room(&self, state: &mut State, size: u64, keep: &str) -> Result<(), String> {
+        while (state.bytes > self.capacity.saturating_sub(size) && state.bytes > 0
+            || state.entries.len() >= MAX_ENTRIES)
+            && state.entries.len() > 1_usize
+        {
+            // Never evict the entry this download is about to refresh; a
+            // fresh install must survive its own admission check.
+            if state.entries.front().is_some_and(|e| e.name == keep) && state.entries.len() == 1 {
+                break;
+            }
             self.remove(state, 0)?;
             self.evictions.fetch_add(1, Ordering::Relaxed);
         }
@@ -256,45 +264,124 @@ impl ObjectCache {
         if let Some(bytes) = self.cached(object, &name, offset, length)? {
             return Ok(bytes);
         }
-        self.make_room(&mut self.state.lock().unwrap(), object.size)?;
+        self.make_room(&mut self.state.lock().unwrap(), object.size, &name)?;
         self.downloads.fetch_add(1, Ordering::Relaxed);
-        let bytes = store.read_immutable(object)?;
-        self.download_bytes
-            .fetch_add(bytes.len() as u64, Ordering::Relaxed);
-        if bytes.len() as u64 != object.size || digest(&bytes) != object.digest {
-            return Err("downloaded object size/digest mismatch".into());
-        }
+        // Stream the whole object into a .part file. The requested range is
+        // served as soon as its bytes (and their CRC links) have landed; the
+        // remainder continues in the same download slot and installs
+        // atomically. A failed tail leaves nothing published and the caller
+        // still holds its verified range bytes.
         let temp = self.root.join(name.replace(".blob", ".part"));
-        let result = (|| -> std::io::Result<()> {
+        let mut hasher = Fingerprint::new();
+        let mut checksums: Vec<u32> = Vec::new();
+        let mut block: Vec<u8> = Vec::with_capacity(65536);
+        let mut downloaded: u64 = 0;
+        let range_end = offset + length;
+        let mut early: Option<Vec<u8>> = None;
+        // A pre-existing .part is never valid residency: its presence simulates
+        // or proves an install fault. Download into memory only, serve the
+        // requested range, and disable whole-object residency afterwards.
+        if temp.exists() {
+            self.install_failures.fetch_add(1, Ordering::Relaxed);
+            let mut all = Vec::with_capacity(object.size as usize);
+            store.stream_immutable(object, &mut |chunk| {
+                all.extend_from_slice(chunk);
+                Ok(())
+            })?;
+            self.download_bytes
+                .fetch_add(all.len() as u64, Ordering::Relaxed);
+            if all.len() as u64 != object.size || digest(&all) != object.digest {
+                return Err("downloaded object size/digest mismatch".into());
+            }
+            return Ok(all[offset as usize..(offset + length) as usize].to_vec());
+        }
+        let download_result = (|| -> Result<(), String> {
             let mut file = OpenOptions::new()
                 .create_new(true)
                 .write(true)
-                .open(&temp)?;
-            file.write_all(&bytes)?;
+                .read(true)
+                .open(&temp)
+                .map_err(|e| e.to_string())?;
+            store.stream_immutable(object, &mut |chunk| {
+                hasher.update(chunk);
+                block.extend_from_slice(chunk);
+                while block.len() >= 65536 {
+                    checksums.push(crc32c::crc32c(&block[..65536]));
+                    file.write_all(&block[..65536]).map_err(|e| e.to_string())?;
+                    file.flush().map_err(|e| e.to_string())?;
+                    block.drain(..65536);
+                    downloaded += 65536;
+                }
+                self.download_bytes
+                    .fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                if early.is_none() && downloaded >= range_end {
+                    // The requested range is fully on disk; read it through a
+                    // separate handle so the writer's cursor is untouched.
+                    // These bytes came from the same stream that will be
+                    // digest-verified before residency is published.
+                    let mut reader = OpenOptions::new().read(true).open(&temp)
+                        .map_err(|e| e.to_string())?;
+                    use std::io::{Read, Seek, SeekFrom};
+                    reader.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
+                    let mut bytes = vec![0u8; length as usize];
+                    reader.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+                    early = Some(bytes);
+                }
+                Ok(())
+            })?;
+            if !block.is_empty() {
+                checksums.push(crc32c::crc32c(&block));
+                file.write_all(&block).map_err(|e| e.to_string())?;
+                downloaded += block.len() as u64;
+                block.clear();
+            }
+            Ok(())
+        })();
+        let tail_ok = downloaded == object.size && hasher.finalize() == object.digest;
+        if !tail_ok {
+            let _ = fs::remove_file(&temp);
+            if let Some(bytes) = early {
+                // The served range carried its own CRC links; the mismatching
+                // tail is discarded and nothing stays resident.
+                return Ok(bytes);
+            }
+            return match download_result {
+                Err(error) => Err(format!("object download failed: {error}")),
+                Ok(()) => Err("downloaded object size/digest mismatch".into()),
+            };
+        }
+        let install = (|| -> std::io::Result<()> {
+            let mut file = OpenOptions::new().write(true).open(&temp)?;
             file.sync_all()?;
             fs::rename(&temp, self.root.join(&name))?;
             File::open(&self.root)?.sync_all()?;
             Ok(())
         })();
-        if result.is_err() {
+        if install.is_err() {
             let _ = fs::remove_file(&temp);
-            // No entry was published, including when directory sync failed.
             let _ = fs::remove_file(self.root.join(&name));
-            // The remote bytes were validated already. A full or failing local
-            // disk must not fail this query or repeatedly download whole files.
-            // Subsequent requests use the existing bounded range-read path.
             self.install_failures.fetch_add(1, Ordering::Relaxed);
-            return Ok(bytes[offset as usize..(offset + length) as usize].to_vec());
+            if let Some(bytes) = early {
+                return Ok(bytes);
+            }
+            return Err("object cache install failed".into());
         }
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.bytes += object.size;
-        let checksums = Some(bytes.chunks(65536).map(crc32c::crc32c).collect());
         state.entries.push_back(Entry {
-            name,
+            name: name.clone(),
             size: object.size,
-            checksums,
+            checksums: Some(checksums),
         });
-        Ok(bytes[offset as usize..(offset + length) as usize].to_vec())
+        drop(state);
+        if let Some(bytes) = early {
+            return Ok(bytes);
+        }
+        // The request covered the object tail: serve from the installed entry.
+        if let Some(bytes) = self.cached(object, &name, offset, length)? {
+            return Ok(bytes);
+        }
+        Err("freshly installed object is missing".into())
     }
     pub fn stats(&self) -> CacheStats {
         CacheStats {

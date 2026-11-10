@@ -491,6 +491,32 @@ impl ObjectStore for crate::storage::s3::S3Store {
     fn cache_namespace(&self) -> Option<String> {
         Some(self.inner.namespace.clone())
     }
+    fn stream_immutable(
+        &self,
+        object: &crate::model::objects::ObjectRef,
+        consume: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        use std::io::Read;
+        // No retry: verified bytes may already have reached the consumer.
+        let reader = self.inner.op.reader(&object.key).map_err(|e| e.to_string())?;
+        let mut stream = reader
+            .into_std_read(0..object.size)
+            .map_err(|e| e.to_string())?;
+        let mut remaining = object.size;
+        let mut buffer = [0; 64 * 1024];
+        while remaining > 0 {
+            let size = remaining.min(buffer.len() as u64) as usize;
+            let n = stream
+                .read(&mut buffer[..size])
+                .map_err(|e| e.to_string())?;
+            if n == 0 {
+                return Err("short immutable object stream".into());
+            }
+            consume(&buffer[..n])?;
+            remaining -= n as u64;
+        }
+        Ok(())
+    }
     fn read_immutable(&self, object: &crate::model::objects::ObjectRef) -> Result<Vec<u8>, String> {
         crate::support::rotation::measure_read(
             crate::support::rotation::Read::S3Range,

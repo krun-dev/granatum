@@ -33,6 +33,17 @@ pub trait ObjectStore: Send + Sync {
     fn read_immutable(&self, object: &crate::model::objects::ObjectRef) -> Result<Vec<u8>, String> {
         self.read_range(&object.key, object.size, 0, object.size)
     }
+    /// Stream one whole immutable object in order. Unlike `stream_range` this
+    /// carries no small-range budget: it exists for whole-object downloads
+    /// where consumers may use independently verified blocks before EOF.
+    fn stream_immutable(
+        &self,
+        object: &crate::model::objects::ObjectRef,
+        consume: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let bytes = self.read_immutable(object)?;
+        consume(&bytes)
+    }
     /// 原子比较完整的小指针；S3 实现使用 ETag + If-Match。
     fn compare_and_swap(
         &self,

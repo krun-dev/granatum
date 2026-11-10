@@ -95,8 +95,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-keepers', nargs=3, help='three hosts for topology three; one remains local')
     parser.add_argument('--keeper-port', type=int, default=29451)
-    parser.add_argument('--base-disk-cache-mib', type=int, default=0,
-                        help='opt-in Keeper immutable Base object cache; zero disables it')
+    parser.add_argument('--base-disk-cache-mib', type=int, default=1024,
+                        help='Keeper immutable Base object cache in MiB; zero disables it')
     parser.add_argument('--cache-reuse-probes', action='store_true',
                         help='clear disk cache per cold stage; repeat with fresh Compute and restarted Keepers')
     parser.add_argument('--fast-window-mib', type=int, default=0, choices=[0, 1, 2, 4, 8])
