@@ -18,3 +18,4 @@ __pycache__/
 /benchmarks/results/
 
 .native-checkpoint-failpoint-state/
+.benchmark-source.json
