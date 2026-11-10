@@ -4,6 +4,7 @@ mod benchmark;
 mod cluster;
 mod compaction;
 mod config;
+mod gateway;
 mod history_gc;
 mod network;
 mod recovery;
@@ -109,6 +110,10 @@ struct RegionService {
     rpc_requests: AtomicU64,
     fetch_rpc_requests: AtomicU64,
     page_read_requests: AtomicU64,
+    /// Group-commit gateway: concurrent Commit RPCs share one Raft
+    /// append/fsync/replication. Bounded wait, no protocol changes beyond the
+    /// CommitBatch Raft command.
+    commit_gateway: std::sync::Arc<crate::keeper::node::gateway::CommitGateway>,
 }
 
 pub struct KeeperHost {
@@ -1012,6 +1017,7 @@ async fn open_region(
         rpc_requests: AtomicU64::new(0),
         fetch_rpc_requests: AtomicU64::new(0),
         page_read_requests: AtomicU64::new(0),
+        commit_gateway: std::sync::Arc::new(gateway::CommitGateway::new()),
     }))
 }
 

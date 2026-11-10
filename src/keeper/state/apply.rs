@@ -779,6 +779,15 @@ impl PersistentStateMachine {
                     self.apply_region_commit(region, request, log_id, changes),
                 )?)
             }
+            (GroupState::Region(region), RaftAppRequest::CommitBatch { requests }) => {
+                let mut receipts = Vec::with_capacity(requests.len());
+                for request in requests {
+                    receipts.push(finish_apply_result(self.apply_region_commit(
+                        region, request, log_id, changes,
+                    ))?);
+                }
+                RaftAppResponse::CommitBatch(receipts)
+            }
             (
                 GroupState::Region(region),
                 RaftAppRequest::FreezeGeneration {

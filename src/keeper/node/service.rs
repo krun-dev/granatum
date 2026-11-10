@@ -1,6 +1,6 @@
 //! RPC routing, linearizable reads and Region command dispatch.
 use super::*;
-use crate::keeper::client::CommitStatus;
+use crate::keeper::client::{AppendCommitRequest, CommitStatus};
 use crate::model::protocol::WalTxnRecordV1;
 impl KeeperService {
     pub(super) fn region(&self, region_id: u64) -> Result<Arc<RegionService>, RpcError> {
@@ -74,6 +74,9 @@ impl KeeperService {
         };
         let region = self.region(region_id)?;
         region.rpc_requests.fetch_add(1, Ordering::Relaxed);
+        if let RpcRequest::AppendCommit { request, .. } = request {
+            return region.commit_through_gateway(request).await;
+        }
         region.dispatch(request).await
     }
 }
@@ -116,12 +119,31 @@ impl RegionService {
         request: RaftAppRequest,
         deadline: tokio::time::Instant,
     ) -> Result<RaftAppResponse, RpcError> {
-        // A conservative envelope allowance avoids proposing a large WAL only
-        // to reject it at apply. The replicated exact-byte check remains final.
-        let mut required = match &request {
+        let required = match &request {
             RaftAppRequest::Commit { request } => request.command.len() as u64 + 1024,
+            RaftAppRequest::CommitBatch { requests } => {
+                requests.iter().map(|r| r.command.len() as u64 + 1024).sum()
+            }
             _ => 0,
         };
+        self.write_region_with_required(request, required, deadline).await
+    }
+    /// Batch variant: `required` is the batch's total envelope so the
+    /// admission precheck judges the whole batch before replication.
+    pub(super) async fn write_batch_until(
+        &self,
+        request: RaftAppRequest,
+        required: u64,
+        deadline: tokio::time::Instant,
+    ) -> Result<RaftAppResponse, RpcError> {
+        self.write_region_with_required(request, required, deadline).await
+    }
+    async fn write_region_with_required(
+        &self,
+        request: RaftAppRequest,
+        mut required: u64,
+        deadline: tokio::time::Instant,
+    ) -> Result<RaftAppResponse, RpcError> {
         loop {
             if required > 0 {
                 let mut waiting = None;
@@ -156,25 +178,46 @@ impl RegionService {
                     // before timeout, not on every capacity poll.
                     if !checked_status || tokio::time::Instant::now() >= deadline {
                         self.linearizable_region().await?;
-                        if let RaftAppRequest::Commit { request } = &request {
-                            let identity = WalTxnRecordV1::encoded_identity(&request.command)
-                                .map_err(RpcError::Protocol)?;
-                            let term = self.region_raft.metrics().borrow().current_term;
-                            match self.region_state.commit_status(request, &identity, term).await? {
-                        CommitStatus::Committed(mut receipt) => {
-                            receipt.leader_id = self.node_id;
-                            receipt.term = term.max(1);
-                            return Ok(RaftAppResponse::Commit(Ok(receipt)));
+                        let term = self.region_raft.metrics().borrow().current_term;
+                        match &request {
+                            RaftAppRequest::Commit { request } => {
+                                let identity = WalTxnRecordV1::encoded_identity(&request.command)
+                                    .map_err(RpcError::Protocol)?;
+                                match self.region_state.commit_status(request, &identity, term).await? {
+                                    CommitStatus::Committed(mut receipt) => {
+                                        receipt.leader_id = self.node_id;
+                                        receipt.term = term.max(1);
+                                        return Ok(RaftAppResponse::Commit(Ok(receipt)));
+                                    }
+                                    CommitStatus::Expired { .. } | CommitStatus::Unknown => return Err(RpcError::OutcomeUnknown(
+                                        "cannot establish original commit outcome during archive admission".into())),
+                                    CommitStatus::Absent { .. } => {}
+                                }
+                            }
+                            // A batch under admission pressure resolves per request:
+                            // an already-committed entry returns its receipt;
+                            // absent entries keep waiting with the batch.
+                            RaftAppRequest::CommitBatch { requests } if requests.len() == 1 => {
+                                let request = &requests[0];
+                                let identity = WalTxnRecordV1::encoded_identity(&request.command)
+                                    .map_err(RpcError::Protocol)?;
+                                match self.region_state.commit_status(request, &identity, term).await? {
+                                    CommitStatus::Committed(mut receipt) => {
+                                        receipt.leader_id = self.node_id;
+                                        receipt.term = term.max(1);
+                                        return Ok(RaftAppResponse::CommitBatch(vec![Ok(receipt)]));
+                                    }
+                                    CommitStatus::Expired { .. } | CommitStatus::Unknown => return Err(RpcError::OutcomeUnknown(
+                                        "cannot establish original commit outcome during archive admission".into())),
+                                    CommitStatus::Absent { .. } => {}
+                                }
+                            }
+                            _ => {}
                         }
-                        CommitStatus::Expired { .. } | CommitStatus::Unknown => return Err(RpcError::OutcomeUnknown(
-                            "cannot establish original commit outcome during archive admission".into())),
-                        CommitStatus::Absent { .. } => {}
-                    }
-                        }
-                        checked_status = true;
+                        checked_status = true
                     }
                     if required > limit || tokio::time::Instant::now() >= deadline {
-                        return Err(RpcError::ArchiveBackpressure {
+return Err(RpcError::ArchiveBackpressure {
                             unarchived_bytes: journal.unarchived_bytes,
                             attempted_bytes: required,
                             limit_bytes: limit,
@@ -741,4 +784,55 @@ where
     // Once client_write has been submitted, a fatal/channel error cannot prove that it did not
     // commit. The caller must resolve the request id before retrying.
     RpcError::OutcomeUnknown(format!("Region Raft client_write failed: {error:?}"))
+}
+
+impl RegionService {
+    /// Group-commit entry: concurrent AppendCommit RPCs share one Raft
+    /// append/fsync/replication through the CommitBatch command. Falls back
+    /// to identical semantics; the admission precheck inside the flush loop
+    /// covers the whole batch's bytes.
+    pub(super) async fn commit_through_gateway(
+        self: &Arc<Self>,
+        request: AppendCommitRequest,
+    ) -> Result<RpcResponse, RpcError> {
+        self.check_region(request.region_id)?;
+        let record = request.inspect_command().map_err(RpcError::Protocol)?;
+        if let Some(token) = &record.client_request {
+            let now = crate::model::request::now_micros().map_err(RpcError::Protocol)?;
+            token.validate_at(now, 0).map_err(RpcError::Rejected)?;
+            if record.commit_timestamp_micros.abs_diff(now) > 5_000_000 {
+                return Err(RpcError::Rejected("commit clock skew".into()));
+            }
+        }
+        drop(record);
+        let region = self.clone();
+        let flush: crate::keeper::node::gateway::FlushFn = Arc::new(move |requests| {
+            let region = region.clone();
+            Box::pin(async move {
+                let deadline = tokio::time::Instant::now()
+                    + region.journal_maintenance.admission_wait;
+                let total: u64 =
+                    requests.iter().map(|r| r.command.len() as u64 + 1024).sum();
+                match region
+                    .write_batch_until(
+                        RaftAppRequest::CommitBatch { requests },
+                        total,
+                        deadline,
+                    )
+                    .await
+                {
+                    Ok(RaftAppResponse::CommitBatch(results)) => results,
+                    Ok(_) => vec![Err(RpcError::Protocol(
+                        "unexpected CommitBatch response".into(),
+                    ))],
+                    Err(error) => vec![Err(error)],
+                }
+            })
+        });
+        let receipt = self
+            .commit_gateway
+            .submit(request, flush)
+            .await?;
+        Ok(RpcResponse::CommitReceipt(receipt))
+    }
 }
