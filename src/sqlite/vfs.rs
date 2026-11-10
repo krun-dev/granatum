@@ -271,11 +271,10 @@ unsafe fn capture_commits(file: &mut RemoteFile) -> c_int {
     let methods = unsafe { file.methods() };
     let runtime = unsafe { file.runtime() };
     let capture_len = file.wal_capture.len() as u64;
-    if capture_len < file.wal_written_end
-        || file.wal_written_end < 32
+    if file.wal_written_end < 32
         || file.wal_written_end > runtime.max_compute_wal_bytes()
+        || capture_len > file.wal_written_end
     {
-        eprintln!("granatum-ioerr-data vfs.rs:{} we={} cl={}", 278, file.wal_written_end, file.wal_capture.len());
         return ffi::SQLITE_IOERR_DATA;
     }
     let mut header = [0_u8; 32];
@@ -332,18 +331,49 @@ unsafe fn capture_commits(file: &mut RemoteFile) -> c_int {
     let (Ok(tail_offset), Ok(tail_len)) =
         (usize::try_from(tail_offset), usize::try_from(tail_len))
     else {
-        eprintln!("granatum-ioerr-data vfs.rs:{} we={} cl={}", 328, file.wal_written_end, file.wal_capture.len());
         return ffi::SQLITE_IOERR_DATA;
     };
-    if tail_offset + tail_len > file.wal_capture.len() {
-        eprintln!("granatum-ioerr-data vfs.rs:{} we={} cl={}", 331, file.wal_written_end, file.wal_capture.len());
-        return ffi::SQLITE_IOERR_DATA;
-    }
 
+
+    // The mirror is an optimization; the file is authoritative. If the
+    // mirrored tail fails to decode (SQLite's frame-header/page-body split
+    // writes can race the mirror in ways the high-water mark cannot see),
+    // fall back to reading the tail from the file exactly like the
+    // pre-mirror path did.
+    let mut tail = &file.wal_capture[tail_offset..tail_offset + tail_len];
+    let mut file_tail;
+    if let Err(_first) = decode_new_wal_frames(
+        &header,
+        parsed_header,
+        tail,
+        last_frame,
+        prior_salt,
+        prior_checksum,
+    ) {
+        file_tail = vec![0_u8; tail_len];
+        let rc = unsafe {
+            match methods.xRead {
+                Some(read) => read(
+                    file.real,
+                    file_tail.as_mut_ptr().cast::<c_void>(),
+                    tail_len as c_int,
+                    tail_offset as i64,
+                ),
+                None => ffi::SQLITE_IOERR_READ,
+            }
+        };
+        if rc != ffi::SQLITE_OK {
+            return rc;
+        }
+        // Heal the mirror with the authoritative bytes so later captures in
+        // this session see them.
+        file.wal_capture[tail_offset..tail_offset + tail_len].copy_from_slice(&file_tail);
+        tail = &file_tail;
+    }
     let captured = match decode_new_wal_frames(
         &header,
         parsed_header,
-        &file.wal_capture[tail_offset..tail_offset + tail_len],
+        tail,
         last_frame,
         prior_salt,
         prior_checksum,
@@ -370,7 +400,6 @@ unsafe fn capture_commits(file: &mut RemoteFile) -> c_int {
     let payload_end = first_frame_offset
         + (captured.end_frame as usize - captured.start_frame as usize + 1) * frame_size;
     if payload_end > file.wal_capture.len() {
-        eprintln!("granatum-ioerr-data vfs.rs:{} we={} cl={}", 364, file.wal_written_end, file.wal_capture.len());
         return ffi::SQLITE_IOERR_DATA;
     }
     let mut payload = Vec::with_capacity(32 + payload_end - first_frame_offset);
@@ -637,15 +666,19 @@ unsafe extern "C" fn remote_write(
             }
             if rc == ffi::SQLITE_OK {
                 if file.is_wal() {
+                    let is_header_reset = offset == 0 && amount == 32;
                     let previous_end = file.wal_written_end;
-                    file.wal_written_end = if offset == 0 && amount == 32 {
+                    file.wal_written_end = if is_header_reset {
                         end
                     } else {
                         file.wal_written_end.max(end)
                     };
-mirror_wal_write(file, offset as u64, previous_end, unsafe {
-                        slice::from_raw_parts(buffer.cast::<u8>(), amount as usize)
-                    });
+                    mirror_wal_write(
+                        file,
+                        offset as u64,
+                        previous_end,
+                        unsafe { slice::from_raw_parts(buffer.cast::<u8>(), amount as usize) },
+                    );
                 }
                 let mut state = unsafe { file.runtime() }.lock_state();
                 if file.is_wal() {
@@ -737,15 +770,17 @@ unsafe extern "C" fn remote_truncate(file: *mut ffi::sqlite3_file, size: i64) ->
 /// offset 0 plus every frame since the last capture). Appends extend it;
 /// same-offset overwrites (FULL-mode commit-frame rewrites, WAL header
 /// restarts) replace bytes in place, exactly like the underlying file.
-fn mirror_wal_write(file: &mut RemoteFile, offset: u64, previous_end: u64, bytes: &[u8]) {
+fn mirror_wal_write(file: &mut RemoteFile, offset: u64, reset_from: u64, bytes: &[u8]) {
     let end = offset + bytes.len() as u64;
     if end > file.wal_capture.len() as u64 {
         file.wal_capture.resize(end as usize, 0);
     }
     file.wal_capture[offset as usize..end as usize].copy_from_slice(bytes);
-    if previous_end > end {
-        // A WAL header rewrite resets the logical stream even though the file
-        // is not truncated; stale mirrored frames must not survive capture.
+    if reset_from > 0 && reset_from > end {
+        // Only an explicit WAL header rewrite (offset 0, 32 bytes) resets the
+        // logical stream: SQLite emits frame headers and page bodies as
+        // separate xWrite calls, so any other out-of-order end must never
+        // truncate mirrored frames.
         file.wal_capture.truncate(end as usize);
     }
 }
