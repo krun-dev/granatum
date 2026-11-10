@@ -1,6 +1,7 @@
 //! Opt-in performance runner. Both backends use the same linked SQLite and SQL trace.
 mod remote;
 use super::manager::{ManagedDatabase, RuntimeLease, RuntimeManager, RuntimeManagerConfig};
+use crate::runtime::engine::StoragePolicy;
 use crate::model::protocol::WalIdentityV1;
 use crate::sqlite::ffi;
 use remote::RemoteControl;
@@ -144,6 +145,9 @@ struct Session {
 }
 impl Session {
     fn open(backend: &str, root: &Path) -> Result<Self, String> {
+        Self::open_with_db(backend, root, None)
+    }
+    fn open_with_db(backend: &str, root: &Path, db_override: Option<&str>) -> Result<Self, String> {
         fs::create_dir_all(root).map_err(|e| e.to_string())?;
         if backend == "native" {
             return Ok(Self {
@@ -162,7 +166,9 @@ impl Session {
         }
         let identity = WalIdentityV1 {
             tenant_id: "benchmark".into(),
-            db_id: "kv".into(),
+            db_id: db_override.map(str::to_string).unwrap_or_else(|| {
+                std::env::var("BENCH_DB_ID").unwrap_or_else(|_| "kv".into())
+            }),
             timeline_id: "main".into(),
             storage_shard_id: 1,
             shard_incarnation: 1,
@@ -171,6 +177,9 @@ impl Session {
         let mut config = RuntimeManagerConfig::production_defaults(
             std::env::var("BENCH_CLUSTER_ID").map_err(|_| "BENCH_CLUSTER_ID is required")?,
         );
+        if std::env::var("GRANATUM_UNSAFE_LOCAL_NO_S3").as_deref() == Ok("1") {
+            config.storage_policy = StoragePolicy::UnsafeLocal;
+        }
         config.max_active_runtimes = 1;
         config.node_page_cache_bytes = number("BENCH_CACHE_BYTES", 4 * 1024 * 1024)? as u64;
         config.node_page_cache_pages = (config.node_page_cache_bytes / 4096) as usize;
@@ -552,6 +561,9 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         )?;
         return Ok(());
     }
+    if action == "cwrites" {
+        return concurrent_writes(backend, root, rows, samples, batch, hot_rows);
+    }
     let preparation = Instant::now();
     if action == "mixed" {
         // Populate the archiver's incremental projection before timing either
@@ -770,5 +782,103 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         backend,
         action,
     )?;
+    Ok(())
+}
+
+
+/// Concurrent write matrix: BENCH_WRITERS independent streams (or SQLite files)
+/// share one Keeper. Each writer runs its own serial transaction loop; the
+/// aggregate isolates Raft group-commit and tick interference from single-
+/// stream serialization.
+fn concurrent_writes(
+    backend: &str,
+    root: &Path,
+    rows: usize,
+    samples: usize,
+    batch: usize,
+    hot_rows: usize,
+) -> Result<(), String> {
+    let writers = number("BENCH_WRITERS", 4)?.clamp(1, 16);
+    let per_writer = (samples / writers).max(1);
+    let loads = number("BENCH_LOAD_ROWS", 1024)?.min(rows);
+    let mut handles = Vec::new();
+    let wall = Instant::now();
+    for worker in 0..writers {
+        let backend = backend.to_string();
+        let root = root.join(format!("w{worker}"));
+        handles.push(std::thread::spawn(move || {
+            let mut session = Session::open_with_db(
+                &backend,
+                &root,
+                Some(&format!("kv-w{worker}")),
+            )?;
+            session
+                .db()
+                .exec("CREATE TABLE IF NOT EXISTS kv(id INTEGER PRIMARY KEY,n INTEGER NOT NULL,payload BLOB NOT NULL); CREATE INDEX IF NOT EXISTS kv_n ON kv(n)")?;
+            for first in (1..=loads).step_by(100) {
+                let mut sql = "BEGIN IMMEDIATE; INSERT INTO kv VALUES ".to_string();
+                for id in first..=(first + 99).min(loads) {
+                    if id != first {
+                        sql.push(',');
+                    }
+                    sql.push_str(&format!("({id},{id},X'{}')", hex::encode(payload(id))));
+                }
+                sql.push_str(";COMMIT;");
+                session.maintain_wal()?;
+                session.db().exec(&sql)?;
+            }
+            let check = session.db().query("SELECT count(*) FROM kv")?;
+            if check.as_deref() != Some(&loads.to_string()) {
+                return Err("cwrites load mismatch".into());
+            }
+            let mut durations = Vec::with_capacity(per_writer);
+            let mut expected_updates = 0u64;
+            for index in 0..per_writer {
+                let mut sql = "BEGIN IMMEDIATE;".to_string();
+                for offset in 0..batch {
+                    let id = 1 + (index * batch + offset) % hot_rows.min(loads);
+                    sql.push_str(&format!("UPDATE kv SET n=n+1 WHERE id={id};"));
+                }
+                sql.push_str("COMMIT;");
+                expected_updates += batch as u64;
+                session.maintain_wal()?;
+                let start = Instant::now();
+                session.db().exec(&sql)?;
+                durations.push(start.elapsed().as_secs_f64() * 1000.0);
+            }
+            let value = session.db().query(&format!(
+                "SELECT sum(n) FROM kv WHERE id<={}",
+                hot_rows.min(loads)
+            ))?;
+            let expected = format!("{}", loads * (loads + 1) / 2 + expected_updates as usize);
+            if value.as_deref() != Some(expected.as_str()) {
+                return Err(format!("cwrites validation mismatch: {value:?} != {expected}"));
+            }
+            Ok((durations, session.stats()?))
+        }));
+    }
+    let mut all_durations = Vec::new();
+    let mut stats = Vec::new();
+    for handle in handles {
+        let (durations, stat) = handle
+            .join()
+            .map_err(|_| "cwrites worker panicked")??;
+        all_durations.extend(durations);
+        stats.push(stat);
+    }
+    let wall_seconds = wall.elapsed().as_secs_f64();
+    let tps = all_durations.len() as f64 / wall_seconds;
+    println!(
+        "{}",
+        serde_json::json!({
+            "action":"cwrites","backend":backend,"writers":writers,
+            "batch":batch,"per_writer":per_writer,"load_rows":loads,
+            "wall_seconds":wall_seconds,"transactions":all_durations.len(),
+            "tps":tps,
+            "latency":latency(&all_durations, wall.elapsed()),
+            "validation":"aggregate verified per writer",
+            "keeper_stats":stats,
+        })
+    );
     Ok(())
 }
