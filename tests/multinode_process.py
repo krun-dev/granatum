@@ -64,8 +64,9 @@ def main():
                 env=env, stdout=log, stderr=log)
 
         def command(arguments, timeout=40):
-            result = subprocess.run([binary, *arguments], env=env, capture_output=True,
-                                    text=True, timeout=timeout)
+            result = subprocess.run([binary, *arguments], env=env,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    universal_newlines=True, timeout=timeout)
             if result.returncode:
                 raise AssertionError(f"{arguments[0]} failed: {result.stdout}\n{result.stderr}")
             return result.stdout
