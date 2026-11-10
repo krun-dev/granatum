@@ -101,7 +101,7 @@ fn later_commit_decodes_from_only_the_new_wal_frames() {
         .unwrap()
         .unwrap();
     assert_eq!((initial.start_frame, initial.end_frame), (1, 1));
-    assert!(initial.reconstructed.is_none());
+    assert_eq!(initial.payload.len(), 32 + header.frame_size);
 
     // Frame 1 is intentionally absent here. The persisted checksum/salt
     // endpoint is sufficient to validate and capture frame 2.
@@ -110,7 +110,8 @@ fn later_commit_decodes_from_only_the_new_wal_frames() {
             .unwrap()
             .unwrap();
     assert_eq!((incremental.start_frame, incremental.end_frame), (2, 2));
-    assert!(incremental.reconstructed.is_none());
+    assert_eq!(incremental.payload.len(), 32 + header.frame_size);
+    assert_eq!(&incremental.payload[32..], second.as_slice());
 }
 
 #[test]
@@ -165,7 +166,11 @@ fn capture_synthesizes_sqlite_full_sync_padding_frame() {
         .unwrap()
         .unwrap();
     assert_eq!((captured.start_frame, captured.end_frame), (1, 2));
-    assert_eq!(captured.reconstructed.as_deref(), Some(padding.as_slice()));
+    assert_eq!(captured.payload.len(), 32 + 2 * header.frame_size);
+    assert_eq!(
+        &captured.payload[32 + header.frame_size..],
+        padding.as_slice()
+    );
 
     // SQLite writes the rest of the padding frame after xSync returns.
     // The next transaction starts from the synthesized checksum endpoint.
@@ -260,7 +265,7 @@ fn incremental_capture_allows_uncommitted_frames_but_trims_stale_post_commit_tai
         .unwrap()
         .unwrap();
     assert_eq!((captured.start_frame, captured.end_frame), (1, 1));
-    assert!(captured.reconstructed.is_none());
+    assert_eq!(&captured.payload[32..], committed.as_slice());
 }
 
 #[test]
@@ -324,18 +329,15 @@ fn wal_sync_captures_without_parent_fsync_and_temp_still_delegates() {
         main_handle: ptr::null_mut(),
         temp_size: 0,
         wal_header_only: false,
-        wal_capture: Vec::new(),
         mmap_limit: 0,
         wal_written_end: 32 + 4120,
     };
     *runtime.wal_write_owner.lock().unwrap() = Some(std::thread::current().id());
-    // capture_commits validates the in-memory mirror first. The declared
-    // high-water mark without mirrored bytes fails closed; delegating xSync
-    // would return FSYNC first, and bypassing the commit hook would
-    // incorrectly return OK.
+    // FSTAT is emitted by capture_commits. Delegating xSync would return FSYNC
+    // first, and bypassing the commit hook would incorrectly return OK.
     assert_eq!(
         unsafe { remote_sync(&mut file.base, 0) },
-        ffi::SQLITE_IOERR_DATA
+        ffi::SQLITE_IOERR_FSTAT
     );
     assert_eq!(runtime.lock_state().wal_syncs, 1);
     file.flags = ffi::SQLITE_OPEN_TEMP_DB;
@@ -416,7 +418,6 @@ fn reused_physical_wal_does_not_amplify_capture_reads() {
         main_handle: ptr::null_mut(),
         temp_size: 0,
         wal_header_only: false,
-        wal_capture: Vec::new(),
         mmap_limit: 0,
         wal_written_end: 0,
     };
@@ -448,15 +449,11 @@ fn reused_physical_wal_does_not_amplify_capture_reads() {
         );
         assert_eq!(unsafe { remote_sync(&mut file.base, 0) }, ffi::SQLITE_OK);
         assert_eq!(runtime.lock_state().last_frame, number as u32);
-        // The mirror serves the frame bytes; only the 32-byte header sanity
-        // read touches the file each capture.
-        assert_eq!(real.read_bytes, number * 32);
+        assert_eq!(real.read_bytes, number * (32 + header.frame_size));
         assert_eq!(file.wal_written_end, 0);
-        assert_eq!(file.wal_capture.len(), 32 + number * header.frame_size);
-        assert_eq!(&file.wal_capture[32 + (number - 1) * header.frame_size..], frame.as_slice());
         // Repeated sync must not reread the retained physical tail either.
         assert_eq!(unsafe { remote_sync(&mut file.base, 0) }, ffi::SQLITE_OK);
-        assert_eq!(real.read_bytes, number * 32);
+        assert_eq!(real.read_bytes, number * (32 + header.frame_size));
     }
     assert_eq!(real.bytes.len(), 64 * 1024 * 1024);
     drop(vfs);
