@@ -275,6 +275,7 @@ unsafe fn capture_commits(file: &mut RemoteFile) -> c_int {
         || file.wal_written_end < 32
         || file.wal_written_end > runtime.max_compute_wal_bytes()
     {
+        eprintln!("granatum-ioerr-data vfs.rs:{} we={} cl={}", 278, file.wal_written_end, file.wal_capture.len());
         return ffi::SQLITE_IOERR_DATA;
     }
     let mut header = [0_u8; 32];
@@ -293,9 +294,15 @@ unsafe fn capture_commits(file: &mut RemoteFile) -> c_int {
         return rc;
     }
     // The mirror already holds the authoritative bytes; the file read only
-    // proves the underlying handle still serves the same header.
-    if &file.wal_capture[..32] != header {
-        return ffi::SQLITE_IOERR_DATA;
+    // proves the underlying handle still serves the same header. A fresh
+    // handle that skipped the header write (SQLite reuses the header another
+    // connection wrote) mirrors frames from offset 32 only: repair its zeroed
+    // header prefix from the file instead of failing the commit.
+    if file.wal_capture[..32] != header {
+        if file.wal_capture[..32] != [0_u8; 32] {
+            return ffi::SQLITE_IOERR_DATA;
+        }
+        file.wal_capture[..32].copy_from_slice(&header);
     }
     let parsed_header = match parse_wal_header(&header) {
         Ok(header) => header,
@@ -325,9 +332,11 @@ unsafe fn capture_commits(file: &mut RemoteFile) -> c_int {
     let (Ok(tail_offset), Ok(tail_len)) =
         (usize::try_from(tail_offset), usize::try_from(tail_len))
     else {
+        eprintln!("granatum-ioerr-data vfs.rs:{} we={} cl={}", 328, file.wal_written_end, file.wal_capture.len());
         return ffi::SQLITE_IOERR_DATA;
     };
     if tail_offset + tail_len > file.wal_capture.len() {
+        eprintln!("granatum-ioerr-data vfs.rs:{} we={} cl={}", 331, file.wal_written_end, file.wal_capture.len());
         return ffi::SQLITE_IOERR_DATA;
     }
 
@@ -361,6 +370,7 @@ unsafe fn capture_commits(file: &mut RemoteFile) -> c_int {
     let payload_end = first_frame_offset
         + (captured.end_frame as usize - captured.start_frame as usize + 1) * frame_size;
     if payload_end > file.wal_capture.len() {
+        eprintln!("granatum-ioerr-data vfs.rs:{} we={} cl={}", 364, file.wal_written_end, file.wal_capture.len());
         return ffi::SQLITE_IOERR_DATA;
     }
     let mut payload = Vec::with_capacity(32 + payload_end - first_frame_offset);
