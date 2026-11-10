@@ -415,30 +415,7 @@ impl KeeperHost {
             Err(std::env::VarError::NotPresent) => 0,
             Err(_) => return Err("invalid GRANATUM_BASE_DISK_CACHE_BYTES".into()),
         };
-        let window = std::env::var("GRANATUM_BASE_FAST_WINDOW_BYTES")
-            .unwrap_or_else(|_| "0".into())
-            .parse::<u64>()
-            .map_err(|_| "invalid GRANATUM_BASE_FAST_WINDOW_BYTES")?;
-        let gets = std::env::var("GRANATUM_BASE_FAST_GETS_PER_SECOND")
-            .unwrap_or_else(|_| "32".into())
-            .parse::<u32>()
-            .map_err(|_| "invalid GRANATUM_BASE_FAST_GETS_PER_SECOND")?;
-        if window > 0 && capacity == 0 {
-            return Err("fast cache requires a disk cache budget".into());
-        }
-        let reader = if window > 0 {
-            let namespace = store
-                .cache_namespace()
-                .ok_or("object store has no persistent cache namespace")?;
-            crate::storage::reader::ArchiveReader::with_fast_cache(
-                store,
-                &self.root.join("base-fast-cache-v1"),
-                namespace,
-                capacity,
-                window,
-                gets,
-            )?
-        } else if capacity > 0 {
+        let reader = if capacity > 0 {
             let namespace = store
                 .cache_namespace()
                 .ok_or("object store has no persistent cache namespace")?;

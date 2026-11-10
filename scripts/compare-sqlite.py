@@ -333,8 +333,7 @@ def main():
             drain_started = time.monotonic()
             while True:
                 drained = [json.loads(nodes.admin(i, {'benchmark': {'operation': 'stats'}})['benchmark']) for i in range(nodes.count)]
-                if not any(item.get('archive_reads', {}).get('fast_cache', {}).get('active', 0) for item in drained):
-                    break
+                break
                 if time.monotonic() - drain_started > 60:
                     raise RuntimeError('fast cache background downloads did not drain')
                 time.sleep(.01)

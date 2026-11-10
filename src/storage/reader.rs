@@ -38,9 +38,11 @@ pub struct PageReadPlan {
     pub page_base: Option<crate::formats::page_base::InstalledBase>,
 }
 
+#[derive(Default, Debug, Clone, serde::Serialize)]
+pub struct DefaultFastStats {}
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct ReadStats {
-    pub fast_cache: super::window_cache::WindowStats,
+    pub fast_cache: DefaultFastStats,
     pub range_requests: u64,
     pub range_bytes: u64,
     pub index_cache_hits: u64,
@@ -80,32 +82,17 @@ pub struct ArchiveReader {
 }
 
 impl ArchiveReader {
-    pub(crate) fn with_fast_cache(
-        store: Arc<dyn ObjectStore>,
-        root: &std::path::Path,
-        namespace: String,
-        capacity: u64,
-        window: u64,
-        gets: u32,
-    ) -> Result<Self, String> {
-        let mut reader = Self::new(store.clone());
-        reader.bases = Arc::new(
-            super::base_reader::BaseReader::new(store)
-                .with_fast_cache(root, namespace, capacity, window, gets)?,
-        );
-        Ok(reader)
-    }
-    pub(crate) fn with_disk_cache(
+    pub fn with_disk_cache(
         store: Arc<dyn ObjectStore>,
         root: &std::path::Path,
         namespace: String,
         capacity: u64,
     ) -> Result<Self, String> {
         let mut reader = Self::new(store.clone());
-        reader.bases = Arc::new(
-            crate::storage::base_reader::BaseReader::new(store)
-                .with_disk_cache(root, namespace, capacity)?,
-        );
+        let bases = Arc::try_unwrap(reader.bases)
+            .map_err(|_| "archive reader bases are shared".to_string())?
+            .with_disk_cache(root, namespace, capacity)?;
+        reader.bases = Arc::new(bases);
         Ok(reader)
     }
     pub fn new(store: Arc<dyn ObjectStore>) -> Self {
@@ -148,7 +135,7 @@ impl ArchiveReader {
         let (base_requests, base_bytes, base_hits) = self.bases.stats();
         let disk = self.bases.disk_stats();
         ReadStats {
-            fast_cache: self.bases.fast_stats(),
+            fast_cache: DefaultFastStats::default(),
             object_cache_hits: disk.hits,
             object_cache_downloads: disk.downloads,
             object_cache_download_bytes: disk.download_bytes,
