@@ -22,22 +22,20 @@ fn benchmark_diagnostics_roundtrip_json_through_the_binary_transport() {
         let response = RpcClient::default()
             .call(
                 host.endpoint(),
-                RpcRequest::RaftAdmin {
+                RpcRequest::Diagnostic {
                     cluster_id: "benchmark-wire".into(),
                     group: RaftGroup::Region {
                         region_id: 41,
                         incarnation: 1,
                     },
-                    action: RaftAdminAction::Benchmark {
-                        operation: operation.into(),
-                    },
+                    operation: operation.into(),
                 },
             )
             .unwrap();
-        let RpcResponse::RaftStatus(status) = response else {
+        let RpcResponse::Diagnostic(payload) = response else {
             panic!("unexpected response")
         };
-        let value: serde_json::Value = serde_json::from_str(&status.benchmark.unwrap()).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
         assert!(value.is_object());
         if operation == "stats" {
             assert_eq!(value["node_id"], 1);
@@ -1565,7 +1563,6 @@ fn tcp_request_traverses_meta_and_region_raft_and_survives_restart() {
 
         let metrics = client.metrics(host.endpoint(), &identity).unwrap();
         assert_eq!(metrics.current_leader, Some(NODE_ID));
-        assert!(!metrics.embedded_transport);
         assert!(metrics.meta_applied_index.is_some_and(|index| index > 0));
         assert!(metrics.applied_index.is_some_and(|index| index > 0));
         assert_eq!(metrics.committed_index, metrics.applied_index);

@@ -23,7 +23,7 @@ flowchart LR
 - [运行与配置](docs/operations.md)：CLI、环境变量、资源上限与验证入口。
 - [多节点 Keeper](docs/multi-node-raft.md)：启动、路由、成员变更与故障恢复。
 - [性能与剩余瓶颈](docs/performance.md)：最新实测、计时边界、待验证的优化点。
-- [架构收敛方案](docs/superpowers/specs/2026-11-11-architecture-consolidation-design.md)：保留多 Region/PITR，冗余协议与重复流程的删减计划；读取协议已完成，其余实施中。
+- [架构收敛方案](docs/superpowers/specs/2026-11-11-architecture-consolidation-design.md)：保留多 Region/PITR，冗余协议与重复流程的删减计划；读取协议、诊断边界与测试 shell 隔离已完成，其余实施中。
 - [Compute 读取与缓存长期设计](docs/compute-read-path-design.md)：2026-11-05 设计背景与目标。
 - [读取路径实现与验证](docs/compute-read-path-implementation.md)：2026-11-05/06 实现和测试历史。
 - [复测方法与历史记录](benchmarks/README.md)：相同负载对照原生 SQLite。

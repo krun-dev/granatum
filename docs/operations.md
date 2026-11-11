@@ -32,6 +32,7 @@
 | `status ROOT` | 查看 head、水位、积压、缓存、worker 与资源状态 |
 | `request-key` | 生成请求幂等 key |
 | `sql-request ROOT REQUEST_JSON` | 执行类型化完整请求；schema 见 `model/request.rs` |
+| `diagnostic ENDPOINT CLUSTER GROUP_JSON OPERATION` | 独立 JSON 管理载荷；仅 benchmarks 构建的服务端执行，普通构建明确拒绝，均不改变正式 RPC 编码 |
 | `journal-archive ROOT` | 手动执行归档流程，不代表等待全部未来积压清空 |
 | `compact ROOT` | 对已归档前缀规划并安装 Page Base |
 | `checkpoint ROOT` | 归档命令捕获的 Region 切点，合并该库的 Page Base，归档安装事件，再发布 RecoveryRoot |
@@ -77,7 +78,7 @@
 
 ## 缓存、TEMP 与固定限制
 
-当前使用有界整对象缓存与 Range 缓存。旧 fast-window 实验的 `GRANATUM_BASE_FAST_WINDOW_BYTES` / `GRANATUM_BASE_FAST_GETS_PER_SECOND` 已无生产实现，不能作为当前配置；`archive_reads.fast_cache` 只是待删除的空统计占位。实验记录仅保留在[历史报告](../benchmarks/2026-11-05-fast-path/README.md)。
+当前使用有界整对象缓存与 Range 缓存。旧 fast-window 实验的 `GRANATUM_BASE_FAST_WINDOW_BYTES` / `GRANATUM_BASE_FAST_GETS_PER_SECOND` 已无生产实现，不能作为当前配置；空统计占位 `archive_reads.fast_cache` 也已删除。实验记录仅保留在[历史报告](../benchmarks/2026-11-05-fast-path/README.md)。
 
 Keeper 默认启用 1 GiB 的 Page Base 不可变对象磁盘缓存，等价于 `GRANATUM_BASE_DISK_CACHE_BYTES=1073741824`。缓存位于每个 Keeper root 的 `object-cache-v1/`，应将 Keeper root 放在数据盘。容量属于整个 Keeper Host，跨 Region 共用，不是每库各一份；最大 4096 个对象。显式设置为 `0` 可关闭磁盘缓存并使用范围读取，但不会自动删除既有缓存文件。
 
@@ -144,3 +145,5 @@ RAM、元数据、在途和 pin 额度分别核算；SQLite pager、Raft、网�
 | `make test-multinode` | 多进程复制、换主、重启 |
 
 这些是可运行入口，不表示默认命令会执行全部环境专项。[2026-11-06 正确性验收](../benchmarks/2026-11-06-final-architecture/correctness.md)保存对应版本的源码、二进制指纹与原始日志；[2026-11-11 远程对照](../benchmarks/2026-11-11-master-review/README.md)只覆盖该轮读写及维护校验，没有重跑完整故障套件。不能把历史通过记录当作当前改动的验收。
+
+SQLTest 使用独立的 `sqlite-shell` example：先 `cargo build --example sqlite-shell`，再运行 `scripts/test-sqltests.sh`。生产 CLI 不解释未知单参数为数据库路径。

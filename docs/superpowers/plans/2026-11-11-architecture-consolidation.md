@@ -46,10 +46,10 @@
 
 **Interfaces:** 新增始终可编码的 `RpcRequest::Diagnostic { cluster_id: String, group: RaftGroup, operation: String }` 与 `RpcResponse::Diagnostic(String)`（JSON 管理载荷）。正常构建拒绝调用，benchmarks 构建执行；RaftGroupStatus 不携带 benchmark 字段。测试 shell 作为独立 example 使用正式 Runtime/VFS，生产 CLI 未知命令报错。
 
-- [ ] 新增跨默认/benchmarks 构建的正常 RPC 字节与实际通信检验，及普通构建拒绝诊断检验；新增未知 CLI 命令不创建数据库目录的进程验证，先观察旧版失败。
-- [ ] 使用恒定 RPC 版本，去掉 cfg 导致的 RaftAdminAction/Status 线结构变化；诊断的未知操作按保守变更语义处理，保留结果未知分类。
-- [ ] 删除空 DefaultFastStats/fast_cache、恒定 embedded_transport 与脚本依赖。将 stdin SQLite 适配迁移为 example，SQLTest 指向独立 shell；不更改 SQL 覆盖清单。
-- [ ] 远程运行默认与 all-features Rust 套件、CLI gate、SQLTest，预期通过；提交 `refactor: isolate diagnostics and SQLite test shell`。
+- [x] 新增跨默认/benchmarks 构建的正常 RPC 字节与实际通信检验，及普通构建拒绝诊断检验；新增未知 CLI 命令不创建数据库目录的进程验证，先观察旧版失败。
+- [x] 使用恒定 RPC 版本，去掉 cfg 导致的 RaftAdminAction/Status 线结构变化；诊断的未知操作按保守变更语义处理，保留结果未知分类。
+- [x] 删除空 DefaultFastStats/fast_cache、恒定 embedded_transport 与脚本依赖。将 stdin SQLite 适配迁移为 example，SQLTest 指向独立 shell；不更改 SQL 覆盖清单。
+- [x] 远程运行默认与 all-features Rust 套件、CLI gate、SQLTest，预期通过；提交 `refactor: isolate diagnostics and SQLite test shell`。
 
 ### Task 3: Compute 批量加载共享
 

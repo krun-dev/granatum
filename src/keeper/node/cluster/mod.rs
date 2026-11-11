@@ -176,6 +176,16 @@ impl KeeperHost {
         cluster_id: String,
         config: KeeperNodeConfig,
     ) -> Result<Self, String> {
+        let listener = TcpListener::bind(&config.listen).map_err(|e| e.to_string())?;
+        Self::start_node_from_listener(root, cluster_id, config, listener)
+    }
+
+    pub(super) fn start_node_from_listener(
+        root: &Path,
+        cluster_id: String,
+        config: KeeperNodeConfig,
+        listener: TcpListener,
+    ) -> Result<Self, String> {
         config.validate()?;
         if cluster_id.is_empty()
             || cluster_id.len() > 255
@@ -198,7 +208,6 @@ impl KeeperHost {
             .map_err(|e| e.to_string())?;
         lock.try_lock()
             .map_err(|e| format!("Keeper root is already open: {e}"))?;
-        let listener = TcpListener::bind(&config.listen).map_err(|e| e.to_string())?;
         let marker = root.join("keeper/node.json");
         reject_symlink_components(&marker, "node identity", true)?;
         let exists = inspect_keeper_store_file(&meta_path, "Meta store")?;
@@ -349,21 +358,23 @@ impl KeeperHost {
 fn start_control(service: Arc<KeeperService>, handle: Handle) -> BackgroundWorker {
     let stop: WorkerSignal = Arc::new((Mutex::new(false), Condvar::new()));
     let signal = stop.clone();
-    let worker = std::thread::spawn(move || loop {
-        if *signal.0.lock().unwrap_or_else(|e| e.into_inner()) {
-            break;
+    let worker = std::thread::spawn(move || {
+        loop {
+            if *signal.0.lock().unwrap_or_else(|e| e.into_inner()) {
+                break;
+            }
+            let _ = handle.block_on(async {
+                tokio::time::timeout(Duration::from_secs(2), service.reconcile_cluster()).await
+            });
+            let guard = signal.0.lock().unwrap_or_else(|e| e.into_inner());
+            if *guard {
+                break;
+            }
+            let _guard = signal
+                .1
+                .wait_timeout(guard, Duration::from_millis(100))
+                .unwrap_or_else(|e| e.into_inner());
         }
-        let _ = handle.block_on(async {
-            tokio::time::timeout(Duration::from_secs(2), service.reconcile_cluster()).await
-        });
-        let guard = signal.0.lock().unwrap_or_else(|e| e.into_inner());
-        if *guard {
-            break;
-        }
-        let _guard = signal
-            .1
-            .wait_timeout(guard, Duration::from_millis(100))
-            .unwrap_or_else(|e| e.into_inner());
     });
     BackgroundWorker {
         stop,

@@ -22,10 +22,9 @@ pub const MAX_RPC_FRAME_BYTES: usize = crate::model::protocol::MAX_RECORD_BYTES 
 // transfer plus durable Raft/redb apply; a five-second control-plane timeout
 // incorrectly made valid large commits look indeterminate on ordinary disks.
 pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
-// Benchmark diagnostics add an optional status payload; all benchmark peers use
-// the same binary and a separate wire version. Archive admission adds a typed
-// backpressure response; reject old peers before they can misdecode it.
-const RPC_PROTOCOL_VERSION: u16 = if cfg!(feature = "benchmarks") { 32 } else { 31 };
+// Build features never change normal request/response layouts. Optional
+// diagnostics have their own payload and are rejected by non-benchmark nodes.
+const RPC_PROTOCOL_VERSION: u16 = 33;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RpcRequest<C = AppendCommitRequest> {
@@ -98,16 +97,16 @@ pub enum RpcRequest<C = AppendCommitRequest> {
         base_lsn: u64,
         at_lsn: u64,
     },
+    Diagnostic {
+        cluster_id: String,
+        group: crate::keeper::node::RaftGroup,
+        operation: String,
+    },
 }
 
 impl<C> RpcRequest<C> {
     fn may_have_mutated_remote_state(&self) -> bool {
-        #[cfg(feature = "benchmarks")]
-        if let Self::RaftAdmin {
-            action: crate::keeper::node::RaftAdminAction::Benchmark { operation },
-            ..
-        } = self
-        {
+        if let Self::Diagnostic { operation, .. } = self {
             return !matches!(operation.as_str(), "stats" | "journal");
         }
         matches!(
@@ -189,7 +188,6 @@ pub struct KeeperMetrics {
     pub retained_records: u64,
     pub retained_bytes: u64,
     pub oldest_retained_lsn: Option<u64>,
-    pub embedded_transport: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -221,6 +219,7 @@ pub enum RpcResponse {
         manifest_digest: RequestDigest,
     },
     Pages(Vec<ReadPageEntry>),
+    Diagnostic(String),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -291,6 +290,7 @@ impl RpcClient {
             let region = match &request {
                 RpcRequest::RaftPeer { .. }
                 | RpcRequest::RaftAdmin { .. }
+                | RpcRequest::Diagnostic { .. }
                 | RpcRequest::GetClusterMap { .. } => None,
                 RpcRequest::AppendCommit { request, .. }
                 | RpcRequest::GetCommitStatus { request, .. } => Some(request.borrow().region_id),

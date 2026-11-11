@@ -31,12 +31,12 @@ fn nodes(count: usize) -> (Vec<KeeperNodeConfig>, Vec<Option<KeeperHost>>, PathB
         .collect::<Vec<_>>();
     let mut hosts = Vec::new();
     for (i, guard) in guards.into_iter().enumerate() {
-        drop(guard);
         hosts.push(Some(
-            KeeperHost::start_node(
+            KeeperHost::start_node_from_listener(
                 &root.join(format!("node-{}", i + 1)),
                 "multi-test".into(),
                 configs[i].clone(),
+                guard,
             )
             .unwrap(),
         ));
@@ -406,13 +406,18 @@ fn snapshot_learner_promotion_and_removal_replicate_both_groups() {
     });
     let socket = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = socket.local_addr().unwrap();
-    drop(socket);
     let mut config = configs[0].clone();
     config.node_id = 4;
     config.bootstrap = false;
     config.listen = address.to_string();
     config.advertise = format!("tcp://{address}");
-    let new = KeeperHost::start_node(&root.join("node-4"), "multi-test".into(), config).unwrap();
+    let new = KeeperHost::start_node_from_listener(
+        &root.join("node-4"),
+        "multi-test".into(),
+        config,
+        socket,
+    )
+    .unwrap();
     let endpoint = new.endpoint().to_owned();
     hosts.push(Some(new));
     let meta = leader(&hosts, RaftGroup::Meta);
@@ -738,8 +743,8 @@ fn configured_node_identity_and_rpc_group_boundaries_are_enforced() {
             },
         ),
     ] {
-        assert!(rpc
-            .call(
+        assert!(
+            rpc.call(
                 endpoint,
                 RpcRequest::RaftPeer {
                     cluster_id: cluster.into(),
@@ -748,33 +753,40 @@ fn configured_node_identity_and_rpc_group_boundaries_are_enforced() {
                     payload: vec![]
                 }
             )
-            .is_err());
+            .is_err()
+        );
     }
-    assert!(KeeperHost::start_node(
-        &root.join("node-1"),
-        "multi-test".into(),
-        configs[0].clone()
-    )
-    .is_err());
+    assert!(
+        KeeperHost::start_node(
+            &root.join("node-1"),
+            "multi-test".into(),
+            configs[0].clone()
+        )
+        .is_err()
+    );
     drop(hosts[0].take());
     let mut wrong = configs[0].clone();
     wrong.node_id = 9;
     wrong.bootstrap = false;
     assert!(KeeperHost::start_node(&root.join("node-1"), "multi-test".into(), wrong).is_err());
-    assert!(KeeperHost::start(
-        &root.join("node-1"),
-        "multi-test".into(),
-        identity(),
-        KeeperInitialization::Existing
-    )
-    .is_err());
+    assert!(
+        KeeperHost::start(
+            &root.join("node-1"),
+            "multi-test".into(),
+            identity(),
+            KeeperInitialization::Existing
+        )
+        .is_err()
+    );
     fs::remove_file(root.join("node-1/keeper/regions/41/state.checkpoint")).unwrap();
-    assert!(KeeperHost::start_node(
-        &root.join("node-1"),
-        "multi-test".into(),
-        configs[0].clone()
-    )
-    .is_err());
+    assert!(
+        KeeperHost::start_node(
+            &root.join("node-1"),
+            "multi-test".into(),
+            configs[0].clone()
+        )
+        .is_err()
+    );
     drop(hosts);
     fs::remove_dir_all(root).unwrap();
 }

@@ -44,6 +44,15 @@ class Nodes:
             raise RuntimeError(output.stderr[-1500:])
         return json.loads(output.stdout)
 
+    def diagnostic(self, index, operation, timeout=12):
+        group = json.dumps({'region': dict(region_id=1, incarnation=1)})
+        output = subprocess.run([self.binary, 'diagnostic', self.endpoints[index], self.cluster, group, operation],
+                                env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                universal_newlines=True, timeout=timeout)
+        if output.returncode:
+            raise RuntimeError(output.stderr[-1500:])
+        return json.loads(output.stdout)
+
     def start(self, background):
         self.background = background
         env = dict(self.env, GRANATUM_ARCHIVE_INTERVAL_MS=self.env.get('BENCH_ARCHIVE_INTERVAL_MS', '1000') if background else '0',
@@ -59,7 +68,7 @@ class Nodes:
             if any(c.poll() is not None for c in self.children):
                 raise RuntimeError('Keeper exited during startup; see node logs')
             try:
-                ready = [self.admin(i, {'benchmark': {'operation': 'stats'}}) for i in range(self.count)]
+                ready = [self.admin(i, 'status') for i in range(self.count)]
                 if any(s['leader'] == s['node_id'] for s in ready):
                     return
             except (RuntimeError, subprocess.TimeoutExpired):

@@ -7,6 +7,10 @@ repository = "https://github.com/krun-dev/granatum"
 description = "A sparse, durable SQLite service backed by replicated WAL and S3"
 build = "build.rs"
 
+[[example]]
+name = "sqlite-shell"
+test = true
+
 [features]
 default = []
 test-failpoints = []

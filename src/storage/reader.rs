@@ -40,11 +40,8 @@ pub struct PageReadPlan {
     pub page_base: Option<crate::formats::page_base::InstalledBase>,
 }
 
-#[derive(Default, Debug, Clone, serde::Serialize)]
-pub struct DefaultFastStats {}
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct ReadStats {
-    pub fast_cache: DefaultFastStats,
     pub range_requests: u64,
     pub range_bytes: u64,
     pub index_cache_hits: u64,
@@ -180,7 +177,6 @@ impl ArchiveReader {
         let (base_requests, base_bytes, base_hits) = self.bases.stats();
         let disk = self.bases.disk_stats();
         ReadStats {
-            fast_cache: DefaultFastStats::default(),
             object_cache_hits: disk.hits,
             object_cache_downloads: disk.downloads,
             object_cache_download_bytes: disk.download_bytes,

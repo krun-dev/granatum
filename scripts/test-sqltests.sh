@@ -9,7 +9,7 @@ export GRANATUM_UNSAFE_LOCAL_NO_S3=1
 project=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 corpus_root="${SQLTEST_ROOT:-$project/third_party/turso}"
 runner="${SQLTEST_BIN:-$corpus_root/target/debug/sqltest}"
-binary="${GRANATUM_BIN:-$project/target/debug/granatum}"
+binary="${SQLTEST_SQLITE_BIN:-$project/target/debug/examples/sqlite-shell}"
 suite="$corpus_root/sqlite/conformance/sqlite-sqltests"
 manifest="$project/tests/sqltest-files.txt"
 
@@ -21,18 +21,6 @@ if [ ! -x "$binary" ]; then
   printf '%s\n' "Granatum binary not found: $binary" >&2
   exit 2
 fi
-
-# SQLTest identifies SQLite-compatible shells by an executable name beginning
-# with "sqlite". Keep the public binary name as "granatum" and provide a
-# generated, ignored alias for this external test harness.
-case "$(basename "$binary")" in
-  sqlite*) ;;
-  *)
-    sqlite_alias="$project/target/debug/sqlite-granatum"
-    ln -sf "$binary" "$sqlite_alias"
-    binary="$sqlite_alias"
-    ;;
-esac
 
 # Only exact, reviewed ATTACH cases are annotated in an ephemeral copy. Their
 # skips remain visible; other tests in the same files continue to run.

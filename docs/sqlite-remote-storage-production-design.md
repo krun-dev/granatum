@@ -1,6 +1,6 @@
 # Granatum 当前架构与存储协议
 
-核对日期：2026-11-11，重构基线 `main@83c36af`；当前分支已完成读取协议收敛。本文是当前架构事实入口，描述节点共享缓存、分页 MAIN、WriterSession、持久 ReadView 与远端历史 GC。测试结论以对应报告的版本和覆盖范围为准；待实施的删减另见[架构收敛方案](superpowers/specs/2026-11-11-architecture-consolidation-design.md)。
+核对日期：2026-11-11，重构基线 `main@83c36af`；当前分支已完成读取协议收敛和诊断/测试 CLI 隔离。本文是当前架构事实入口，描述节点共享缓存、分页 MAIN、WriterSession、持久 ReadView 与远端历史 GC。测试结论以对应报告的版本和覆盖范围为准；待实施的删减另见[架构收敛方案](superpowers/specs/2026-11-11-architecture-consolidation-design.md)。
 
 Granatum 使用未修改的 upstream SQLite，通过 VFS 把完整 WAL 事务交给 Keeper；Keeper 用 Raft 日志提供提交持久性，异步把 Region Journal 归档到 S3 兼容对象存储。Compute 不保存完整本地 MAIN 数据库。当前入口是 Rust API 和 CLI，没有 HTTP SQL 服务。
 
@@ -345,8 +345,9 @@ flowchart LR
 | 范围缓存 | 前台 range cache 与后台 prefetch 分别管理在途工作 | 共用请求去重和完成处理，保留不同窗口与预算策略 |
 | Compaction | 本地 worker 配有未来远程执行接口，Finalizer/Installer 没有实现 | 删除预留接口；保留固定 plan、GC 输入保留和 Raft 安装 CAS |
 | 状态应用 | live apply 与恢复已有共享操作，仍有分散的事件约束 | 统一纯校验规则，保留 committed/archived 水位区别 |
-| 诊断和 CLI | benchmark feature 改变 RPC 版本与载荷；测试兼容入口混入 CLI | 隔离诊断管理边界，将测试适配移出生产 CLI |
 
 入口与调用关系可从 [RPC](../src/keeper/rpc.rs)、[服务分派](../src/keeper/node/service.rs)、[Compute 取页](../src/runtime/engine/virtual_main.rs)、[compaction 协议](../src/model/compaction.rs)追踪。具体删减范围、顺序和远程验收要求见[架构收敛方案](superpowers/specs/2026-11-11-architecture-consolidation-design.md)。
 
 不会把两阶段归档/恢复发布、SQL 与 WAL 两类回执、SQLite FULL 帧处理或条件 PUT 错误适配按“重复代码”直接删除。这些机制跨越不同提交或故障边界，需要先证明等价替代。
+
+诊断已使用独立的 `Diagnostic` 请求/JSON 响应。协议版本恒定，不受 `benchmarks` feature 影响；普通构建拒绝执行诊断，RaftStatus 不携带诊断字段。SQLTest 使用独立 `sqlite-shell` example，生产 CLI 对未知命令报错。空 fast-cache 统计和恒定 embedded-transport 标记已删除。

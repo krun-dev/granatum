@@ -1,5 +1,4 @@
-use crate::keeper::client::RpcError;
-use crate::keeper::node::{RaftAdminAction, RaftGroup};
+use crate::keeper::node::RaftGroup;
 use crate::keeper::rpc::{RpcClient, RpcRequest, RpcResponse};
 use serde_json::Value;
 use std::cell::Cell;
@@ -27,42 +26,39 @@ impl RemoteControl {
             rpc: RpcClient::new(Duration::from_secs(600)),
         }))
     }
-    fn call(
-        &self,
-        index: usize,
-        action: RaftAdminAction,
-    ) -> Result<crate::keeper::node::RaftGroupStatus, RpcError> {
-        match self.rpc.call(
-            &self.endpoints[index],
-            RpcRequest::RaftAdmin {
-                cluster_id: self.cluster.clone(),
-                group: RaftGroup::Region {
-                    region_id: 1,
-                    incarnation: 1,
+    fn call(&self, index: usize, operation: &str) -> Result<Value, String> {
+        match self
+            .rpc
+            .call(
+                &self.endpoints[index],
+                RpcRequest::Diagnostic {
+                    cluster_id: self.cluster.clone(),
+                    group: RaftGroup::Region {
+                        region_id: 1,
+                        incarnation: 1,
+                    },
+                    operation: operation.into(),
                 },
-                action,
-            },
-        )? {
-            RpcResponse::RaftStatus(status) => Ok(status),
-            _ => Err(RpcError::Protocol("unexpected benchmark response".into())),
+            )
+            .map_err(|e| e.to_string())?
+        {
+            RpcResponse::Diagnostic(payload) => {
+                serde_json::from_str(&payload).map_err(|e| e.to_string())
+            }
+            _ => Err("unexpected diagnostic response".into()),
         }
     }
     pub fn nodes(&self) -> Result<Vec<Value>, String> {
         (0..self.endpoints.len())
             .map(|index| {
-                let status = self
-                    .call(
-                        index,
-                        RaftAdminAction::Benchmark {
-                            operation: "stats".into(),
-                        },
-                    )
-                    .map_err(|e| e.to_string())?;
-                if status.leader == Some(status.node_id) {
+                let stats = self.call(index, "stats")?;
+                if stats["leader"]
+                    .as_u64()
+                    .is_some_and(|leader| Some(leader) == stats["node_id"].as_u64())
+                {
                     self.leader.set(Some(index));
                 }
-                serde_json::from_str(&status.benchmark.ok_or("missing benchmark stats")?)
-                    .map_err(|e| e.to_string())
+                Ok(stats)
             })
             .collect()
     }
@@ -70,20 +66,13 @@ impl RemoteControl {
         if self.leader.get().is_none() {
             self.nodes()?;
         }
-        let index = self.leader.get().ok_or("no Region leader for benchmark")?;
-        let status = self
-            .call(
-                index,
-                RaftAdminAction::Benchmark {
-                    operation: operation.into(),
-                },
-            )
-            .map_err(|e| e.to_string())?
-            .benchmark
-            .ok_or("missing benchmark result")?;
-        serde_json::from_str(&status).map_err(|e| e.to_string())
+        self.call(
+            self.leader.get().ok_or("no Region leader for benchmark")?,
+            operation,
+        )
     }
 }
+
 pub(super) fn add(destination: &mut Value, source: &Value) {
     if let Some(object) = source.as_object() {
         if !destination.is_object() {

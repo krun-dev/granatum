@@ -53,6 +53,7 @@ impl KeeperService {
         let region_id = match &request {
             RpcRequest::GetClusterMap { .. }
             | RpcRequest::RaftPeer { .. }
+            | RpcRequest::Diagnostic { .. }
             | RpcRequest::RaftAdmin { .. } => unreachable!(),
             RpcRequest::AppendCommit { request, .. }
             | RpcRequest::GetCommitStatus { request, .. } => request.region_id,
@@ -346,7 +347,8 @@ impl RegionService {
             }
             RpcRequest::GetClusterMap { .. }
             | RpcRequest::RaftPeer { .. }
-            | RpcRequest::RaftAdmin { .. } => Err(RpcError::Protocol(
+            | RpcRequest::RaftAdmin { .. }
+            | RpcRequest::Diagnostic { .. } => Err(RpcError::Protocol(
                 "metadata request routed to a Region".into(),
             )),
             RpcRequest::AppendCommit { identity, request } => {
@@ -495,20 +497,27 @@ impl RegionService {
                     retained_records: storage.retained_records,
                     retained_bytes: storage.retained_bytes,
                     oldest_retained_lsn: storage.oldest_lsn,
-                    embedded_transport: false,
                 }))
             }
         }
     }
 }
 
+#[cfg(not(feature = "benchmarks"))]
+impl KeeperService {
+    fn benchmark_operation(&self, _: &str, _: RaftGroup, _: &str) -> Result<RpcResponse, RpcError> {
+        Err(RpcError::Rejected(
+            "diagnostics disabled in this build".into(),
+        ))
+    }
+}
+
 impl RpcHandler for KeeperService {
     fn handle(&self, request: RpcRequest) -> Result<RpcResponse, RpcError> {
-        #[cfg(feature = "benchmarks")]
-        if let RpcRequest::RaftAdmin {
+        if let RpcRequest::Diagnostic {
             cluster_id,
             group,
-            action: RaftAdminAction::Benchmark { operation },
+            operation,
         } = &request
         {
             return self.benchmark_operation(cluster_id, *group, operation);

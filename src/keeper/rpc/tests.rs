@@ -13,7 +13,9 @@ impl RpcHandler for LoopbackHandler {
             RpcRequest::RetainView { .. } | RpcRequest::WriterSession { .. } => Err(
                 RpcError::Protocol("mock does not grant writer leases".into()),
             ),
-            RpcRequest::RaftPeer { .. } | RpcRequest::RaftAdmin { .. } => Err(RpcError::Protocol(
+            RpcRequest::RaftPeer { .. }
+            | RpcRequest::RaftAdmin { .. }
+            | RpcRequest::Diagnostic { .. } => Err(RpcError::Protocol(
                 "peer traffic requires a real Raft host".into(),
             )),
             RpcRequest::CheckRequest { .. }
@@ -96,7 +98,6 @@ impl RpcHandler for LoopbackHandler {
                 retained_records: 2,
                 retained_bytes: 200,
                 oldest_retained_lsn: Some(4),
-                embedded_transport: false,
             })),
             RpcRequest::InitializeBase { identity } => Ok(RpcResponse::BaseInitialized {
                 manifest_digest: crate::model::sqlite_image::empty_base_digest(&identity),
@@ -277,37 +278,48 @@ fn cloned_clients_reuse_connections_and_idle_connections_do_not_block_shutdown()
 
 #[test]
 fn a_lost_mutation_response_is_not_retried_by_the_connection_pool() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let endpoint = format!("tcp://{}", listener.local_addr().unwrap());
-    let worker = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let _ = read_frame(&mut stream).unwrap();
-        write_response(
-            &mut stream,
-            Err(RpcError::Protocol("seed idle connection".into())),
-        )
-        .unwrap();
-        let request: RequestEnvelope = decode(&read_frame(&mut stream).unwrap()).unwrap();
-        assert!(request.request.may_have_mutated_remote_state());
-        // Simulate a durable write whose ACK is lost. Dropping also closes the listener.
-    });
-    let client = RpcClient::default();
-    let _ = client.call(
-        &endpoint,
-        RpcRequest::GetClusterMap {
-            cluster_id: "test".into(),
-        },
-    );
-    let result = client.call(
-        &endpoint,
+    for mutation in [
         RpcRequest::AppendCommit {
             identity: rpc_identity(),
             request: request(),
         },
-    );
-    assert!(matches!(result, Err(RpcError::OutcomeUnknown(_))));
-    assert_eq!(client.stats().connects, 1);
-    worker.join().unwrap();
+        RpcRequest::Diagnostic {
+            cluster_id: "test".into(),
+            group: crate::keeper::node::RaftGroup::Meta,
+            operation: "archive".into(),
+        },
+        RpcRequest::Diagnostic {
+            cluster_id: "test".into(),
+            group: crate::keeper::node::RaftGroup::Meta,
+            operation: "unknown-future-mutation".into(),
+        },
+    ] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("tcp://{}", listener.local_addr().unwrap());
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_frame(&mut stream).unwrap();
+            write_response(
+                &mut stream,
+                Err(RpcError::Protocol("seed idle connection".into())),
+            )
+            .unwrap();
+            let request: RequestEnvelope = decode(&read_frame(&mut stream).unwrap()).unwrap();
+            assert!(request.request.may_have_mutated_remote_state());
+            // Simulate a durable write whose ACK is lost. Dropping also closes the listener.
+        });
+        let client = RpcClient::default();
+        let _ = client.call(
+            &endpoint,
+            RpcRequest::GetClusterMap {
+                cluster_id: "test".into(),
+            },
+        );
+        let result = client.call(&endpoint, mutation);
+        assert!(matches!(result, Err(RpcError::OutcomeUnknown(_))));
+        assert_eq!(client.stats().connects, 1);
+        worker.join().unwrap();
+    }
 }
 
 #[test]
