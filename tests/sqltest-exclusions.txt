@@ -12,3 +12,14 @@ update-from.sqltest update-from-attached-constant-where-literal-set
 update-from.sqltest update-from-attached-constant-where-zero
 update-from.sqltest update-from-attached-constant-where-one
 update-from.sqltest update-from-attached-constant-where-noop-set
+
+# PRAGMA policy: CHECK disabling is intentionally unavailable. Include the
+# expect-error case too: failing early at authorization must not count as a
+# successful CHECK-enforcement test. The Rust policy matrix tests rejection.
+check_constraint.sqltest check_constraint_pragma_ignore ignore-check-constraints
+check_constraint.sqltest check_constraint_pragma_ignore_then_enforce ignore-check-constraints
+check_constraint.sqltest check_constraint_update_only_checks_changed_columns ignore-check-constraints
+check_constraint.sqltest check_constraint_update_table_level_multi_column ignore-check-constraints
+check_constraint.sqltest check_constraint_integrity_check_detects_real_violation ignore-check-constraints
+# This extension-only case is outside SQLite compatibility scope.
+last_insert_rowid.sqltest last-insert-rowid-unchanged-by-cdc-internal-inserts non-sqlite-cdc

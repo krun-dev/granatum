@@ -310,7 +310,7 @@ flowchart LR
 
 内部 WAL 请求 ID/摘要用于同一提交的重试与结果确认；SQL API 的 `RequestToken` 则覆盖整批 SQL 和类型化参数，两者用途不同。
 
-`Database::execute_request` 持有每库请求锁，先查重，再由服务代码执行 `BEGIN IMMEDIATE`、语句和 COMMIT。禁止请求自己管理事务、SAVEPOINT、ATTACH、PRAGMA；提交前验证结果容量。WAL 请求原子携带 token；无 WAL 的完成结果通过 `RequestCompleted` 记录。重试返回原完成状态和位置，不重放原结果行。
+`Database::execute_request` 持有每库请求锁，先查重，再由服务代码执行 `BEGIN IMMEDIATE`、语句和 COMMIT。禁止请求自己管理事务、SAVEPOINT、ATTACH，以及修改连接级或平台管理的 PRAGMA；允许清单内的只读 PRAGMA 和主库 `user_version` / `application_id` 事务性设置。详见 [PRAGMA 支持矩阵](sqlite-pragma-support.md)。提交前验证结果容量。WAL 请求原子携带 token；无 WAL 的完成结果通过 `RequestCompleted` 记录。重试返回原完成状态和位置，不重放原结果行。
 
 重试窗口为 key 创建后 1 小时，允许 5 秒时钟偏差；每 Region 最多 65,536 条/16 MiB 回执。未过期回执不为腾空间而驱逐，过期 key 不重新执行。回执和过期切点纳入 Raft 快照与 S3 恢复。
 

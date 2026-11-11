@@ -22,7 +22,7 @@ if [ ! -x "$binary" ]; then
   exit 2
 fi
 
-# Only exact, reviewed ATTACH cases are annotated in an ephemeral copy. Their
+# Only exact, reviewed ATTACH/PRAGMA boundary cases are annotated in an ephemeral copy. Their
 # skips remain visible; other tests in the same files continue to run.
 exec python3 "$project/scripts/run-sqltests.py" \
   "$suite" "$manifest" "$project/tests/sqltest-exclusions.txt" "$runner" \
