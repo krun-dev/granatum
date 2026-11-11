@@ -3,7 +3,6 @@ use opendal::blocking::Operator as BlockingOperator;
 use opendal::options::WriteOptions;
 use opendal::services::S3;
 use opendal::{BytesRange, ErrorKind, Operator};
-use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::env;
 use std::fmt;
@@ -68,7 +67,7 @@ impl S3Store {
                 );
             }
         };
-        let mut fingerprint = Sha256::new();
+        let mut fingerprint = crate::model::objects::Fingerprint::new();
         for value in [
             bucket.as_bytes(),
             region.as_bytes(),
@@ -93,7 +92,7 @@ impl S3Store {
             fingerprint.update((value.len() as u64).to_be_bytes());
             fingerprint.update(value);
         }
-        let fingerprint: [u8; 32] = fingerprint.finalize().into();
+        let fingerprint: [u8; 32] = fingerprint.finalize();
         let pool = STORE_POOL.get_or_init(|| Mutex::new(HashMap::new()));
         if let Some(inner) = pool
             .lock()

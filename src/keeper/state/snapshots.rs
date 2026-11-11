@@ -22,9 +22,9 @@ pub(super) fn snapshot_data_payload(bytes: &[u8]) -> Result<(&[u8], [u8; 32]), S
         return Err("Raft snapshot payload length disagrees with its envelope".to_string());
     }
     let meta_digest: [u8; 32] = bytes[20..52].try_into().unwrap();
-    let expected_payload_digest: [u8; 32] = bytes[52..84].try_into().unwrap();
+    let expected_payload_digest: [u8; 4] = bytes[52..56].try_into().unwrap();
     let payload = &bytes[SNAPSHOT_DATA_HEADER_BYTES..];
-    let observed_payload_digest: [u8; 32] = crate::model::objects::checksum(payload);
+    let observed_payload_digest: [u8; 4] = crate::model::objects::checksum(payload);
     if observed_payload_digest != expected_payload_digest {
         return Err("Raft snapshot payload digest mismatch".to_string());
     }
@@ -60,14 +60,14 @@ pub(super) fn encode_snapshot_data(
     bytes.extend_from_slice(&STATE_MACHINE_SNAPSHOT_VERSION.to_be_bytes());
     bytes.extend_from_slice(&(payload_len as u64).to_be_bytes());
     bytes.extend_from_slice(&snapshot_meta_digest(meta)?);
-    bytes.extend_from_slice(&[0; 32]);
+    bytes.extend_from_slice(&[0; 4]);
     bincode::serialize_into(&mut bytes, payload)
         .map_err(|e| format!("encode Raft snapshot payload: {e}"))?;
     if bytes.len() != total_len {
         return Err("Raft snapshot measured size changed during serialization".into());
     }
     let digest = crate::model::objects::checksum(&bytes[SNAPSHOT_DATA_HEADER_BYTES..]);
-    bytes[52..84].copy_from_slice(&digest);
+    bytes[52..56].copy_from_slice(&digest);
     Ok(bytes)
 }
 

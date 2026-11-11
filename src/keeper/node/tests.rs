@@ -724,7 +724,9 @@ fn resident_base_preserves_snapshot_and_truncate_fence_across_restart() {
         ReadPageResult::PageAbsent
     ));
     assert_eq!(host.archive_read_stats().object_cache_downloads, 0);
-    assert_eq!(host.archive_read_stats().object_cache_hits, 2);
+    // Each read_page now resolves through residency (the in-memory chunk LRU
+    // is gone): three lookups across the restart, all hits, no downloads.
+    assert_eq!(host.archive_read_stats().object_cache_hits, 3);
     drop(host);
     fs::remove_dir_all(root).unwrap();
 }

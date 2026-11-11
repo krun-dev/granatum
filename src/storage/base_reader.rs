@@ -6,11 +6,9 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 type IndexCache = VecDeque<(ObjectRef, usize, Arc<PageIndex>)>;
-type ChunkCache = VecDeque<(ObjectRef, u64, Arc<Vec<u8>>)>;
 pub struct BaseReader {
     pub(super) store: Arc<dyn ObjectStore>,
     indexes: Mutex<IndexCache>,
-    chunks: Mutex<ChunkCache>,
     requests: AtomicU64,
     bytes: AtomicU64,
     hits: AtomicU64,
@@ -21,7 +19,6 @@ impl BaseReader {
         Self {
             store,
             indexes: Mutex::new(VecDeque::new()),
-            chunks: Mutex::new(VecDeque::new()),
             requests: AtomicU64::new(0),
             bytes: AtomicU64::new(0),
             hits: AtomicU64::new(0),
@@ -160,36 +157,16 @@ impl BaseReader {
             return Err("base page outside database".into());
         }
         let chunk = self.chunk(base, page)?;
-        let mut cache = self.chunks.lock().unwrap_or_else(|e| e.into_inner());
-        let bytes = if let Some(i) = cache
-            .iter()
-            .position(|(o, offset, _)| o == &chunk.bundle && *offset == chunk.offset)
+        // Data blocks are served through the object cache's disk residency
+        // (and the OS page cache beneath it); a second in-memory block copy
+        // only duplicated that path.
+        let length = chunk.count as u64 * PAGE_BYTES as u64;
+        let bytes = self.read(&chunk.bundle, chunk.offset, length)?;
+        if bytes.len() as u64 != length
+            || crate::model::objects::checksum(&bytes) != chunk.checksum
         {
-            self.hits.fetch_add(1, Ordering::Relaxed);
-            let item = cache.remove(i).unwrap();
-            let bytes = item.2.clone();
-            cache.push_back(item);
-            bytes
-        } else {
-            drop(cache);
-            let length = chunk.count as u64 * PAGE_BYTES as u64;
-            let bytes = self.read(&chunk.bundle, chunk.offset, length)?;
-            if bytes.len() as u64 != length
-                || crate::model::objects::checksum(&bytes) != chunk.checksum
-            {
-                return Err("Page Bundle chunk size/digest mismatch".into());
-            }
-            let bytes = Arc::new(bytes);
-            cache = self.chunks.lock().unwrap_or_else(|e| e.into_inner());
-            while cache.len() >= 128
-                || cache.iter().map(|(_, _, bytes)| bytes.len()).sum::<usize>() + bytes.len()
-                    > 8 * 1024 * 1024
-            {
-                cache.pop_front();
-            }
-            cache.push_back((chunk.bundle.clone(), chunk.offset, bytes.clone()));
-            bytes
-        };
+            return Err("Page Bundle chunk size/digest mismatch".into());
+        }
         let offset = (page - chunk.first) as usize * PAGE_BYTES;
         Ok(bytes[offset..offset + PAGE_BYTES].to_vec())
     }
@@ -197,6 +174,11 @@ impl BaseReader {
     /// Coalesce adjacent requested verification blocks into bounded Range GETs.
     /// Without disk residency a random miss downloads only one 64 KiB block.
     pub(crate) fn prefetch(&self, base: &BaseManifest, pages: &[u32]) -> Result<(), String> {
+        // Without whole-object residency there is nowhere to keep prefetched
+        // bytes; issuing speculative ranges would only burn requests.
+        if self.disk.is_none() {
+            return Ok(());
+        }
         let mut wanted = pages.to_vec();
         // Retain small random reads, but amortize GET latency for a proven
         // sequential run by reading its aligned 1 MiB window once into cache.
@@ -219,12 +201,6 @@ impl BaseReader {
             if !chunks
                 .iter()
                 .any(|c: &ChunkRef| c.bundle == chunk.bundle && c.offset == chunk.offset)
-                && !self
-                    .chunks
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .iter()
-                    .any(|(object, offset, _)| object == &chunk.bundle && *offset == chunk.offset)
             {
                 chunks.push(chunk);
             }
@@ -257,20 +233,6 @@ impl BaseReader {
                 if crate::model::objects::checksum(data) != chunk.checksum {
                     return Err("Page Bundle block digest mismatch".into());
                 }
-                let mut cache = self.chunks.lock().unwrap_or_else(|e| e.into_inner());
-                if cache
-                    .iter()
-                    .any(|(object, offset, _)| object == &chunk.bundle && *offset == chunk.offset)
-                {
-                    continue;
-                }
-                while cache.len() >= 128
-                    || cache.iter().map(|(_, _, b)| b.len()).sum::<usize>() + data.len()
-                        > 8 * 1024 * 1024
-                {
-                    cache.pop_front();
-                }
-                cache.push_back((chunk.bundle.clone(), chunk.offset, Arc::new(data.to_vec())));
             }
             first = last;
         }

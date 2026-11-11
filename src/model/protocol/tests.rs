@@ -279,7 +279,9 @@ fn corruption_and_unknown_trailing_bytes_fail_closed() {
     identified.assign_request_identity().unwrap();
     assert_ne!(identified.request_id, [0; 16]);
     assert_ne!(identified.request_digest, [0; 32]);
-    assert_ne!(identified.request_digest, identified.digest().unwrap());
+    // With the wire digest gone, both are the same canonical content
+    // identity by construction.
+    assert_eq!(identified.request_digest, identified.digest().unwrap());
     assert!(identified.validate().is_ok());
 
     let mut retried = identified.clone();

@@ -5,7 +5,7 @@ use crate::model::protocol::WalIdentityV1;
 use crate::storage::base_reader::BaseReader;
 use crate::storage::objects::ObjectStore;
 use std::sync::Arc;
-type PendingChunk = (u32, u32, u64, [u8; 32], Vec<u64>);
+type PendingChunk = (u32, u32, u64, [u8; 4], Vec<u64>);
 type PendingUpload<'a> = (
     std::thread::ScopedJoinHandle<'a, Result<ObjectRef, String>>,
     Vec<PendingChunk>,

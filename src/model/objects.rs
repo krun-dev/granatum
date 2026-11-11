@@ -38,13 +38,10 @@ pub struct ObjectRef {
     pub digest: [u8; 32],
 }
 
-/// Independent pages/chunks need error detection, not content identity.
-/// Keep fixed format slots explicitly tagged with the checksum algorithm.
-pub fn checksum(bytes: &[u8]) -> [u8; 32] {
-    let mut out = [0; 32];
-    out[..4].copy_from_slice(&crc32c::crc32c(bytes).to_be_bytes());
-    out[16..].copy_from_slice(b"GR-CRC32C-V1\0\0\0\0");
-    out
+/// Independent pages/chunks need transport-error detection, not content
+/// identity: a raw CRC32C is enough and tags would only grow every chunk.
+pub fn checksum(bytes: &[u8]) -> [u8; 4] {
+    crc32c::crc32c(bytes).to_be_bytes()
 }
 
 #[cfg(test)]
@@ -67,6 +64,5 @@ mod tests {
         }
         assert_ne!(digest(b"one")[..16], digest(b"two")[..16]);
         assert_ne!(checksum(b"one"), checksum(b"two"));
-        assert_ne!(checksum(b"one"), digest(b"one"));
     }
 }

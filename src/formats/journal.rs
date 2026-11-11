@@ -741,7 +741,7 @@ impl PageSummary {
 pub struct IndexedFrame {
     pub page_no: u32,
     pub offset: u64,
-    pub digest: [u8; 32],
+    pub digest: [u8; 4],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -851,7 +851,7 @@ impl StreamPageIndex {
                     || offset
                         .checked_add(page_size as u64)
                         .is_none_or(|end| end > extent.index.offset)
-                    || hash == [0; 32]
+                    || hash == [0; 4]
                 {
                     return Err("invalid indexed page range/order".into());
                 }

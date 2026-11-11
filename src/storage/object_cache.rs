@@ -6,7 +6,6 @@
 use crate::model::objects::{digest, Fingerprint, ObjectRef};
 use crate::storage::objects::ObjectStore;
 use crate::support::path_safety::reject_symlink_components;
-use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -128,7 +127,7 @@ impl ObjectCache {
             && object.size <= self.capacity
     }
     fn name(&self, object: &ObjectRef) -> String {
-        let mut hash = Sha256::new();
+        let mut hash = crate::model::objects::Fingerprint::new();
         for bytes in [
             self.namespace.as_bytes(),
             object.key.as_bytes(),
