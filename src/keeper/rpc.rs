@@ -1,9 +1,11 @@
+pub(crate) mod append_stream;
 mod transport;
 use crate::keeper::client::{
     AppendCommitRequest, ClusterMap, CommitReceipt, CommitStatus, KeeperTransport, NodeId,
     RequestDigest, RpcError, MAX_REGION_READ_PAGES,
 };
 use crate::model::protocol::WalIdentityV1;
+pub use append_stream::IncomingAppendStream;
 use bincode::Options;
 use serde::{Deserialize, Serialize};
 use std::borrow::Borrow;
@@ -103,6 +105,11 @@ pub enum RpcRequest<C = AppendCommitRequest> {
         cluster_id: String,
         group: crate::keeper::node::RaftGroup,
         operation: String,
+    },
+    RaftAppendStream {
+        cluster_id: String,
+        target: NodeId,
+        group: crate::keeper::node::RaftGroup,
     },
 }
 
@@ -238,6 +245,16 @@ struct ResponseEnvelope {
 
 pub trait RpcHandler: Send + Sync + fmt::Debug + 'static {
     fn handle(&self, request: RpcRequest) -> Result<RpcResponse, RpcError>;
+
+    fn handle_append_stream(
+        &self,
+        stream: IncomingAppendStream,
+        _cluster_id: &str,
+        _target: NodeId,
+        _group: crate::keeper::node::RaftGroup,
+    ) {
+        stream.reject(RpcError::Protocol("Raft streaming is unsupported".into()));
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -291,6 +308,7 @@ impl RpcClient {
         if let Some(router) = &self.router {
             let region = match &request {
                 RpcRequest::RaftPeer { .. }
+                | RpcRequest::RaftAppendStream { .. }
                 | RpcRequest::RaftAdmin { .. }
                 | RpcRequest::Diagnostic { .. }
                 | RpcRequest::GetClusterMap { .. } => None,

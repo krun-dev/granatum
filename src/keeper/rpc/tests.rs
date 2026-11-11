@@ -13,6 +13,7 @@ impl RpcHandler for LoopbackHandler {
                 RpcError::Protocol("mock does not grant writer leases".into()),
             ),
             RpcRequest::RaftPeer { .. }
+            | RpcRequest::RaftAppendStream { .. }
             | RpcRequest::RaftAdmin { .. }
             | RpcRequest::Diagnostic { .. } => Err(RpcError::Protocol(
                 "peer traffic requires a real Raft host".into(),

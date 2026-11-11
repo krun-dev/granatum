@@ -108,6 +108,8 @@ def main():
     parser.add_argument('--repeats', type=int, default=3)
     parser.add_argument('--write-batches', type=int, nargs='+', choices=[1, 10, 100], default=[1, 10, 100])
     parser.add_argument('--raft-append', choices=['serial', 'parallel'], help='set Keeper Raft append mode')
+    parser.add_argument('--raft-stream', choices=['unary', 'stream'], help='set Keeper Raft peer replication transport')
+    parser.add_argument('--stagger-append-ack-ms', type=int, default=0, help='delay selected follower acknowledgements in benchmark builds')
     parser.add_argument('--commit-trace', action='store_true', help='capture Keeper commit timings after write stages')
     parser.add_argument('--writes-only', action='store_true', help='stop after writes; retain load and hot-read preparation')
     parser.add_argument('--native-baseline', type=Path, help='reuse native samples.jsonl[.gz], never run native with this option')
@@ -198,6 +200,10 @@ def main():
                S3_REGION=args.region, S3_VIRTUAL_HOST_STYLE=str(args.virtual_host_style).lower())
     secrets = (env['S3_ACCESS_KEY_ID'], env['S3_SECRET_ACCESS_KEY'])
 
+    if args.raft_stream:
+        env['GRANATUM_RAFT_STREAM_APPEND'] = '1' if args.raft_stream == 'stream' else '0'
+    if args.stagger_append_ack_ms:
+        env['GRANATUM_BENCH_STAGGER_APPEND_ACK_MS'] = str(args.stagger_append_ack_ms)
     if args.commit_trace:
         env['GRANATUM_BENCH_COMMIT_TRACE'] = '1'
     if args.raft_append:
@@ -215,7 +221,8 @@ def main():
         patch=subprocess.check_output(['git', 'diff', '--', 'src', 'build.rs', 'Cargo.toml', 'Cargo.lock'], cwd=PROJECT, universal_newlines=True))
     metadata = dict(status='running', run_id=run_id, rows=args.rows, repeats=args.repeats, smoke=args.smoke,
                     write_batches=args.write_batches, writes_only=args.writes_only,
-                    raft_append=args.raft_append, commit_trace=args.commit_trace,
+                    raft_append=args.raft_append, raft_stream=args.raft_stream,
+                    stagger_append_ack_ms=args.stagger_append_ack_ms, commit_trace=args.commit_trace,
                     started_utc=datetime.datetime.now(datetime.timezone.utc).isoformat(),
                     topologies=args.topologies, wal_rotate_mib=args.wal_rotate_mib, wal_idle_mib=args.wal_idle_mib, wal_idle_ms=args.wal_idle_ms, wal_capacity_mib=args.wal_capacity_mib, same_host=not bool(args.remote_keepers), http_layer=False,
                     remote_keepers=args.remote_keepers, keeper_port=args.keeper_port,
