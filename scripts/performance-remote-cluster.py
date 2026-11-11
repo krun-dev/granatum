@@ -37,7 +37,7 @@ def remote_nodes_type(base):
             while time.monotonic()<until:
                 if any(c.poll() is not None for c in self.children):raise RuntimeError('remote Keeper exited during startup')
                 try:
-                    statuses=[self.admin(i, 'status') for i in range(self.count)]
+                    statuses=[self.diagnostic(i, 'stats') for i in range(self.count)]
                     leaders = {s['leader'] for s in statuses}
                     if len(leaders) == 1 and next(iter(leaders)) is not None and any(s['leader']==s['node_id'] for s in statuses):
                         with (self.root/'cluster-starts.jsonl').open('a') as audit:

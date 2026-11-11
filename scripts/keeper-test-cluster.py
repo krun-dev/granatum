@@ -68,7 +68,9 @@ class Nodes:
             if any(c.poll() is not None for c in self.children):
                 raise RuntimeError('Keeper exited during startup; see node logs')
             try:
-                ready = [self.admin(i, 'status') for i in range(self.count)]
+                # Raft can elect a leader before Meta publishes the Region route.
+                # Diagnostics use the same ready gate as normal Region traffic.
+                ready = [self.diagnostic(i, 'stats') for i in range(self.count)]
                 if any(s['leader'] == s['node_id'] for s in ready):
                     return
             except (RuntimeError, subprocess.TimeoutExpired):
