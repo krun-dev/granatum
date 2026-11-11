@@ -32,11 +32,13 @@ env = dict(os.environ, BENCH_CLUSTER_ID='read-path-' + str(time.time_ns()),
            BENCH_CACHE_BYTES=str(512*1024*1024), BENCH_RANGE=str(a.range),
            GRANATUM_PAGE_CACHE_RAM_BYTES=str(512*1024*1024))
 assert 'GRANATUM_UNSAFE_LOCAL_NO_S3' not in env, 'Use production S3 durability for this comparison'
+env.setdefault('GRANATUM_BASE_DISK_CACHE_BYTES', '1073741824')
 metadata = {'host': platform.platform(), 'machine': platform.machine(), 'rows': a.rows,
             'rounds': a.rounds, 'random_samples': a.random_samples, 'range_samples': a.range_samples,
             'range_rows': a.range, 'binary': str(binary), 'pager_bytes': 2000*1024,
             'binary_sha256': hashlib.sha256(binary.read_bytes()).hexdigest(),
             'cluster_id': env['BENCH_CLUSTER_ID'],
+            'base_disk_cache_bytes': int(env['GRANATUM_BASE_DISK_CACHE_BYTES']),
             's3_root': env.get('S3_ROOT', 'granatum'),
             'resource_limit': 'No process/container memory cap; report observed configuration, not equal-memory certification'}
 (out/'environment.json').write_text(json.dumps(metadata, indent=2)+'\n')

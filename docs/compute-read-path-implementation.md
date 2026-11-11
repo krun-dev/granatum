@@ -36,7 +36,7 @@
 
 移除了正常维护的 idle MAIN transition、旧连接释放检查、整会话轮转重建路径，以及冻结 MAIN 的连接句柄语义；使用 `MainHandle` 表示稳定文件句柄。Page Index 升为 v4，RPC 为普通 21 / benchmark 22，缓存候选为 GPC3。旧协议和旧持久格式直接拒绝，不提供兼容分支；无身份文件的旧缓存候选丢弃。
 
-独立 frozen-generation/catalog 发布器仍被恢复、归档工具和故障测试使用，本次没有将仍有调用方的工具误删；它不参与正常 SQL 的 WAL 维护。
+手动 `checkpoint` 使用 Region Journal、Page Base 和 RecoveryRoot；Compute 的原生 WAL checkpoint 继续按页更新虚拟 MAIN。
 
 ## 正确性验证
 

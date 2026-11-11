@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+export GRANATUM_BASE_DISK_CACHE_BYTES="${GRANATUM_BASE_DISK_CACHE_BYTES:-1073741824}"
 
 # SQL conformance isolates the SQLite surface and deliberately does not test
 # remote durability; unsafe local mode must therefore be explicit.

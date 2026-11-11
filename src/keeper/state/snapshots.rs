@@ -5,7 +5,7 @@ pub(super) fn snapshot_meta_digest(
 ) -> Result<[u8; 32], String> {
     let bytes =
         bincode::serialize(meta).map_err(|error| format!("encode snapshot meta: {error}"))?;
-    Ok(Fingerprint::digest(bytes))
+    Ok(crate::model::objects::digest(&bytes))
 }
 
 pub(super) fn snapshot_data_payload(bytes: &[u8]) -> Result<(&[u8], [u8; 32]), String> {
@@ -175,7 +175,6 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
     }
     let GroupState::Region(region) = &payload.state.group else {
         if !payload.heads.is_empty()
-            || !payload.catalogs.is_empty()
             || !payload.receipt_floors.is_empty()
             || !payload.records.is_empty()
             || !payload.receipts.is_empty()
@@ -194,7 +193,7 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
     if region.region_id == 0 || region.shard_incarnation == 0 {
         return Err("snapshot contains invalid Region metadata".to_string());
     }
-    if !region.streams.is_empty() || !region.catalogs.is_empty() {
+    if !region.streams.is_empty() {
         return Err("snapshot duplicated per-stream state inside Region metadata".to_string());
     }
 
@@ -338,24 +337,9 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
             }
         }
     }
-    let mut catalogs = BTreeMap::<Vec<u8>, CatalogStateV1>::new();
-    for (key, value) in &payload.catalogs {
-        let catalog_state: CatalogStateV1 = bincode::deserialize(value)
-            .map_err(|error| format!("decode snapshot catalog state: {error}"))?;
-        let head = heads
-            .get(key)
-            .ok_or_else(|| "catalog state has no database head".to_string())?;
-        validate_catalog_state(head, &catalog_state)?;
-        if head.base_lsn > catalog_state.sealed.head_lsn && !latest_bases.contains_key(key) {
-            return Err("snapshot compacted head has no Page Base".into());
-        }
-        if catalogs.insert(key.clone(), catalog_state).is_some() {
-            return Err("snapshot contains a duplicate catalog state".to_string());
-        }
-    }
     for (key, head) in &heads {
-        if head.base_manifest_digest != [0; 32] && !catalogs.contains_key(key) {
-            return Err("initialized database head has no catalog state".to_string());
+        if head.base_lsn != 0 && !latest_bases.contains_key(key) {
+            return Err("snapshot compacted head has no Page Base".into());
         }
     }
     let mut floors = BTreeMap::<Vec<u8>, u64>::new();
@@ -369,9 +353,7 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
     }
 
     let mut records_by_stream = BTreeMap::<Vec<u8>, Vec<WalTxnRecordV1>>::new();
-    let mut active_bytes_by_stream = BTreeMap::<Vec<u8>, u64>::new();
     let mut session_bytes_by_stream = BTreeMap::<Vec<u8>, u64>::new();
-    let mut frozen_bytes_by_stream = BTreeMap::<Vec<u8>, u64>::new();
     for (key, value) in &payload.records {
         let command = RaftCommandV1::decode(value)
             .map_err(|error| format!("decode snapshot Region record: {error}"))?;
@@ -382,34 +364,16 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
         let head = heads
             .get(&head_key)
             .ok_or_else(|| "snapshot Region record has no database head".to_string())?;
-        let in_frozen_generation = head
-            .frozen_generation
-            .as_ref()
-            .is_some_and(|frozen| record.commit_lsn <= frozen.end_lsn);
-        let expected_generation = head
-            .frozen_generation
-            .as_ref()
-            .filter(|_| in_frozen_generation)
-            .map(|frozen| frozen.wal_generation)
-            .unwrap_or(head.wal_generation);
         if record.identity != head.identity
             || record.commit_lsn <= head.retained_floor_lsn()
             || record.commit_lsn > head.commit_lsn
             || record.writer_epoch > head.writer_epoch
-            || record.wal_generation != expected_generation
+            || record.wal_generation != head.wal_generation
             || record.page_size != head.page_size
             || *key != stream_record_key(&stream, record.commit_lsn)?
         {
             return Err("snapshot Region record disagrees with database head".to_string());
         }
-        let retained_bytes = if in_frozen_generation {
-            frozen_bytes_by_stream.entry(head_key.clone()).or_default()
-        } else {
-            active_bytes_by_stream.entry(head_key.clone()).or_default()
-        };
-        *retained_bytes = retained_bytes
-            .checked_add(value.len() as u64)
-            .ok_or_else(|| "snapshot Region byte budget overflow".to_string())?;
         if record.commit_lsn > head.generation_start_lsn {
             let session_bytes = session_bytes_by_stream.entry(head_key.clone()).or_default();
             *session_bytes = session_bytes
@@ -424,7 +388,6 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
         let mut previous_salt = [0; 8];
         let mut previous_checksum = [0; 2];
         let mut last_digest = None;
-        let mut frozen_end_record = None;
         for record in records_by_stream.get(key).into_iter().flatten() {
             if record.commit_lsn == head.generation_start_lsn
                 && record.db_size_after_commit != head.generation_start_page_count
@@ -457,47 +420,14 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
             previous_salt = record.wal_salt;
             previous_checksum = record.checksum_end;
             last_digest = Some(record.digest()?);
-            if head
-                .frozen_generation
-                .as_ref()
-                .is_some_and(|frozen| record.commit_lsn == frozen.end_lsn)
-            {
-                frozen_end_record = Some(record);
-            }
             expected = expected.saturating_add(1);
         }
         if expected != head.commit_lsn.saturating_add(1) {
             return Err("snapshot Region tail stops before commit_lsn".to_string());
         }
-        if !latest_bases.contains_key(key)
-            && head.retained_floor_lsn() == head.base_lsn
-            && active_bytes_by_stream.get(key).copied().unwrap_or(0)
-                != head.generation_command_bytes
-        {
-            return Err("snapshot Region byte budget disagrees with retained WAL".to_string());
-        }
         if session_bytes_by_stream.get(key).copied().unwrap_or(0) != head.wal_session_command_bytes
         {
             return Err("snapshot WAL session budget disagrees with retained WAL".to_string());
-        }
-        match &head.frozen_generation {
-            Some(frozen) => {
-                let end = frozen_end_record.ok_or_else(|| {
-                    "snapshot frozen generation has no final WAL record".to_string()
-                })?;
-                if frozen_bytes_by_stream.get(key).copied().unwrap_or(0) != frozen.command_bytes
-                    || end.digest()? != frozen.end_commit_digest
-                    || end.db_size_after_commit != frozen.logical_page_count
-                {
-                    return Err(
-                        "snapshot frozen generation does not reproduce its descriptor".into(),
-                    );
-                }
-            }
-            None if frozen_bytes_by_stream.get(key).copied().unwrap_or(0) != 0 => {
-                return Err("snapshot has frozen WAL without a frozen descriptor".into())
-            }
-            None => {}
         }
         if head.commit_lsn > head.generation_start_lsn
             && (previous_frame != head.last_frame
@@ -506,21 +436,6 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
                 || last_digest != Some(head.commit_digest))
         {
             return Err("snapshot Region tail does not reproduce database head".into());
-        }
-        if let Some(catalog) = catalogs.get(key) {
-            for decision in catalog.pending_decision.iter() {
-                let record = records_by_stream
-                    .get(key)
-                    .and_then(|records| {
-                        records
-                            .iter()
-                            .find(|record| record.commit_lsn == decision.head_lsn)
-                    })
-                    .ok_or_else(|| "catalog decision has no retained WAL record".to_string())?;
-                if record.digest()? != decision.head_commit_digest {
-                    return Err("catalog decision digest disagrees with WAL record".into());
-                }
-            }
         }
     }
     let mut receipt_ids = BTreeMap::<Vec<u8>, ()>::new();
@@ -664,7 +579,6 @@ impl PersistentStateMachine {
             GroupState::Meta { .. } => bytes_rows!(JOURNAL_TABLE),
         };
         let heads = bytes_rows!(DB_HEAD_TABLE);
-        let catalogs = bytes_rows!(DB_CATALOG_TABLE);
         let archive_extents = bytes_rows!(ARCHIVE_EXTENT_TABLE);
         let page_bases = bytes_rows!(PAGE_BASE_TABLE);
         let compaction_plans = bytes_rows!(COMPACTION_PLAN_TABLE);
@@ -772,7 +686,6 @@ impl PersistentStateMachine {
             format_version: STATE_MACHINE_SNAPSHOT_VERSION,
             state: state.clone(),
             heads,
-            catalogs,
             receipt_floors,
             records,
             receipts,
@@ -871,7 +784,6 @@ impl PersistentStateMachine {
         replace_bytes!(COMPACTION_PLAN_TABLE, &payload.compaction_plans);
         replace_bytes!(CLIENT_RECEIPT_TABLE, &payload.client_receipts);
         replace_bytes!(DB_HEAD_TABLE, &payload.heads);
-        replace_bytes!(DB_CATALOG_TABLE, &payload.catalogs);
         replace_bytes!(REGION_RECORD_TABLE, &payload.records);
         replace_bytes!(REGION_RECEIPT_TABLE, &payload.receipts);
         for definition in [DB_RECORD_GC_TABLE, DB_RECEIPT_GC_TABLE, DB_HISTORY_GC_TABLE] {

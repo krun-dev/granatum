@@ -115,7 +115,7 @@ fn immutable_formats_round_trip_and_reject_invalid_extents_and_versions() {
     let (events, commit, segment) = fixture();
     assert_eq!(
         hex::encode(digest(&events[0])),
-        "a3041957ed57e43b84a87da129747cfb47522d585848332d3132382d56310000"
+        "7b063e4ec5181d8261cc0e31db36ff5b47522d585848332d3132382d56310000"
     );
     assert_eq!(decode_segment(&segment, &commit).unwrap(), events);
     assert_eq!(

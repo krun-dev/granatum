@@ -73,6 +73,9 @@ pub(crate) struct TestStore(pub std::sync::Arc<std::sync::Mutex<BTreeMap<String,
 
 #[cfg(test)]
 impl ObjectStore for TestStore {
+    fn cache_namespace(&self) -> Option<String> {
+        Some(format!("test-store:{:p}", std::sync::Arc::as_ptr(&self.0)))
+    }
     fn exists(&self, key: &str) -> Result<bool, String> {
         Ok(self.0.lock().unwrap().contains_key(key))
     }

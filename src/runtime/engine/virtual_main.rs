@@ -170,18 +170,8 @@ impl Runtime {
         if main.retained.as_ref().is_some_and(|v| v.floor >= cut) {
             return;
         }
-        let (fallback, base_lsn) = match main.base.as_deref() {
-            Some(BaseImage::Remote(snapshot)) => {
-                (Some(snapshot.clone()), snapshot.manifest().head_lsn)
-            }
-            Some(BaseImage::RegionOverlay { base, base_lsn, .. }) => (base.clone(), *base_lsn),
-            _ => (None, 0),
-        };
-        main.base = Some(Arc::new(BaseImage::RegionOverlay {
-            base: fallback,
-            base_lsn,
+        main.base = Some(Arc::new(BaseImage {
             head_lsn: cut,
-            page_size: SQLITE_PAGE_SIZE as u32,
             logical_page_count: (main.logical_size / SQLITE_PAGE_SIZE as u64) as u32,
         }));
         main.base_limit = main.logical_size;
@@ -227,7 +217,8 @@ impl Runtime {
             .frames
             .get(&number)
             .ok_or("checkpoint read is not an acknowledged final WAL frame")?;
-        if frame.salt != self.lock_state().wal_salt || crate::model::objects::checksum(bytes) != frame.page.checksum
+        if frame.salt != self.lock_state().wal_salt
+            || crate::model::objects::checksum(bytes) != frame.page.checksum
         {
             return Err("checkpoint WAL frame identity/checksum mismatch".into());
         }
@@ -400,14 +391,9 @@ impl Runtime {
                 }
             }
         }
-        let base_lsn = match base {
-            Some(BaseImage::Remote(snapshot)) => snapshot.manifest().head_lsn,
-            Some(BaseImage::RegionOverlay { base_lsn, .. }) => *base_lsn,
-            _ => 0,
-        };
         let entries = self.read_keeper_pages(
             pages.iter().map(|p| p.key.page_no as u32).collect(),
-            base_lsn.min(requested.read_lsn),
+            0,
             requested.read_lsn,
             retained,
         )?;
@@ -418,14 +404,12 @@ impl Runtime {
                     page: bytes,
                     source_lsn,
                 } if source_lsn == expected.key.version => bytes,
-                ReadPageResult::NotInTail => match base {
-                    Some(BaseImage::Remote(snapshot))
-                    | Some(BaseImage::RegionOverlay {
-                        base: Some(snapshot),
-                        ..
-                    }) => self.read_snapshot_page(snapshot, expected.key)?,
-                    _ => return Err("checkpoint page missing from retained history".into()),
-                },
+                ReadPageResult::NotInTail if expected.key.version == 0 && entry.page_no == 1 => {
+                    empty_sqlite_page()
+                }
+                ReadPageResult::NotInTail => {
+                    return Err("checkpoint page missing from retained history".into())
+                }
                 ReadPageResult::PageAbsent => vec![0; SQLITE_PAGE_SIZE],
                 _ => return Err("Keeper returned a different page version".into()),
             };
@@ -501,74 +485,45 @@ impl Runtime {
             return Ok(page);
         }
         let mut resolved = Vec::new();
-        match base.as_ref() {
-            BaseImage::Empty => resolved.push((1, 0, empty_sqlite_page())),
-            BaseImage::Remote(snapshot) => {
-                let key = PageKey {
-                    version: base.version(),
-                    page_no,
-                };
-                let (bytes, _) = self
-                    .page_cache
-                    .read_through(key, |key| self.read_snapshot_page(snapshot, key))?;
-                resolved.push((page_no, base.version(), bytes));
-            }
-            BaseImage::RegionOverlay {
-                base: fallback,
-                base_lsn,
-                head_lsn,
-                logical_page_count,
-                ..
-            } => {
-                let count = pinned
-                    .readahead
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .count(page_no, self.page_cache.capacity());
-                let end = (page_no + count as u64).min(u64::from(*logical_page_count) + 1);
-                let pages = {
-                    let main = pinned.main.read().unwrap_or_else(|e| e.into_inner());
-                    let mut pages = Vec::new();
-                    for number in page_no..end {
-                        if number == page_no || main.pages.get(number)?.is_none() {
-                            pages.push(number as u32);
-                        }
+        if base.head_lsn == 0 {
+            resolved.push((1, 0, empty_sqlite_page()));
+        } else {
+            let count = pinned
+                .readahead
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .count(page_no, self.page_cache.capacity());
+            let end = (page_no + count as u64).min(u64::from(base.logical_page_count) + 1);
+            let pages = {
+                let main = pinned.main.read().unwrap_or_else(|e| e.into_inner());
+                let mut pages = Vec::new();
+                for number in page_no..end {
+                    if number == page_no || main.pages.get(number)?.is_none() {
+                        pages.push(number as u32);
                     }
-                    pages
+                }
+                pages
+            };
+            let entries = self
+                .read_keeper_pages(pages, 0, base.head_lsn, retained)
+                .map_err(|e| e.to_string())?;
+            if count > 1 {
+                let next_end = (end + count as u64).min(u64::from(base.logical_page_count) + 1);
+                self.prefetch_baseline(
+                    0,
+                    base.head_lsn,
+                    (end..next_end).map(|n| n as u32).collect(),
+                    retained.clone(),
+                );
+            }
+            for entry in entries {
+                let (version, bytes) = match entry.result {
+                    ReadPageResult::Found { page, source_lsn } => (source_lsn, page),
+                    ReadPageResult::PageAbsent => (0, vec![0; SQLITE_PAGE_SIZE]),
+                    ReadPageResult::NotInTail if entry.page_no == 1 => (0, empty_sqlite_page()),
+                    ReadPageResult::NotInTail => return Err("baseline page missing".into()),
                 };
-                let entries = self
-                    .read_keeper_pages(pages, *base_lsn, *head_lsn, retained)
-                    .map_err(|e| e.to_string())?;
-                if count > 1 {
-                    let next_end = (end + count as u64).min(u64::from(*logical_page_count) + 1);
-                    self.prefetch_baseline(
-                        *base_lsn,
-                        *head_lsn,
-                        (end..next_end).map(|n| n as u32).collect(),
-                        retained.clone(),
-                    );
-                }
-                for entry in entries {
-                    let (version, bytes) = match entry.result {
-                        ReadPageResult::Found { page, source_lsn } => (source_lsn, page),
-                        ReadPageResult::PageAbsent => (0, vec![0; SQLITE_PAGE_SIZE]),
-                        ReadPageResult::NotInTail => match fallback {
-                            Some(snapshot) => (
-                                *base_lsn,
-                                self.read_snapshot_page(
-                                    snapshot,
-                                    PageKey {
-                                        version: *base_lsn,
-                                        page_no: u64::from(entry.page_no),
-                                    },
-                                )?,
-                            ),
-                            None if entry.page_no == 1 => (0, empty_sqlite_page()),
-                            None => return Err("baseline page missing".into()),
-                        },
-                    };
-                    resolved.push((u64::from(entry.page_no), version, bytes));
-                }
+                resolved.push((u64::from(entry.page_no), version, bytes));
             }
         }
         let mut requested = None;

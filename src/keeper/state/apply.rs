@@ -93,14 +93,6 @@ impl PersistentStateMachine {
             }
         }
         {
-            let mut catalog = w!(transaction.open_table(DB_CATALOG_TABLE));
-            for (stream, catalog_state) in &changes.catalogs {
-                let key = w!(encode_stream_key(stream));
-                let value = w!(bincode::serialize(catalog_state));
-                w!(catalog.insert(key.as_slice(), value.as_slice()));
-            }
-        }
-        {
             let mut floors = w!(transaction.open_table(DB_RECEIPT_FLOOR_TABLE));
             for (stream, floor) in &changes.receipt_floors {
                 let key = w!(encode_stream_key(stream));
@@ -286,35 +278,6 @@ impl PersistentStateMachine {
         Ok(Some(head))
     }
 
-    pub(super) fn load_catalog_for_apply(
-        &self,
-        stream: &StreamKeyV1,
-        head: &ShardStateV1,
-        log_id: LogId<NodeId>,
-    ) -> Result<Option<CatalogStateV1>, StorageError<NodeId>> {
-        let subject = ErrorSubject::Apply(log_id);
-        let key = encode_stream_key(stream)
-            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?;
-        let transaction = self
-            .database
-            .begin_read()
-            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?;
-        let table = transaction
-            .open_table(DB_CATALOG_TABLE)
-            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?;
-        let value = table
-            .get(key.as_slice())
-            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?;
-        let Some(value) = value else {
-            return Ok(None);
-        };
-        let catalog: CatalogStateV1 = bincode::deserialize(value.value())
-            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?;
-        validate_catalog_state(head, &catalog)
-            .map_err(|error| storage_error(subject, ErrorVerb::Read, error))?;
-        Ok(Some(catalog))
-    }
-
     pub(super) fn load_receipt_floor_for_apply(
         &self,
         stream: &StreamKeyV1,
@@ -403,19 +366,6 @@ impl PersistentStateMachine {
             .ok_or(ApplyFailure::Business(RpcError::StreamNotFound))
     }
 
-    pub(super) fn current_catalog_for_apply(
-        &self,
-        changes: &StateChanges,
-        stream: &StreamKeyV1,
-        head: &ShardStateV1,
-        log_id: LogId<NodeId>,
-    ) -> ApplyResult<Option<CatalogStateV1>> {
-        match changes.catalogs.get(stream) {
-            Some(catalog_state) => Ok(Some(catalog_state.clone())),
-            None => Ok(self.load_catalog_for_apply(stream, head, log_id)?),
-        }
-    }
-
     pub(super) fn apply_region_commit(
         &self,
         region: &mut RegionState,
@@ -443,23 +393,6 @@ impl PersistentStateMachine {
             } else {
                 Err(RpcError::RequestConflict.into())
             };
-        }
-        if head.base_manifest_digest != [0; 32] {
-            let catalog = self
-                .current_catalog_for_apply(changes, &stream, &head, log_id)?
-                .ok_or_else(|| {
-                    ApplyFailure::Storage(storage_error(
-                        ErrorSubject::Apply(log_id),
-                        ErrorVerb::Read,
-                        "initialized database head has no catalog state",
-                    ))
-                })?;
-            if catalog.pending_decision.is_some() && head.frozen_generation.is_none() {
-                return Err(RpcError::Rejected(
-                    "checkpoint publication decision is still pending".into(),
-                )
-                .into());
-            }
         }
         if request.writer_epoch != head.writer_epoch {
             return Err(RpcError::Fenced {
@@ -659,12 +592,7 @@ impl PersistentStateMachine {
                     let stream = Self::validate_region_identity(region, &identity)?;
                     let mut head = self.current_head_for_apply(changes, &stream, log_id)?;
                     validate_stream_placement(&head, &identity)?;
-                    if floor > head.base_lsn
-                        || head
-                            .frozen_generation
-                            .as_ref()
-                            .is_some_and(|f| floor > f.start_lsn)
-                    {
+                    if floor > head.base_lsn {
                         return Err(RpcError::Rejected(
                             "GC floor has no retained materialized base".into(),
                         )
@@ -782,72 +710,11 @@ impl PersistentStateMachine {
             (GroupState::Region(region), RaftAppRequest::CommitBatch { requests }) => {
                 let mut receipts = Vec::with_capacity(requests.len());
                 for request in requests {
-                    receipts.push(finish_apply_result(self.apply_region_commit(
-                        region, request, log_id, changes,
-                    ))?);
+                    receipts.push(finish_apply_result(
+                        self.apply_region_commit(region, request, log_id, changes),
+                    )?);
                 }
                 RaftAppResponse::CommitBatch(receipts)
-            }
-            (
-                GroupState::Region(region),
-                RaftAppRequest::FreezeGeneration {
-                    identity,
-                    expected_writer_epoch,
-                    expected_head_lsn,
-                    expected_head_commit_digest,
-                    new_generation,
-                },
-            ) => {
-                let result = (|| -> ApplyResult<FrozenGenerationV1> {
-                    if expected_head_lsn == 0 || expected_head_commit_digest == [0; 32] {
-                        return Err(
-                            RpcError::Protocol("frozen generation head is empty".into()).into()
-                        );
-                    }
-                    let stream = Self::validate_region_identity(region, &identity)?;
-                    let mut head = self.current_head_for_apply(changes, &stream, log_id)?;
-                    validate_stream_placement(&head, &identity)?;
-                    if expected_writer_epoch != head.writer_epoch {
-                        return Err(RpcError::Fenced {
-                            current_writer_epoch: head.writer_epoch,
-                        }
-                        .into());
-                    }
-                    let idempotent = head.frozen_generation.as_ref().is_some_and(|frozen| {
-                        frozen.end_lsn == expected_head_lsn
-                            && frozen.end_commit_digest == expected_head_commit_digest
-                            && head.wal_generation == new_generation
-                    });
-                    if !idempotent {
-                        let catalog = self
-                            .current_catalog_for_apply(changes, &stream, &head, log_id)?
-                            .ok_or_else(|| {
-                                ApplyFailure::Business(RpcError::Rejected(
-                                    "database has no catalog state".into(),
-                                ))
-                            })?;
-                        if catalog.pending_decision.is_some() {
-                            return Err(RpcError::Rejected(
-                                "checkpoint publication must finish before freezing again".into(),
-                            )
-                            .into());
-                        }
-                    }
-                    if region.journal.archive_revision != 0 || region.journal.pending.is_some() {
-                        return Err(RpcError::Rejected("Region journal archiving is independent of frozen checkpoints; use the compaction interface".into()).into());
-                    }
-                    let frozen = head
-                        .freeze_generation(
-                            expected_head_lsn,
-                            expected_head_commit_digest,
-                            new_generation,
-                        )
-                        .map_err(RpcError::Rejected)?;
-                    region.journal.checkpoint_used = true;
-                    changes.heads.insert(stream, head);
-                    Ok(frozen)
-                })();
-                RaftAppResponse::GenerationFrozen(finish_apply_result(result)?)
             }
             (GroupState::Region(region), RaftAppRequest::PlanCompaction { plan }) => {
                 RaftAppResponse::Compaction(finish_apply_result(
@@ -917,20 +784,10 @@ impl PersistentStateMachine {
                 RaftAppRequest::InitializeBase {
                     created_at_micros,
                     identity,
-                    decision_id,
-                    catalog_commit_bytes,
-                    manifest_digest,
                     page_size,
-                    logical_page_count,
                 },
             ) => {
                 let result = (|| -> ApplyResult<[u8; 32]> {
-                    if decision_id == [0; 32] {
-                        return Err(RpcError::Protocol(
-                            "EmptyBase catalog decision id is empty".into(),
-                        )
-                        .into());
-                    }
                     let stream = Self::validate_region_identity(region, &identity)?;
                     let mut head = match changes.heads.get(&stream).cloned() {
                         Some(head) => head,
@@ -939,244 +796,27 @@ impl PersistentStateMachine {
                         ),
                     };
                     validate_stream_placement(&head, &identity)?;
-                    head.initialize_base(manifest_digest, page_size, logical_page_count)
+                    let new_stream = head.base_manifest_digest == [0; 32];
+                    let manifest_digest = crate::model::sqlite_image::empty_base_digest(&identity);
+                    head.initialize_base(manifest_digest, page_size, 1)
                         .map_err(RpcError::Rejected)?;
-                    let initialized_digest = head.base_manifest_digest;
-                    let creation_epoch = self
-                        .current_catalog_for_apply(changes, &stream, &head, log_id)?
-                        .map_or(head.writer_epoch, |c| c.sealed.writer_epoch);
-                    let sealed = CheckpointDecisionV1 {
-                        decision_id,
-                        catalog_commit_bytes,
-                        revision: 1,
-                        previous_catalog_commit_digest: [0; 32],
-                        base_lsn: 0,
-                        base_manifest_digest: manifest_digest,
-                        head_lsn: 0,
-                        head_commit_digest: [0; 32],
-                        writer_epoch: creation_epoch,
-                        wal_generation: 0,
-                        page_size,
-                        logical_page_count,
-                        manifest_digest,
-                    };
-                    sealed.validate().map_err(RpcError::Protocol)?;
-                    sealed
-                        .validate_catalog_bytes(&identity)
-                        .map_err(RpcError::Protocol)?;
-                    let catalog_state = CatalogStateV1 {
-                        sealed,
-                        pending_decision: None,
-                    };
-                    match self.current_catalog_for_apply(changes, &stream, &head, log_id)? {
-                        Some(current) if current != catalog_state => {
-                            return Err(RpcError::Rejected(
-                                "EmptyBase catalog state conflict".into(),
-                            )
-                            .into())
-                        }
-                        Some(_) => {}
-                        None => {
-                            append_journal_event(
-                                region,
-                                changes,
-                                EventPayload::StreamCreated {
-                                    created_at_micros,
-                                    identity: identity.clone(),
-                                    manifest_digest,
-                                },
-                            )?;
-                            changes.catalogs.insert(stream.clone(), catalog_state);
-                        }
+                    if new_stream {
+                        append_journal_event(
+                            region,
+                            changes,
+                            EventPayload::StreamCreated {
+                                created_at_micros,
+                                identity,
+                                manifest_digest,
+                            },
+                        )?;
+                        changes.heads.insert(stream, head);
                     }
-                    changes.heads.insert(stream, head);
-                    Ok(initialized_digest)
+                    Ok(manifest_digest)
                 })();
                 RaftAppResponse::Base(finish_apply_result(result)?)
             }
-            (
-                GroupState::Region(region),
-                RaftAppRequest::DecideCheckpoint {
-                    identity,
-                    decision_id,
-                    catalog_commit_bytes,
-                    revision,
-                    head_lsn,
-                    head_commit_digest,
-                    manifest_digest,
-                },
-            ) => {
-                let result = (|| -> ApplyResult<[u8; 32]> {
-                    if decision_id == [0; 32]
-                        || revision == 0
-                        || head_lsn == 0
-                        || head_commit_digest == [0; 32]
-                        || manifest_digest == [0; 32]
-                    {
-                        return Err(RpcError::Protocol(
-                            "checkpoint decision metadata is empty".into(),
-                        )
-                        .into());
-                    }
-                    let stream = Self::validate_region_identity(region, &identity)?;
-                    let head = self.current_head_for_apply(changes, &stream, log_id)?;
-                    validate_stream_placement(&head, &identity)?;
-                    let mut catalog = self
-                        .current_catalog_for_apply(changes, &stream, &head, log_id)?
-                        .ok_or_else(|| {
-                            ApplyFailure::Business(RpcError::Rejected(
-                                "database has no catalog state".into(),
-                            ))
-                        })?;
-                    let matches_request = |decision: &CheckpointDecisionV1| {
-                        decision.decision_id == decision_id
-                            && decision.catalog_commit_bytes == catalog_commit_bytes
-                            && decision.revision == revision
-                            && decision.head_lsn == head_lsn
-                            && decision.head_commit_digest == head_commit_digest
-                            && decision.manifest_digest == manifest_digest
-                    };
-                    if let Some(existing) = &catalog.pending_decision {
-                        return if matches_request(existing) {
-                            Ok(decision_id)
-                        } else {
-                            Err(RpcError::Rejected(
-                                "another checkpoint decision is awaiting publication".into(),
-                            )
-                            .into())
-                        };
-                    }
-                    if matches_request(&catalog.sealed) {
-                        return Ok(decision_id);
-                    }
-                    let (
-                        checkpoint_generation,
-                        checkpoint_writer_epoch,
-                        checkpoint_page_size,
-                        checkpoint_page_count,
-                    ) = match &head.frozen_generation {
-                        Some(frozen)
-                            if frozen.end_lsn == head_lsn
-                                && frozen.end_commit_digest == head_commit_digest =>
-                        {
-                            (
-                                frozen.wal_generation,
-                                frozen.writer_epoch,
-                                frozen.page_size,
-                                frozen.logical_page_count,
-                            )
-                        }
-                        _ => {
-                            return Err(RpcError::Rejected(
-                                "checkpoint decision does not bind the frozen generation head"
-                                    .into(),
-                            )
-                            .into())
-                        }
-                    };
-                    if head_lsn <= head.archived_lsn {
-                        return Err(RpcError::Rejected(
-                            "checkpoint decision does not advance the archived head".into(),
-                        )
-                        .into());
-                    }
-                    if revision != catalog.sealed.revision.saturating_add(1) {
-                        return Err(RpcError::Rejected(
-                            "checkpoint catalog revision is not contiguous".into(),
-                        )
-                        .into());
-                    }
-                    let decision = CheckpointDecisionV1 {
-                        decision_id,
-                        catalog_commit_bytes,
-                        revision,
-                        previous_catalog_commit_digest: catalog.sealed.decision_id,
-                        base_lsn: head.base_lsn,
-                        base_manifest_digest: head.base_manifest_digest,
-                        head_lsn,
-                        head_commit_digest,
-                        writer_epoch: checkpoint_writer_epoch,
-                        wal_generation: checkpoint_generation,
-                        page_size: checkpoint_page_size,
-                        logical_page_count: checkpoint_page_count,
-                        manifest_digest,
-                    };
-                    decision.validate().map_err(RpcError::Protocol)?;
-                    decision
-                        .validate_catalog_bytes(&identity)
-                        .map_err(RpcError::Protocol)?;
-                    catalog.pending_decision = Some(decision);
-                    changes.catalogs.insert(stream, catalog);
-                    Ok(decision_id)
-                })();
-                RaftAppResponse::Decision(finish_apply_result(result)?)
-            }
-            (
-                GroupState::Region(region),
-                RaftAppRequest::ConfirmPublished {
-                    identity,
-                    decision_id,
-                },
-            ) => {
-                let result = (|| -> ApplyResult<[u8; 32]> {
-                    if decision_id == [0; 32] {
-                        return Err(
-                            RpcError::Protocol("checkpoint decision id is empty".into()).into()
-                        );
-                    }
-                    let stream = Self::validate_region_identity(region, &identity)?;
-                    let head_for_catalog = self.current_head_for_apply(changes, &stream, log_id)?;
-                    validate_stream_placement(&head_for_catalog, &identity)?;
-                    let mut catalog = self
-                        .current_catalog_for_apply(changes, &stream, &head_for_catalog, log_id)?
-                        .ok_or_else(|| {
-                            ApplyFailure::Business(RpcError::Rejected(
-                                "database has no catalog state".into(),
-                            ))
-                        })?;
-                    if catalog.sealed.decision_id == decision_id {
-                        return Ok(decision_id);
-                    }
-                    let decision = catalog.pending_decision.clone().ok_or_else(|| {
-                        RpcError::Rejected("checkpoint decision does not exist".into())
-                    })?;
-                    if decision.decision_id != decision_id {
-                        return Err(RpcError::Rejected(
-                            "checkpoint decision id does not match pending publication".into(),
-                        )
-                        .into());
-                    }
-                    let mut head = head_for_catalog;
-                    let confirms_frozen = head.frozen_generation.as_ref().is_some_and(|frozen| {
-                        frozen.wal_generation == decision.wal_generation
-                            && frozen.start_lsn == decision.base_lsn
-                            && frozen.end_lsn == decision.head_lsn
-                            && frozen.end_commit_digest == decision.head_commit_digest
-                            && frozen.writer_epoch == decision.writer_epoch
-                            && frozen.page_size == decision.page_size
-                            && frozen.logical_page_count == decision.logical_page_count
-                    });
-                    if !confirms_frozen {
-                        return Err(RpcError::Rejected(
-                            "checkpoint decision does not match the frozen generation".into(),
-                        )
-                        .into());
-                    }
-                    let frozen = head
-                        .install_frozen_checkpoint(decision.manifest_digest)
-                        .map_err(RpcError::Rejected)?;
-                    catalog.sealed = decision;
-                    catalog.pending_decision = None;
-                    changes
-                        .gc_records_through
-                        .insert(stream.clone(), frozen.end_lsn);
-                    validate_catalog_state(&head, &catalog).map_err(RpcError::Protocol)?;
-                    changes.heads.insert(stream.clone(), head);
-                    changes.catalogs.insert(stream, catalog);
-                    Ok(decision_id)
-                })();
-                RaftAppResponse::Published(finish_apply_result(result)?)
-            }
+
             _ => RaftAppResponse::Commit(Err(RpcError::Protocol(
                 "Raft command was sent to the wrong group".to_string(),
             ))),

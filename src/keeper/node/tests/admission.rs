@@ -270,6 +270,9 @@ impl BlockRecovery {
     }
 }
 impl crate::storage::objects::ObjectStore for BlockRecovery {
+    fn cache_namespace(&self) -> Option<String> {
+        self.store.cache_namespace()
+    }
     fn compare_and_swap(
         &self,
         key: &str,

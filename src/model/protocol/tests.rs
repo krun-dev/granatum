@@ -336,7 +336,6 @@ fn wal_session_rotation_is_independent_from_archive_and_base_watermarks() {
         .unwrap();
     assert_eq!(state.commit_lsn, 2);
     assert_eq!(state.wal_generation, 1);
-    assert!(state.generation_command_bytes > state.wal_session_command_bytes);
     assert_eq!(state.base_lsn, 0);
     assert_eq!(state.archived_lsn, 0);
     state.validate().unwrap();
@@ -362,15 +361,10 @@ fn shard_state_rejects_commit_before_checkpoint_budget_can_be_exceeded() {
     );
 
     state.wal_session_command_bytes = MAX_CHECKPOINT_GENERATION_BYTES - encoded_len;
-    let prior_generation_bytes = state.generation_command_bytes;
     state.apply(&next).unwrap();
     assert_eq!(
         state.wal_session_command_bytes,
         MAX_CHECKPOINT_GENERATION_BYTES
-    );
-    assert_eq!(
-        state.generation_command_bytes,
-        prior_generation_bytes + encoded_len
     );
 }
 
@@ -399,8 +393,6 @@ fn object_namespace_is_fixed_length_and_isolates_every_stream_component() {
     longest.validate().unwrap();
     let namespace = stream_object_namespace(&longest);
     assert!(namespace.len() < 256);
-    assert!(catalog_commit_object_key(&longest, u64::MAX).len() < 512);
-    assert!(manifest_object_key(&longest, [0xff; 32]).len() < 512);
 
     let mut changed_tenant = longest.clone();
     changed_tenant.tenant_id.replace_range(..1, "x");

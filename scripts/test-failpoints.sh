@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+export GRANATUM_BASE_DISK_CACHE_BYTES="${GRANATUM_BASE_DISK_CACHE_BYTES:-1073741824}"
 
 # Local failpoint cases do not run an object store. Keep the unsafe policy
 # explicit so a missing production S3 configuration can never look like this.
@@ -61,10 +62,8 @@ run_empty_base_case() {
   root="$base/$point"
   db_id="failpoint-$point"
 
-  # Creating the Raft stores, publishing the immutable EmptyBase and
-  # replicating its digest are three different durable operations. Every
-  # boundary must be restartable without deleting Keeper state or falling
-  # back to a local database file.
+  # Stream creation is a single Raft operation after the stores exist.
+  # A crash on either side must restart without a local database file.
   expect_crash "$point" env DB_ID="$db_id" "$bin" status "$root"
   DB_ID="$db_id" "$bin" run "$root" "$tests/setup.sql" >/dev/null
   DB_ID="$db_id" "$bin" run "$root" "$tests/verify-base.sql" >/dev/null
@@ -91,8 +90,7 @@ run_compute_commit_case() {
 python3 "$root_reset" --project "$project" --default "$project/.failpoint-state" \
   --purpose failpoints "$base"
 
-run_empty_base_case empty-base-before-publish
-run_empty_base_case empty-base-after-publish
+run_empty_base_case empty-base-before-initialize
 run_empty_base_case empty-base-after-initialize
 
 for disposable in keep drop; do
@@ -102,4 +100,4 @@ for disposable in keep drop; do
   run_compute_commit_case compute-after-keeper-commit verify-commit "$disposable"
 done
 
-printf '%s\n' 'granatum: 3 EmptyBase, 4 WAL rebuild and 4 Compute commit crash-boundary checks passed'
+printf '%s\n' 'granatum: 2 EmptyBase, 4 WAL rebuild and 4 Compute commit crash-boundary checks passed'

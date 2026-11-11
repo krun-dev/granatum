@@ -448,7 +448,6 @@ unsafe extern "C" fn remote_close(file: *mut ffi::sqlite3_file) -> c_int {
         if !file.main_handle.is_null() {
             unsafe { drop(Box::from_raw(file.main_handle)) };
             file.main_handle = ptr::null_mut();
-            unsafe { file.runtime() }.close_main_handle();
         }
         rc
     })
@@ -871,14 +870,18 @@ unsafe extern "C" fn remote_shm_lock(
         };
         // Public WAL lock slot 0 is the writer lock (walformat.html). A checkpoint
         // WAL sync is not a new transaction admission boundary.
-        if rc == ffi::SQLITE_OK && offset == 0 && count > 0 && flags & 8 != 0 {
+        if rc == ffi::SQLITE_OK
+            && offset == 0
+            && count > 0
+            && flags & ffi::SQLITE_SHM_EXCLUSIVE != 0
+        {
             let mut owner = unsafe { file.runtime() }
                 .wal_write_owner
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            if flags & 2 != 0 {
+            if flags & ffi::SQLITE_SHM_LOCK != 0 {
                 *owner = Some(std::thread::current().id());
-            } else if flags & 1 != 0 {
+            } else if flags & ffi::SQLITE_SHM_UNLOCK != 0 {
                 *owner = None;
             }
         }
@@ -1022,7 +1025,9 @@ unsafe extern "C" fn vfs_dl_sym(
     vfs: *mut ffi::sqlite3_vfs,
     handle: *mut c_void,
     symbol: *const c_char,
-) -> ffi::sqlite3_syscall_ptr {
+) -> Option<unsafe extern "C" fn(*mut ffi::sqlite3_vfs, *mut c_void, *const c_char)> {
+    // Bindgen types the returned symbol with xDlSym's parameter list.
+    // Forward only its address, since the symbol has its own signature.
     catch_unwind(AssertUnwindSafe(|| {
         let context = unsafe { vfs_context(vfs) };
         unsafe { (*context.parent).xDlSym }

@@ -12,6 +12,7 @@ class Nodes:
     def __init__(self, binary, root, count, cluster, env):
         self.binary, self.root, self.count, self.cluster = binary, root, count, cluster
         self.env, self.children, self.logs = dict(env), [], []
+        self.env.setdefault('GRANATUM_BASE_DISK_CACHE_BYTES', '1073741824')
         self.background = False
         root.mkdir(parents=True)
         guards = [socket.socket() for _ in range(count)]

@@ -80,18 +80,14 @@ fn minute_pitr_inside_a_segment_restores_pages_and_receipts_at_one_cut() {
     };
     let mut state = RecoveryState::empty(namespace.clone());
     let mut events = Vec::new();
-    let empty = crate::storage::checkpoint::canonical_empty_base_metadata(
-        &identity,
-        &crate::model::sqlite_image::empty_sqlite_page(),
-    )
-    .unwrap();
+    let empty = crate::model::sqlite_image::empty_base_digest(&identity);
     append_event(
         &state,
         &mut events,
         now - 55_000_000,
         EventPayload::StreamCreated {
             identity: identity.clone(),
-            manifest_digest: empty.manifest_digest,
+            manifest_digest: empty,
             created_at_micros: now - 55_000_000,
         },
     );
@@ -252,18 +248,14 @@ fn unpublished_first_recovery_root_can_be_rebuilt_from_adopted_g0_commits() {
     };
     let mut state = RecoveryState::empty(namespace.clone());
     let mut events = Vec::new();
-    let empty = crate::storage::checkpoint::canonical_empty_base_metadata(
-        &id,
-        &crate::model::sqlite_image::empty_sqlite_page(),
-    )
-    .unwrap();
+    let empty = crate::model::sqlite_image::empty_base_digest(&id);
     append_event(
         &state,
         &mut events,
         1,
         EventPayload::StreamCreated {
             identity: id.clone(),
-            manifest_digest: empty.manifest_digest,
+            manifest_digest: empty,
             created_at_micros: 1,
         },
     );
@@ -301,7 +293,7 @@ fn replay_reuses_wire_digests_and_preserves_heads_receipts_and_corruption_checks
         EventPayload::StreamCreated {
             created_at_micros: now,
             identity: identity.clone(),
-            manifest_digest: [7; 32],
+            manifest_digest: crate::model::sqlite_image::empty_base_digest(&identity),
         },
     );
     append_event(
@@ -315,7 +307,13 @@ fn replay_reuses_wire_digests_and_preserves_heads_receipts_and_corruption_checks
     let mut state = initial.clone();
     archive(&store, &mut state, &events);
     let mut expected_head = ShardStateV1::new(identity.clone()).unwrap();
-    expected_head.initialize_base([7; 32], 4096, 1).unwrap();
+    expected_head
+        .initialize_base(
+            crate::model::sqlite_image::empty_base_digest(&identity),
+            4096,
+            1,
+        )
+        .unwrap();
     expected_head
         .apply(&RaftCommandV1::CommitWal(Box::new(record.clone())))
         .unwrap();

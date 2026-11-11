@@ -2,6 +2,8 @@ use std::env;
 use std::path::PathBuf;
 
 fn main() {
+    // The libsqlite3-sys in_gecko feature supplies bindings without linking.
+    // This build script compiles and links the selected amalgamation.
     println!("cargo:rerun-if-env-changed=SQLITE_DIR");
     let sqlite_dir = env::var_os("SQLITE_DIR")
         .map(PathBuf::from)

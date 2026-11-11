@@ -3,6 +3,7 @@ use crate::formats::journal::{ArchiveCommit, EventPayload, Namespace, RegionEven
 use crate::model::objects::ObjectRef;
 use crate::model::protocol::{tests::page_record, StreamKeyV1};
 use std::sync::atomic::AtomicBool;
+use std::sync::Mutex;
 
 #[derive(Default)]
 struct Ranges {
@@ -164,6 +165,30 @@ fn ranges_are_stream_scoped_snapshot_fixed_and_preserve_truncate_fences() {
     reader.resolve(local).unwrap();
     assert_eq!(reader.stats().range_requests, before);
 }
+#[test]
+fn warm_archive_indexes_still_validate_the_requested_identity_and_extent() {
+    let (store, identity, extent, _) = fixture();
+    let reader = ArchiveReader::new(store);
+    let original = reader.index(&extent, &identity).unwrap();
+
+    let mut other_identity = identity.clone();
+    other_identity.placement_epoch += 1;
+    assert!(reader.index(&extent, &other_identity).is_err());
+    let mut other_extent = extent.clone();
+    other_extent.logical_page_count += 1;
+    assert!(reader.index(&other_extent, &identity).is_err());
+    let mut other_extent = extent.clone();
+    other_extent.index.digest[0] ^= 1;
+    assert!(reader.index(&other_extent, &identity).is_err());
+    let mut other_extent = extent.clone();
+    other_extent.segment.size += 1;
+    assert!(reader.index(&other_extent, &identity).is_err());
+
+    let cached = reader.index(&extent, &identity).unwrap();
+    assert!(Arc::ptr_eq(&original, &cached));
+    assert_eq!(reader.stats().index_cache_hits, 1);
+}
+
 #[test]
 fn compaction_windows_preserve_snapshot_truncation_and_shared_physical_metrics() {
     let (store, identity, extent, _) = fixture();

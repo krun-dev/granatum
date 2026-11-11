@@ -120,6 +120,7 @@ def main() -> int:
     plan_path.write_text(json.dumps(plan, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
     environment = os.environ.copy()
+    environment.setdefault("GRANATUM_BASE_DISK_CACHE_BYTES", "1073741824")
     environment["DB_ID"] = "chaos-db"
     environment["GRANATUM_UNSAFE_LOCAL_NO_S3"] = "1"
     model: dict[int, tuple[int, int]] = {}

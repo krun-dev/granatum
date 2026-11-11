@@ -91,7 +91,6 @@ fn native_checkpoint_keeps_old_readers_and_unmodified_page_versions() {
     // Same MAIN handle sees current physical pages. SQLite, not VFS snapshots,
     // protects old transactions. Neither connection nor MAIN identity changes.
     assert!(Arc::ptr_eq(&pinned.main, &f.runtime.main));
-    f.runtime.close_main_handle();
     let before_reset = f.runtime.lock_state().commit_lsn;
     writer.exec("UPDATE t SET v=v+1 WHERE id=2").unwrap();
     assert!(f.runtime.region_view().unwrap().generation_start_lsn >= before_reset);
@@ -254,7 +253,6 @@ fn mmap_pins_survive_checkpoint_replacement_and_cache_eviction() {
     Runtime::unfetch_main(&handle, 0, pointer).unwrap();
     Runtime::unfetch_main(&handle, 0, 0).unwrap();
     assert!(Runtime::unfetch_main(&handle, 0, pointer).is_err());
-    f.runtime.close_main_handle();
     assert_eq!(sum(&db), 123);
     if std::env::var_os("GRANATUM_COMPUTE_MMAP_BYTES").is_some() {
         // A backfilled WAL can still serve reads without consulting MAIN.

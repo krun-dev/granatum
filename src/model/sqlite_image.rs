@@ -18,3 +18,15 @@ pub(crate) fn empty_sqlite_page() -> Vec<u8> {
     page[105..107].copy_from_slice(&(SQLITE_PAGE_SIZE as u16).to_be_bytes());
     page
 }
+
+/// Deterministic identity for the virtual, one-page initial database image.
+pub(crate) fn empty_base_digest(identity: &super::protocol::WalIdentityV1) -> [u8; 32] {
+    let mut hash = crate::model::objects::Fingerprint::new();
+    hash.update(b"granatum-empty-base-v1\0");
+    hash.update(super::protocol::StreamKeyV1::from(identity).digest());
+    hash.update(identity.storage_shard_id.to_be_bytes());
+    hash.update(identity.shard_incarnation.to_be_bytes());
+    hash.update(identity.placement_epoch.to_be_bytes());
+    hash.update(empty_sqlite_page());
+    hash.finalize()
+}

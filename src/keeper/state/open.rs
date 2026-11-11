@@ -53,12 +53,9 @@ impl PersistentStateMachine {
         transaction
             .open_table(CLIENT_RECEIPT_TABLE)
             .map_err(|e| e.to_string())?;
-        let (initial_heads, initial_catalogs) = match &mut state.group {
-            GroupState::Region(region) => (
-                std::mem::take(&mut region.streams),
-                std::mem::take(&mut region.catalogs),
-            ),
-            GroupState::Meta { .. } => (BTreeMap::new(), BTreeMap::new()),
+        let initial_heads = match &mut state.group {
+            GroupState::Region(region) => std::mem::take(&mut region.streams),
+            GroupState::Meta { .. } => BTreeMap::new(),
         };
         transaction
             .open_table(PAGE_BASE_TABLE)
@@ -89,19 +86,6 @@ impl PersistentStateMachine {
                 heads
                     .insert(key.as_slice(), value.as_slice())
                     .map_err(|error| format!("write initial database head: {error}"))?;
-            }
-        }
-        {
-            let mut catalog = transaction
-                .open_table(DB_CATALOG_TABLE)
-                .map_err(|error| format!("open database catalog table: {error}"))?;
-            for (stream, catalog_state) in initial_catalogs {
-                let key = encode_stream_key(&stream)?;
-                let value = bincode::serialize(&catalog_state)
-                    .map_err(|error| format!("encode initial catalog state: {error}"))?;
-                catalog
-                    .insert(key.as_slice(), value.as_slice())
-                    .map_err(|error| format!("write initial catalog state: {error}"))?;
             }
         }
         transaction
@@ -245,9 +229,6 @@ impl PersistentStateMachine {
         let heads = transaction
             .open_table(DB_HEAD_TABLE)
             .map_err(|error| format!("open database heads for validation: {error}"))?;
-        let catalogs = transaction
-            .open_table(DB_CATALOG_TABLE)
-            .map_err(|error| format!("open catalogs for validation: {error}"))?;
         let mut head_count = 0usize;
         for row in heads
             .iter()
@@ -275,34 +256,7 @@ impl PersistentStateMachine {
                     return Err("Meta group unexpectedly contains database heads".to_string())
                 }
             }
-            let catalog = catalogs
-                .get(key.value())
-                .map_err(|error| format!("read database catalog: {error}"))?;
-            if head.base_manifest_digest == [0; 32] {
-                if catalog.is_some() || head.commit_lsn != 0 || head.page_size != 0 {
-                    return Err("uninitialized database head has persistent state".to_string());
-                }
-            } else {
-                let catalog = catalog
-                    .ok_or_else(|| "initialized database head has no catalog state".to_string())?;
-                let catalog: CatalogStateV1 = bincode::deserialize(catalog.value())
-                    .map_err(|error| format!("decode database catalog: {error}"))?;
-                validate_catalog_state(&head, &catalog)?;
-            }
             head_count = head_count.saturating_add(1);
-        }
-        for row in catalogs
-            .iter()
-            .map_err(|error| format!("scan database catalogs: {error}"))?
-        {
-            let (key, _) = row.map_err(|error| format!("read database catalog: {error}"))?;
-            if heads
-                .get(key.value())
-                .map_err(|error| format!("read catalog database head: {error}"))?
-                .is_none()
-            {
-                return Err("catalog state has no database head".to_string());
-            }
         }
         match &state.group {
             GroupState::Region(_) if head_count == 0 => {
@@ -349,7 +303,6 @@ impl PersistentStateMachine {
             || head.base_lsn != 0
             || head.base_manifest_digest != [0; 32]
             || region.journal.region_seq != 0
-            || region.journal.checkpoint_used
         {
             return Err("unregistered Region store contains committed data".into());
         }
@@ -398,27 +351,5 @@ impl PersistentStateMachine {
             }
         }
         Ok(head)
-    }
-
-    pub(super) fn load_catalog(
-        &self,
-        stream: &StreamKeyV1,
-    ) -> Result<Option<CatalogStateV1>, RpcError> {
-        let key = encode_stream_key(stream).map_err(RpcError::Protocol)?;
-        let transaction = self
-            .database
-            .begin_read()
-            .map_err(|error| RpcError::Protocol(format!("begin catalog state read: {error}")))?;
-        let table = transaction
-            .open_table(DB_CATALOG_TABLE)
-            .map_err(|error| RpcError::Protocol(format!("open catalog state table: {error}")))?;
-        table
-            .get(key.as_slice())
-            .map_err(|error| RpcError::Protocol(format!("read catalog state: {error}")))?
-            .map(|value| {
-                bincode::deserialize(value.value())
-                    .map_err(|error| RpcError::Protocol(format!("decode catalog state: {error}")))
-            })
-            .transpose()
     }
 }

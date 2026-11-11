@@ -1,28 +1,6 @@
 use super::*;
 use crate::keeper::client::{KeeperNode, RegionRoute};
-use crate::keeper::state::CheckpointDecisionV1;
 use crate::model::protocol::RaftCommandV1;
-
-fn catalog_state() -> CatalogStateV1 {
-    CatalogStateV1 {
-        sealed: CheckpointDecisionV1 {
-            decision_id: [11; 32],
-            catalog_commit_bytes: vec![1],
-            revision: 1,
-            previous_catalog_commit_digest: [0; 32],
-            base_lsn: 0,
-            base_manifest_digest: [6; 32],
-            head_lsn: 3,
-            head_commit_digest: [12; 32],
-            writer_epoch: 1,
-            wal_generation: 1,
-            page_size: 4096,
-            logical_page_count: 8,
-            manifest_digest: [6; 32],
-        },
-        pending_decision: None,
-    }
-}
 
 #[derive(Debug)]
 struct LoopbackHandler {
@@ -106,33 +84,11 @@ impl RpcHandler for LoopbackHandler {
                     generation_start_lsn: 3,
                     generation_start_page_count: 1,
                     wal_session_command_bytes: 100,
-                    generation_command_bytes: 100,
-                    frozen_generation: None,
                     page_size: 4096,
                     logical_page_count: 8,
                     commit_digest: [7; 32],
-                    catalog: catalog_state(),
                 })))
             }
-            RpcRequest::FreezeGeneration {
-                expected_writer_epoch: _,
-                identity,
-                expected_head_lsn,
-                expected_head_commit_digest,
-                new_generation,
-            } => Ok(RpcResponse::GenerationFrozen {
-                identity,
-                frozen: FrozenGenerationV1 {
-                    wal_generation: new_generation.saturating_sub(1),
-                    start_lsn: expected_head_lsn.saturating_sub(1),
-                    end_lsn: expected_head_lsn,
-                    end_commit_digest: expected_head_commit_digest,
-                    writer_epoch: 1,
-                    page_size: 4096,
-                    logical_page_count: 8,
-                    command_bytes: 100,
-                },
-            }),
             RpcRequest::RotateWalSession {
                 identity,
                 expected_head_lsn,
@@ -140,21 +96,6 @@ impl RpcHandler for LoopbackHandler {
             } => Ok(RpcResponse::WalSessionRotated {
                 identity,
                 session_start_lsn: expected_head_lsn,
-            }),
-            RpcRequest::DecideCheckpoint {
-                identity,
-                decision_id,
-                ..
-            } => Ok(RpcResponse::CheckpointDecided {
-                identity,
-                decision_id,
-            }),
-            RpcRequest::ConfirmPublished {
-                identity,
-                decision_id,
-            } => Ok(RpcResponse::CheckpointConfirmed {
-                identity,
-                decision_id,
             }),
             RpcRequest::Metrics { identity } => Ok(RpcResponse::Metrics(KeeperMetrics {
                 identity,
@@ -178,15 +119,9 @@ impl RpcHandler for LoopbackHandler {
                 oldest_retained_lsn: Some(4),
                 embedded_transport: false,
             })),
-            RpcRequest::InitializeBase {
+            RpcRequest::InitializeBase { identity } => Ok(RpcResponse::BaseInitialized {
+                manifest_digest: crate::model::sqlite_image::empty_base_digest(&identity),
                 identity,
-                decision_id,
-                manifest_digest,
-                ..
-            } => Ok(RpcResponse::BaseInitialized {
-                identity,
-                decision_id,
-                manifest_digest,
             }),
             RpcRequest::ReadPages { page_nos, .. } => Ok(RpcResponse::Pages(
                 page_nos
@@ -280,19 +215,9 @@ fn admin_calls_round_trip_over_tcp() {
     let identity = rpc_identity();
     assert_eq!(
         client
-            .initialize_base(
-                server.endpoint(),
-                &identity,
-                InitializeBaseParams {
-                    decision_id: [7; 32],
-                    catalog_commit_bytes: vec![1],
-                    manifest_digest: [8; 32],
-                    page_size: 4096,
-                    logical_page_count: 1,
-                },
-            )
+            .initialize_base(server.endpoint(), &identity)
             .unwrap(),
-        [8; 32]
+        crate::model::sqlite_image::empty_base_digest(&identity)
     );
     let records = client
         .fetch_region_records_page(server.endpoint(), &identity, 5)
@@ -313,37 +238,11 @@ fn admin_calls_round_trip_over_tcp() {
             .commit_lsn,
         5
     );
-    let frozen = client
-        .freeze_generation(server.endpoint(), &identity, 1, 5, [7; 32], 3)
-        .unwrap();
-    assert_eq!(frozen.wal_generation, 2);
-    assert_eq!((frozen.start_lsn, frozen.end_lsn), (4, 5));
     assert_eq!(
         client
             .rotate_wal_session(server.endpoint(), &identity, 1, 5, [7; 32])
             .unwrap(),
         5
-    );
-    assert_eq!(
-        client
-            .decide_checkpoint(
-                server.endpoint(),
-                &identity,
-                [6; 32],
-                vec![2],
-                2,
-                5,
-                [9; 32],
-                [8; 32],
-            )
-            .unwrap(),
-        [6; 32]
-    );
-    assert_eq!(
-        client
-            .confirm_published(server.endpoint(), &identity, [6; 32])
-            .unwrap(),
-        [6; 32]
     );
     assert_eq!(
         client

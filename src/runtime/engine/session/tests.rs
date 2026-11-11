@@ -36,7 +36,6 @@ fn expired_compute_cannot_read_hot_pages_and_takeover_starts_at_lazy_head() {
         Runtime::open_inner(
             root.join("b"),
             config,
-            None,
             runtime_resource_limits_from_env().unwrap(),
             Some(connection),
             None,
@@ -59,17 +58,6 @@ fn expired_compute_cannot_read_hot_pages_and_takeover_starts_at_lazy_head() {
             old_epoch,
             head.commit_lsn,
             head.commit_digest,
-        ),
-        Err(RpcError::Fenced { .. })
-    ));
-    assert!(matches!(
-        a.keeper_rpc.freeze_generation(
-            &a.keeper_endpoint,
-            &a.identity,
-            old_epoch,
-            head.commit_lsn,
-            head.commit_digest,
-            head.wal_generation + 1,
         ),
         Err(RpcError::Fenced { .. })
     ));

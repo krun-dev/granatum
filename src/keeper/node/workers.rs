@@ -128,7 +128,7 @@ pub(super) fn start_archiver(
                     .unwrap_or_else(|e| e.into_inner())
                     .enabled = true;
                 let state = match handle.block_on(region.region_state.journal_state()) {
-                    Ok(state) if !state.checkpoint_used => state,
+                    Ok(state) => state,
                     _ => continue,
                 };
                 if state.unarchived_bytes == 0 && state.pending.is_none() {
@@ -277,7 +277,7 @@ pub(super) fn start_recovery(
                     Instant::now() + region.journal_maintenance.recovery_interval,
                 );
                 let journal = match handle.block_on(region.region_state.journal_state()) {
-                    Ok(j) if !j.checkpoint_used && j.archive_revision > 0 => j,
+                    Ok(j) if j.archive_revision > 0 => j,
                     _ => continue,
                 };
                 let behind = match region.recovery_cache.try_lock() {

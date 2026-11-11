@@ -1,3 +1,4 @@
 pub mod connection;
-pub(crate) mod ffi;
 pub mod vfs;
+
+pub(crate) use libsqlite3_sys as ffi;

@@ -140,6 +140,9 @@ impl RecoveryState {
                 if self.streams.contains_key(&stream) {
                     return Err("duplicate recovered stream".into());
                 }
+                if *manifest_digest != crate::model::sqlite_image::empty_base_digest(&identity) {
+                    return Err("recovered EmptyBase does not match stream identity".into());
+                }
                 let mut head = ShardStateV1::new(identity)?;
                 head.initialize_base(*manifest_digest, 4096, 1)?;
                 self.streams.insert(
@@ -360,7 +363,6 @@ impl RecoveryState {
                 || head.identity.shard_incarnation != self.namespace.incarnation
                 || head.archived_lsn != head.commit_lsn
                 || head.archived_commit_digest != head.commit_digest
-                || head.frozen_generation.is_some()
                 || state.empty_digest == [0; 32]
             {
                 return Err("recovery stream identity/watermark mismatch".into());
@@ -423,7 +425,7 @@ impl RecoveryState {
     }
     pub fn encode(&self) -> Result<Vec<u8>, String> {
         self.validate()?;
-        let mut w = Writer::versioned(b"GRREC001", 2);
+        let mut w = Writer::versioned(b"GRREC002", 2);
         namespace(&mut w, &self.namespace)?;
         self.cursor.encode(&mut w);
         w.u64(self.expiry_cutoff as u64);
@@ -474,7 +476,7 @@ impl RecoveryState {
         Ok(w.0)
     }
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        let mut r = Reader::versioned(bytes, b"GRREC001", MAX_CHECKPOINT, 2)?;
+        let mut r = Reader::versioned(bytes, b"GRREC002", MAX_CHECKPOINT, 2)?;
         let namespace = read_namespace(&mut r)?;
         let cursor = ArchiveCursor::decode(&mut r)?;
         let expiry_cutoff = r.u64()? as i64;
@@ -549,7 +551,7 @@ impl RecoveryRoot {
         if self.generation == 0 || self.cursor.seq == 0 {
             return Err("invalid RecoveryRoot cut".into());
         }
-        let mut w = Writer::versioned(b"GRROOT01", 2);
+        let mut w = Writer::versioned(b"GRROOT02", 2);
         namespace(&mut w, &self.namespace)?;
         w.u64(self.generation);
         reference(&mut w, &self.checkpoint)?;
@@ -567,7 +569,7 @@ impl RecoveryRoot {
         Ok(w.0)
     }
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        let mut r = Reader::versioned(bytes, b"GRROOT01", MAX_ROOT, 2)?;
+        let mut r = Reader::versioned(bytes, b"GRROOT02", MAX_ROOT, 2)?;
         let namespace = read_namespace(&mut r)?;
         let generation = r.u64()?;
         let checkpoint = read_reference(&mut r)?;
@@ -608,12 +610,12 @@ pub fn pointer_key(namespace: &Namespace) -> Result<String, String> {
     Ok(format!("{}/refs/RECOVERY_ROOT", namespace.prefix()?))
 }
 pub fn encode_pointer(reference_: &ObjectRef) -> Result<Vec<u8>, String> {
-    let mut w = Writer::versioned(b"GRRPTR01", 2);
+    let mut w = Writer::versioned(b"GRRPTR02", 2);
     reference(&mut w, reference_)?;
     Ok(w.0)
 }
 pub fn decode_pointer(bytes: &[u8]) -> Result<ObjectRef, String> {
-    let mut r = Reader::versioned(bytes, b"GRRPTR01", MAX_ROOT, 2)?;
+    let mut r = Reader::versioned(bytes, b"GRRPTR02", MAX_ROOT, 2)?;
     let v = read_reference(&mut r)?;
     r.finish()?;
     Ok(v)

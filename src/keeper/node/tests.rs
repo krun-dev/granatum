@@ -2,11 +2,7 @@ use super::*;
 mod admission;
 mod multi;
 use crate::keeper::client::{AppendCommitRequest, CommitStatus, KeeperTransport};
-use crate::keeper::rpc::{InitializeBaseParams, RpcClient, TcpKeeperTransport};
-use crate::model::objects::Fingerprint;
-use crate::model::protocol::{
-    catalog_commit_object_key, manifest_object_key, CatalogCommitV1, CATALOG_FORMAT_VERSION,
-};
+use crate::keeper::rpc::{RpcClient, TcpKeeperTransport};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_PATH: AtomicU64 = AtomicU64::new(1);
@@ -69,29 +65,6 @@ fn identity() -> WalIdentityV1 {
         shard_incarnation: 1,
         placement_epoch: 3,
     }
-}
-
-fn catalog_commit(
-    identity: &WalIdentityV1,
-    revision: u64,
-    previous: Option<[u8; 32]>,
-    manifest: [u8; 32],
-    lsn: u64,
-    digest: [u8; 32],
-) -> ([u8; 32], Vec<u8>) {
-    let value = CatalogCommitV1 {
-        format_version: CATALOG_FORMAT_VERSION,
-        revision,
-        previous_revision: previous.map(|_| revision - 1),
-        previous_commit_key: previous.map(|_| catalog_commit_object_key(identity, revision - 1)),
-        previous_commit_digest: previous.map(hex::encode),
-        manifest_key: manifest_object_key(identity, manifest),
-        manifest_digest: hex::encode(manifest),
-        archived_lsn: lsn,
-        archived_commit_digest: hex::encode(digest),
-    };
-    let bytes = serde_json::to_vec(&value).unwrap();
-    (Fingerprint::digest(&bytes), bytes)
 }
 
 fn commit_request(
@@ -162,19 +135,8 @@ fn keeper_paths_reject_nested_directory_and_store_symlinks() {
 }
 
 fn initialize_indexed_stream(host: &KeeperHost, id: &WalIdentityV1) {
-    let (decision, bytes) = catalog_commit(id, 1, None, [8; 32], 0, [0; 32]);
     RpcClient::default()
-        .initialize_base(
-            host.endpoint(),
-            id,
-            InitializeBaseParams {
-                decision_id: decision,
-                catalog_commit_bytes: bytes,
-                manifest_digest: [8; 32],
-                page_size: 4096,
-                logical_page_count: 1,
-            },
-        )
+        .initialize_base(host.endpoint(), id)
         .unwrap();
 }
 fn append_indexed(
@@ -359,6 +321,9 @@ fn slow_s3_read_does_not_hold_the_region_write_lock_or_drift_its_snapshot() {
         block: AtomicBool,
     }
     impl ObjectStore for BlockRange {
+        fn cache_namespace(&self) -> Option<String> {
+            self.store.cache_namespace()
+        }
         fn compare_and_swap(
             &self,
             key: &str,
@@ -514,6 +479,9 @@ fn resume_compaction_plan_after_restart(takeover: bool) {
         fail: AtomicBool,
     }
     impl ObjectStore for LostResponse {
+        fn cache_namespace(&self) -> Option<String> {
+            self.store.cache_namespace()
+        }
         fn compare_and_swap(
             &self,
             key: &str,
@@ -653,10 +621,9 @@ fn resume_compaction_plan_after_restart(takeover: bool) {
 }
 
 #[test]
-fn disk_resident_base_preserves_snapshot_and_truncate_fence_across_restart() {
+fn default_disk_cache_preserves_snapshot_and_truncate_fence_across_restart() {
     resident_base_preserves_snapshot_and_truncate_fence_across_restart();
 }
-
 
 fn resident_base_preserves_snapshot_and_truncate_fence_across_restart() {
     let root = test_root();
@@ -675,18 +642,6 @@ fn resident_base_preserves_snapshot_and_truncate_fence_across_restart() {
     host.archive_journal(indexed_namespace(&id), store.as_ref())
         .unwrap();
     host.compact(&id).unwrap().unwrap();
-    let bind = |host: &KeeperHost| {
-        *host.service.archive_reader.write().unwrap() = Some(Arc::new(
-            crate::storage::reader::ArchiveReader::with_disk_cache(
-                store.clone(),
-                &root.join("object-cache-v1"),
-                "test-store".into(),
-                1024 * 1024,
-            )
-            .unwrap(),
-        ));
-    };
-    bind(&host);
     assert!(
         matches!(RpcClient::default().read_page(host.endpoint(), &id, 2, 0, 1).unwrap(),
         ReadPageResult::Found {page, source_lsn: 1} if page == vec![7; 4096])
@@ -712,7 +667,7 @@ fn resident_base_preserves_snapshot_and_truncate_fence_across_restart() {
         KeeperInitialization::Existing,
     )
     .unwrap();
-    bind(&host);
+    host.bind_archive_store(store.clone()).unwrap();
     assert!(
         matches!(RpcClient::default().read_page(host.endpoint(), &id, 2, 0, 1).unwrap(),
         ReadPageResult::Found {page, source_lsn: 1} if page == vec![7; 4096])
@@ -842,6 +797,9 @@ fn new_tail_waits_a_fresh_interval_after_the_previous_batch_is_published() {
         release: Arc<(Mutex<bool>, Condvar)>,
     }
     impl ObjectStore for PauseFirstSegment {
+        fn cache_namespace(&self) -> Option<String> {
+            self.store.cache_namespace()
+        }
         fn compare_and_swap(
             &self,
             key: &str,
@@ -932,6 +890,9 @@ fn background_archiver_uses_age_retries_pending_and_does_not_block_other_regions
         lose: AtomicBool,
     }
     impl ObjectStore for LostResponse {
+        fn cache_namespace(&self) -> Option<String> {
+            self.store.cache_namespace()
+        }
         fn compare_and_swap(
             &self,
             key: &str,
@@ -1018,6 +979,9 @@ fn background_size_trigger_and_restart_pending_do_not_wait_for_age_limit() {
         lose: AtomicBool,
     }
     impl ObjectStore for LostResponse {
+        fn cache_namespace(&self) -> Option<String> {
+            self.store.cache_namespace()
+        }
         fn compare_and_swap(
             &self,
             key: &str,
@@ -1124,20 +1088,7 @@ fn one_regions_write_transaction_does_not_lock_another_regions_store() {
     host.register_region(second.clone()).unwrap();
     let client = RpcClient::default();
     for id in [&first, &second] {
-        let (decision, bytes) = catalog_commit(id, 1, None, [8; 32], 0, [0; 32]);
-        client
-            .initialize_base(
-                host.endpoint(),
-                id,
-                InitializeBaseParams {
-                    decision_id: decision,
-                    catalog_commit_bytes: bytes,
-                    manifest_digest: [8; 32],
-                    page_size: 4096,
-                    logical_page_count: 1,
-                },
-            )
-            .unwrap();
+        client.initialize_base(host.endpoint(), id).unwrap();
     }
     let database = host
         .service
@@ -1191,6 +1142,9 @@ fn region_archives_and_pending_decisions_are_independent() {
         lose: AtomicBool,
     }
     impl ObjectStore for LostResponse {
+        fn cache_namespace(&self) -> Option<String> {
+            self.store.cache_namespace()
+        }
         fn compare_and_swap(
             &self,
             key: &str,
@@ -1238,20 +1192,7 @@ fn region_archives_and_pending_decisions_are_independent() {
     host.register_region(second.clone()).unwrap();
     let client = RpcClient::default();
     for id in [&first, &second] {
-        let (decision, bytes) = catalog_commit(id, 1, None, [8; 32], 0, [0; 32]);
-        client
-            .initialize_base(
-                host.endpoint(),
-                id,
-                InitializeBaseParams {
-                    decision_id: decision,
-                    catalog_commit_bytes: bytes,
-                    manifest_digest: [8; 32],
-                    page_size: 4096,
-                    logical_page_count: 1,
-                },
-            )
-            .unwrap();
+        client.initialize_base(host.endpoint(), id).unwrap();
         TcpKeeperTransport::default()
             .append_commit(host.endpoint(), &commit_request(id, 0, 1, 1))
             .unwrap();
@@ -1405,7 +1346,6 @@ fn interrupted_region_registration_and_meta_snapshot_recover_all_groups() {
                 &third,
                 false,
                 None,
-                None,
                 host.service.meta_state.clone(),
             ))
             .unwrap();
@@ -1456,8 +1396,8 @@ fn tcp_request_traverses_meta_and_region_raft_and_survives_restart() {
     let root = test_root();
     let identity = identity();
     let request = commit_request(&identity, 0, 1, 1);
-    let active_request = commit_request(&identity, 1, 2, 1);
-    let active_request_after_decision = commit_request(&identity, 2, 2, 2);
+    let active_request = commit_request(&identity, 1, 1, 1);
+    let third_request = commit_request(&identity, 2, 1, 2);
     let mut second_identity = identity.clone();
     second_identity.db_id = "db-raft-second".into();
     second_identity.timeline_id = "branch-second".into();
@@ -1477,38 +1417,13 @@ fn tcp_request_traverses_meta_and_region_raft_and_survives_restart() {
             .unwrap();
         assert_eq!(map.regions[0].region_id, identity.storage_shard_id);
         let client = RpcClient::default();
-        let (base_decision, base_bytes) = catalog_commit(&identity, 1, None, [8; 32], 0, [0; 32]);
-        client
-            .initialize_base(
-                host.endpoint(),
-                &identity,
-                InitializeBaseParams {
-                    decision_id: base_decision,
-                    catalog_commit_bytes: base_bytes,
-                    manifest_digest: [8; 32],
-                    page_size: 4096,
-                    logical_page_count: 1,
-                },
-            )
-            .unwrap();
+        client.initialize_base(host.endpoint(), &identity).unwrap();
         assert!(matches!(
             client.region_view(host.endpoint(), &second_identity),
             Err(RpcError::StreamNotFound)
         ));
-        let (second_base_decision, second_base_bytes) =
-            catalog_commit(&second_identity, 1, None, [0xb; 32], 0, [0; 32]);
         client
-            .initialize_base(
-                host.endpoint(),
-                &second_identity,
-                InitializeBaseParams {
-                    decision_id: second_base_decision,
-                    catalog_commit_bytes: second_base_bytes,
-                    manifest_digest: [0xb; 32],
-                    page_size: 4096,
-                    logical_page_count: 1,
-                },
-            )
+            .initialize_base(host.endpoint(), &second_identity)
             .unwrap();
         let second_receipt = transport
             .append_commit(host.endpoint(), &second_request)
@@ -1532,65 +1447,32 @@ fn tcp_request_traverses_meta_and_region_raft_and_survives_restart() {
                 .unwrap(),
             ReadPageResult::Found { source_lsn: 1, .. }
         ));
-        let frozen = client
-            .freeze_generation(
-                host.endpoint(),
-                &identity,
-                view.writer_epoch,
-                view.commit_lsn,
-                view.commit_digest,
-                2,
-            )
-            .unwrap();
-        assert_eq!(frozen.wal_generation, 1);
-        assert_eq!((frozen.start_lsn, frozen.end_lsn), (0, 1));
-        assert_eq!(frozen.page_size, 4096);
-        assert_eq!(frozen.logical_page_count, 1);
-
-        let active_receipt = transport
-            .append_commit(host.endpoint(), &active_request)
-            .unwrap();
-        assert_eq!(active_receipt.commit_lsn, 2);
-        let frozen_view = client.region_view(host.endpoint(), &identity).unwrap();
-        assert_eq!(frozen_view.commit_lsn, 2);
-        assert_eq!(frozen_view.wal_generation, 2);
-        assert_eq!(frozen_view.generation_start_lsn, 1);
-        assert_eq!(frozen_view.frozen_generation, Some(frozen.clone()));
-        let (decision_id, catalog_bytes) = catalog_commit(
-            &identity,
-            2,
-            Some(base_decision),
-            [9; 32],
-            frozen.end_lsn,
-            frozen.end_commit_digest,
+        assert_eq!(
+            client
+                .rotate_wal_session(
+                    host.endpoint(),
+                    &identity,
+                    view.writer_epoch,
+                    view.commit_lsn,
+                    view.commit_digest
+                )
+                .unwrap(),
+            1
         );
-        client
-            .decide_checkpoint(
-                host.endpoint(),
-                &identity,
-                decision_id,
-                catalog_bytes,
-                2,
-                frozen.end_lsn,
-                frozen.end_commit_digest,
-                [9; 32],
-            )
-            .unwrap();
-        let active_receipt_after_decision = transport
-            .append_commit(host.endpoint(), &active_request_after_decision)
-            .unwrap();
-        assert_eq!(active_receipt_after_decision.commit_lsn, 3);
-        client
-            .confirm_published(host.endpoint(), &identity, decision_id)
-            .unwrap();
-        let confirmed = client.region_view(host.endpoint(), &identity).unwrap();
-        assert_eq!((confirmed.base_lsn, confirmed.archived_lsn), (1, 1));
-        assert_eq!(confirmed.commit_lsn, 3);
-        assert_eq!(confirmed.wal_generation, 2);
-        assert_eq!(confirmed.generation_start_lsn, 1);
-        assert!(confirmed.frozen_generation.is_none());
-        assert_eq!(confirmed.catalog.sealed.decision_id, decision_id);
-        assert!(confirmed.catalog.pending_decision.is_none());
+        assert_eq!(
+            transport
+                .append_commit(host.endpoint(), &active_request)
+                .unwrap()
+                .commit_lsn,
+            2
+        );
+        assert_eq!(
+            transport
+                .append_commit(host.endpoint(), &third_request)
+                .unwrap()
+                .commit_lsn,
+            3
+        );
 
         let active_records = client
             .fetch_region_records_page(host.endpoint(), &identity, 1)
@@ -1598,10 +1480,7 @@ fn tcp_request_traverses_meta_and_region_raft_and_survives_restart() {
             .records;
         assert_eq!(active_records.len(), 2);
         assert_eq!(active_records[0].command, active_request.command);
-        assert_eq!(
-            active_records[1].command,
-            active_request_after_decision.command
-        );
+        assert_eq!(active_records[1].command, third_request.command);
 
         let metrics = client.metrics(host.endpoint(), &identity).unwrap();
         assert_eq!(metrics.current_leader, Some(NODE_ID));
@@ -1609,10 +1488,10 @@ fn tcp_request_traverses_meta_and_region_raft_and_survives_restart() {
         assert!(metrics.meta_applied_index.is_some_and(|index| index > 0));
         assert!(metrics.applied_index.is_some_and(|index| index > 0));
         assert_eq!(metrics.committed_index, metrics.applied_index);
-        assert_eq!(metrics.client_writes, 9);
+        assert_eq!(metrics.client_writes, 7);
         assert_eq!(metrics.fetch_rpc_requests, 2);
         assert_eq!(metrics.page_read_requests, 1);
-        assert_eq!(metrics.retained_records, 2);
+        assert_eq!(metrics.retained_records, 3);
         assert!(metrics.rpc_requests >= 6);
         let second_metrics = client.metrics(host.endpoint(), &second_identity).unwrap();
         assert_eq!(second_metrics.retained_records, 1);
@@ -1650,23 +1529,26 @@ fn tcp_request_traverses_meta_and_region_raft_and_survives_restart() {
         ));
         assert!(matches!(
             transport
-                .get_commit_status(host.endpoint(), &active_request_after_decision)
+                .get_commit_status(host.endpoint(), &third_request)
                 .unwrap(),
             CommitStatus::Committed(receipt)
-                if receipt.request_id == active_request_after_decision.request_id
+                if receipt.request_id == third_request.request_id
         ));
-        assert!(matches!(
-            RpcClient::default().fetch_region_records_page(host.endpoint(), &identity, 0),
-            Err(RpcError::HistoryCompacted { compacted_lsn: 1 })
-        ));
+        assert_eq!(
+            RpcClient::default()
+                .fetch_region_records_page(host.endpoint(), &identity, 0)
+                .unwrap()
+                .records
+                .len(),
+            3
+        );
         let view = RpcClient::default()
             .region_view(host.endpoint(), &identity)
             .unwrap();
-        assert_eq!((view.base_lsn, view.archived_lsn), (1, 1));
+        assert_eq!((view.base_lsn, view.archived_lsn), (0, 0));
         assert_eq!(view.commit_lsn, 3);
-        assert_eq!(view.wal_generation, 2);
+        assert_eq!(view.wal_generation, 1);
         assert_eq!(view.generation_start_lsn, 1);
-        assert!(view.frozen_generation.is_none());
     }
 
     let _ = std::fs::remove_dir_all(root);
@@ -1789,23 +1671,8 @@ fn exercise_physical_history_gc(objects: Arc<dyn crate::storage::objects::Object
     )
     .unwrap();
     host.bind_archive_store(store.clone()).unwrap();
-    let empty = crate::storage::checkpoint::canonical_empty_base_metadata(
-        &id,
-        &crate::model::sqlite_image::empty_sqlite_page(),
-    )
-    .unwrap();
     RpcClient::default()
-        .initialize_base(
-            host.endpoint(),
-            &id,
-            InitializeBaseParams {
-                decision_id: empty.decision_id,
-                catalog_commit_bytes: empty.catalog_commit_bytes,
-                manifest_digest: empty.manifest_digest,
-                page_size: 4096,
-                logical_page_count: 1,
-            },
-        )
+        .initialize_base(host.endpoint(), &id)
         .unwrap();
     let publish = |value, previous| {
         append_indexed(
@@ -2012,6 +1879,9 @@ fn compaction_replans_after_archive_advances_during_anchor_read() {
         advance: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
     impl ObjectStore for AdvancingStore {
+        fn cache_namespace(&self) -> Option<String> {
+            self.inner.cache_namespace()
+        }
         fn compare_and_swap(
             &self,
             key: &str,
