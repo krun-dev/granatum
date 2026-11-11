@@ -32,9 +32,7 @@ use crate::keeper::client::{
     MAX_REGION_READ_PAGES,
 };
 use crate::keeper::log::{NodeId, RaftTypeConfig};
-use crate::model::protocol::{
-    RaftCommandV1, ShardStateV1, StreamKeyV1, WalIdentityV1, WalTxnRecordV1,
-};
+use crate::model::protocol::{ShardStateV1, StreamKeyV1, WalIdentityV1, WalTxnRecordV1};
 use openraft::storage::{RaftStateMachine, Snapshot};
 use openraft::{
     BasicNode, Entry, EntryPayload, ErrorSubject, ErrorVerb, LogId, RaftSnapshotBuilder,

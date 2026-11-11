@@ -354,3 +354,21 @@ Compute 的已知引用读取、基线解析和异步预读共用整批页面解
 前台和 compaction 的物理范围读取共用 `RangeCache` 生命周期：相同对象身份/覆盖范围去重、在途预算、LRU 淘汰、完成/取消唤醒。前台维持 8 MiB/128 项、4 在途、256 KiB 连续窗口；compaction 维持 16 个 2 MiB 对齐窗口。推测读取保留一个需求 I/O 名额，worker 按需启动，短响应失败不缓存。
 
 Compaction 由具体 `LocalExecutor` 执行，仅保留带版本批量 PageSource 和受限 OutputStore 接口。未实现的 Finalizer/Installer 及单实现 Executor trait 已删除。持久 plan、GC 输入锚点和安装 CAS 保留；仅 `StaleCompactionPlan` 明确拒绝可触发重新规划，传输/提交结果未知不重做。
+
+### 状态转移的共同规则与不同持久边界
+
+`ShardStateV1` 按数据库 stream 保存状态。在线 apply 与恢复只共享纯校验和状态变更；在线路径负责 Raft 原子应用，恢复路径负责归档链校验与 projection，不把两者改成同一个可变状态所有者。
+
+| Journal 事件 | 共用规则 | 在线路径保留的职责 | 恢复路径保留的职责 |
+| --- | --- | --- | --- |
+| StreamCreated | identity/EmptyBase、initialize_base | 注册 stream，初始化本地表 | 拒绝重复创建，初始化恢复目录 |
+| CommitWal | apply_validated_commit、WAL 校验和截断 | 请求去重、持久多数派 ACK、页索引/回执 | 校验归档链，只推进已归档事务和回执 |
+| WriterChanged | require_head、change_writer、WAL session reset | 校验 expected epoch，废弃旧 compaction plan | 校验事件 head，恢复相同 owner/epoch/pins |
+| ReadViewChanged | change_read_view、retention pin/release | RPC fencing 错误类型、Raft 持久凭证 | 校验事件 head 与当前 writer，不能复活旧 owner |
+| WalSessionRotated | require_head、rotate_wal_session | writer fencing，记录回收标记 | 恢复相同 session 起点，不提前释放归档数据 |
+| BaseInstalled | install_base 的位置/epoch/水位约束 | 验证上传产物、持久 plan、expected_base CAS | 校验事件 head 与不可变 manifest，重建 base 目录 |
+| GcAdvanced | advance_gc、materialized base 和保留视图边界 | 提交 GC 决定，异步删本地记录 | 重建相同 floor，裁剪恢复目录 |
+| RequestCompleted | RequestReceipt codec / receipt_for | 业务请求冲突、容量与过期准入 | 验证回执 head/epoch，禁止重复回执 |
+| ReceiptExpiryAdvanced | RequestToken 期限规则 | 单调 cutoff 决定、表记录删除 | 按相同 cutoff 删除恢复回执 |
+
+`commit_lsn` 与 `archived_lsn` 仍分别表示已提交与已归档水位：在线 ACK 可以领先归档，恢复不能获得这段尾部。转移对照测试逐个归档切点核对完整 head、writer、回执、页版本及 truncate/regrow；崩溃门禁另外覆盖 base 安装和 GC/PITR 保留。

@@ -743,8 +743,8 @@ fn configured_node_identity_and_rpc_group_boundaries_are_enforced() {
             },
         ),
     ] {
-        assert!(
-            rpc.call(
+        assert!(rpc
+            .call(
                 endpoint,
                 RpcRequest::RaftPeer {
                     cluster_id: cluster.into(),
@@ -753,40 +753,33 @@ fn configured_node_identity_and_rpc_group_boundaries_are_enforced() {
                     payload: vec![]
                 }
             )
-            .is_err()
-        );
+            .is_err());
     }
-    assert!(
-        KeeperHost::start_node(
-            &root.join("node-1"),
-            "multi-test".into(),
-            configs[0].clone()
-        )
-        .is_err()
-    );
+    assert!(KeeperHost::start_node(
+        &root.join("node-1"),
+        "multi-test".into(),
+        configs[0].clone()
+    )
+    .is_err());
     drop(hosts[0].take());
     let mut wrong = configs[0].clone();
     wrong.node_id = 9;
     wrong.bootstrap = false;
     assert!(KeeperHost::start_node(&root.join("node-1"), "multi-test".into(), wrong).is_err());
-    assert!(
-        KeeperHost::start(
-            &root.join("node-1"),
-            "multi-test".into(),
-            identity(),
-            KeeperInitialization::Existing
-        )
-        .is_err()
-    );
+    assert!(KeeperHost::start(
+        &root.join("node-1"),
+        "multi-test".into(),
+        identity(),
+        KeeperInitialization::Existing
+    )
+    .is_err());
     fs::remove_file(root.join("node-1/keeper/regions/41/state.checkpoint")).unwrap();
-    assert!(
-        KeeperHost::start_node(
-            &root.join("node-1"),
-            "multi-test".into(),
-            configs[0].clone()
-        )
-        .is_err()
-    );
+    assert!(KeeperHost::start_node(
+        &root.join("node-1"),
+        "multi-test".into(),
+        configs[0].clone()
+    )
+    .is_err());
     drop(hosts);
     fs::remove_dir_all(root).unwrap();
 }
@@ -829,7 +822,7 @@ fn batch_request(pages: u32) -> AppendCommitRequest {
         1,
         record.request_id,
         record.request_digest,
-        RaftCommandV1::CommitWal(Box::new(record)).encode().unwrap(),
+        record.encode().unwrap(),
     )
     .unwrap()
 }

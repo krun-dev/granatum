@@ -269,7 +269,7 @@ fn unpublished_first_recovery_root_can_be_rebuilt_from_adopted_g0_commits() {
 
 #[test]
 fn replay_reuses_wire_digests_and_preserves_heads_receipts_and_corruption_checks() {
-    use crate::model::protocol::{RaftCommandV1, ShardStateV1};
+    use crate::model::protocol::ShardStateV1;
     let store = TestStore::default();
     let mut record = crate::model::protocol::tests::record_with_page_size(0, 1, 1, 4096);
     let now = 2_000_000_000_000_000;
@@ -314,9 +314,7 @@ fn replay_reuses_wire_digests_and_preserves_heads_receipts_and_corruption_checks
             1,
         )
         .unwrap();
-    expected_head
-        .apply(&RaftCommandV1::CommitWal(Box::new(record.clone())))
-        .unwrap();
+    expected_head.apply_commit(&record.clone()).unwrap();
     expected_head.archived_lsn = expected_head.commit_lsn;
     expected_head.archived_commit_digest = expected_head.commit_digest;
     assert_eq!(
@@ -353,4 +351,67 @@ fn replay_reuses_wire_digests_and_preserves_heads_receipts_and_corruption_checks
     broken_chain[1][20] ^= 1;
     assert!(rejected.apply_archive(&commit, &broken_chain).is_err());
     assert_eq!(rejected.encode().unwrap(), initial.encode().unwrap());
+}
+
+#[test]
+fn recovery_enforces_live_gc_base_and_read_view_owner_boundaries() {
+    let store = TestStore::default();
+    let mut record = crate::model::protocol::tests::record_with_page_size(0, 1, 1, 4096);
+    record.assign_request_identity().unwrap();
+    let id = record.identity.clone();
+    let mut state = RecoveryState::empty(Namespace {
+        cluster_id: "transition-boundaries".into(),
+        region_id: id.storage_shard_id,
+        incarnation: id.shard_incarnation,
+    });
+    let mut events = Vec::new();
+    append_event(
+        &state,
+        &mut events,
+        1,
+        EventPayload::StreamCreated {
+            identity: id.clone(),
+            created_at_micros: 1,
+            manifest_digest: crate::model::sqlite_image::empty_base_digest(&id),
+        },
+    );
+    append_event(
+        &state,
+        &mut events,
+        2,
+        EventPayload::CommitWal {
+            command: record.encode().unwrap(),
+        },
+    );
+    archive(&store, &mut state, &events);
+    for payload in [
+        EventPayload::GcAdvanced {
+            identity: id.clone(),
+            head_lsn: 1,
+            head_digest: record.digest().unwrap(),
+            floor: 1,
+        },
+        EventPayload::ReadViewChanged {
+            identity: id.clone(),
+            head_lsn: 1,
+            head_digest: record.digest().unwrap(),
+            token: [8; 32],
+            owner: [9; 32],
+            floor: Some(0),
+        },
+    ] {
+        let event = RegionEvent {
+            region_seq: state.cursor.seq + 1,
+            committed_at_micros: 3,
+            previous_digest: state.cursor.event_digest,
+            payload,
+        };
+        let mut rejected = state.clone();
+        assert!(
+            rejected.apply_event(&event).is_err(),
+            "recovery accepted a transition rejected by live apply: {:?}",
+            event.payload
+        );
+        assert_eq!(rejected.encode().unwrap(), state.encode().unwrap());
+    }
 }

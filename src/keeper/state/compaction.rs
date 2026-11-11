@@ -240,9 +240,12 @@ impl PersistentStateMachine {
                 head.archived_lsn,
             )
             .map_err(RpcError::Rejected)?;
-        if request.timeline_epoch != head.writer_epoch {
-            return Err(RpcError::Rejected("compaction writer epoch changed".into()).into());
-        }
+        head.install_base(
+            request.target.lsn,
+            request.manifest.digest,
+            request.timeline_epoch,
+        )
+        .map_err(RpcError::Rejected)?;
         append_journal_event(
             region,
             changes,
@@ -254,9 +257,6 @@ impl PersistentStateMachine {
                 manifest_bytes,
             },
         )?;
-        head.base_lsn = request.target.lsn;
-        head.base_manifest_digest = request.manifest.digest;
-        head.validate().map_err(RpcError::Rejected)?;
         changes
             .page_bases
             .push((stream.clone(), head.base_lsn, installed));

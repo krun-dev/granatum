@@ -398,7 +398,7 @@ impl ArchiveReader {
                 .iter()
                 .copied()
                 .enumerate()
-                .filter(|(i, p)| plan.local[*i].is_none())
+                .filter(|(i, _)| plan.local[*i].is_none())
                 .map(|(_, p)| p)
                 .collect();
             let mut resolved = self.bases.read_pages(&manifest, &missing)?;

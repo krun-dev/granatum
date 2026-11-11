@@ -184,13 +184,8 @@ impl RecoveryState {
                 ..
             } => {
                 let state = self.streams.get_mut(&stream).ok_or("GC has no stream")?;
-                if state.head.commit_lsn != *head_lsn || state.head.commit_digest != *head_digest {
-                    return Err("GC event head mismatch".into());
-                }
-                state
-                    .head
-                    .retention
-                    .advance_gc(*floor, state.head.commit_lsn)?;
+                state.head.require_head(*head_lsn, *head_digest)?;
+                state.head.advance_gc(*floor)?;
                 state.extents.retain(|e| e.last_lsn > *floor);
                 let mut bases = Vec::new();
                 for base in std::mem::take(&mut state.bases) {
@@ -213,15 +208,8 @@ impl RecoveryState {
                     .get_mut(&stream)
                     .ok_or("ReadView has no stream")?
                     .head;
-                if head.commit_lsn != *head_lsn || head.commit_digest != *head_digest {
-                    return Err("ReadView event head mismatch".into());
-                }
-                if let Some(floor) = floor {
-                    head.retention
-                        .pin(*token, *owner, *floor, head.commit_lsn)?;
-                } else {
-                    head.retention.release(*token, *owner)?;
-                }
+                head.require_head(*head_lsn, *head_digest)?;
+                head.change_read_view(*token, *owner, *floor)?;
             }
             EventPayload::WriterChanged {
                 expected_epoch,
@@ -235,9 +223,7 @@ impl RecoveryState {
                     .get_mut(&stream)
                     .ok_or("writer handoff has no stream")?
                     .head;
-                if head.commit_lsn != *head_lsn || head.commit_digest != *head_digest {
-                    return Err("writer handoff head mismatch".into());
-                }
+                head.require_head(*head_lsn, *head_digest)?;
                 head.change_writer(*expected_epoch, *owner)?;
             }
             EventPayload::WalSessionRotated {
@@ -264,16 +250,15 @@ impl RecoveryState {
                     bytes: manifest_bytes.clone(),
                 };
                 let manifest = base.manifest()?;
-                if state.head.commit_lsn != *head_lsn
-                    || state.head.commit_digest != *head_digest
-                    || manifest.identity != state.head.identity
-                    || manifest.position.lsn > state.head.archived_lsn
-                    || manifest.position.lsn <= state.head.base_lsn
-                {
-                    return Err("recovered base cut conflict".into());
+                state.head.require_head(*head_lsn, *head_digest)?;
+                if manifest.identity != state.head.identity {
+                    return Err("recovered base identity conflict".into());
                 }
-                state.head.base_lsn = manifest.position.lsn;
-                state.head.base_manifest_digest = reference.digest;
+                state.head.install_base(
+                    manifest.position.lsn,
+                    reference.digest,
+                    manifest.timeline_epoch,
+                )?;
                 state.bases.push(base);
             }
             EventPayload::RequestCompleted { receipt, .. } => {

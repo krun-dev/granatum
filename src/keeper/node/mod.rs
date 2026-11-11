@@ -21,8 +21,6 @@ use crate::keeper::state::{
     decode_response, encode_request, GroupState, PersistentStateMachine, RaftAppRequest,
     RaftAppResponse,
 };
-#[cfg(test)]
-use crate::model::protocol::RaftCommandV1;
 use crate::model::protocol::WalIdentityV1;
 use crate::storage::reader::PageLookup;
 use crate::support::path_safety::reject_symlink_components;
@@ -311,7 +309,7 @@ impl KeeperHost {
             }
             EventPayload::CommitWal { command } => {
                 let record = crate::model::protocol::WalTxnRecordV1::decode(&command)?;
-                let bytes = RaftCommandV1::CommitWal(Box::new(record.clone())).encode()?;
+                let bytes = command;
                 let request = crate::keeper::client::AppendCommitRequest::new(
                     record.identity.storage_shard_id,
                     record.identity.placement_epoch,

@@ -358,23 +358,21 @@ impl KeeperHost {
 fn start_control(service: Arc<KeeperService>, handle: Handle) -> BackgroundWorker {
     let stop: WorkerSignal = Arc::new((Mutex::new(false), Condvar::new()));
     let signal = stop.clone();
-    let worker = std::thread::spawn(move || {
-        loop {
-            if *signal.0.lock().unwrap_or_else(|e| e.into_inner()) {
-                break;
-            }
-            let _ = handle.block_on(async {
-                tokio::time::timeout(Duration::from_secs(2), service.reconcile_cluster()).await
-            });
-            let guard = signal.0.lock().unwrap_or_else(|e| e.into_inner());
-            if *guard {
-                break;
-            }
-            let _guard = signal
-                .1
-                .wait_timeout(guard, Duration::from_millis(100))
-                .unwrap_or_else(|e| e.into_inner());
+    let worker = std::thread::spawn(move || loop {
+        if *signal.0.lock().unwrap_or_else(|e| e.into_inner()) {
+            break;
         }
+        let _ = handle.block_on(async {
+            tokio::time::timeout(Duration::from_secs(2), service.reconcile_cluster()).await
+        });
+        let guard = signal.0.lock().unwrap_or_else(|e| e.into_inner());
+        if *guard {
+            break;
+        }
+        let _guard = signal
+            .1
+            .wait_timeout(guard, Duration::from_millis(100))
+            .unwrap_or_else(|e| e.into_inner());
     });
     BackgroundWorker {
         stop,

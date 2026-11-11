@@ -40,9 +40,7 @@ async fn wait_for_gc(machine: &PersistentStateMachine) {
 
 fn request(mut record: crate::model::protocol::WalTxnRecordV1) -> AppendCommitRequest {
     record.assign_request_identity().unwrap();
-    let command = RaftCommandV1::CommitWal(Box::new(record.clone()))
-        .encode()
-        .unwrap();
+    let command = record.clone().encode().unwrap();
     AppendCommitRequest::new(
         record.identity.storage_shard_id,
         record.identity.placement_epoch,
@@ -243,9 +241,7 @@ fn region_bootstrap_rejects_inline_commands() {
     let mut first = record(0, 1, 1);
     first.assign_request_identity().unwrap();
     let identity = first.identity.clone();
-    let bytes = RaftCommandV1::CommitWal(Box::new(first.clone()))
-        .encode()
-        .unwrap();
+    let bytes = first.clone().encode().unwrap();
     assert!(RegionState::bootstrap(identity, std::slice::from_ref(&bytes)).is_err());
 }
 
@@ -254,7 +250,7 @@ fn records_and_receipts_survive_snapshot_and_restart() {
     let path = test_path("paging-gc");
     let first = request(record(0, 1, 1));
     let second = request(record(1, 1, 2));
-    let RaftCommandV1::CommitWal(first_record) = RaftCommandV1::decode(&first.command).unwrap();
+    let first_record = WalTxnRecordV1::decode(&first.command).unwrap();
     let identity = first_record.identity;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -430,7 +426,7 @@ fn snapshot_round_trip_preserves_retained_tail_and_idempotency() {
     let source_path = test_path("snapshot-source");
     let destination_path = test_path("snapshot-destination");
     let first = request(record(0, 1, 1));
-    let RaftCommandV1::CommitWal(first_record) = RaftCommandV1::decode(&first.command).unwrap();
+    let first_record = WalTxnRecordV1::decode(&first.command).unwrap();
     let identity = first_record.identity;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -565,7 +561,7 @@ fn receipt_window_expires_independently_from_wal_payload() {
             ))
         })
         .collect::<Vec<_>>();
-    let RaftCommandV1::CommitWal(record) = RaftCommandV1::decode(&requests[0].command).unwrap();
+    let record = WalTxnRecordV1::decode(&requests[0].command).unwrap();
     let identity = record.identity;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -794,7 +790,7 @@ fn corrupt_state_stops_the_failing_entry_without_undoing_prior_entries() {
     for corruption in ["head", "receipt"] {
         let path = test_path(corruption);
         let request_a = request(record(0, 1, 1));
-        let RaftCommandV1::CommitWal(record) = RaftCommandV1::decode(&request_a.command).unwrap();
+        let record = WalTxnRecordV1::decode(&request_a.command).unwrap();
         let identity_a = record.identity;
         let mut identity_b = identity_a.clone();
         identity_b.db_id = format!("uncommitted-{corruption}");
@@ -1216,7 +1212,7 @@ fn archive_pending_survives_raft_snapshot_and_confirm_keeps_base_behind_head() {
 }
 
 fn request_identity_for_test(request: &AppendCommitRequest) -> WalIdentityV1 {
-    let RaftCommandV1::CommitWal(record) = RaftCommandV1::decode(&request.command).unwrap();
+    let record = WalTxnRecordV1::decode(&request.command).unwrap();
     record.identity.clone()
 }
 fn journal_archive_command(batch: &JournalBatch) -> Vec<u8> {
@@ -1442,7 +1438,7 @@ fn record_gc_does_not_apply_a_marker_captured_before_snapshot_installation() {
         .unwrap();
     let old = runtime.block_on(state.build_snapshot()).unwrap();
     let second = request(record(1, 1, 2));
-    let RaftCommandV1::CommitWal(record) = RaftCommandV1::decode(&second.command).unwrap();
+    let record = WalTxnRecordV1::decode(&second.command).unwrap();
     runtime
         .block_on(state.apply(vec![
             entry(3, RaftAppRequest::Commit { request: second }),
@@ -1830,7 +1826,7 @@ fn snapshot_mvcc_view_stays_consistent_while_new_commits_are_applied() {
     let path = test_path("snapshot-mvcc");
     let first = request(record(0, 1, 1));
     let second = request(record(1, 1, 2));
-    let RaftCommandV1::CommitWal(first_record) = RaftCommandV1::decode(&first.command).unwrap();
+    let first_record = WalTxnRecordV1::decode(&first.command).unwrap();
     let identity = first_record.identity;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1914,3 +1910,180 @@ fn snapshot_mvcc_view_stays_consistent_while_new_commits_are_applied() {
 }
 
 mod memory;
+
+#[test]
+fn live_and_recovery_agree_at_each_archived_cut_without_unarchived_tail() {
+    use crate::formats::recovery::RecoveryState;
+    use crate::model::protocol::tests::{page_batch_record, page_record};
+    use crate::model::request::{new_key, request_digest};
+    use crate::storage::objects::{ObjectStore, TestStore};
+    use crate::storage::reader::{ArchiveReader, PageReadPlan};
+    let path = test_path("live-recovery-transitions");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let identity = record(0, 1, 1).identity;
+    let stream = StreamKeyV1::from(&identity);
+    let mut state = PersistentStateMachine::create(
+        Arc::new(LocalStore::open(&path).unwrap()),
+        1,
+        GroupState::region(identity.clone(), &[]).unwrap(),
+    )
+    .unwrap();
+    let store = Arc::new(TestStore::default());
+    let reader = ArchiveReader::new(store.clone());
+    let namespace = journal::Namespace {
+        cluster_id: "prune-tests".into(),
+        region_id: identity.storage_shard_id,
+        incarnation: identity.shard_incarnation,
+    };
+    let mut recovered = RecoveryState::empty(namespace);
+    let mut index = 0;
+    macro_rules! apply {
+        ($command:expr) => {{
+            index += 1;
+            let response = apply_response(&runtime, &mut state, index, $command);
+            assert!(
+                matches!(
+                    response,
+                    RaftAppResponse::Base(Ok(_))
+                        | RaftAppResponse::Commit(Ok(_))
+                        | RaftAppResponse::ReadView(Ok(_))
+                        | RaftAppResponse::WriterChanged(Ok(_))
+                        | RaftAppResponse::WalSessionRotated(Ok(_))
+                        | RaftAppResponse::ClientRequest(Ok(_))
+                        | RaftAppResponse::ArchiveDecision(Ok(_))
+                        | RaftAppResponse::ArchiveConfirmed(Ok(_))
+                ),
+                "{response:?}"
+            );
+        }};
+    }
+    apply!(initialize_base_request(identity.clone(), 4096));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_micros() as i64;
+    let mut tokens = Vec::new();
+    for phase in 0..3 {
+        if phase > 0 {
+            let head = state.load_head(&stream).unwrap().unwrap();
+            apply!(RaftAppRequest::RotateWalSession {
+                identity: identity.clone(),
+                expected_writer_epoch: head.writer_epoch,
+                expected_head_lsn: head.commit_lsn,
+                expected_head_commit_digest: head.commit_digest
+            });
+        }
+        let mut wal = match phase {
+            0 => page_batch_record(identity.clone(), 4),
+            1 => page_record(identity.clone(), 1, 1, 1, 1, 7),
+            _ => page_record(identity.clone(), 2, 1, 4, 4, 9),
+        };
+        wal.writer_epoch = state.load_head(&stream).unwrap().unwrap().writer_epoch;
+        let token = RequestToken {
+            id: new_key(now).unwrap(),
+            digest: request_digest(&[phase]),
+        };
+        wal.client_request = Some(token.clone());
+        wal.commit_timestamp_micros = now;
+        tokens.push(token);
+        apply!(RaftAppRequest::Commit {
+            request: request(wal)
+        });
+        if phase > 0 {
+            assert_eq!(
+                recovered.streams[&stream].head.commit_lsn,
+                u64::from(phase),
+                "recovery acquired an unarchived ACK"
+            );
+        }
+        apply!(RaftAppRequest::RetainView {
+            identity: identity.clone(),
+            token: [6; 32],
+            owner: [0; 32],
+            floor: Some(0)
+        });
+        apply!(RaftAppRequest::RetainView {
+            identity: identity.clone(),
+            token: [6; 32],
+            owner: [0; 32],
+            floor: None
+        });
+        if phase == 1 {
+            apply!(RaftAppRequest::ChangeWriter {
+                identity: identity.clone(),
+                expected_epoch: 1,
+                owner: [8; 32]
+            });
+        }
+        let token = RequestToken {
+            id: new_key(now).unwrap(),
+            digest: request_digest(&[phase, 1]),
+        };
+        apply!(RaftAppRequest::CompleteRequest {
+            identity: identity.clone(),
+            token: token.clone(),
+            now,
+            error: None
+        });
+        tokens.push(token);
+        apply!(RaftAppRequest::ExpireRequests {
+            identity: identity.clone(),
+            cutoff: now + i64::from(phase)
+        });
+        let batch = runtime.block_on(state.journal_batch()).unwrap();
+        let bytes = journal_archive_command(&batch);
+        let commit = ArchiveCommit::decode(&bytes).unwrap();
+        let segment =
+            journal::build_segment(&commit.namespace, batch.state.segment_digest, &batch.events)
+                .unwrap();
+        store.put_immutable(&commit.segment.key, &segment).unwrap();
+        apply!(RaftAppRequest::DecideArchive {
+            commit_bytes: bytes.clone()
+        });
+        apply!(RaftAppRequest::ConfirmArchiveCommit {
+            decision_digest: crate::model::objects::digest(&bytes)
+        });
+        recovered.apply_archive(&commit, &batch.events).unwrap();
+        let projected = &recovered.streams[&stream];
+        assert_eq!(state.load_head(&stream).unwrap().unwrap(), projected.head);
+        for token in &tokens {
+            assert_eq!(
+                runtime
+                    .block_on(state.check_request(&identity, token, now))
+                    .unwrap()
+                    .as_ref(),
+                recovered.receipts.get(&(stream.clone(), token.id))
+            );
+        }
+        let cut = projected.head.commit_lsn;
+        let live_pages = reader
+            .resolve(
+                runtime
+                    .block_on(state.page_read_plan(&identity, &[1, 2, 3, 4], 0, cut))
+                    .unwrap(),
+            )
+            .unwrap();
+        let recovery_pages = reader
+            .resolve(PageReadPlan {
+                identity: identity.clone(),
+                base_lsn: 0,
+                at_lsn: cut,
+                page_nos: vec![1, 2, 3, 4],
+                local: vec![None; 4],
+                // Recovery persists chronological extents; read plans traverse newest first.
+                extents: projected.extents.iter().rev().cloned().collect(),
+                archive_cursor: None,
+                page_base: None,
+            })
+            .unwrap();
+        assert_eq!(
+            live_pages, recovery_pages,
+            "page versions/truncation differ at cut {cut}"
+        );
+    }
+    drop(state);
+    std::fs::remove_file(path).unwrap();
+}

@@ -318,10 +318,14 @@ impl ObjectCache {
                     // separate handle so the writer's cursor is untouched.
                     // These bytes came from the same stream that will be
                     // digest-verified before residency is published.
-                    let mut reader = OpenOptions::new().read(true).open(&temp)
+                    let mut reader = OpenOptions::new()
+                        .read(true)
+                        .open(&temp)
                         .map_err(|e| e.to_string())?;
                     use std::io::{Read, Seek, SeekFrom};
-                    reader.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
+                    reader
+                        .seek(SeekFrom::Start(offset))
+                        .map_err(|e| e.to_string())?;
                     let mut bytes = vec![0u8; length as usize];
                     reader.read_exact(&mut bytes).map_err(|e| e.to_string())?;
                     early = Some(bytes);
@@ -350,7 +354,7 @@ impl ObjectCache {
             };
         }
         let install = (|| -> std::io::Result<()> {
-            let mut file = OpenOptions::new().write(true).open(&temp)?;
+            let file = OpenOptions::new().write(true).open(&temp)?;
             file.sync_all()?;
             fs::rename(&temp, self.root.join(&name))?;
             File::open(&self.root)?.sync_all()?;

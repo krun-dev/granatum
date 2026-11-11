@@ -87,8 +87,8 @@
 
 **Interfaces:** WalTxnRecordV1 直接 encode/decode，移除单变体 RaftCommandV1；现有 apply_validated_commit/change_writer/rotate_wal_session 继续为共享规则。为事件转移列清单后只合并重复的纯验证及状态更新，不将 RPC/共识命令/归档事件强行合一。
 
-- [ ] 对同一事件序列在相同归档切点比对 live/recovery 的 head、writer、页面版本、回执与截断；测试投影不得出现未归档尾部。记录事件转移表。
-- [ ] 收敛重复校验，删除单变体命令包装；仅在确实有助于职责清晰时更名 stream 状态，不进行无价值全仓命名洗牌。
+- [x] 对同一事件序列在相同归档切点比对 live/recovery 的 head、writer、页面版本、回执与截断；测试投影不得出现未归档尾部。记录事件转移表。
+- [x] 收敛重复校验，删除单变体命令包装；仅在确实有助于职责清晰时更名 stream 状态，不进行无价值全仓命名洗牌。
 - [ ] 远程运行默认/all-features、fmt/clippy、结构检查、SQL 集成、SQLite 上游/SQLTest、GC/PITR/S3-only、多 Region、ACK 丢失、归档/恢复/compaction failpoints、真实三机换主重启。记录环境专项及未覆盖项，预期全部适用门禁通过。
 - [ ] 用保留的 `83c36af` 二进制同机四轮 A/B：65,536 × 1 KiB、相同缓存、读写与归档恢复；另测持续预热写。记录 p50/p99、吞吐、S3 GET/字节、恢复首次完整读，不剔除启动慢样本。
 - [ ] 独立整分支代码审阅，修复重要问题并验证；文档现状与代码一致，统计产品/测试删行，提交 `refactor: consolidate stream transitions and document validation`。

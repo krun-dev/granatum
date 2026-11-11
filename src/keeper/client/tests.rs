@@ -1,5 +1,4 @@
 use super::*;
-use crate::model::protocol::RaftCommandV1;
 use std::collections::VecDeque;
 
 #[derive(Debug, Default)]
@@ -158,9 +157,7 @@ fn valid_request() -> AppendCommitRequest {
     record.identity.storage_shard_id = 17;
     record.identity.placement_epoch = 1;
     record.assign_request_identity().unwrap();
-    let command = RaftCommandV1::CommitWal(Box::new(record.clone()))
-        .encode()
-        .unwrap();
+    let command = record.clone().encode().unwrap();
     AppendCommitRequest::new(
         17,
         1,
@@ -712,9 +709,7 @@ fn embedded_transport_deduplicates_and_rejects_digest_reuse() {
     conflicting_record.identity.storage_shard_id = 17;
     conflicting_record.identity.placement_epoch = 1;
     conflicting_record.assign_request_identity().unwrap();
-    let conflicting_command = RaftCommandV1::CommitWal(Box::new(conflicting_record.clone()))
-        .encode()
-        .unwrap();
+    let conflicting_command = conflicting_record.clone().encode().unwrap();
     let conflicting = AppendCommitRequest::new(
         17,
         1,

@@ -797,7 +797,11 @@ fn acknowledged_admission_preserves_proofs_pins_and_rejects_late_history() {
     let old = cache.pin(first).unwrap();
     cache.drain().unwrap();
     cache
-        .admit_committed(second, &[2; 512], crate::model::objects::checksum(&[2; 512]))
+        .admit_committed(
+            second,
+            &[2; 512],
+            crate::model::objects::checksum(&[2; 512]),
+        )
         .unwrap();
     cache.advance_view(1, 2, 1, [1]);
     assert_eq!(&*old, &[1; 512]);
@@ -809,7 +813,11 @@ fn acknowledged_admission_preserves_proofs_pins_and_rejects_late_history() {
     Pool::remove(&mut cache.pool.0.state.lock().unwrap(), cache.scoped(first));
     assert_eq!(cache.known_at(2, 1).unwrap().0, second);
     assert!(cache
-        .admit_committed(second, &[3; 512], crate::model::objects::checksum(&[3; 512]))
+        .admit_committed(
+            second,
+            &[3; 512],
+            crate::model::objects::checksum(&[3; 512])
+        )
         .is_err());
     drop(old);
     cache.drain().unwrap();

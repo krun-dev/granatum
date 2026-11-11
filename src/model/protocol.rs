@@ -761,25 +761,6 @@ impl<'a> WalTxnRecordV1<&'a [u8]> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum RaftCommandV1 {
-    CommitWal(Box<WalTxnRecordV1>),
-}
-
-impl RaftCommandV1 {
-    // WAL is the only command payload. Its envelope already supplies magic
-    // and length; an outer command envelope duplicates the same work.
-    pub fn encode(&self) -> Result<Vec<u8>, String> {
-        match self {
-            Self::CommitWal(record) => record.encode(),
-        }
-    }
-
-    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        Ok(Self::CommitWal(Box::new(WalTxnRecordV1::decode(bytes)?)))
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ShardStateV1 {
     pub identity: WalIdentityV1,
     pub base_lsn: u64,
@@ -850,27 +831,74 @@ impl ShardStateV1 {
         self.retention = retention;
         self.writer_epoch = epoch;
         self.writer_owner = owner;
+        self.reset_wal_session();
+        self.validate()?;
+        Ok(self.writer_epoch)
+    }
+
+    fn reset_wal_session(&mut self) {
         self.generation_start_lsn = self.commit_lsn;
         self.generation_start_page_count = self.logical_page_count;
         self.wal_session_command_bytes = 0;
         self.last_frame = 0;
         self.wal_salt = [0; 8];
         self.checksum_end = [0; 2];
-        self.validate()?;
-        Ok(self.writer_epoch)
     }
 
     pub fn retained_floor_lsn(&self) -> u64 {
         self.archived_lsn.min(self.generation_start_lsn)
     }
 
-    pub fn apply(&mut self, command: &RaftCommandV1) -> Result<(), String> {
-        match command {
-            RaftCommandV1::CommitWal(record) => {
-                let command_bytes = command.encode()?.len();
-                self.commit_wal(record, command_bytes)
-            }
+    pub fn apply_commit(&mut self, record: &WalTxnRecordV1) -> Result<(), String> {
+        self.commit_wal(record, record.encode()?.len())
+    }
+
+    pub(crate) fn require_head(&self, lsn: u64, digest: [u8; 32]) -> Result<(), String> {
+        if self.commit_lsn != lsn || self.commit_digest != digest {
+            return Err("stream event head mismatch".into());
         }
+        Ok(())
+    }
+
+    pub(crate) fn advance_gc(&mut self, floor: u64) -> Result<(), String> {
+        if floor > self.base_lsn {
+            return Err("GC floor has no retained materialized base".into());
+        }
+        self.retention.advance_gc(floor, self.commit_lsn)
+    }
+
+    pub(crate) fn change_read_view(
+        &mut self,
+        token: [u8; 32],
+        owner: [u8; 32],
+        floor: Option<u64>,
+    ) -> Result<(), String> {
+        if let Some(floor) = floor {
+            if owner != [0; 32] && owner != self.writer_owner {
+                return Err("ReadView writer was fenced".into());
+            }
+            self.retention.pin(token, owner, floor, self.commit_lsn)
+        } else {
+            self.retention.release(token, owner)
+        }
+    }
+
+    pub(crate) fn install_base(
+        &mut self,
+        lsn: u64,
+        digest: [u8; 32],
+        epoch: u64,
+    ) -> Result<(), String> {
+        if epoch != self.writer_epoch
+            || lsn <= self.base_lsn
+            || lsn > self.archived_lsn
+            || digest == [0; 32]
+        {
+            return Err("base cut or writer epoch conflict".into());
+        }
+        self.base_lsn = lsn;
+        self.base_manifest_digest = digest;
+        self.validate()
     }
 
     pub(crate) fn apply_validated_commit(
@@ -888,24 +916,11 @@ impl ShardStateV1 {
         expected_head_lsn: u64,
         expected_head_commit_digest: [u8; 32],
     ) -> Result<u64, String> {
+        self.require_head(expected_head_lsn, expected_head_commit_digest)?;
         if self.commit_lsn == self.generation_start_lsn {
-            if self.commit_lsn == expected_head_lsn
-                && self.commit_digest == expected_head_commit_digest
-            {
-                return Ok(self.generation_start_lsn);
-            }
-            return Err("the active WAL session is already empty".to_string());
+            return Ok(self.generation_start_lsn);
         }
-        if self.commit_lsn != expected_head_lsn || self.commit_digest != expected_head_commit_digest
-        {
-            return Err("WAL session rotation does not match the current Region head".to_string());
-        }
-        self.generation_start_lsn = self.commit_lsn;
-        self.generation_start_page_count = self.logical_page_count;
-        self.wal_session_command_bytes = 0;
-        self.last_frame = 0;
-        self.wal_salt = [0; 8];
-        self.checksum_end = [0; 2];
+        self.reset_wal_session();
         self.validate()?;
         Ok(self.generation_start_lsn)
     }

@@ -592,16 +592,12 @@ impl PersistentStateMachine {
                     let stream = Self::validate_region_identity(region, &identity)?;
                     let mut head = self.current_head_for_apply(changes, &stream, log_id)?;
                     validate_stream_placement(&head, &identity)?;
-                    if floor > head.base_lsn {
-                        return Err(RpcError::Rejected(
-                            "GC floor has no retained materialized base".into(),
-                        )
-                        .into());
-                    }
-                    if floor > head.retention.gc_floor {
-                        head.retention
-                            .advance_gc(floor, head.commit_lsn)
-                            .map_err(RpcError::Rejected)?;
+                    let advances = floor > head.retention.gc_floor;
+                    // Lower/equal client requests are idempotent; journal events
+                    // describe only advances and replay remains monotonic.
+                    head.advance_gc(floor.max(head.retention.gc_floor))
+                        .map_err(RpcError::Rejected)?;
+                    if advances {
                         append_journal_event(
                             region,
                             changes,
@@ -632,21 +628,14 @@ impl PersistentStateMachine {
                     let stream = Self::validate_region_identity(region, &identity)?;
                     let mut head = self.current_head_for_apply(changes, &stream, log_id)?;
                     validate_stream_placement(&head, &identity)?;
-                    if let Some(floor) = floor {
-                        if owner != [0; 32] && head.writer_owner != owner {
-                            return Err(RpcError::Fenced {
-                                current_writer_epoch: head.writer_epoch,
-                            }
-                            .into());
+                    if floor.is_some() && owner != [0; 32] && head.writer_owner != owner {
+                        return Err(RpcError::Fenced {
+                            current_writer_epoch: head.writer_epoch,
                         }
-                        head.retention
-                            .pin(token, owner, floor, head.commit_lsn)
-                            .map_err(RpcError::Rejected)?;
-                    } else {
-                        head.retention
-                            .release(token, owner)
-                            .map_err(RpcError::Rejected)?;
+                        .into());
                     }
+                    head.change_read_view(token, owner, floor)
+                        .map_err(RpcError::Rejected)?;
                     append_journal_event(
                         region,
                         changes,

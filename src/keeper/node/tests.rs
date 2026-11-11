@@ -79,9 +79,7 @@ fn commit_request(
     );
     record.identity = identity.clone();
     record.assign_request_identity().unwrap();
-    let command = RaftCommandV1::CommitWal(Box::new(record.clone()))
-        .encode()
-        .unwrap();
+    let command = record.clone().encode().unwrap();
     AppendCommitRequest::new(
         identity.storage_shard_id,
         identity.placement_epoch,
@@ -272,9 +270,7 @@ fn append_indexed(
         size,
         value,
     );
-    let bytes = RaftCommandV1::CommitWal(Box::new(record.clone()))
-        .encode()
-        .unwrap();
+    let bytes = record.clone().encode().unwrap();
     let request = AppendCommitRequest::new(
         id.storage_shard_id,
         id.placement_epoch,

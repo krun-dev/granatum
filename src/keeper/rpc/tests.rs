@@ -1,6 +1,5 @@
 use super::*;
 use crate::keeper::client::{KeeperNode, RegionRoute};
-use crate::model::protocol::RaftCommandV1;
 
 #[derive(Debug)]
 struct LoopbackHandler {
@@ -124,9 +123,7 @@ fn request() -> AppendCommitRequest {
     record.identity.storage_shard_id = 17;
     record.identity.placement_epoch = 1;
     record.assign_request_identity().unwrap();
-    let command = RaftCommandV1::CommitWal(Box::new(record.clone()))
-        .encode()
-        .unwrap();
+    let command = record.clone().encode().unwrap();
     AppendCommitRequest::new(
         17,
         1,

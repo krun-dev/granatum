@@ -387,7 +387,7 @@ fn malformed_keeper_pages_never_become_main_references() {
     }
     let f = Fixture::new();
     let mut runtime = Runtime::open(
-        &f.root.join("malformed-replies"),
+        f.root.join("malformed-replies"),
         RuntimeConfig::new_unsafe_local(f.runtime.identity.clone(), "page-validation".into())
             .unwrap(),
     )
@@ -447,11 +447,9 @@ fn malformed_keeper_pages_never_become_main_references() {
         ReadPageResult::NotInTail,
     ] {
         *replies.0.lock().unwrap() = vec![ReadPageEntry { page_no: 2, result }];
-        assert!(
-            runtime
-                .read_references(&pinned, Some(&base), expected, &retained)
-                .is_err()
-        );
+        assert!(runtime
+            .read_references(&pinned, Some(&base), expected, &retained)
+            .is_err());
     }
     for entries in [
         vec![],
@@ -462,11 +460,9 @@ fn malformed_keeper_pages_never_become_main_references() {
         }],
     ] {
         *replies.0.lock().unwrap() = entries;
-        assert!(
-            runtime
-                .resolve_baseline(&pinned, &base, 2, &retained)
-                .is_err()
-        );
+        assert!(runtime
+            .resolve_baseline(&pinned, &base, 2, &retained)
+            .is_err());
     }
     let batch_base = Arc::new(BaseImage {
         head_lsn: 2,
@@ -498,11 +494,9 @@ fn malformed_keeper_pages_never_become_main_references() {
             .unwrap()
             .count(1, runtime.page_cache.capacity());
         *replies.0.lock().unwrap() = entries;
-        assert!(
-            runtime
-                .resolve_baseline(&pinned, &batch_base, 2, &retained)
-                .is_err()
-        );
+        assert!(runtime
+            .resolve_baseline(&pinned, &batch_base, 2, &retained)
+            .is_err());
         assert!(
             !runtime.page_cache.contains(expected.key),
             "invalid batch partially populated the cache"
