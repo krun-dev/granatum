@@ -1863,12 +1863,19 @@ fn snapshot_mvcc_view_stays_consistent_while_new_commits_are_applied() {
             machine.apply_for_test(vec![entry(3, RaftAppRequest::Commit { request: second })]),
         )
         .unwrap();
-    let old = machine.snapshot_payload(&state, &transaction).unwrap();
+    let old = machine
+        .capture_snapshot_payload(&state, &transaction)
+        .unwrap();
+    drop(transaction);
     validate_snapshot_payload(&old).unwrap();
+    let mut damaged = old.clone();
+    *damaged.records[0].1.last_mut().unwrap() ^= 1;
+    assert!(validate_snapshot_payload(&damaged)
+        .unwrap_err()
+        .contains("WAL frame checksum"));
     assert_eq!(old.state.last_applied_log.unwrap().index, 2);
     assert_eq!(old.records.len(), 1);
     assert_eq!(old.journal.len(), 2);
-    drop(transaction);
     let current = runtime.block_on(machine.build_snapshot()).unwrap();
     let current = decode_snapshot_payload(current.snapshot.get_ref()).unwrap();
     assert_eq!(current.state.last_applied_log.unwrap().index, 3);
