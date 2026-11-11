@@ -13,4 +13,3 @@ pub mod reader;
 pub mod recovery;
 pub mod replay;
 pub mod s3;
-mod window_cache;

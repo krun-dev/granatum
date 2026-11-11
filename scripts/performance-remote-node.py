@@ -17,7 +17,7 @@ def main():
     root=Path(settings['root'])
     if settings.get('operation') == 'clear_object_cache':
         # Only disposable cache below this task's generated run/node paths.
-        allowed=[Path('/mnt/vdb/granatum-bench-20261105-cold-cache'), Path('/mnt/vdb/granatum-read-path-20261105')]
+        allowed=[Path('/mnt/vdb/granatum-bench-20261105-cold-cache'), Path('/mnt/vdb/granatum-read-path-20261105'), Path('/mnt/vdb/granatum-refactor')]
         if not any(expected in root.parents for expected in allowed) or not root.name.startswith('node-') or root.parent.name != 'keepers' or not any(p.name.startswith('run-') for p in root.parents):
             raise RuntimeError('cache path is outside owned benchmark run')
         for name in ('object-cache-v1', 'base-fast-cache-v1'):

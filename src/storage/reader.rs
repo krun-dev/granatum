@@ -38,9 +38,11 @@ pub struct PageReadPlan {
     pub page_base: Option<crate::formats::page_base::InstalledBase>,
 }
 
+#[derive(Default, Debug, Clone, serde::Serialize)]
+pub struct DefaultFastStats {}
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct ReadStats {
-    pub fast_cache: super::window_cache::WindowStats,
+    pub fast_cache: DefaultFastStats,
     pub range_requests: u64,
     pub range_bytes: u64,
     pub index_cache_hits: u64,
@@ -80,32 +82,17 @@ pub struct ArchiveReader {
 }
 
 impl ArchiveReader {
-    pub(crate) fn with_fast_cache(
-        store: Arc<dyn ObjectStore>,
-        root: &std::path::Path,
-        namespace: String,
-        capacity: u64,
-        window: u64,
-        gets: u32,
-    ) -> Result<Self, String> {
-        let mut reader = Self::new(store.clone());
-        reader.bases = Arc::new(
-            super::base_reader::BaseReader::new(store)
-                .with_fast_cache(root, namespace, capacity, window, gets)?,
-        );
-        Ok(reader)
-    }
-    pub(crate) fn with_disk_cache(
+    pub fn with_disk_cache(
         store: Arc<dyn ObjectStore>,
         root: &std::path::Path,
         namespace: String,
         capacity: u64,
     ) -> Result<Self, String> {
         let mut reader = Self::new(store.clone());
-        reader.bases = Arc::new(
-            crate::storage::base_reader::BaseReader::new(store)
-                .with_disk_cache(root, namespace, capacity)?,
-        );
+        let bases = Arc::try_unwrap(reader.bases)
+            .map_err(|_| "archive reader bases are shared".to_string())?
+            .with_disk_cache(root, namespace, capacity)?;
+        reader.bases = Arc::new(bases);
         Ok(reader)
     }
     pub fn new(store: Arc<dyn ObjectStore>) -> Self {
@@ -148,7 +135,7 @@ impl ArchiveReader {
         let (base_requests, base_bytes, base_hits) = self.bases.stats();
         let disk = self.bases.disk_stats();
         ReadStats {
-            fast_cache: self.bases.fast_stats(),
+            fast_cache: DefaultFastStats::default(),
             object_cache_hits: disk.hits,
             object_cache_downloads: disk.downloads,
             object_cache_download_bytes: disk.download_bytes,
@@ -395,29 +382,36 @@ impl ArchiveReader {
             {
                 return Err("Page Base read plan has a foreign identity/cut".into());
             }
-            let missing = plan
+            let missing: Vec<u32> = plan
                 .page_nos
                 .iter()
                 .copied()
                 .enumerate()
-                .filter(|(i, p)| plan.local[*i].is_none() && *p <= manifest.logical_page_count)
+                .filter(|(i, p)| plan.local[*i].is_none())
                 .map(|(_, p)| p)
-                .collect::<Vec<_>>();
-            self.bases.prefetch(&manifest, &missing)?;
-            for (i, page) in plan.page_nos.iter().copied().enumerate() {
+                .collect();
+            let mut resolved = self.bases.read_pages(&manifest, &missing)?;
+            let slots: Vec<(usize, u32)> = plan
+                .page_nos
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|(i, _)| plan.local[*i].is_none())
+                .collect();
+            for (slot, (i, page)) in slots.iter().copied().enumerate() {
                 if cancelled() {
                     return Err("page reconstruction cancelled".into());
                 }
-                if plan.local[i].is_none() {
-                    plan.local[i] = Some(if page > manifest.logical_page_count {
-                        PageLookup::PageAbsent
-                    } else {
-                        PageLookup::Found {
-                            page: self.bases.read_page(&manifest, page)?,
-                            source_lsn: self.bases.page_version(&manifest, page)?,
-                        }
-                    });
-                }
+                plan.local[i] = Some(if page > manifest.logical_page_count {
+                    PageLookup::PageAbsent
+                } else {
+                    PageLookup::Found {
+                        page: resolved[slot]
+                            .take()
+                            .ok_or("page outside database")?,
+                        source_lsn: self.bases.page_version(&manifest, page)?,
+                    }
+                });
             }
         }
         Ok(plan

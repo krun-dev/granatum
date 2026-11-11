@@ -6,8 +6,6 @@ deletion is centralized here so an empty, broad, symlinked, or accidentally
 user-owned path can never reach ``shutil.rmtree``.
 """
 
-from __future__ import annotations
-
 import argparse
 import json
 import os
@@ -24,7 +22,7 @@ class UnsafeRoot(ValueError):
     pass
 
 
-def canonical_absolute(value: str, label: str) -> Path:
+def canonical_absolute(value, label):
     if not value:
         raise UnsafeRoot(f"{label} is empty")
     raw = Path(value)
@@ -35,7 +33,7 @@ def canonical_absolute(value: str, label: str) -> Path:
     return raw.resolve(strict=False)
 
 
-def reject_symlink_components(value: str, label: str) -> None:
+def reject_symlink_components(value, label):
     raw = Path(value)
     cursor = Path(raw.anchor)
     for component in raw.parts[1:]:
@@ -46,7 +44,7 @@ def reject_symlink_components(value: str, label: str) -> None:
             break
 
 
-def validate_target(value: str, project_value: str) -> tuple[Path, Path]:
+def validate_target(value, project_value):
     reject_symlink_components(project_value, "project root")
     project = canonical_absolute(project_value, "project root")
     if not project.is_dir() or project.is_symlink():
@@ -68,7 +66,7 @@ def validate_target(value: str, project_value: str) -> tuple[Path, Path]:
     return target, project
 
 
-def marker_payload(target: Path, project: Path, purpose: str) -> dict[str, object]:
+def marker_payload(target, project, purpose):
     return {
         "format_version": FORMAT_VERSION,
         "path": str(target),
@@ -77,14 +75,14 @@ def marker_payload(target: Path, project: Path, purpose: str) -> dict[str, objec
     }
 
 
-def marker_path(target: Path) -> Path:
+def marker_path(target):
     # Keep the ownership marker beside the disposable directory. The directory
     # itself must remain empty so product startup can prove it is not adopting
     # unlabelled database state.
     return target.parent / f"{target.name}{MARKER_SUFFIX}"
 
 
-def read_marker(target: Path) -> dict[str, object] | None:
+def read_marker(target):
     marker = marker_path(target)
     if not marker.exists():
         return None
@@ -104,11 +102,11 @@ def read_marker(target: Path) -> dict[str, object] | None:
 
 
 def reset_root(
-    value: str,
-    project_value: str,
-    default_value: str,
-    purpose: str,
-) -> Path:
+    value,
+    project_value,
+    default_value,
+    purpose,
+):
     if not purpose or len(purpose) > 128:
         raise UnsafeRoot("purpose must contain 1..128 characters")
     target, project = validate_target(value, project_value)
@@ -153,7 +151,7 @@ def reset_root(
     return target
 
 
-def self_test() -> None:
+def self_test():
     with tempfile.TemporaryDirectory(prefix="granatum-root-safety-") as temporary:
         workspace = Path(temporary).resolve()
         project = workspace / "project" / "repo"
@@ -212,7 +210,7 @@ def self_test() -> None:
             raise AssertionError("symlink test root was accepted")
 
 
-def arguments() -> argparse.Namespace:
+def arguments():
     parser = argparse.ArgumentParser()
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--project")
@@ -227,7 +225,7 @@ def arguments() -> argparse.Namespace:
     return result
 
 
-def main() -> int:
+def main():
     args = arguments()
     if args.self_test:
         self_test()

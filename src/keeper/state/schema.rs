@@ -32,7 +32,7 @@ pub(super) const JOURNAL_GC_KEY: &str = "journal_gc_through";
 pub(super) const JOURNAL_LOCAL_BYTES_KEY: &str = "journal_local_bytes";
 pub(super) const STATE_MACHINE_SNAPSHOT_MAGIC: [u8; 8] = *b"GRSM0018";
 pub(super) const SNAPSHOT_DATA_MAGIC: [u8; 8] = *b"GRSD0018";
-pub(super) const SNAPSHOT_DATA_HEADER_BYTES: usize = 8 + 4 + 8 + 32 + 32;
+pub(super) const SNAPSHOT_DATA_HEADER_BYTES: usize = 8 + 4 + 8 + 32 + 16;
 pub(super) const STATE_MACHINE_SNAPSHOT_VERSION: u32 = 18;
 #[cfg(not(test))]
 pub(super) const RECEIPT_RETENTION_LSNS: u64 = 4096;

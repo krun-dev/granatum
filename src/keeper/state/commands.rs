@@ -56,6 +56,11 @@ pub enum RaftAppRequest {
     Commit {
         request: AppendCommitRequest,
     },
+    /// Multiple commits sharing one Raft append/fsync/replication. Apply keeps
+    /// per-request semantics: each entry resolves exactly like `Commit`.
+    CommitBatch {
+        requests: Vec<AppendCommitRequest>,
+    },
     FreezeGeneration {
         identity: WalIdentityV1,
         expected_writer_epoch: u64,
@@ -105,6 +110,7 @@ pub enum RaftAppResponse {
     Empty,
     MetaRevision(Result<u64, RpcError>),
     Commit(Result<CommitReceipt, RpcError>),
+    CommitBatch(Vec<Result<CommitReceipt, RpcError>>),
     GenerationFrozen(Result<FrozenGenerationV1, RpcError>),
     WalSessionRotated(Result<u64, RpcError>),
     Decision(Result<[u8; 32], RpcError>),

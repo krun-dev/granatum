@@ -654,15 +654,11 @@ fn resume_compaction_plan_after_restart(takeover: bool) {
 
 #[test]
 fn disk_resident_base_preserves_snapshot_and_truncate_fence_across_restart() {
-    resident_base_preserves_snapshot_and_truncate_fence_across_restart(false);
+    resident_base_preserves_snapshot_and_truncate_fence_across_restart();
 }
 
-#[test]
-fn fast_base_preserves_snapshot_and_truncate_fence_across_restart() {
-    resident_base_preserves_snapshot_and_truncate_fence_across_restart(true);
-}
 
-fn resident_base_preserves_snapshot_and_truncate_fence_across_restart(fast: bool) {
+fn resident_base_preserves_snapshot_and_truncate_fence_across_restart() {
     let root = test_root();
     let id = identity();
     let store = Arc::new(crate::storage::objects::TestStore::default());
@@ -681,23 +677,12 @@ fn resident_base_preserves_snapshot_and_truncate_fence_across_restart(fast: bool
     host.compact(&id).unwrap().unwrap();
     let bind = |host: &KeeperHost| {
         *host.service.archive_reader.write().unwrap() = Some(Arc::new(
-            if fast {
-                crate::storage::reader::ArchiveReader::with_fast_cache(
-                    store.clone(),
-                    &root.join("base-fast-cache-v1"),
-                    "test-store".into(),
-                    1024 * 1024,
-                    65536,
-                    100,
-                )
-            } else {
-                crate::storage::reader::ArchiveReader::with_disk_cache(
-                    store.clone(),
-                    &root.join("object-cache-v1"),
-                    "test-store".into(),
-                    1024 * 1024,
-                )
-            }
+            crate::storage::reader::ArchiveReader::with_disk_cache(
+                store.clone(),
+                &root.join("object-cache-v1"),
+                "test-store".into(),
+                1024 * 1024,
+            )
             .unwrap(),
         ));
     };
@@ -706,17 +691,7 @@ fn resident_base_preserves_snapshot_and_truncate_fence_across_restart(fast: bool
         matches!(RpcClient::default().read_page(host.endpoint(), &id, 2, 0, 1).unwrap(),
         ReadPageResult::Found {page, source_lsn: 1} if page == vec![7; 4096])
     );
-    assert_eq!(
-        host.archive_read_stats().object_cache_downloads,
-        if fast { 1 } else { 2 }
-    );
-    if fast {
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while host.archive_read_stats().fast_cache.active > 0 {
-            assert!(std::time::Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
+    assert_eq!(host.archive_read_stats().object_cache_downloads, 2);
     append_indexed(&host, &id, 1, 1, 1, 8);
     host.archive_journal(indexed_namespace(&id), store.as_ref())
         .unwrap();
@@ -749,13 +724,9 @@ fn resident_base_preserves_snapshot_and_truncate_fence_across_restart(fast: bool
         ReadPageResult::PageAbsent
     ));
     assert_eq!(host.archive_read_stats().object_cache_downloads, 0);
-    assert_eq!(
-        host.archive_read_stats().object_cache_hits,
-        if fast { 1 } else { 2 }
-    );
-    if fast {
-        assert_eq!(host.archive_read_stats().fast_cache.gets, 0);
-    }
+    // Batched chunk reads deduplicate within a plan; two distinct chunks
+    // across the restart lookups, all residency hits, no downloads.
+    assert_eq!(host.archive_read_stats().object_cache_hits, 2);
     drop(host);
     fs::remove_dir_all(root).unwrap();
 }

@@ -113,6 +113,7 @@ impl ClusterRuntime {
             #[cfg(test)]
             region_log: log,
             client_writes: AtomicU64::new(0),
+        commit_gateway: std::sync::Arc::new(crate::keeper::node::gateway::CommitGateway::new()),
             rpc_requests: AtomicU64::new(0),
             fetch_rpc_requests: AtomicU64::new(0),
             page_read_requests: AtomicU64::new(0),

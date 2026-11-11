@@ -3,7 +3,6 @@ use opendal::blocking::Operator as BlockingOperator;
 use opendal::options::WriteOptions;
 use opendal::services::S3;
 use opendal::{BytesRange, ErrorKind, Operator};
-use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::env;
 use std::fmt;
@@ -68,7 +67,7 @@ impl S3Store {
                 );
             }
         };
-        let mut fingerprint = Sha256::new();
+        let mut fingerprint = crate::model::objects::Fingerprint::new();
         for value in [
             bucket.as_bytes(),
             region.as_bytes(),
@@ -93,7 +92,7 @@ impl S3Store {
             fingerprint.update((value.len() as u64).to_be_bytes());
             fingerprint.update(value);
         }
-        let fingerprint: [u8; 32] = fingerprint.finalize().into();
+        let fingerprint: [u8; 32] = fingerprint.finalize();
         let pool = STORE_POOL.get_or_init(|| Mutex::new(HashMap::new()));
         if let Some(inner) = pool
             .lock()
@@ -490,6 +489,32 @@ impl ObjectStore for crate::storage::s3::S3Store {
     }
     fn cache_namespace(&self) -> Option<String> {
         Some(self.inner.namespace.clone())
+    }
+    fn stream_immutable(
+        &self,
+        object: &crate::model::objects::ObjectRef,
+        consume: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        use std::io::Read;
+        // No retry: verified bytes may already have reached the consumer.
+        let reader = self.inner.op.reader(&object.key).map_err(|e| e.to_string())?;
+        let mut stream = reader
+            .into_std_read(0..object.size)
+            .map_err(|e| e.to_string())?;
+        let mut remaining = object.size;
+        let mut buffer = [0; 64 * 1024];
+        while remaining > 0 {
+            let size = remaining.min(buffer.len() as u64) as usize;
+            let n = stream
+                .read(&mut buffer[..size])
+                .map_err(|e| e.to_string())?;
+            if n == 0 {
+                return Err("short immutable object stream".into());
+            }
+            consume(&buffer[..n])?;
+            remaining -= n as u64;
+        }
+        Ok(())
     }
     fn read_immutable(&self, object: &crate::model::objects::ObjectRef) -> Result<Vec<u8>, String> {
         crate::support::rotation::measure_read(

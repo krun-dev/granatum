@@ -198,7 +198,7 @@ pub(crate) struct ValidatedWalTxn<'a> {
 impl<'a> ValidatedWalTxn<'a> {
     pub(crate) fn decode(encoded: &'a [u8], expected_digest: [u8; 32]) -> Result<Self, String> {
         let record = WalTxnRecordV1::decode_with(encoded, |page| page)?;
-        let digest = record.wire_digest()?;
+        let digest = record.content_digest()?;
         if digest != expected_digest {
             return Err("commit command digest mismatch".into());
         }
@@ -209,10 +209,10 @@ impl<'a> ValidatedWalTxn<'a> {
         })
     }
     /// For bytes already bound by a journal/segment digest chain. Validate the
-    /// WAL itself and cache its exact wire digest for head/receipt reuse.
+    /// WAL itself and cache its content digest for head/receipt reuse.
     pub(crate) fn from_bytes(encoded: &'a [u8]) -> Result<Self, String> {
         let record = WalTxnRecordV1::decode_with(encoded, |page| page)?;
-        let digest = record.wire_digest()?;
+        let digest = record.content_digest()?;
         Ok(Self {
             record,
             encoded,
@@ -340,7 +340,7 @@ impl WalTxnRecordV1 {
 
     pub fn encoded_position(bytes: &[u8]) -> Result<(u64, [u8; 32]), String> {
         let record = WalTxnRecordV1::inspect(bytes)?;
-        Ok((record.commit_lsn, record.wire_digest()?))
+        Ok((record.commit_lsn, record.content_digest()?))
     }
 }
 
@@ -609,22 +609,6 @@ impl<P: AsRef<[u8]>> WalTxnRecordV1<P> {
         Ok(hasher.finalize())
     }
 
-    fn wire_digest(&self) -> Result<[u8; 32], String> {
-        let mut hash = Fingerprint::new();
-        hash.update(b"granatum-wal-wire-v4\0");
-        hash.update(self.encoded_prefix(false)?);
-        for frame in &self.frames {
-            hash.update(frame.frame_no.to_le_bytes());
-            hash.update(frame.frame_header);
-        }
-        // Anonymous records are supported by format tests/tools. They have no
-        // request fingerprint to bind page contents, so include it explicitly.
-        if self.request_digest == [0; 32] {
-            hash.update(self.content_digest()?);
-        }
-        Ok(hash.finalize())
-    }
-
     fn encoded_prefix(&self, canonical: bool) -> Result<Vec<u8>, String> {
         let mut body = Vec::new();
         if canonical {
@@ -723,7 +707,7 @@ impl<P: AsRef<[u8]>> WalTxnRecordV1<P> {
 
     pub fn digest(&self) -> Result<[u8; 32], String> {
         self.validate()?;
-        self.wire_digest()
+        self.content_digest()
     }
     fn decode_with<'a>(bytes: &'a [u8], page: impl Fn(&'a [u8]) -> P) -> Result<Self, String> {
         Self::decode_with_checks(bytes, page, true)

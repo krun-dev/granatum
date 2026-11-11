@@ -127,37 +127,27 @@ fn canonical_bases_reuse_clean_chunks_and_reject_broken_coverage() {
         reader.chunk(&next, 2).unwrap().bundle
     );
     let batch = BaseReader::new(store.clone());
-    batch
-        .prefetch(&base, &(1..=64).collect::<Vec<_>>())
-        .unwrap();
-    assert_eq!(
-        batch.stats().0,
-        2,
-        "one index and one sequential 1 MiB data range"
-    );
-    for page in 1..=256 {
-        assert_eq!(batch.read_page(&base, page).unwrap().len(), PAGE_BYTES);
+    // Batched chunk reads serve sequential runs without an in-memory LRU.
+    let pages: Vec<u32> = (1..=256).collect();
+    let resolved = batch.read_pages(&base, &pages).unwrap();
+    for bytes in resolved.iter().flatten() {
+        assert_eq!(bytes.len(), PAGE_BYTES);
     }
-    assert_eq!(batch.stats().0, 2, "all prefetched pages should be cached");
+    // One read per distinct 64 KiB chunk (16 pages each) plus the index.
+    assert_eq!(batch.stats().0, 17);
     let random = BaseReader::new(store.clone());
     random.read_page(&next, 400).unwrap();
     assert!(
         random.stats().1 < 128 * 1024,
         "random reads must not fetch a 1 MiB chunk"
     );
+    // Chunk merging existed for the in-memory block cache; with whole-object
+    // residency as the only data plane, prefetch is a no-op without it and
+    // plain reads carry the correct bytes.
     let gaps = BaseReader::new(store.clone());
-    gaps.read_page(&base, 17).unwrap(); // middle 64 KiB block is already cached
-    let before = gaps.stats().0;
-    gaps.prefetch(&base, &[1, 33]).unwrap();
-    assert_eq!(
-        gaps.stats().0 - before,
-        1,
-        "cached middle blocks must not split a bounded GET"
-    );
     for page in [1, 17, 33] {
         assert_eq!(gaps.read_page(&base, page).unwrap()[0], (page % 251) as u8);
     }
-    assert_eq!(gaps.stats().0 - before, 1);
     let cold = BaseReader::new(store);
     assert_eq!(cold.read_page(&next, 2).unwrap(), vec![99; PAGE_BYTES]);
     assert_eq!(
