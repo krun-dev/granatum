@@ -171,27 +171,57 @@ impl BaseReader {
         Ok(bytes[offset..offset + PAGE_BYTES].to_vec())
     }
 
-    /// Prefetch is residency warming: pull each bundle that covers the
-    /// requested pages (one whole-object download); read_page then serves
-    /// every page from the resident copy. Without residency there is nowhere
-    /// to keep prefetched bytes, so it is a no-op.
-    pub(crate) fn prefetch(&self, base: &BaseManifest, pages: &[u32]) -> Result<(), String> {
-        let Some(disk) = &self.disk else {
-            return Ok(());
-        };
-        let mut bundles: Vec<ObjectRef> = Vec::new();
-        for &page in pages {
+    /// Read a batch of pages, reading each distinct chunk once. Callers that
+    /// walk sequential ranges (compaction, cold scans) hit the same 64 KiB
+    /// chunk for up to 16 pages; per-page reads would re-read and re-verify
+    /// it every time.
+    pub fn read_pages(
+        &self,
+        base: &BaseManifest,
+        pages: &[u32],
+    ) -> Result<Vec<Option<Vec<u8>>>, String> {
+        struct Pending {
+            chunk: ChunkRef,
+            pages: Vec<(usize, u32)>,
+        }
+        let mut order: Vec<(usize, u32)> = pages
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| **p != 0 && **p <= base.logical_page_count)
+            .map(|(i, p)| (i, *p))
+            .collect();
+        order.sort_by_key(|(_, p)| *p);
+        let mut batches: Vec<Pending> = Vec::new();
+        for (i, page) in order {
             let chunk = self.chunk(base, page)?;
-            if !bundles.iter().any(|b| b == &chunk.bundle) {
-                bundles.push(chunk.bundle.clone());
+            match batches.last_mut() {
+                Some(last) if last.chunk.bundle == chunk.bundle
+                    && last.chunk.offset == chunk.offset =>
+                {
+                    last.pages.push((i, page));
+                }
+                _ => batches.push(Pending {
+                    chunk,
+                    pages: vec![(i, page)],
+                }),
             }
         }
-        for bundle in bundles {
-            // A one-byte read drives the whole-object download and install;
-            // the requested pages come back from the resident file.
-            disk.read(self.store.as_ref(), &bundle, 0, 1.min(bundle.size))?;
+        let mut out: Vec<Option<Vec<u8>>> = vec![None; pages.len()];
+        for batch in batches {
+            let length = batch.chunk.count as u64 * PAGE_BYTES as u64;
+            let bytes = self.read(&batch.chunk.bundle, batch.chunk.offset, length)?;
+            if bytes.len() as u64 != length
+                || crate::model::objects::checksum(&bytes) != batch.chunk.checksum
+            {
+                return Err("Page Bundle chunk size/digest mismatch".into());
+            }
+            for (i, page) in batch.pages {
+                let offset = (page - batch.chunk.first) as usize * PAGE_BYTES;
+                out[i] = Some(bytes[offset..offset + PAGE_BYTES].to_vec());
+            }
         }
-        Ok(())
+        Ok(out)
     }
+
 
 }

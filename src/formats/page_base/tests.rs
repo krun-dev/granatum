@@ -127,18 +127,14 @@ fn canonical_bases_reuse_clean_chunks_and_reject_broken_coverage() {
         reader.chunk(&next, 2).unwrap().bundle
     );
     let batch = BaseReader::new(store.clone());
-    // Without whole-object residency prefetch is a no-op; direct reads stay
-    // bounded at one store request per 64 KiB chunk.
-    batch
-        .prefetch(&base, &(1..=64).collect::<Vec<_>>())
-        .unwrap();
-    for page in 1..=256 {
-        assert_eq!(batch.read_page(&base, page).unwrap().len(), PAGE_BYTES);
+    // Batched chunk reads serve sequential runs without an in-memory LRU.
+    let pages: Vec<u32> = (1..=256).collect();
+    let resolved = batch.read_pages(&base, &pages).unwrap();
+    for bytes in resolved.iter().flatten() {
+        assert_eq!(bytes.len(), PAGE_BYTES);
     }
-    // Without residency each page re-reads its chunk: 256 page reads plus
-    // the index. Residency (see object_cache tests) collapses this to two
-    // whole-object downloads.
-    assert_eq!(batch.stats().0, 257);
+    // One read per distinct 64 KiB chunk (16 pages each) plus the index.
+    assert_eq!(batch.stats().0, 17);
     let random = BaseReader::new(store.clone());
     random.read_page(&next, 400).unwrap();
     assert!(
