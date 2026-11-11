@@ -373,3 +373,147 @@ fn restart_after_hot_updates_reuses_unchanged_pages_without_a_post_write_scan() 
     drop(runtime);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn malformed_keeper_pages_never_become_main_references() {
+    use crate::keeper::rpc::{ReadPageEntry, RpcHandler, RpcRequest, RpcResponse, RpcServer};
+    #[derive(Debug)]
+    struct Reply(Mutex<Vec<ReadPageEntry>>);
+    impl RpcHandler for Reply {
+        fn handle(&self, request: RpcRequest) -> Result<RpcResponse, RpcError> {
+            assert!(matches!(request, RpcRequest::ReadPages { .. }));
+            Ok(RpcResponse::Pages(self.0.lock().unwrap().clone()))
+        }
+    }
+    let f = Fixture::new();
+    let mut runtime = Runtime::open(
+        &f.root.join("malformed-replies"),
+        RuntimeConfig::new_unsafe_local(f.runtime.identity.clone(), "page-validation".into())
+            .unwrap(),
+    )
+    .unwrap();
+    let replies = Arc::new(Reply(Mutex::new(Vec::new())));
+    let server = RpcServer::bind("127.0.0.1:0", replies.clone()).unwrap();
+    runtime.keeper_endpoint = server.endpoint().into();
+    runtime.keeper_rpc = RpcClient::default();
+    let pinned = runtime.open_main_handle();
+    let retained = runtime.main.read().unwrap().retained.clone().unwrap();
+    let base = Arc::new(BaseImage {
+        head_lsn: 2,
+        logical_page_count: 2,
+    });
+    let good = ReadPageEntry {
+        page_no: 2,
+        result: ReadPageResult::Found {
+            source_lsn: 2,
+            page: vec![7; SQLITE_PAGE_SIZE],
+        },
+    };
+    let short = ReadPageEntry {
+        page_no: 2,
+        result: ReadPageResult::Found {
+            source_lsn: 2,
+            page: vec![7; 3],
+        },
+    };
+    *replies.0.lock().unwrap() = vec![short];
+    assert!(
+        runtime
+            .resolve_baseline(&pinned, &base, 2, &retained)
+            .is_err(),
+        "short page became a MAIN reference"
+    );
+    assert!(!runtime.page_cache.contains(PageKey {
+        version: 2,
+        page_no: 2
+    }));
+    let expected = PageRef {
+        key: PageKey {
+            version: 2,
+            page_no: 2,
+        },
+        checksum: crate::model::objects::checksum(&vec![7; SQLITE_PAGE_SIZE]),
+        read_lsn: 2,
+    };
+    for result in [
+        ReadPageResult::Found {
+            source_lsn: 1,
+            page: vec![7; SQLITE_PAGE_SIZE],
+        },
+        ReadPageResult::Found {
+            source_lsn: 2,
+            page: vec![8; SQLITE_PAGE_SIZE],
+        },
+        ReadPageResult::NotInTail,
+    ] {
+        *replies.0.lock().unwrap() = vec![ReadPageEntry { page_no: 2, result }];
+        assert!(
+            runtime
+                .read_references(&pinned, Some(&base), expected, &retained)
+                .is_err()
+        );
+    }
+    for entries in [
+        vec![],
+        vec![good.clone(), good.clone()],
+        vec![ReadPageEntry {
+            page_no: 1,
+            ..good.clone()
+        }],
+    ] {
+        *replies.0.lock().unwrap() = entries;
+        assert!(
+            runtime
+                .resolve_baseline(&pinned, &base, 2, &retained)
+                .is_err()
+        );
+    }
+    let batch_base = Arc::new(BaseImage {
+        head_lsn: 2,
+        logical_page_count: 3,
+    });
+    for entries in [
+        vec![
+            good.clone(),
+            ReadPageEntry {
+                page_no: 3,
+                result: ReadPageResult::Found {
+                    source_lsn: 2,
+                    page: vec![9; 3],
+                },
+            },
+        ],
+        vec![
+            ReadPageEntry {
+                page_no: 3,
+                ..good.clone()
+            },
+            good.clone(),
+        ],
+    ] {
+        *pinned.readahead.lock().unwrap() = ReadAhead::default();
+        pinned
+            .readahead
+            .lock()
+            .unwrap()
+            .count(1, runtime.page_cache.capacity());
+        *replies.0.lock().unwrap() = entries;
+        assert!(
+            runtime
+                .resolve_baseline(&pinned, &batch_base, 2, &retained)
+                .is_err()
+        );
+        assert!(
+            !runtime.page_cache.contains(expected.key),
+            "invalid batch partially populated the cache"
+        );
+    }
+    *pinned.readahead.lock().unwrap() = ReadAhead::default();
+    *replies.0.lock().unwrap() = vec![good];
+    assert_eq!(
+        runtime
+            .read_references(&pinned, Some(&base), expected, &retained)
+            .unwrap(),
+        vec![7; SQLITE_PAGE_SIZE]
+    );
+}

@@ -56,6 +56,57 @@ impl FrameDirectory {
     }
 }
 
+/// Decode the whole batch before publishing any bytes or directory references.
+/// RPC has already checked request ordering and cut; known MAIN references add
+/// exact version/checksum constraints that an unknown baseline cannot supply.
+pub(super) fn decode_pages(
+    entries: Vec<crate::keeper::rpc::ReadPageEntry>,
+    cut: u64,
+    expected: Option<&[PageRef]>,
+) -> Result<Vec<(PageRef, Vec<u8>)>, String> {
+    if expected.is_some_and(|pages| pages.len() != entries.len()) {
+        return Err("Keeper batch omitted MAIN references".into());
+    }
+    entries
+        .into_iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            let (version, bytes) = match entry.result {
+                ReadPageResult::Found { source_lsn, page }
+                    if source_lsn <= cut && page.len() == SQLITE_PAGE_SIZE =>
+                {
+                    (source_lsn, page)
+                }
+                ReadPageResult::PageAbsent => (0, vec![0; SQLITE_PAGE_SIZE]),
+                ReadPageResult::NotInTail if entry.page_no == 1 => (0, empty_sqlite_page()),
+                _ => return Err("Keeper page missing or invalid at retained cut".into()),
+            };
+            let page = PageRef {
+                key: PageKey {
+                    version,
+                    page_no: u64::from(entry.page_no),
+                },
+                checksum: crate::model::objects::checksum(&bytes),
+                read_lsn: cut,
+            };
+            if expected.is_some_and(|pages| {
+                pages[index].key != page.key || pages[index].checksum != page.checksum
+            }) {
+                return Err("Keeper page differs from MAIN reference".into());
+            }
+            Ok((page, bytes))
+        })
+        .collect()
+}
+
+pub(super) fn cache_page(cache: &PageCache, page: PageRef, bytes: &[u8], visible_at: Option<u64>) {
+    // Admission is optional: failure loses an optimization, not committed data.
+    let _ = cache.try_put(page.key, bytes);
+    if let Some(cut) = visible_at {
+        let _ = cache.confirm_visible(page.key, cut);
+    }
+}
+
 impl Runtime {
     pub(super) fn reset_main(&self, base: BaseImage) -> Result<(), String> {
         let size = base.logical_size();
@@ -398,28 +449,13 @@ impl Runtime {
             retained,
         )?;
         let mut result = None;
-        for (entry, expected) in entries.into_iter().zip(pages) {
-            let bytes = match entry.result {
-                ReadPageResult::Found {
-                    page: bytes,
-                    source_lsn,
-                } if source_lsn == expected.key.version => bytes,
-                ReadPageResult::NotInTail if expected.key.version == 0 && entry.page_no == 1 => {
-                    empty_sqlite_page()
-                }
-                ReadPageResult::NotInTail => {
-                    return Err("checkpoint page missing from retained history".into())
-                }
-                ReadPageResult::PageAbsent => vec![0; SQLITE_PAGE_SIZE],
-                _ => return Err("Keeper returned a different page version".into()),
-            };
-            if crate::model::objects::checksum(&bytes) != expected.checksum {
-                return Err("Keeper page checksum differs from MAIN reference".into());
-            }
-            if expected.key == requested.key {
+        for (page, bytes) in decode_pages(entries, requested.read_lsn, Some(&pages))? {
+            // read_into owns admission of its requested key. Re-entering that
+            // same single-flight loader here would deadlock.
+            if page.key == requested.key {
                 result = Some(bytes);
             } else {
-                let _ = self.page_cache.try_put(expected.key, &bytes);
+                cache_page(&self.page_cache, page, &bytes, None);
             }
         }
         result.ok_or_else(|| "Keeper omitted requested checkpoint page".into())
@@ -484,9 +520,15 @@ impl Runtime {
             }
             return Ok(page);
         }
-        let mut resolved = Vec::new();
-        if base.head_lsn == 0 {
-            resolved.push((1, 0, empty_sqlite_page()));
+        let resolved = if base.head_lsn == 0 {
+            decode_pages(
+                vec![crate::keeper::rpc::ReadPageEntry {
+                    page_no: 1,
+                    result: ReadPageResult::NotInTail,
+                }],
+                0,
+                None,
+            )?
         } else {
             let count = pinned
                 .readahead
@@ -504,9 +546,8 @@ impl Runtime {
                 }
                 pages
             };
-            let entries = self
-                .read_keeper_pages(pages, 0, base.head_lsn, retained)
-                .map_err(|e| e.to_string())?;
+            let entries = self.read_keeper_pages(pages, 0, base.head_lsn, retained)?;
+            let resolved = decode_pages(entries, base.head_lsn, None)?;
             if count > 1 {
                 let next_end = (end + count as u64).min(u64::from(base.logical_page_count) + 1);
                 self.prefetch_baseline(
@@ -516,30 +557,12 @@ impl Runtime {
                     retained.clone(),
                 );
             }
-            for entry in entries {
-                let (version, bytes) = match entry.result {
-                    ReadPageResult::Found { page, source_lsn } => (source_lsn, page),
-                    ReadPageResult::PageAbsent => (0, vec![0; SQLITE_PAGE_SIZE]),
-                    ReadPageResult::NotInTail if entry.page_no == 1 => (0, empty_sqlite_page()),
-                    ReadPageResult::NotInTail => return Err("baseline page missing".into()),
-                };
-                resolved.push((u64::from(entry.page_no), version, bytes));
-            }
-        }
+            resolved
+        };
         let mut requested = None;
-        for (number, version, bytes) in resolved {
-            let key = PageKey {
-                version,
-                page_no: number,
-            };
-            let page = PageRef {
-                key,
-                checksum: crate::model::objects::checksum(&bytes),
-                read_lsn: base.version(),
-            };
-            let _ = self.page_cache.try_put(key, &bytes);
-            // A cache failure loses the optimization, never the committed bytes.
-            let _ = self.page_cache.confirm_visible(key, base.version());
+        for (page, bytes) in resolved {
+            let number = page.key.page_no;
+            cache_page(&self.page_cache, page, &bytes, Some(base.version()));
             let main = pinned.main.read().unwrap_or_else(|e| e.into_inner());
             // A late baseline response never overwrites a checkpoint update.
             if main

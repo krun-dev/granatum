@@ -57,9 +57,9 @@
 
 **Interfaces:** 在现有 `read_keeper_pages` 后共享批量解码，输出 `Vec<(PageRef, Vec<u8>)>`；输入页请求携带可选已知 PageRef、相同 cut 和保留 ReadView。已知引用必须核对 source_lsn/checksum；未知基线页确定版本后才填充。
 
-- [ ] 为错误页版本、错误校验、缺页和乱序批量回复固定失败断言；旧读者跨 checkpoint、truncate-grow 与相邻页复用沿用真实 VFS 测试。
-- [ ] 合并响应验证、页构造与缓存填充。保留目录晚到响应不覆盖 checkpoint、ReadView 生命周期、已知页缓存 single-flight 的写入归属，避免加载回调递归填充自身。
-- [ ] 远程运行 all-features 套件与 `scripts/test-native-checkpoint-failpoints.sh`，预期通过；提交 `refactor: share Compute page loading and validation`。
+- [x] 为错误页版本、错误校验、缺页和乱序批量回复固定失败断言；旧读者跨 checkpoint、truncate-grow 与相邻页复用沿用真实 VFS 测试。
+- [x] 合并响应验证、页构造与缓存填充。保留目录晚到响应不覆盖 checkpoint、ReadView 生命周期、已知页缓存 single-flight 的写入归属，避免加载回调递归填充自身。
+- [x] 远程运行 all-features 套件与 `scripts/test-native-checkpoint-failpoints.sh`，预期通过；提交 `refactor: share Compute page loading and validation`。
 
 ### Task 4: 范围读取共享去重和在途生命周期
 
