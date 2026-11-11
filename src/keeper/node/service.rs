@@ -257,7 +257,7 @@ impl RegionService {
                         committed.next().map(|first| {
                             (
                                 first.commit_lsn,
-                                committed.last().unwrap_or(first).commit_lsn,
+                                committed.next_back().unwrap_or(first).commit_lsn,
                             )
                         })
                     }
