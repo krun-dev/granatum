@@ -120,7 +120,7 @@ impl PersistentStateMachine {
         token: RequestToken,
         now: i64,
         error: Option<String>,
-        log_id: LogId<NodeId>,
+        log_id: LogId,
     ) -> ApplyResult<Option<RequestReceipt>> {
         let stream = Self::validate_region_identity(region, identity)?;
         let head = self.current_head_for_apply(changes, &stream, log_id)?;

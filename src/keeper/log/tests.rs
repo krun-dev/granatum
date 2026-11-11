@@ -1,5 +1,5 @@
 use super::*;
-use openraft::{CommittedLeaderId, EntryPayload};
+use openraft::EntryPayload;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_PATH: AtomicU64 = AtomicU64::new(1);
@@ -12,11 +12,11 @@ fn test_path(label: &str) -> std::path::PathBuf {
     ))
 }
 
-fn log_id(index: u64) -> LogId<NodeId> {
+fn log_id(index: u64) -> LogId {
     LogId::new(CommittedLeaderId::new(3, 1), index)
 }
 
-fn entry(index: u64) -> Entry<RaftTypeConfig> {
+fn entry(index: u64) -> Entry {
     Entry {
         log_id: log_id(index),
         payload: EntryPayload::Normal(vec![index as u8].into()),
@@ -93,7 +93,9 @@ fn logs_truncate_and_purge_are_durable_without_a_separate_commit_marker() {
         runtime
             .block_on(store.save_committed(Some(log_id(2))))
             .unwrap();
-        runtime.block_on(store.truncate(log_id(3))).unwrap();
+        runtime
+            .block_on(store.truncate_after(Some(log_id(2))))
+            .unwrap();
     }
     {
         let mut reopened = FileLogStore::open(&path).unwrap();
@@ -133,12 +135,19 @@ fn openraft_storage_contract_suite() {
     }
     struct Builder;
     impl
-        openraft::testing::StoreBuilder<RaftTypeConfig, FileLogStore, PersistentStateMachine, Guard>
-        for Builder
+        openraft::testing::log::StoreBuilder<
+            RaftTypeConfig,
+            FileLogStore,
+            PersistentStateMachine,
+            Guard,
+        > for Builder
     {
         async fn build(
             &self,
-        ) -> Result<(Guard, FileLogStore, PersistentStateMachine), StorageError<NodeId>> {
+        ) -> Result<
+            (Guard, FileLogStore, PersistentStateMachine),
+            openraft::StorageError<RaftTypeConfig>,
+        > {
             let root = test_path("contract-suite");
             std::fs::create_dir(&root).unwrap();
             let store = FileLogStore::open(root.join("state.redb")).unwrap();
@@ -147,5 +156,60 @@ fn openraft_storage_contract_suite() {
             Ok((Guard(root), store, state))
         }
     }
-    openraft::testing::Suite::<RaftTypeConfig,FileLogStore,PersistentStateMachine,Builder,Guard>::test_all(Builder).unwrap();
+    tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(openraft::testing::log::Suite::<
+            RaftTypeConfig,
+            FileLogStore,
+            PersistentStateMachine,
+            Builder,
+            Guard,
+        >::test_all(Builder))
+        .unwrap();
+}
+
+#[test]
+fn pending_entries_are_readable_but_apply_waits_for_local_flush() {
+    let root = test_path("apply-durability");
+    std::fs::create_dir(&root).unwrap();
+    let mut store = FileLogStore::open(root.join("state.redb")).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let slot = store.write_slot.clone().acquire_owned().await.unwrap();
+        let pending = store
+            .log
+            .lock()
+            .unwrap()
+            .prepare_entries(vec![entry(1)])
+            .unwrap();
+
+        let mut reader = store.get_log_reader().await;
+        assert_eq!(
+            reader.try_get_log_entries(1..=1).await.unwrap(),
+            vec![entry(1)]
+        );
+        {
+            let commit = store.save_committed(Some(log_id(1)));
+            tokio::pin!(commit);
+            assert!(futures::poll!(&mut commit).is_pending());
+            pending.sync().unwrap();
+            reader.log.lock().unwrap().finish_append();
+            drop(slot);
+            commit.await.unwrap();
+        }
+
+        let failed = store
+            .log
+            .lock()
+            .unwrap()
+            .prepare_entries(vec![entry(2)])
+            .unwrap();
+        drop(failed);
+        assert!(store.save_committed(Some(log_id(2))).await.is_err());
+    });
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
 }

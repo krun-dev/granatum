@@ -1,5 +1,5 @@
 use super::*;
-use openraft::{CommittedLeaderId, EntryPayload};
+use openraft::EntryPayload;
 use std::sync::atomic::{AtomicU64, Ordering};
 static NEXT: AtomicU64 = AtomicU64::new(0);
 struct Root(PathBuf);
@@ -22,7 +22,7 @@ impl Drop for Root {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-fn entry(index: u64) -> Entry<RaftTypeConfig> {
+fn entry(index: u64) -> Entry {
     Entry {
         log_id: LogId::new(CommittedLeaderId::new(3, 1), index),
         payload: EntryPayload::Normal(vec![index as u8; 1024].into()),
@@ -85,7 +85,7 @@ fn truncation_and_replacement_do_not_resurrect_the_old_suffix() {
     let root = Root::new();
     let mut log = DurableLog::open(root.path(), false).unwrap();
     log.append_entries(&[entry(1), entry(2), entry(3)]).unwrap();
-    log.truncate(entry(2).log_id).unwrap();
+    log.truncate(entry(2).log_id.index).unwrap();
     let replacement = Entry {
         log_id: LogId::new(CommittedLeaderId::new(4, 2), 2),
         payload: EntryPayload::Normal(vec![99].into()),
@@ -229,7 +229,7 @@ fn bulk_entries_preserve_payload_bytes_in_checked_frames() {
         .enumerate()
     {
         let payload: Vec<u8> = (0..size).map(|i| i as u8).collect();
-        let current = Entry::<RaftTypeConfig> {
+        let current = Entry {
             log_id: entry(i as u64 + 1).log_id,
             payload: EntryPayload::Normal(payload.clone().into()),
         };
