@@ -10,16 +10,16 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 const FANOUT: usize = 256;
-const ENTRY: usize = 32;
+const ENTRY: usize = 40;
 const BODY: usize = FANOUT * ENTRY;
-const RECORD: usize = BODY + 16;
+const RECORD: usize = BODY + 28;
 // Includes hash table/queue overhead and a temporary I/O buffer reservation.
 const RESIDENT_CHARGE: usize = RECORD + 512;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PageRef {
     pub key: PageKey,
-    pub checksum: u32,
+    pub checksum: [u8; 16],
     pub read_lsn: u64,
 }
 
@@ -197,9 +197,9 @@ impl Pager {
         let mut record = [0u8; RECORD];
         record[..4].copy_from_slice(b"GMD1");
         record[4..12].copy_from_slice(&id.to_le_bytes());
-        record[16..].copy_from_slice(node.bytes.as_slice());
-        let crc = crc32c::crc32c(&record[16..]);
-        record[12..16].copy_from_slice(&crc.to_le_bytes());
+        record[28..].copy_from_slice(node.bytes.as_slice());
+        let crc = crate::model::objects::checksum(&record[28..]);
+        record[12..28].copy_from_slice(&crc);
         self.file
             .write_all_at(&record, Self::offset(id))
             .map_err(|e| e.to_string())?;
@@ -261,13 +261,12 @@ impl Pager {
                 .map_err(|e| e.to_string())?;
             if &record[..4] != b"GMD1"
                 || u64::from_le_bytes(record[4..12].try_into().unwrap()) != id
-                || u32::from_le_bytes(record[12..16].try_into().unwrap())
-                    != crc32c::crc32c(&record[16..])
+                || record[12..28] != crate::model::objects::checksum(&record[28..])
             {
                 return Err("corrupt MAIN directory node; authoritative recovery required".into());
             }
             let mut bytes = Box::new([0; BODY]);
-            bytes.copy_from_slice(&record[16..]);
+            bytes.copy_from_slice(&record[28..]);
             self.nodes.insert(
                 id,
                 Node {
@@ -342,7 +341,7 @@ impl Pager {
         }
         let slot = (page & 255) as usize * ENTRY;
         let bytes = &self.node(id)?.bytes[slot..slot + ENTRY];
-        if bytes[28] == 0 {
+        if bytes[32] == 0 {
             return Ok(None);
         }
         Ok(Some(PageRef {
@@ -351,7 +350,7 @@ impl Pager {
                 version: u64::from_le_bytes(bytes[..8].try_into().unwrap()),
             },
             read_lsn: u64::from_le_bytes(bytes[8..16].try_into().unwrap()),
-            checksum: u32::from_le_bytes(bytes[16..20].try_into().unwrap()),
+            checksum: bytes[16..32].try_into().unwrap(),
         }))
     }
 
@@ -380,8 +379,8 @@ impl Pager {
         let node = self.node(id)?;
         node.bytes[slot..slot + 8].copy_from_slice(&page.key.version.to_le_bytes());
         node.bytes[slot + 8..slot + 16].copy_from_slice(&page.read_lsn.to_le_bytes());
-        node.bytes[slot + 16..slot + 20].copy_from_slice(&page.checksum.to_le_bytes());
-        node.bytes[slot + 28] = 1;
+        node.bytes[slot + 16..slot + 32].copy_from_slice(&page.checksum);
+        node.bytes[slot + 32] = 1;
         node.dirty = true;
         Ok(())
     }

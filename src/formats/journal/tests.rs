@@ -10,7 +10,7 @@ fn page_summaries_never_exclude_written_pages_or_truncation_fences() {
             .map(|i| IndexedFrame {
                 page_no: 1 + i * 31,
                 offset: 0,
-                digest: [1; 4],
+                digest: [1; 16],
             })
             .collect::<Vec<_>>();
         let mut index = StreamPageIndex {
@@ -37,7 +37,7 @@ fn page_summaries_never_exclude_written_pages_or_truncation_fences() {
             frames: vec![IndexedFrame {
                 page_no: 1,
                 offset: 0,
-                digest: [2; 4],
+                digest: [2; 16],
             }],
         });
         index.transactions.push(IndexedTxn {
@@ -46,7 +46,7 @@ fn page_summaries_never_exclude_written_pages_or_truncation_fences() {
             frames: vec![IndexedFrame {
                 page_no: 1,
                 offset: 0,
-                digest: [3; 4],
+                digest: [3; 16],
             }],
         });
         let summary = index.page_summary();

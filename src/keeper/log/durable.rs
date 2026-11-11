@@ -10,11 +10,11 @@ use std::path::PathBuf;
 
 const MAGIC: &[u8] = b"granatum-raft-append-v2\n";
 const FRAME_MAGIC: &[u8; 8] = b"GRRAFT02";
-const HEADER_BYTES: usize = 20;
+const HEADER_BYTES: usize = 32;
 const MAX_FRAME: u64 = crate::model::protocol::MAX_RECORD_BYTES as u64 + 1024 * 1024;
 
-fn frame_checksum(data: &[u8]) -> u32 {
-    crc32c::crc32c_append(crc32c::crc32c(&(data.len() as u64).to_le_bytes()), data)
+fn frame_checksum(data: &[u8]) -> [u8; 16] {
+    crate::model::objects::checksum(data)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -143,7 +143,7 @@ impl DurableLog {
         }
         let mut data = vec![0; size as usize];
         self.file.read_exact(&mut data).map_err(|e| e.to_string())?;
-        if frame_checksum(&data).to_le_bytes() != header[16..] {
+        if frame_checksum(&data) != header[16..32] {
             return Ok(None);
         }
         let mutation =
@@ -172,7 +172,7 @@ impl DurableLog {
         let offset = file.stream_position().map_err(|e| e.to_string())?;
         file.write_all(FRAME_MAGIC)
             .and_then(|_| file.write_all(&(data.len() as u64).to_le_bytes()))
-            .and_then(|_| file.write_all(&frame_checksum(&data).to_le_bytes()))
+            .and_then(|_| file.write_all(&frame_checksum(&data)))
             .and_then(|_| file.write_all(&data))
             .map_err(|e| e.to_string())?;
         Ok((offset, data.len() as u64))

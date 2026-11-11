@@ -23,7 +23,7 @@ fn reference(n: u64, version: u64) -> PageRef {
             version,
         },
         read_lsn: version + 5,
-        checksum: n as u32,
+        checksum: [n as u8; 16],
     }
 }
 
@@ -139,7 +139,7 @@ fn directory_nodes_share_the_node_metadata_quota_and_spill_under_pressure() {
                 version: n,
                 page_no: n * 65536,
             },
-            checksum: n as u32,
+            checksum: [n as u8; 16],
             read_lsn: n,
         };
         a.insert(page).unwrap();

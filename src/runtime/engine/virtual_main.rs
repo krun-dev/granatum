@@ -111,7 +111,7 @@ impl Runtime {
             };
             let page = PageRef {
                 key,
-                checksum: crc32c::crc32c(frame.page_bytes.as_ref()),
+                checksum: crate::model::objects::checksum(frame.page_bytes.as_ref()),
                 read_lsn: record.commit_lsn,
             };
             frames.frames.insert(
@@ -227,7 +227,7 @@ impl Runtime {
             .frames
             .get(&number)
             .ok_or("checkpoint read is not an acknowledged final WAL frame")?;
-        if frame.salt != self.lock_state().wal_salt || crc32c::crc32c(bytes) != frame.page.checksum
+        if frame.salt != self.lock_state().wal_salt || crate::model::objects::checksum(bytes) != frame.page.checksum
         {
             return Err("checkpoint WAL frame identity/checksum mismatch".into());
         }
@@ -260,7 +260,7 @@ impl Runtime {
                 .page
         };
         if page.key.page_no != offset / SQLITE_PAGE_SIZE as u64 + 1
-            || page.checksum != crc32c::crc32c(bytes)
+            || page.checksum != crate::model::objects::checksum(bytes)
         {
             return Err("checkpoint MAIN write does not match WAL read".into());
         }
@@ -429,7 +429,7 @@ impl Runtime {
                 ReadPageResult::PageAbsent => vec![0; SQLITE_PAGE_SIZE],
                 _ => return Err("Keeper returned a different page version".into()),
             };
-            if crc32c::crc32c(&bytes) != expected.checksum {
+            if crate::model::objects::checksum(&bytes) != expected.checksum {
                 return Err("Keeper page checksum differs from MAIN reference".into());
             }
             if expected.key == requested.key {
@@ -579,7 +579,7 @@ impl Runtime {
             };
             let page = PageRef {
                 key,
-                checksum: crc32c::crc32c(&bytes),
+                checksum: crate::model::objects::checksum(&bytes),
                 read_lsn: base.version(),
             };
             let _ = self.page_cache.try_put(key, &bytes);

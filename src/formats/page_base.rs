@@ -21,8 +21,8 @@ pub struct ChunkRef {
     pub count: u32,
     pub bundle: ObjectRef,
     pub offset: u64,
-    /// Raw CRC32C of the chunk bytes, big-endian.
-    pub checksum: [u8; 4],
+    /// Transport-error detection over the chunk bytes (16-byte XXH3).
+    pub checksum: [u8; 16],
     /// Last committed modification of each page, preserved through compaction.
     pub source_lsns: Vec<u64>,
 }
@@ -151,7 +151,7 @@ impl PageIndex {
                 || end > pages.end_exclusive
                 || (count < CHUNK_PAGES && end != pages.end_exclusive)
                 || codec != 0
-                || checksum == [0; 4]
+                || checksum == [0; 16]
                 || offset < HEADER_BYTES as u64
                 || offset
                     .checked_add(count as u64 * PAGE_BYTES as u64)

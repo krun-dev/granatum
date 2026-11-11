@@ -264,7 +264,7 @@ fn bulk_entries_preserve_payload_bytes_in_crc_frames() {
         file.write_all(FRAME_MAGIC).unwrap();
         file.write_all(&(old_bytes.len() as u64).to_le_bytes())
             .unwrap();
-        file.write_all(&frame_checksum(&old_bytes).to_le_bytes())
+        file.write_all(&frame_checksum(&old_bytes))
             .unwrap();
         file.write_all(&old_bytes).unwrap();
         expected.push(current);

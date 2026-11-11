@@ -14,7 +14,7 @@ use std::time::Duration;
 mod index;
 use index::Candidates;
 
-const META: usize = 64;
+const META: usize = 88;
 const HEADER: usize = 16;
 const ENTRY_CHARGE: u64 = 512;
 const MAX_FDS: usize = 64;
@@ -131,7 +131,7 @@ struct Location {
 }
 #[derive(Debug)]
 struct Entry {
-    digest: u32,
+    digest: [u8; 16],
     visible: Option<u64>,
     published: Option<u64>,
     certificate: Option<Arc<AtomicU64>>,
@@ -152,7 +152,7 @@ impl Entry {
 #[derive(Debug)]
 struct Job {
     key: ScopedKey,
-    digest: u32,
+    digest: [u8; 16],
     data: Option<bytes::Bytes>,
     _charge: Charge,
 }
@@ -548,7 +548,7 @@ impl PageCache {
         current.0.store(head, Ordering::Relaxed);
         current.1 = pages;
     }
-    pub fn known_at(&self, view: u64, page_no: u64) -> Option<(PageKey, u32)> {
+    pub fn known_at(&self, view: u64, page_no: u64) -> Option<(PageKey, [u8; 16])> {
         let state = self.pool.0.state.lock().unwrap_or_else(|e| e.into_inner());
         let (version, entry) = state.entries.current(self.history, page_no)?;
         if version > view {
@@ -655,21 +655,21 @@ impl PageCache {
         &self,
         key: PageKey,
         page: &[u8],
-        checksum: u32,
+        checksum: [u8; 16],
     ) -> Result<bool, String> {
-        debug_assert_eq!(crc32c::crc32c(page), checksum);
+        debug_assert_eq!(crate::model::objects::checksum(page), checksum);
         self.install(key, page, Some(checksum))
     }
     fn install(
         &self,
         key: PageKey,
         page: &[u8],
-        committed_digest: Option<u32>,
+        committed_digest: Option<[u8; 16]>,
     ) -> Result<bool, String> {
         if key.page_no == 0 || page.len() != self.page_size() {
             return Err("invalid immutable cache page".into());
         }
-        let digest = committed_digest.unwrap_or_else(|| crc32c::crc32c(page));
+        let digest = committed_digest.unwrap_or_else(|| crate::model::objects::checksum(page));
         let committed_view = committed_digest.map(|_| key.version);
         let key = self.scoped(key);
         let pool = &self.pool.0;
@@ -1118,7 +1118,7 @@ impl Pool {
             }
         }
     }
-    fn read_disk(&self, location: &Location, digest: u32) -> Result<Vec<u8>, String> {
+    fn read_disk(&self, location: &Location, digest: [u8; 16]) -> Result<Vec<u8>, String> {
         let file = {
             let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             state
@@ -1145,7 +1145,7 @@ impl Pool {
         let mut bytes = vec![0; self.config.page_size];
         file.read_exact_at(&mut bytes, location.offset)
             .map_err(|e| e.to_string())?;
-        if crc32c::crc32c(&bytes) != digest {
+        if crate::model::objects::checksum(&bytes) != digest {
             return Err("corrupt sealed page".into());
         }
         Ok(bytes)
@@ -1279,7 +1279,7 @@ impl Pool {
                 .0
                 .read_exact_at(&mut page, location.offset)
                 .map_err(|e| e.to_string())?;
-            if crc32c::crc32c(&page) != digest {
+            if crate::model::objects::checksum(&page) != digest {
                 return Err("cache compaction checksum mismatch".into());
             }
             jobs.push(Job {
@@ -1792,19 +1792,20 @@ impl Pool {
         Ok(())
     }
 }
-fn encode(key: ScopedKey, digest: u32, visible: Option<u64>) -> [u8; META] {
+fn encode(key: ScopedKey, digest: [u8; 16], visible: Option<u64>) -> [u8; META] {
     let mut m = [0; META];
     m[..32].copy_from_slice(&key.history);
     m[32..40].copy_from_slice(&key.key.version.to_le_bytes());
     m[40..48].copy_from_slice(&key.key.page_no.to_le_bytes());
-    m[48..52].copy_from_slice(&digest.to_le_bytes());
-    m[52..60].copy_from_slice(&visible.unwrap_or(u64::MAX).to_le_bytes());
-    let crc = crc32c::crc32c(&m[..60]);
-    m[60..].copy_from_slice(&crc.to_le_bytes());
+    m[48..64].copy_from_slice(&digest);
+    m[64..72].copy_from_slice(&visible.unwrap_or(u64::MAX).to_le_bytes());
+    let crc = crate::model::objects::checksum(&m[..72]);
+    m[72..].copy_from_slice(&crc);
     m
 }
-fn decode(m: &[u8; META]) -> Option<(ScopedKey, u32, Option<u64>)> {
-    if crc32c::crc32c(&m[..60]) != u32::from_le_bytes(m[60..].try_into().ok()?) {
+fn decode(m: &[u8; META]) -> Option<(ScopedKey, [u8; 16], Option<u64>)> {
+    let stored: Option<[u8; 16]> = m[72..88].try_into().ok();
+    if crate::model::objects::checksum(&m[..72]) != stored? {
         return None;
     }
     let key = PageKey::new(
@@ -1812,7 +1813,7 @@ fn decode(m: &[u8; META]) -> Option<(ScopedKey, u32, Option<u64>)> {
         u64::from_le_bytes(m[40..48].try_into().ok()?),
     )
     .ok()?;
-    let visible = u64::from_le_bytes(m[52..60].try_into().ok()?);
+    let visible = u64::from_le_bytes(m[64..72].try_into().ok()?);
     if visible != u64::MAX && visible < key.version {
         return None;
     }
@@ -1821,7 +1822,7 @@ fn decode(m: &[u8; META]) -> Option<(ScopedKey, u32, Option<u64>)> {
             history: m[..32].try_into().ok()?,
             key,
         },
-        u32::from_le_bytes(m[48..52].try_into().ok()?),
+        m[48..64].try_into().ok()?,
         (visible != u64::MAX).then_some(visible),
     ))
 }

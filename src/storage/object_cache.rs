@@ -19,7 +19,7 @@ const MAX_ENTRIES: usize = 4096;
 struct Entry {
     name: String,
     size: u64,
-    checksums: Option<Vec<u32>>,
+    checksums: Option<Vec<[u8; 16]>>,
 }
 #[derive(Default)]
 struct State {
@@ -179,7 +179,7 @@ impl ObjectCache {
             return Ok(None);
         };
         let entry = &state.entries[index];
-        let result = (|| -> std::io::Result<(Vec<u8>, Vec<u32>)> {
+        let result = (|| -> std::io::Result<(Vec<u8>, Vec<[u8; 16]>)> {
             let path = self.root.join(name);
             if !fs::symlink_metadata(&path)?.file_type().is_file() {
                 return Err(std::io::Error::other("cache entry is not a regular file"));
@@ -199,7 +199,7 @@ impl ObjectCache {
                     let n = remaining.min(buffer.len() as u64) as usize;
                     file.read_exact(&mut buffer[..n])?;
                     hash.update(&buffer[..n]);
-                    checksums.push(crc32c::crc32c(&buffer[..n]));
+                    checksums.push(crate::model::objects::checksum(&buffer[..n]));
                     remaining -= n as u64;
                 }
                 if hash.finalize() != object.digest {
@@ -213,7 +213,7 @@ impl ObjectCache {
             let mut bytes = vec![0; (end.min(object.size) - first * 65536) as usize];
             file.read_exact(&mut bytes)?;
             for (i, chunk) in bytes.chunks(65536).enumerate() {
-                if crc32c::crc32c(chunk) != checksums[first as usize + i] {
+                if crate::model::objects::checksum(chunk) != checksums[first as usize + i] {
                     return Err(std::io::Error::other("cached block checksum mismatch"));
                 }
             }
@@ -272,7 +272,7 @@ impl ObjectCache {
         // still holds its verified range bytes.
         let temp = self.root.join(name.replace(".blob", ".part"));
         let mut hasher = Fingerprint::new();
-        let mut checksums: Vec<u32> = Vec::new();
+        let mut checksums: Vec<[u8; 16]> = Vec::new();
         let mut block: Vec<u8> = Vec::with_capacity(65536);
         let mut downloaded: u64 = 0;
         let range_end = offset + length;
@@ -305,7 +305,7 @@ impl ObjectCache {
                 hasher.update(chunk);
                 block.extend_from_slice(chunk);
                 while block.len() >= 65536 {
-                    checksums.push(crc32c::crc32c(&block[..65536]));
+                    checksums.push(crate::model::objects::checksum(&block[..65536]));
                     file.write_all(&block[..65536]).map_err(|e| e.to_string())?;
                     file.flush().map_err(|e| e.to_string())?;
                     block.drain(..65536);
@@ -329,7 +329,7 @@ impl ObjectCache {
                 Ok(())
             })?;
             if !block.is_empty() {
-                checksums.push(crc32c::crc32c(&block));
+                checksums.push(crate::model::objects::checksum(&block));
                 file.write_all(&block).map_err(|e| e.to_string())?;
                 downloaded += block.len() as u64;
                 block.clear();
