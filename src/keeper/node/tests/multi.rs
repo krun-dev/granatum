@@ -592,6 +592,9 @@ fn archive_publication_and_cold_pages_continue_after_failover() {
     use crate::storage::objects::{ObjectStore, TestStore};
     struct FailCommit(TestStore);
     impl ObjectStore for FailCommit {
+        fn cache_namespace(&self) -> Option<String> {
+            self.0.cache_namespace()
+        }
         fn put_immutable(&self, key: &str, bytes: &[u8]) -> Result<(), String> {
             if key.contains("/archive-commits/") {
                 return Err("injected failure after Raft archive decision".into());

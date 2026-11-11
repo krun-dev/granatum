@@ -3,9 +3,11 @@ use crate::formats::journal::{self, ArchiveExtent, StreamPageIndex};
 use crate::model::protocol::WalIdentityV1;
 use crate::storage::objects::ObjectStore;
 
-use std::collections::VecDeque;
+use moka::{policy::EvictionPolicy, sync::Cache, Equivalent};
+use std::borrow::Borrow;
+use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 const INDEX_CACHE_BYTES: usize = 8 * 1024 * 1024;
 const INDEX_CACHE_ENTRIES: usize = 128;
@@ -58,22 +60,53 @@ pub struct ReadStats {
     pub object_cache_resident_bytes: u64,
 }
 
-struct CacheEntry {
-    extent: ArchiveExtent,
-    index: Arc<StreamPageIndex>,
-    bytes: usize,
+#[derive(PartialEq, Eq)]
+struct IndexKey<E, I>(E, I);
+
+impl<E: Borrow<ArchiveExtent>, I> Hash for IndexKey<E, I> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let extent = self.0.borrow();
+        extent.segment.digest.hash(state);
+        extent.index.offset.hash(state);
+        extent.index.digest.hash(state);
+    }
 }
 
-#[derive(Default)]
-struct Cache {
-    entries: VecDeque<CacheEntry>,
-    bytes: usize,
+impl Equivalent<IndexKey<ArchiveExtent, WalIdentityV1>>
+    for IndexKey<&ArchiveExtent, &WalIdentityV1>
+{
+    fn equivalent(&self, key: &IndexKey<ArchiveExtent, WalIdentityV1>) -> bool {
+        self.0 == &key.0 && self.1 == &key.1
+    }
+}
+
+impl IndexKey<ArchiveExtent, WalIdentityV1> {
+    fn weight(&self, index: &StreamPageIndex) -> u32 {
+        let identity_bytes = |identity: &WalIdentityV1| {
+            identity.tenant_id.capacity()
+                + identity.db_id.capacity()
+                + identity.timeline_id.capacity()
+        };
+        let bytes = std::mem::size_of::<Self>()
+            + self.0.segment.key.capacity()
+            + identity_bytes(&self.1)
+            + std::mem::size_of::<StreamPageIndex>()
+            + identity_bytes(&index.identity)
+            + index.transactions.capacity() * std::mem::size_of::<journal::IndexedTxn>()
+            + index
+                .transactions
+                .iter()
+                .map(|tx| tx.frames.capacity() * std::mem::size_of::<journal::IndexedFrame>())
+                .sum::<usize>();
+        // The minimum weight also caps the number of resident entries.
+        u32::try_from(bytes.max(INDEX_CACHE_BYTES / INDEX_CACHE_ENTRIES)).unwrap_or(u32::MAX)
+    }
 }
 
 pub struct ArchiveReader {
     store: Arc<dyn ObjectStore>,
     pub(crate) bases: Arc<crate::storage::base_reader::BaseReader>,
-    cache: Arc<Mutex<Cache>>,
+    cache: Cache<IndexKey<ArchiveExtent, WalIdentityV1>, Arc<StreamPageIndex>>,
     ranges: Arc<crate::storage::prefetch::RangeStats>,
     foreground: Arc<crate::storage::range_cache::RangeCache>,
     prefetch: Option<crate::storage::prefetch::RangePrefetch>,
@@ -82,6 +115,10 @@ pub struct ArchiveReader {
 }
 
 impl ArchiveReader {
+    pub(crate) fn uses_store(&self, store: &Arc<dyn ObjectStore>) -> bool {
+        Arc::ptr_eq(&self.store, store)
+    }
+
     pub fn with_disk_cache(
         store: Arc<dyn ObjectStore>,
         root: &std::path::Path,
@@ -104,7 +141,15 @@ impl ArchiveReader {
             )),
             bases: Arc::new(crate::storage::base_reader::BaseReader::new(store.clone())),
             store,
-            cache: Arc::new(Mutex::new(Cache::default())),
+            cache: Cache::builder()
+                .max_capacity(INDEX_CACHE_BYTES as u64)
+                .eviction_policy(EvictionPolicy::lru())
+                .weigher(
+                    |key: &IndexKey<ArchiveExtent, WalIdentityV1>, index: &Arc<StreamPageIndex>| {
+                        key.weight(index)
+                    },
+                )
+                .build(),
             ranges,
             prefetch: None,
             hits: Arc::new(AtomicU64::new(0)),
@@ -176,55 +221,25 @@ impl ArchiveReader {
         extent: &ArchiveExtent,
         identity: &WalIdentityV1,
     ) -> Result<Arc<StreamPageIndex>, String> {
-        {
-            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(position) = cache
-                .entries
-                .iter()
-                .position(|e| e.extent == *extent && e.index.identity == *identity)
-            {
-                let entry = cache.entries.remove(position).expect("cache entry exists");
-                let index = entry.index.clone();
-                cache.entries.push_back(entry);
-                self.hits.fetch_add(1, Ordering::Relaxed);
-                return Ok(index);
-            }
+        if let Some(index) = self.cache.get(&IndexKey(extent, identity)) {
+            self.hits.fetch_add(1, Ordering::Relaxed);
+            return Ok(index);
         }
-        let bytes = self.range(extent, extent.index.offset, extent.index.length)?;
-        let index = Arc::new(StreamPageIndex::decode(&bytes, extent, identity)?);
-        let cached_bytes = std::mem::size_of::<CacheEntry>()
-            + extent.segment.key.len()
-            + std::mem::size_of::<StreamPageIndex>()
-            + index.identity.tenant_id.len()
-            + index.identity.db_id.len()
-            + index.identity.timeline_id.len()
-            + index.transactions.capacity() * std::mem::size_of::<journal::IndexedTxn>()
-            + index
-                .transactions
-                .iter()
-                .map(|tx| tx.frames.capacity() * std::mem::size_of::<journal::IndexedFrame>())
-                .sum::<usize>();
-        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        // Concurrent misses may have fetched the same immutable index; keep one copy.
-        if !cache.entries.iter().any(|entry| entry.extent == *extent) {
-            while cache.bytes.saturating_add(cached_bytes) > INDEX_CACHE_BYTES
-                || cache.entries.len() >= INDEX_CACHE_ENTRIES
-            {
-                let Some(entry) = cache.entries.pop_front() else {
-                    break;
-                };
-                cache.bytes -= entry.bytes;
-            }
-            if cached_bytes <= INDEX_CACHE_BYTES {
-                cache.bytes += cached_bytes;
-                cache.entries.push_back(CacheEntry {
-                    extent: extent.clone(),
-                    index: index.clone(),
-                    bytes: cached_bytes,
-                });
-            }
+        let cached = self
+            .cache
+            .entry(IndexKey(extent.clone(), identity.clone()))
+            .or_try_insert_with(|| {
+                let bytes = self.range(extent, extent.index.offset, extent.index.length)?;
+                StreamPageIndex::decode(&bytes, extent, identity).map(Arc::new)
+            })
+            .map_err(Arc::unwrap_or_clone)?;
+        if cached.is_fresh() {
+            // Apply weighted eviction after admission to limit transient residency.
+            self.cache.run_pending_tasks();
+        } else {
+            self.hits.fetch_add(1, Ordering::Relaxed);
         }
-        Ok(index)
+        Ok(cached.into_value())
     }
     pub fn resolve(&self, plan: PageReadPlan) -> Result<Vec<PageLookup>, String> {
         self.resolve_cancellable(plan, || false)
@@ -406,9 +421,7 @@ impl ArchiveReader {
                     PageLookup::PageAbsent
                 } else {
                     PageLookup::Found {
-                        page: resolved[slot]
-                            .take()
-                            .ok_or("page outside database")?,
+                        page: resolved[slot].take().ok_or("page outside database")?,
                         source_lsn: self.bases.page_version(&manifest, page)?,
                     }
                 });

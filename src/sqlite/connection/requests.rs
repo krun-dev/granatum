@@ -36,8 +36,10 @@ unsafe extern "C" fn request_authorizer(
     db: *const c_char,
     source: *const c_char,
 ) -> c_int {
-    // SQLITE_TRANSACTION=22, SQLITE_SAVEPOINT=32（固定的 SQLite C API action）。
-    if matches!(action, 22 | 32 | ffi::SQLITE_PRAGMA) {
+    if matches!(
+        action,
+        ffi::SQLITE_TRANSACTION | ffi::SQLITE_SAVEPOINT | ffi::SQLITE_PRAGMA
+    ) {
         return ffi::SQLITE_DENY;
     }
     unsafe { storage_pragma_authorizer(context, action, a, b, db, source) }
@@ -167,14 +169,14 @@ impl Database {
                             i,
                             v.as_ptr().cast(),
                             v.len() as c_int,
-                            None,
+                            ffi::SQLITE_STATIC(),
                         ),
                         SqlValue::Blob(v) => ffi::sqlite3_bind_blob(
                             raw,
                             i,
                             v.as_ptr().cast(),
                             v.len() as c_int,
-                            None,
+                            ffi::SQLITE_STATIC(),
                         ),
                     }
                 };
@@ -209,17 +211,18 @@ impl Database {
                 for i in 0..columns {
                     let value = unsafe {
                         match ffi::sqlite3_column_type(raw, i) {
-                            1 => SqlValue::Integer(ffi::sqlite3_column_int64(raw, i)),
-                            2 => {
+                            ffi::SQLITE_INTEGER => {
+                                SqlValue::Integer(ffi::sqlite3_column_int64(raw, i))
+                            }
+                            ffi::SQLITE_FLOAT => {
                                 let v = ffi::sqlite3_column_double(raw, i);
                                 if !v.is_finite() {
                                     return Err("non-finite result".into());
                                 }
                                 SqlValue::Real(v)
                             }
-                            3 | 4 => {
-                                let kind = ffi::sqlite3_column_type(raw, i);
-                                let pointer = if kind == 3 {
+                            kind @ (ffi::SQLITE_TEXT | ffi::SQLITE_BLOB) => {
+                                let pointer = if kind == ffi::SQLITE_TEXT {
                                     ffi::sqlite3_column_text(raw, i).cast::<u8>()
                                 } else {
                                     ffi::sqlite3_column_blob(raw, i).cast::<u8>()
@@ -236,7 +239,7 @@ impl Database {
                                 } else {
                                     std::slice::from_raw_parts(pointer, len)
                                 };
-                                if kind == 3 {
+                                if kind == ffi::SQLITE_TEXT {
                                     SqlValue::Text(
                                         std::str::from_utf8(bytes)
                                             .map_err(|_| {
@@ -248,7 +251,7 @@ impl Database {
                                     SqlValue::Blob(bytes.to_vec())
                                 }
                             }
-                            5 => SqlValue::Null,
+                            ffi::SQLITE_NULL => SqlValue::Null,
                             _ => return Err("invalid SQL value type".into()),
                         }
                     };

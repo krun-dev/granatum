@@ -32,11 +32,8 @@ use crate::keeper::client::{
     MAX_REGION_READ_PAGES,
 };
 use crate::keeper::log::{NodeId, RaftTypeConfig};
-use crate::model::objects::Fingerprint;
 use crate::model::protocol::{
-    catalog_commit_object_key, manifest_object_key, validate_logical_database_size,
-    CatalogCommitV1, FrozenGenerationV1, RaftCommandV1, ShardStateV1, StreamKeyV1, WalIdentityV1,
-    WalTxnRecordV1, CATALOG_FORMAT_VERSION,
+    RaftCommandV1, ShardStateV1, StreamKeyV1, WalIdentityV1, WalTxnRecordV1,
 };
 use openraft::storage::{RaftStateMachine, Snapshot};
 use openraft::{
@@ -70,9 +67,6 @@ fn append_journal_event(
     changes: &mut StateChanges,
     payload: EventPayload,
 ) -> Result<(), RpcError> {
-    if region.journal.checkpoint_used {
-        return Ok(());
-    }
     let seq = region
         .journal
         .region_seq
@@ -107,9 +101,6 @@ fn append_journal_commit(
     changes: &mut StateChanges,
     wal: &crate::model::protocol::ValidatedWalTxn<'_>,
 ) -> Result<(), RpcError> {
-    if region.journal.checkpoint_used {
-        return Ok(());
-    }
     let seq = region
         .journal
         .region_seq
@@ -271,151 +262,6 @@ pub struct RegionState {
     /// this map is drained before the small group metadata is serialized.
     #[serde(skip)]
     pub streams: BTreeMap<StreamKeyV1, ShardStateV1>,
-    #[serde(skip)]
-    pub catalogs: BTreeMap<StreamKeyV1, CatalogStateV1>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct CheckpointDecisionV1 {
-    pub decision_id: [u8; 32],
-    pub catalog_commit_bytes: Vec<u8>,
-    pub revision: u64,
-    pub previous_catalog_commit_digest: [u8; 32],
-    pub base_lsn: u64,
-    pub base_manifest_digest: [u8; 32],
-    pub head_lsn: u64,
-    pub head_commit_digest: [u8; 32],
-    pub writer_epoch: u64,
-    pub wal_generation: u64,
-    pub page_size: u32,
-    pub logical_page_count: u32,
-    pub manifest_digest: [u8; 32],
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct CatalogStateV1 {
-    pub sealed: CheckpointDecisionV1,
-    /// A catalog commit accepted by Raft but not yet confirmed visible in S3.
-    /// Only one publication may be in flight for a stream.
-    pub pending_decision: Option<CheckpointDecisionV1>,
-}
-
-impl CheckpointDecisionV1 {
-    fn validate(&self) -> Result<(), String> {
-        if self.decision_id == [0; 32]
-            || self.revision == 0
-            || self.manifest_digest == [0; 32]
-            || self.base_manifest_digest == [0; 32]
-            || self.writer_epoch == 0
-            || !(512..=65_536).contains(&self.page_size)
-            || !self.page_size.is_power_of_two()
-            || self.logical_page_count == 0
-            || self.base_lsn > self.head_lsn
-        {
-            return Err("checkpoint decision contains invalid metadata".to_string());
-        }
-        validate_logical_database_size(self.page_size, self.logical_page_count)?;
-        if (self.revision == 1 && self.previous_catalog_commit_digest != [0; 32])
-            || (self.revision > 1 && self.previous_catalog_commit_digest == [0; 32])
-        {
-            return Err("checkpoint decision catalog chain is incomplete".to_string());
-        }
-        if (self.head_lsn == 0) != (self.head_commit_digest == [0; 32]) {
-            return Err("checkpoint decision head digest is invalid".to_string());
-        }
-        Ok(())
-    }
-
-    fn validate_catalog_bytes(&self, identity: &WalIdentityV1) -> Result<(), String> {
-        const MAX_CATALOG_COMMIT_BYTES: usize = 64 * 1024;
-        identity.validate()?;
-        if self.catalog_commit_bytes.is_empty()
-            || self.catalog_commit_bytes.len() > MAX_CATALOG_COMMIT_BYTES
-        {
-            return Err("catalog commit bytes are empty or too large".to_string());
-        }
-        let observed: [u8; 32] = Fingerprint::digest(&self.catalog_commit_bytes);
-        if observed != self.decision_id {
-            return Err(
-                "checkpoint decision id is not the catalog commit XXH3-128 fingerprint".to_string(),
-            );
-        }
-        let commit: CatalogCommitV1 = serde_json::from_slice(&self.catalog_commit_bytes)
-            .map_err(|error| format!("decode catalog commit bytes: {error}"))?;
-        let canonical = serde_json::to_vec(&commit)
-            .map_err(|error| format!("encode canonical catalog commit: {error}"))?;
-        if canonical != self.catalog_commit_bytes {
-            return Err("catalog commit bytes are not canonical JSON".to_string());
-        }
-        let previous_is_valid = if self.revision == 1 {
-            commit.previous_revision.is_none()
-                && commit.previous_commit_key.is_none()
-                && commit.previous_commit_digest.is_none()
-                && self.previous_catalog_commit_digest == [0; 32]
-        } else {
-            commit.previous_revision == Some(self.revision - 1)
-                && commit.previous_commit_key.as_deref()
-                    == Some(catalog_commit_object_key(identity, self.revision - 1).as_str())
-                && commit.previous_commit_digest.as_deref()
-                    == Some(hex::encode(self.previous_catalog_commit_digest).as_str())
-        };
-        if commit.format_version != CATALOG_FORMAT_VERSION
-            || commit.revision != self.revision
-            || !previous_is_valid
-            || commit.manifest_key != manifest_object_key(identity, self.manifest_digest)
-            || commit.manifest_digest != hex::encode(self.manifest_digest)
-            || commit.archived_lsn != self.head_lsn
-            || commit.archived_commit_digest != hex::encode(self.head_commit_digest)
-        {
-            return Err("catalog commit bytes disagree with checkpoint decision".to_string());
-        }
-        Ok(())
-    }
-}
-
-fn validate_catalog_state(head: &ShardStateV1, catalog: &CatalogStateV1) -> Result<(), String> {
-    catalog.sealed.validate()?;
-    catalog.sealed.validate_catalog_bytes(&head.identity)?;
-    let generation_chain_is_valid = match &head.frozen_generation {
-        Some(frozen) => {
-            catalog.sealed.wal_generation < frozen.wal_generation
-                && frozen.wal_generation < head.wal_generation
-        }
-        None => catalog.sealed.wal_generation < head.wal_generation,
-    };
-    if catalog.sealed.head_lsn > head.base_lsn
-        || (catalog.sealed.head_lsn == head.base_lsn
-            && catalog.sealed.manifest_digest != head.base_manifest_digest)
-        || catalog.sealed.writer_epoch > head.writer_epoch
-        || !generation_chain_is_valid
-        || catalog.sealed.page_size != head.page_size
-    {
-        return Err("sealed catalog decision disagrees with database head".to_string());
-    }
-    if let Some(pending) = &catalog.pending_decision {
-        pending.validate()?;
-        pending.validate_catalog_bytes(&head.identity)?;
-        let target_matches = match &head.frozen_generation {
-            Some(frozen) => {
-                pending.wal_generation == frozen.wal_generation
-                    && pending.head_lsn == frozen.end_lsn
-                    && pending.head_commit_digest == frozen.end_commit_digest
-                    && pending.page_size == frozen.page_size
-                    && pending.logical_page_count == frozen.logical_page_count
-            }
-            None => false,
-        };
-        if pending.base_lsn != head.base_lsn
-            || pending.base_manifest_digest != head.base_manifest_digest
-            || pending.writer_epoch > head.writer_epoch
-            || !target_matches
-            || pending.revision != catalog.sealed.revision.saturating_add(1)
-            || pending.previous_catalog_commit_digest != catalog.sealed.decision_id
-        {
-            return Err("pending catalog decision disagrees with database head".to_string());
-        }
-    }
-    Ok(())
 }
 
 #[derive(Debug, Clone)]
@@ -464,7 +310,6 @@ struct StateChanges {
     page_bases: Vec<(StreamKeyV1, u64, InstalledBase)>,
     compaction_plans: BTreeMap<StreamKeyV1, Option<CompactionPlan>>,
     heads: BTreeMap<StreamKeyV1, ShardStateV1>,
-    catalogs: BTreeMap<StreamKeyV1, CatalogStateV1>,
     receipt_floors: BTreeMap<StreamKeyV1, u64>,
     commits: BTreeMap<(StreamKeyV1, RequestId), CommitEffect>,
     gc_records_through: BTreeMap<StreamKeyV1, u64>,
@@ -484,7 +329,6 @@ impl RegionState {
             region_id,
             shard_incarnation,
             streams,
-            catalogs: BTreeMap::new(),
             journal: JournalState::default(),
             requests: ReceiptState::default(),
             recovery: RecoveryPublication::default(),
@@ -559,132 +403,6 @@ impl GroupState {
             identity, commands,
         )?)))
     }
-
-    pub fn region_from_checkpoint(checkpoint: RegionCheckpoint) -> Result<Self, String> {
-        checkpoint.validate()?;
-        let identity = checkpoint.identity;
-        let key = StreamKeyV1::from(&identity);
-        let region_id = identity.storage_shard_id;
-        let shard_incarnation = identity.shard_incarnation;
-        let mut shard = ShardStateV1::new(identity)?;
-        shard.base_lsn = checkpoint.head_lsn;
-        shard.archived_lsn = checkpoint.head_lsn;
-        shard.commit_lsn = checkpoint.head_lsn;
-        shard.writer_epoch = checkpoint.writer_epoch;
-        shard.wal_generation = checkpoint.wal_generation;
-        shard.generation_start_lsn = checkpoint.head_lsn;
-        shard.generation_start_page_count = checkpoint.logical_page_count;
-        shard.generation_command_bytes = 0;
-        shard.frozen_generation = None;
-        shard.page_size = checkpoint.page_size;
-        shard.logical_page_count = checkpoint.logical_page_count;
-        shard.commit_digest = checkpoint.commit_digest;
-        shard.archived_commit_digest = checkpoint.commit_digest;
-        shard.base_manifest_digest = checkpoint.manifest_digest;
-        shard.validate()?;
-        let sealed = CheckpointDecisionV1 {
-            decision_id: checkpoint.decision_id,
-            catalog_commit_bytes: checkpoint.catalog_commit_bytes,
-            revision: checkpoint.catalog_revision,
-            previous_catalog_commit_digest: checkpoint.previous_catalog_commit_digest,
-            base_lsn: checkpoint.head_lsn,
-            base_manifest_digest: checkpoint.manifest_digest,
-            head_lsn: checkpoint.head_lsn,
-            head_commit_digest: checkpoint.commit_digest,
-            writer_epoch: checkpoint.writer_epoch,
-            wal_generation: checkpoint.wal_generation.saturating_sub(1),
-            page_size: checkpoint.page_size,
-            logical_page_count: checkpoint.logical_page_count,
-            manifest_digest: checkpoint.manifest_digest,
-        };
-        Ok(Self::Region(Box::new(RegionState {
-            requests: ReceiptState::default(),
-            recovery: RecoveryPublication::default(),
-            journal: JournalState {
-                checkpoint_used: true,
-                ..JournalState::default()
-            },
-            region_id,
-            shard_incarnation,
-            streams: BTreeMap::from([(key.clone(), shard)]),
-            catalogs: BTreeMap::from([(
-                key,
-                CatalogStateV1 {
-                    sealed,
-                    pending_decision: None,
-                },
-            )]),
-        })))
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct RegionCheckpoint {
-    pub identity: WalIdentityV1,
-    pub decision_id: [u8; 32],
-    pub catalog_commit_bytes: Vec<u8>,
-    pub previous_catalog_commit_digest: [u8; 32],
-    pub catalog_revision: u64,
-    pub head_lsn: u64,
-    pub writer_epoch: u64,
-    pub wal_generation: u64,
-    pub page_size: u32,
-    pub logical_page_count: u32,
-    pub commit_digest: [u8; 32],
-    pub manifest_digest: [u8; 32],
-}
-
-impl RegionCheckpoint {
-    pub fn validate(&self) -> Result<(), String> {
-        self.identity.validate()?;
-        if self.decision_id == [0; 32]
-            || self.catalog_revision == 0
-            || self.writer_epoch == 0
-            || self.wal_generation == 0
-        {
-            return Err("checkpoint writer epoch and generation must be positive".to_string());
-        }
-        if (self.catalog_revision == 1 && self.previous_catalog_commit_digest != [0; 32])
-            || (self.catalog_revision > 1 && self.previous_catalog_commit_digest == [0; 32])
-        {
-            return Err("checkpoint catalog chain is incomplete".to_string());
-        }
-        let decision = CheckpointDecisionV1 {
-            decision_id: self.decision_id,
-            catalog_commit_bytes: self.catalog_commit_bytes.clone(),
-            revision: self.catalog_revision,
-            previous_catalog_commit_digest: self.previous_catalog_commit_digest,
-            base_lsn: self.head_lsn,
-            base_manifest_digest: self.manifest_digest,
-            head_lsn: self.head_lsn,
-            head_commit_digest: self.commit_digest,
-            writer_epoch: self.writer_epoch,
-            wal_generation: self.wal_generation.saturating_sub(1),
-            page_size: self.page_size,
-            logical_page_count: self.logical_page_count,
-            manifest_digest: self.manifest_digest,
-        };
-        decision.validate()?;
-        decision.validate_catalog_bytes(&self.identity)?;
-        if self.head_lsn == 0 {
-            if self.page_size != 4096
-                || self.logical_page_count != 1
-                || self.commit_digest != [0; 32]
-                || self.manifest_digest == [0; 32]
-            {
-                return Err("empty checkpoint is missing the canonical EmptyBase".to_string());
-            }
-        } else if !(512..=65_536).contains(&self.page_size)
-            || !self.page_size.is_power_of_two()
-            || self.logical_page_count == 0
-            || self.commit_digest == [0; 32]
-            || self.manifest_digest == [0; 32]
-        {
-            return Err("non-empty checkpoint is missing geometry or digests".to_string());
-        }
-        validate_logical_database_size(self.page_size, self.logical_page_count)?;
-        Ok(())
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -708,7 +426,6 @@ struct StateMachineSnapshot {
     format_version: u32,
     state: PersistentState,
     heads: Vec<(Vec<u8>, Vec<u8>)>,
-    catalogs: Vec<(Vec<u8>, Vec<u8>)>,
     receipt_floors: Vec<(Vec<u8>, u64)>,
     records: Vec<(Vec<u8>, Vec<u8>)>,
     receipts: Vec<(Vec<u8>, Vec<u8>)>,
@@ -744,7 +461,6 @@ pub struct CompactionContext {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RegionView {
     pub identity: WalIdentityV1,
-    pub catalog: CatalogStateV1,
     pub base_lsn: u64,
     pub base_manifest_digest: [u8; 32],
     pub archived_lsn: u64,
@@ -755,8 +471,6 @@ pub struct RegionView {
     pub generation_start_lsn: u64,
     pub generation_start_page_count: u32,
     pub wal_session_command_bytes: u64,
-    pub generation_command_bytes: u64,
-    pub frozen_generation: Option<FrozenGenerationV1>,
     pub page_size: u32,
     pub logical_page_count: u32,
     pub commit_digest: [u8; 32],

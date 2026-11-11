@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+export GRANATUM_BASE_DISK_CACHE_BYTES="${GRANATUM_BASE_DISK_CACHE_BYTES:-1073741824}"
 project=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$project"
 # A fresh lazy-head Runtime intentionally has no WAL to checkpoint. The Rust

@@ -3,8 +3,7 @@ use crate::keeper::client::{
     AppendCommitRequest, ClusterMap, CommitReceipt, CommitStatus, KeeperTransport, NodeId,
     RequestDigest, RequestId, RpcError, MAX_REGION_READ_PAGES,
 };
-use crate::keeper::state::CatalogStateV1;
-use crate::model::protocol::{FrozenGenerationV1, WalIdentityV1};
+use crate::model::protocol::WalIdentityV1;
 use bincode::Options;
 use serde::{Deserialize, Serialize};
 use std::borrow::Borrow;
@@ -30,7 +29,7 @@ pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 // Benchmark diagnostics add an optional status payload; all benchmark peers use
 // the same binary and a separate wire version. Archive admission adds a typed
 // backpressure response; reject old peers before they can misdecode it.
-const RPC_PROTOCOL_VERSION: u16 = if cfg!(feature = "benchmarks") { 28 } else { 27 };
+const RPC_PROTOCOL_VERSION: u16 = if cfg!(feature = "benchmarks") { 30 } else { 29 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RpcRequest<C = AppendCommitRequest> {
@@ -96,42 +95,17 @@ pub enum RpcRequest<C = AppendCommitRequest> {
     RegionView {
         identity: WalIdentityV1,
     },
-    FreezeGeneration {
-        identity: WalIdentityV1,
-        expected_writer_epoch: u64,
-        expected_head_lsn: u64,
-        expected_head_commit_digest: RequestDigest,
-        new_generation: u64,
-    },
     RotateWalSession {
         identity: WalIdentityV1,
         expected_writer_epoch: u64,
         expected_head_lsn: u64,
         expected_head_commit_digest: RequestDigest,
     },
-    DecideCheckpoint {
-        identity: WalIdentityV1,
-        decision_id: RequestDigest,
-        catalog_commit_bytes: Vec<u8>,
-        revision: u64,
-        head_lsn: u64,
-        head_commit_digest: RequestDigest,
-        manifest_digest: RequestDigest,
-    },
-    ConfirmPublished {
-        identity: WalIdentityV1,
-        decision_id: RequestDigest,
-    },
     Metrics {
         identity: WalIdentityV1,
     },
     InitializeBase {
         identity: WalIdentityV1,
-        decision_id: RequestDigest,
-        catalog_commit_bytes: Vec<u8>,
-        manifest_digest: RequestDigest,
-        page_size: u32,
-        logical_page_count: u32,
     },
     ReadPages {
         retention_token: [u8; 32],
@@ -159,10 +133,7 @@ impl<C> RpcRequest<C> {
                 | Self::CompleteRequest { .. }
                 | Self::ExpireRequests { .. }
                 | Self::AppendCommit { .. }
-                | Self::FreezeGeneration { .. }
                 | Self::RotateWalSession { .. }
-                | Self::DecideCheckpoint { .. }
-                | Self::ConfirmPublished { .. }
                 | Self::InitializeBase { .. }
                 | Self::RaftAdmin {
                     action: crate::keeper::node::RaftAdminAction::AddLearner { .. }
@@ -201,14 +172,9 @@ pub struct RegionView {
     pub generation_start_lsn: u64,
     pub generation_start_page_count: u32,
     pub wal_session_command_bytes: u64,
-    pub generation_command_bytes: u64,
-    pub frozen_generation: Option<FrozenGenerationV1>,
     pub page_size: u32,
     pub logical_page_count: u32,
     pub commit_digest: RequestDigest,
-    /// Replicated catalog publication state used to resume an interrupted
-    /// Decide -> publish -> confirm sequence after process restart.
-    pub catalog: CatalogStateV1,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -282,26 +248,13 @@ pub enum RpcResponse {
     // Box keeps the response envelope small. Serde serializes Box<T>
     // transparently, so this does not change the on-wire representation.
     RegionView(Box<RegionView>),
-    GenerationFrozen {
-        identity: WalIdentityV1,
-        frozen: FrozenGenerationV1,
-    },
     WalSessionRotated {
         identity: WalIdentityV1,
         session_start_lsn: u64,
     },
-    CheckpointDecided {
-        identity: WalIdentityV1,
-        decision_id: RequestDigest,
-    },
-    CheckpointConfirmed {
-        identity: WalIdentityV1,
-        decision_id: RequestDigest,
-    },
     Metrics(KeeperMetrics),
     BaseInitialized {
         identity: WalIdentityV1,
-        decision_id: RequestDigest,
         manifest_digest: RequestDigest,
     },
     Pages(Vec<ReadPageEntry>),
@@ -328,15 +281,6 @@ pub struct RpcClient {
     timeout: Duration,
     pool: Arc<transport::ConnectionPool>,
     router: Option<Arc<crate::keeper::client::KeeperClient>>,
-}
-
-#[derive(Debug)]
-pub struct InitializeBaseParams {
-    pub decision_id: RequestDigest,
-    pub catalog_commit_bytes: Vec<u8>,
-    pub manifest_digest: RequestDigest,
-    pub page_size: u32,
-    pub logical_page_count: u32,
 }
 
 impl Default for RpcClient {
@@ -396,10 +340,7 @@ impl RpcClient {
                 | RpcRequest::RetainView { identity, .. }
                 | RpcRequest::WriterSession { identity, .. }
                 | RpcRequest::RegionView { identity }
-                | RpcRequest::FreezeGeneration { identity, .. }
                 | RpcRequest::RotateWalSession { identity, .. }
-                | RpcRequest::DecideCheckpoint { identity, .. }
-                | RpcRequest::ConfirmPublished { identity, .. }
                 | RpcRequest::Metrics { identity }
                 | RpcRequest::InitializeBase { identity, .. } => Some(identity.storage_shard_id),
             };
@@ -602,46 +543,6 @@ impl RpcClient {
         }
     }
 
-    pub fn freeze_generation(
-        &self,
-        endpoint: &str,
-        identity: &WalIdentityV1,
-        expected_writer_epoch: u64,
-        expected_head_lsn: u64,
-        expected_head_commit_digest: RequestDigest,
-        new_generation: u64,
-    ) -> Result<FrozenGenerationV1, RpcError> {
-        match self.call(
-            endpoint,
-            RpcRequest::FreezeGeneration {
-                identity: identity.clone(),
-                expected_writer_epoch,
-                expected_head_lsn,
-                expected_head_commit_digest,
-                new_generation,
-            },
-        )? {
-            RpcResponse::GenerationFrozen {
-                identity: frozen_identity,
-                frozen,
-            } if frozen_identity == *identity
-                && frozen.end_lsn == expected_head_lsn
-                && frozen.end_commit_digest == expected_head_commit_digest
-                && frozen.wal_generation.checked_add(1) == Some(new_generation) =>
-            {
-                frozen.validate().map_err(|error| {
-                    RpcError::OutcomeUnknown(format!(
-                        "invalid FreezeGeneration response after remote mutation: {error}"
-                    ))
-                })?;
-                Ok(frozen)
-            }
-            other => Err(RpcError::OutcomeUnknown(format!(
-                "unexpected FreezeGeneration response: {other:?}"
-            ))),
-        }
-    }
-
     pub fn rotate_wal_session(
         &self,
         endpoint: &str,
@@ -672,62 +573,6 @@ impl RpcClient {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn decide_checkpoint(
-        &self,
-        endpoint: &str,
-        identity: &WalIdentityV1,
-        decision_id: RequestDigest,
-        catalog_commit_bytes: Vec<u8>,
-        revision: u64,
-        head_lsn: u64,
-        head_commit_digest: RequestDigest,
-        manifest_digest: RequestDigest,
-    ) -> Result<RequestDigest, RpcError> {
-        match self.call(
-            endpoint,
-            RpcRequest::DecideCheckpoint {
-                identity: identity.clone(),
-                decision_id,
-                catalog_commit_bytes,
-                revision,
-                head_lsn,
-                head_commit_digest,
-                manifest_digest,
-            },
-        )? {
-            RpcResponse::CheckpointDecided {
-                identity: decided_identity,
-                decision_id: decided_id,
-            } if decided_identity == *identity && decided_id == decision_id => Ok(decided_id),
-            other => Err(RpcError::OutcomeUnknown(format!(
-                "unexpected DecideCheckpoint response: {other:?}"
-            ))),
-        }
-    }
-
-    pub fn confirm_published(
-        &self,
-        endpoint: &str,
-        identity: &WalIdentityV1,
-        decision_id: RequestDigest,
-    ) -> Result<RequestDigest, RpcError> {
-        match self.call(
-            endpoint,
-            RpcRequest::ConfirmPublished {
-                identity: identity.clone(),
-                decision_id,
-            },
-        )? {
-            RpcResponse::CheckpointConfirmed {
-                identity: confirmed_identity,
-                decision_id: confirmed_id,
-            } if confirmed_identity == *identity && confirmed_id == decision_id => Ok(confirmed_id),
-            other => Err(RpcError::OutcomeUnknown(format!(
-                "unexpected ConfirmPublished response: {other:?}"
-            ))),
-        }
-    }
-
     pub fn metrics(
         &self,
         endpoint: &str,
@@ -751,35 +596,20 @@ impl RpcClient {
         &self,
         endpoint: &str,
         identity: &WalIdentityV1,
-        params: InitializeBaseParams,
     ) -> Result<RequestDigest, RpcError> {
-        let InitializeBaseParams {
-            decision_id,
-            catalog_commit_bytes,
-            manifest_digest,
-            page_size,
-            logical_page_count,
-        } = params;
         match self.call(
             endpoint,
             RpcRequest::InitializeBase {
                 identity: identity.clone(),
-                decision_id,
-                catalog_commit_bytes,
-                manifest_digest,
-                page_size,
-                logical_page_count,
             },
         )? {
             RpcResponse::BaseInitialized {
-                identity: initialized_identity,
-                decision_id: initialized_decision_id,
-                manifest_digest: initialized_digest,
-            } if initialized_identity == *identity
-                && initialized_decision_id == decision_id
-                && initialized_digest == manifest_digest =>
+                identity: initialized,
+                manifest_digest,
+            } if initialized == *identity
+                && manifest_digest == crate::model::sqlite_image::empty_base_digest(identity) =>
             {
-                Ok(initialized_digest)
+                Ok(manifest_digest)
             }
             other => Err(RpcError::OutcomeUnknown(format!(
                 "unexpected InitializeBase response: {other:?}"

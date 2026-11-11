@@ -1,5 +1,4 @@
 mod base;
-mod checkpoint;
 mod config;
 mod connection;
 mod prefetch;
@@ -9,13 +8,8 @@ mod virtual_main;
 mod wal;
 use crate::keeper::client::{AppendCommitRequest, KeeperClient, KeeperClientConfig, RpcError};
 use crate::keeper::node::{KeeperHost, KeeperInitialization};
-use crate::keeper::rpc::{InitializeBaseParams, ReadPageResult, RpcClient, TcpKeeperTransport};
-use crate::model::protocol::{
-    FrozenGenerationV1, WalIdentityV1, WalTxnRecordV1, MAX_CHECKPOINT_GENERATION_BYTES,
-};
-use crate::storage::checkpoint::{
-    self as snapshot, CheckpointSource, PublishResult, RemoteSnapshot,
-};
+use crate::keeper::rpc::{ReadPageResult, RpcClient, TcpKeeperTransport};
+use crate::model::protocol::{WalIdentityV1, WalTxnRecordV1, MAX_CHECKPOINT_GENERATION_BYTES};
 use crate::storage::page_cache::{PageCache, PageCacheConfig, PageCachePool, PageKey, ReadOutcome};
 use crate::support::failpoint;
 use crate::support::path_safety::reject_symlink_components;
@@ -28,7 +22,7 @@ pub(crate) use connection::KeeperConnection;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const DIRECT_IDENTITY_MARKER_VERSION: u32 = 1;
@@ -204,17 +198,14 @@ pub struct Runtime {
     temp_quota: TempQuota,
     page_cache: PageCache,
     page_rpc_calls: Arc<std::sync::atomic::AtomicU64>,
-    base: RwLock<BaseImage>,
     main: Arc<RwLock<virtual_main::MainDirectory>>,
     frames: Mutex<virtual_main::FrameDirectory>,
     pub(crate) wal_write_owner: Mutex<Option<std::thread::ThreadId>>,
-    main_lifecycle: MainLifecycle,
     state: Mutex<RuntimeState>,
     commit_guard: Mutex<()>,
     pub(crate) request_gate: Mutex<()>,
     pub(crate) request_context:
         Mutex<Option<(std::thread::ThreadId, crate::model::request::RequestToken)>>,
-    maintenance_guard: Mutex<()>,
     keeper: Arc<KeeperClient>,
     keeper_rpc: RpcClient,
     keeper_endpoint: String,
@@ -480,7 +471,6 @@ impl Runtime {
         Self::open_inner(
             root,
             config,
-            None,
             runtime_resource_limits_from_env()?,
             None,
             None,
@@ -517,7 +507,6 @@ impl Runtime {
         Self::open_inner(
             path,
             config,
-            None,
             runtime_resource_limits_from_env()?,
             Some(connection),
             None,
@@ -538,25 +527,6 @@ impl Runtime {
             &crate::storage::s3::S3Store::from_env()?,
         )
     }
-    pub fn open_restored(
-        root: impl AsRef<Path>,
-        config: RuntimeConfig,
-        catalog: snapshot::ResolvedCatalogMetadata,
-        snapshot: RemoteSnapshot,
-    ) -> Result<Self, String> {
-        if catalog.revision == 0 || catalog.decision_id == [0; 32] {
-            return Err("restored catalog revision must be non-zero".to_string());
-        }
-        Self::open_inner(
-            root,
-            config,
-            Some((catalog, snapshot)),
-            runtime_resource_limits_from_env()?,
-            None,
-            None,
-        )
-    }
-
     pub(crate) fn open_managed(
         scratch_root: impl AsRef<Path>,
         config: RuntimeConfig,
@@ -568,7 +538,6 @@ impl Runtime {
         Self::open_inner(
             scratch_root,
             config,
-            None,
             limits.validate()?,
             Some(connection),
             Some(cache),
@@ -578,7 +547,6 @@ impl Runtime {
     fn open_inner(
         root: impl AsRef<Path>,
         config: RuntimeConfig,
-        restored: Option<(snapshot::ResolvedCatalogMetadata, RemoteSnapshot)>,
         resource_limits: RuntimeResourceLimits,
         shared_connection: Option<Arc<KeeperConnection>>,
         shared_cache: Option<PageCachePool>,
@@ -631,91 +599,39 @@ impl Runtime {
                 history,
             )?,
         };
-        let (connection, initial_base) = if let Some(connection) = shared_connection {
-            if restored.is_some() {
-                return Err("managed Runtime restore is not implemented".to_string());
-            }
+        let connection = if let Some(connection) = shared_connection {
             if connection.cluster_id != cluster_id
                 || connection.region_id != identity.storage_shard_id
                 || connection.shard_incarnation != identity.shard_incarnation
             {
                 return Err("managed Runtime does not belong to its Keeper connection".into());
             }
-            (connection, BaseImage::Empty)
+            connection
         } else {
-            let meta_raft_path = root.join("keeper/meta/state.checkpoint");
-            let region_raft_path = root.join(format!(
-                "keeper/regions/{}/state.checkpoint",
-                identity.storage_shard_id
-            ));
-            let meta_raft_exists = meta_raft_path.exists();
-            let region_raft_exists = region_raft_path.exists();
-            let (keeper_initialization, initial_base) = match restored {
-                Some((catalog, snapshot)) => {
-                    if meta_raft_exists || region_raft_exists {
-                        return Err(
-                            "explicit restore requires absent Meta and Region Raft stores"
-                                .to_string(),
-                        );
-                    }
-                    if snapshot.manifest().stream != snapshot::StreamIdentity::from(&identity)
-                        || snapshot.manifest().head_lsn == 0
-                        || snapshot.manifest().page_size as usize != SQLITE_PAGE_SIZE
-                    {
-                        return Err(
-                            "restored snapshot does not match this database stream".to_string()
-                        );
-                    }
-                    let writer_epoch = snapshot
-                        .manifest()
-                        .writer_epoch
-                        .checked_add(1)
-                        .ok_or_else(|| "writer epoch overflow during restore".to_string())?;
-                    let checkpoint = crate::keeper::state::RegionCheckpoint {
-                        identity: identity.clone(),
-                        decision_id: catalog.decision_id,
-                        catalog_commit_bytes: catalog.catalog_commit_bytes,
-                        previous_catalog_commit_digest: catalog.previous_catalog_commit_digest,
-                        head_lsn: snapshot.manifest().head_lsn,
-                        writer_epoch,
-                        wal_generation: snapshot.manifest().restore_generation,
-                        page_size: snapshot.manifest().page_size,
-                        logical_page_count: snapshot.manifest().logical_page_count,
-                        commit_digest: snapshot::parse_digest(
-                            &snapshot.manifest().head_commit_digest,
-                            "restored commit",
-                        )?,
-                        manifest_digest: snapshot.manifest_digest(),
-                        catalog_revision: catalog.revision,
-                    };
-                    (
-                        KeeperInitialization::RestoredCheckpoint {
-                            checkpoint: Box::new(checkpoint),
-                        },
-                        BaseImage::Remote(snapshot),
+            let meta_exists = root.join("keeper/meta/state.checkpoint").exists();
+            let region_exists = root
+                .join(format!(
+                    "keeper/regions/{}/state.checkpoint",
+                    identity.storage_shard_id
+                ))
+                .exists();
+            let initialization = match (meta_exists, region_exists) {
+                (true, true) => KeeperInitialization::Existing,
+                (false, false) => KeeperInitialization::New,
+                _ => {
+                    return Err(
+                        "Keeper Raft state is incomplete; restore from S3 explicitly".into(),
                     )
                 }
-                None if meta_raft_exists && region_raft_exists => {
-                    (KeeperInitialization::Existing, BaseImage::Empty)
-                }
-                None if meta_raft_exists || region_raft_exists => {
-                    return Err(format!(
-                        "Keeper Raft state is incomplete (meta={meta_raft_exists}, region={region_raft_exists}); restore from S3 explicitly"
-                    ));
-                }
-                None => (KeeperInitialization::New, BaseImage::Empty),
             };
-            (
-                KeeperConnection::start_embedded(
-                    &root,
-                    cluster_id,
-                    identity.clone(),
-                    keeper_initialization,
-                    storage_policy,
-                    crate::keeper::node::ArchiveConfig::from_env()?,
-                )?,
-                initial_base,
-            )
+            KeeperConnection::start_embedded(
+                &root,
+                cluster_id,
+                identity.clone(),
+                initialization,
+                storage_policy,
+                crate::keeper::node::ArchiveConfig::from_env()?,
+            )?
         };
         let endpoint = connection.endpoint.clone();
         let keeper_rpc = connection.rpc.clone();
@@ -745,82 +661,34 @@ impl Runtime {
             temp_quota,
             page_cache,
             page_rpc_calls: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            base: RwLock::new(initial_base),
             main: Arc::new(RwLock::new(virtual_main::MainDirectory::new(directory))),
             frames: Mutex::default(),
             wal_write_owner: Mutex::default(),
-            main_lifecycle: MainLifecycle::default(),
             state: Mutex::new(state),
             commit_guard: Mutex::new(()),
             request_gate: Mutex::new(()),
             request_context: Mutex::new(None),
-            maintenance_guard: Mutex::new(()),
             keeper,
             keeper_rpc,
             keeper_endpoint: endpoint,
             _keeper_connection: connection,
         };
-        // Raft store creation and EmptyBase publication are separate durable
-        // operations. A process can die between them, so "the redb files
-        // already exist" must never be treated as proof that the Region base
-        // was initialized. Inspect replicated state and finish the idempotent
-        // initialization whenever the Region is still empty.
-        let initial_view = match runtime
+        // Raft store creation and replicated stream creation are separate
+        // operations. Retry the latter if a previous startup stopped between them.
+        match runtime
             .keeper_rpc
             .region_view(&runtime.keeper_endpoint, &runtime.identity)
         {
-            Ok(view) => Some(view),
-            Err(RpcError::StreamNotFound) => None,
-            Err(error) => return Err(format!("read Region state: {error}")),
-        };
-        let needs_initialization = match &initial_view {
-            None => true,
-            Some(view) if view.base_manifest_digest == [0; 32] => {
-                if view.commit_lsn != 0 || view.archived_lsn != 0 || view.base_lsn != 0 {
-                    return Err(
-                        "uninitialized database stream contains committed state".to_string()
-                    );
-                }
-                true
+            Ok(_) => {}
+            Err(RpcError::StreamNotFound) => {
+                failpoint::crash("empty-base-before-initialize");
+                runtime
+                    .keeper_rpc
+                    .initialize_base(&runtime.keeper_endpoint, &runtime.identity)
+                    .map_err(|error| format!("initialize Region empty base: {error}"))?;
+                failpoint::crash("empty-base-after-initialize");
             }
-            Some(_) => false,
-        };
-        if needs_initialization {
-            failpoint::crash("empty-base-before-publish");
-            let (empty_base, base) = match runtime.storage_policy {
-                StoragePolicy::S3Required => {
-                    let (metadata, snapshot) =
-                        snapshot::ensure_empty_base(&runtime.identity, &empty_sqlite_page())?;
-                    (metadata, BaseImage::Remote(snapshot))
-                }
-                StoragePolicy::UnsafeLocal => (
-                    snapshot::canonical_empty_base_metadata(
-                        &runtime.identity,
-                        &empty_sqlite_page(),
-                    )?,
-                    BaseImage::Empty,
-                ),
-            };
-            failpoint::crash("empty-base-after-publish");
-            runtime
-                .keeper_rpc
-                .initialize_base(
-                    &runtime.keeper_endpoint,
-                    &runtime.identity,
-                    InitializeBaseParams {
-                        decision_id: empty_base.decision_id,
-                        catalog_commit_bytes: empty_base.catalog_commit_bytes,
-                        manifest_digest: empty_base.manifest_digest,
-                        page_size: SQLITE_PAGE_SIZE as u32,
-                        logical_page_count: 1,
-                    },
-                )
-                .map_err(|error| format!("initialize Region empty base: {error}"))?;
-            failpoint::crash("empty-base-after-initialize");
-            *runtime
-                .base
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = base;
+            Err(error) => return Err(format!("read Region state: {error}")),
         }
         runtime.session = Some(session::WriterSession::acquire(
             runtime.keeper_rpc.clone(),

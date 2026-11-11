@@ -34,6 +34,7 @@ def main():
     for key in list(env):
         if key.lower().endswith('_proxy') or key=='GRANATUM_UNSAFE_LOCAL_NO_S3':env.pop(key)
     env.update(settings['environment'])
+    env.setdefault('GRANATUM_BASE_DISK_CACHE_BYTES', '1073741824')
     def stop(unused_signum,unused_frame):
         raise SystemExit(0)
     for sig in (signal.SIGTERM,signal.SIGHUP,signal.SIGINT):

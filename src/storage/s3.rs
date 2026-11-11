@@ -23,7 +23,7 @@ struct StoreInner {
 
 static STORE_POOL: OnceLock<Mutex<HashMap<[u8; 32], Weak<StoreInner>>>> = OnceLock::new();
 
-/// Cloneable OpenDAL S3 client used by immutable snapshots and catalog code.
+/// Cloneable OpenDAL S3 client used by immutable archives and recovery.
 /// Credentials are never retained in Debug output or persisted in local state.
 #[derive(Clone)]
 pub struct S3Store {
@@ -497,7 +497,11 @@ impl ObjectStore for crate::storage::s3::S3Store {
     ) -> Result<(), String> {
         use std::io::Read;
         // No retry: verified bytes may already have reached the consumer.
-        let reader = self.inner.op.reader(&object.key).map_err(|e| e.to_string())?;
+        let reader = self
+            .inner
+            .op
+            .reader(&object.key)
+            .map_err(|e| e.to_string())?;
         let mut stream = reader
             .into_std_read(0..object.size)
             .map_err(|e| e.to_string())?;

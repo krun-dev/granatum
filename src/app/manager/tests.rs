@@ -712,6 +712,9 @@ fn journal_roundtrip(
         fail: AtomicBool,
     }
     impl ObjectStore for LoseCommitResponse {
+        fn cache_namespace(&self) -> Option<String> {
+            self.store.cache_namespace()
+        }
         fn compare_and_swap(
             &self,
             key: &str,
@@ -754,11 +757,15 @@ fn journal_roundtrip(
         fail: AtomicBool::new(true),
     });
     let manager = RuntimeManager::open(&source.0, configuration(), first.clone()).unwrap();
-    manager
-        .inner
-        .connection
-        .bind_archive_store(store.clone())
-        .unwrap();
+    // S3Required already binds the real store and owns its cache directory.
+    // PUT failure injection is passed explicitly to archive_journal_to below.
+    if matches!(storage_policy, StoragePolicy::UnsafeLocal) {
+        manager
+            .inner
+            .connection
+            .bind_archive_store(store.clone())
+            .unwrap();
+    }
     for (id, value) in [(&first, "first"), (&second, "second")] {
         manager
             .acquire(id.clone())
@@ -819,11 +826,15 @@ fn journal_roundtrip(
         .unwrap();
     drop(manager);
     let manager = RuntimeManager::open(&source.0, configuration(), first.clone()).unwrap();
-    manager
-        .inner
-        .connection
-        .bind_archive_store(store.clone())
-        .unwrap();
+    // S3Required already binds the real store and owns its cache directory.
+    // PUT failure injection is passed explicitly to archive_journal_to below.
+    if matches!(storage_policy, StoragePolicy::UnsafeLocal) {
+        manager
+            .inner
+            .connection
+            .bind_archive_store(store.clone())
+            .unwrap();
+    }
     assert_eq!(
         manager
             .inner

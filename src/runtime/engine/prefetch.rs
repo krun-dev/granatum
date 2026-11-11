@@ -48,6 +48,9 @@ impl PrefetchWork for Task {
                     (source_lsn, page)
                 }
                 ReadPageResult::PageAbsent => (0, vec![0; SQLITE_PAGE_SIZE]),
+                ReadPageResult::NotInTail if *number == 1 => {
+                    (0, crate::model::sqlite_image::empty_sqlite_page())
+                }
                 _ => continue,
             };
             let key = PageKey {

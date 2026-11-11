@@ -12,7 +12,7 @@ pub const MAX_EVENTS: usize = 32_768;
 pub const MAX_COMMIT_BYTES: usize = 1024 * 1024;
 /// Durable, not-yet-archived backlog budget; confirmation releases this admission capacity.
 pub const MAX_UNARCHIVED_JOURNAL_BYTES: u64 = 128 * 1024 * 1024;
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 const TRAILER_BYTES: usize = 8 + 8 + 8;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -607,8 +607,6 @@ pub struct JournalState {
     pub archive_commit_digest: [u8; 32],
     pub segment_digest: [u8; 32],
     pub pending: Option<PendingArchive>,
-    /// A frozen-generation checkpoint cannot be silently exported as the new journal.
-    pub checkpoint_used: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

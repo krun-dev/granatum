@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+export GRANATUM_BASE_DISK_CACHE_BYTES="${GRANATUM_BASE_DISK_CACHE_BYTES:-1073741824}"
 
 # This gate intentionally exercises the unsafe local durability tier. Product
 # startup is S3-required unless this exact opt-in is present.

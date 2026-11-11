@@ -34,16 +34,17 @@
 | `sql-request ROOT REQUEST_JSON` | 执行类型化完整请求；schema 见 `model/request.rs` |
 | `journal-archive ROOT` | 手动执行归档流程，不代表等待全部未来积压清空 |
 | `compact ROOT` | 对已归档前缀规划并安装 Page Base |
-| `recovery-checkpoint ROOT` | 先调用归档，再强制发布完整恢复切点；不是 SQLite checkpoint |
+| `checkpoint ROOT` | 归档命令捕获的 Region 切点，合并该库的 Page Base，归档安装事件，再发布 RecoveryRoot |
+| `recovery-checkpoint ROOT` | 归档命令捕获的 Region 切点并发布 RecoveryRoot，跳过主动合并 |
 | `restore-region ROOT SOURCE_CLUSTER [UNIX_MICROS]` | 恢复指定源 Region 到新的目标 cluster/目录；目标身份来自环境 |
-| `recover-open ROOT` | 打开并检查已导入的恢复目录 |
+| `recover-open ROOT` | 从当前 namespace 的 RecoveryRoot 重建缺失的 Keeper 状态；源 Keeper 必须已停用 |
 | `keeper-node ROOT CLUSTER CONFIG_JSON` | 独立 KeeperHost |
 | `raft-admin ENDPOINT CLUSTER ADMIN_JSON` | 查询或修改指定 Raft group |
 | `remote-run ROOT SEEDS_JSON SQL_FILE` | Compute 连接远程 Keeper 的 SQL 调试入口 |
 
 `run`/`remote-run` 执行脚本不等价于业务请求幂等 API，也没有 HTTP 调度器自动划分请求。嵌入式业务调用使用 `RuntimeManager`、`Database::execute_request` 和连接边界的 `RuntimeLease::maintain_wal`。
 
-旧 frozen-generation/catalog 管理命令仍在 CLI 中，但不作为正常 Journal 归档、Page Base 合并或 S3-only Region 恢复的操作示例。不要把命令名中的 checkpoint 与 SQLite WAL 回写混为一谈。
+手动 checkpoint 与后台维护共用 Journal、Page Base 和 RecoveryRoot 协议。SQLite WAL 回写仍由 Compute 的原生 checkpoint 处理。旧 catalog 的 `archive`、`restore` 和 `set-current` 命令已移除；新部署使用新的本地目录和 S3 namespace。
 
 ## WAL、归档与背压配置
 
@@ -84,7 +85,9 @@ fast 模式先获取目标块至窗口尾部的 Range，再在后台补齐窗口
 
 `archive_reads.fast_cache` 提供 `gets/bytes/hits/joined/early_returns/failures/corruptions/install_failures/evictions` 与 `active/resident_bytes/reserved_bytes`。`early_returns` 表示目标块交付时窗口任务尚未完成，不能等同于整个 SQL 已返回。比较 S3 成本必须等 `active=0` 再取总计数。基准脚本支持 `--fast-window-mib 4 --fast-gets-per-second 32`，保存查询结束与后台完成两套快照；[数据盘实验](../benchmarks/2026-11-05-fast-path/README.md)说明结果口径。
 
-未配置 fast 窗口时，Keeper 可显式设置 `GRANATUM_BASE_DISK_CACHE_BYTES=1073741824` 启用 1 GiB 的 Page Base 不可变对象磁盘缓存；默认 `0` 保持原范围读取路径。缓存位于每个 Keeper root 的 `object-cache-v1/`，应将 Keeper root 放在数据盘。容量属于整个 Keeper Host，跨 Region 共用，不是每库各一份；最大 4096 个对象。设置为 `0` 不会自动删除既有缓存文件。
+Keeper 默认启用 1 GiB 的 Page Base 不可变对象磁盘缓存，等价于 `GRANATUM_BASE_DISK_CACHE_BYTES=1073741824`。缓存位于每个 Keeper root 的 `object-cache-v1/`，应将 Keeper root 放在数据盘。容量属于整个 Keeper Host，跨 Region 共用，不是每库各一份；最大 4096 个对象。显式设置为 `0` 可关闭磁盘缓存并使用范围读取，但不会自动删除既有缓存文件。
+
+常规正确性、集成和性能测试显式使用同样的 1 GiB Keeper 缓存预算；专项容量或故障测试可以覆盖该值。冷缓存测试保持缓存功能开启，通过新的或安全清空的缓存目录制造未命中。前后性能对照必须使用相同预算与初始缓存状态，并覆盖恢复后首次完整读取。
 
 缓存以 endpoint、region、bucket、S3 root、对象 key、size 和 digest 定位。首次缺页完整获取不超过 64 MiB + 64 B 的 Bundle 或索引，校验对象后 fsync 临时文件、原子改名并同步目录。后续按需读取本地块，保留原有内存缓存和快照/截断判断。重启后首次访问重新验证整个对象，驻留期间每次物理读取验证 64 KiB 块 CRC；损坏文件移除后重新下载。缓存目录必须独占，符号链接和未知文件会阻止打开。
 

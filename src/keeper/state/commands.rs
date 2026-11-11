@@ -61,40 +61,16 @@ pub enum RaftAppRequest {
     CommitBatch {
         requests: Vec<AppendCommitRequest>,
     },
-    FreezeGeneration {
-        identity: WalIdentityV1,
-        expected_writer_epoch: u64,
-        expected_head_lsn: u64,
-        expected_head_commit_digest: [u8; 32],
-        new_generation: u64,
-    },
     RotateWalSession {
         identity: WalIdentityV1,
         expected_writer_epoch: u64,
         expected_head_lsn: u64,
         expected_head_commit_digest: [u8; 32],
     },
-    DecideCheckpoint {
-        identity: WalIdentityV1,
-        decision_id: [u8; 32],
-        catalog_commit_bytes: Vec<u8>,
-        revision: u64,
-        head_lsn: u64,
-        head_commit_digest: [u8; 32],
-        manifest_digest: [u8; 32],
-    },
-    ConfirmPublished {
-        identity: WalIdentityV1,
-        decision_id: [u8; 32],
-    },
     InitializeBase {
+        page_size: u32,
         created_at_micros: i64,
         identity: WalIdentityV1,
-        decision_id: [u8; 32],
-        catalog_commit_bytes: Vec<u8>,
-        manifest_digest: [u8; 32],
-        page_size: u32,
-        logical_page_count: u32,
     },
 }
 
@@ -111,10 +87,7 @@ pub enum RaftAppResponse {
     MetaRevision(Result<u64, RpcError>),
     Commit(Result<CommitReceipt, RpcError>),
     CommitBatch(Vec<Result<CommitReceipt, RpcError>>),
-    GenerationFrozen(Result<FrozenGenerationV1, RpcError>),
     WalSessionRotated(Result<u64, RpcError>),
-    Decision(Result<[u8; 32], RpcError>),
-    Published(Result<[u8; 32], RpcError>),
     Base(Result<[u8; 32], RpcError>),
 }
 
@@ -130,10 +103,7 @@ impl RaftAppResponse {
             | Self::ArchiveConfirmed(Err(e))
             | Self::MetaRevision(Err(e))
             | Self::Commit(Err(e))
-            | Self::GenerationFrozen(Err(e))
             | Self::WalSessionRotated(Err(e))
-            | Self::Decision(Err(e))
-            | Self::Published(Err(e))
             | Self::Base(Err(e)) => e,
             _ => return None,
         };

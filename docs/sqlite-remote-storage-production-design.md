@@ -114,13 +114,13 @@ Compute 的 `PreparedWalTxn` 从捕获缓冲借用页内容，检查结构并生
 | 用途 | 算法与边界 |
 | --- | --- |
 | 原始 WAL 页与帧 | SQLite 原生累积 checksum，在 apply/恢复解码边界验证 |
-| Raft 磁盘记录 | CRC32C，覆盖记录长度和 payload；重启恢复时检查 |
-| 独立 Range GET 页、Base chunk、磁盘缓存页、快照 payload | CRC32C；独立读取没有原始 WAL 链上下文 |
+| Raft 磁盘记录 | 独立 XXH3-128 校验，覆盖记录长度和 payload；重启恢复时检查 |
+| 独立 Range GET 页、Base chunk、磁盘缓存页、快照 payload | 独立 XXH3-128 校验；独立读取没有原始 WAL 链上下文 |
 | 请求幂等、提交链、归档/恢复对象、内容寻址 | XXH3-128 非密码学指纹，仍保留身份、epoch、LSN、顺序和冲突检查 |
 
-持久格式中的指纹槽仍为 32 字节：前 16 字节为 XXH3-128，后 16 字节为算法标识；CRC 槽为前 4 字节 CRC32C，其余为保留位和算法标识。这不提供 256 位碰撞强度或身份认证。请求内容指纹仍覆盖全部页内容，因为幂等冲突检测不能由 32 位 CRC 充当内容身份。
+持久格式中的内容指纹使用 32 字节：16 字节 XXH3-128 与 16 字节算法标识。独立块校验使用不同的输入域，保存 16 字节 XXH3-128。这些校验用于发现意外损坏。对象 PUT 冲突已经取得双方字节时直接比较。
 
-本次升级 WAL/catalog 为 v4、Journal/Segment 为 v5、Page Index 为 v4、Recovery 为 v2、状态快照为 v15、Raft 日志为 v2，以及 RPC 版本；旧预发布格式拒绝读取，不支持混合版本滚动升级。旧数据须由旧二进制导出逻辑数据后导入新实例。S3 SDK 的签名协议不变；S3 客户端配置缓存仍使用一次性 SHA-256 key，它不扫描数据库内容。对象 PUT 冲突已经取得双方字节时直接比较，不再分别计算摘要。
+旧 catalog 格式已移除。Journal/Segment 为 v6，Keeper 状态快照为 v19，Raft append log 为 v3；恢复对象和 RPC 也更换了版本标识。新部署使用新的本地目录和 S3 namespace。
 
 Raft 状态机原子检查 identity、epoch、连续 LSN、请求冲突和容量，再发布 head、幂等回执及 `CommitWal` 事件。正常 apply 不访问 S3。已确认回执丢失时，客户端保留原请求身份查询结果；提交后超时不能当作“肯定没写入”来换 key 重做。
 
@@ -151,15 +151,15 @@ flowchart TD
 
 Keeper 在状态锁/读事务中确定本地结果和精确的远端对象引用，释放状态锁后做 S3 I/O。先选不晚于目标 LSN 的已安装基线，再由之后的 live/归档覆盖；截断后重新扩展不能复活旧页。归档推进可以改变读计划，但不改变同一 LSN 的结果。
 
-- Compute 页缓存按 history 身份隔离，键为页号与最后修改 LSN；未修改页可跨 checkpoint 与 Page Base compaction 复用。RAM 命中复制已验证字节；显式启用 xFetch 时可借用并 pin 不可变 RAM 页。L2 使用跨进程 sealed extent、pread 和 CRC32C，CLOCK 淘汰并优先回收无当前候选引用的文件。后台有界写入及小文件合并避免逐页同步落盘。
+- Compute 页缓存按 history 身份隔离，键为页号与最后修改 LSN；未修改页可跨 checkpoint 与 Page Base compaction 复用。RAM 命中复制已验证字节；显式启用 xFetch 时可借用并 pin 不可变 RAM 页。L2 使用跨进程 sealed extent、pread 和 XXH3 校验，CLOCK 淘汰并优先回收无当前候选引用的文件。后台有界写入及小文件合并避免逐页同步落盘。
 - 连续提交先使修改页失效，再推进未修改页的可见性证明；截断或提交缺口不能继承。drain/关闭持久化固定切点证明，重开后须与权威 ReadView 核对。共享池与跨进程 owner credit 分别约束 RAM、元数据、在途和物理 pin；缓存不是最新 head 的权威来源。
 - 固定 LSN 取页不逐批执行 quorum barrier，但必须有有效的持久 ReadView token，且接收端已应用 head 覆盖切点。最新 RegionView 执行线性化检查；Compute 最新读同时受 WriterSession 的有效期约束。
 - MAIN 使用四层分页 radix 目录，脏节点写回后淘汰，RAM/磁盘分别限额；驻留节点和工作缓冲还计入节点元数据预算。配置与进程共享方式见[运行文档](operations.md)，详细生命周期见[实现说明](compute-read-path-implementation.md)。
 - extent 目录分批逆序遍历，每批最多 128 项；页号范围/Bloom/truncate 摘要跳过无关段。历史较长不会仅因超过一个固定段数而拒读。
-- 节点共享 Segment 索引 LRU 为 8 MiB/128 项；前台物理 Range 缓存另为 8 MiB/128 项，并计入在途预留。
+- 节点共享 Segment 索引由 Moka 管理，目标为 8 MiB/128 项；前台物理 Range 缓存另为 8 MiB/128 项，并计入在途预留。
 - 前台随机 miss 读取精确 Range；连续读取可扩大为至少 256 KiB 窗口，单次 Range 至多 1 MiB，至多 4 个在途请求。邻近页读取合并；并发相同/被覆盖的 miss 合并。
 - 预取使用节点级惰性线程，有界队列和在途数；预算不足时跳过推测，需求读取保留名额。失败和短响应不缓存。
-- Page Base 的索引与 chunk 缓存各为 8 MiB；chunk 至多 16 页/64 KiB，连续批量读取可复用合并窗口。
+- Page Base 解码索引由 Moka 管理，目标为 8 MiB/64 项；chunk 至多 16 页/64 KiB，按批次合并读取同一 chunk。开启对象磁盘缓存时，Page Base 对象可整文件驻留。
 
 这些是各缓存预算，不是节点总内存上限；SQLite pager、持有中的响应、索引、快照和 SDK 缓冲还占内存。
 
@@ -249,7 +249,7 @@ Page Base 按 stream/timeline 隔离，使用规范二进制 Manifest、Page Ind
 
 Raft apply 不读写 S3，只校验已登记 plan 和安装数据；上传后未安装的对象不能进入正常读路径，同一 writer epoch 重启可复用持久 plan。writer 接管原子清除旧 owner 的 plan，新 owner 重新规划，旧安装请求仍被 epoch 拒绝。
 
-远端历史 GC 通过 Raft 推进单调 floor，受 ReadView token、已安装 Base、冻结 generation 和 PITR 锚点约束。floor 归档且可恢复的 RecoveryRoot 发布后，才允许物理删除；S3 条件更新保存删除计划和批次游标，每批最多 16 个精确引用对象，响应丢失可幂等重试。恢复构建预约、已发布分支和复用 bundle 均参与存活引用判断，不用 LIST 推断可删对象。独立历史 token/分支必须显式释放，超出控制记录/引用图限额时停止 GC。安装新 Base 本身不授权删除旧对象；维护 plan/deferred 文件也不计为用户历史回收量。
+远端历史 GC 通过 Raft 推进单调 floor，受 ReadView token、已安装 Base 和 PITR 锚点约束。floor 归档且可恢复的 RecoveryRoot 发布后，才允许物理删除；S3 条件更新保存删除计划和批次游标，每批最多 16 个精确引用对象，响应丢失可幂等重试。恢复构建预约、已发布分支和复用 bundle 均参与存活引用判断，不用 LIST 推断可删对象。独立历史 token/分支必须显式释放，超出控制记录/引用图限额时停止 GC。安装新 Base 本身不授权删除旧对象；维护 plan/deferred 文件也不计为用户历史回收量。
 
 实现：[计划/安装状态机](../src/keeper/state/compaction.rs)、[worker](../src/keeper/node/compaction.rs)、[合并执行器](../src/storage/compaction.rs)、[对象格式](../src/formats/page_base.rs)。
 
@@ -289,7 +289,7 @@ flowchart LR
 | Raft 本地 snapshot/checkpoint | 完整状态转移与本地日志回收依据 |
 | S3 recovery checkpoint | 已归档恢复投影，缩短灾备追赶路径 |
 
-CLI 还保留 frozen-generation/catalog 路径的管理工具；它们不参与本文所述的正常 Journal、WAL 会话轮转和 Page Base 合并流程。
+手动 `checkpoint` 捕获一个 Region 切点并归档到该处，安装 Page Base 后归档安装事件，最后发布 RecoveryRoot。空库在 Raft 中登记，并以确定性的 SQLite 空页启动。
 
 ## 10. 请求幂等与故障结果
 

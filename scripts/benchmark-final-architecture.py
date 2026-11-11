@@ -64,6 +64,7 @@ class Matrix(runner.Matrix):
 
     def granatum_env(self, case):
         env = super().granatum_env(case)
+        env.setdefault('GRANATUM_BASE_DISK_CACHE_BYTES', '1073741824')
         env.update(BENCH_CACHE_BYTES=str(512*1024**2), GRANATUM_PAGE_CACHE_RAM_BYTES=str(512*1024**2),
                    BENCH_WARM_SCAN=str(self.warm).lower(), BENCH_ARCHIVE_INTERVAL_MS='1000',
                    GRANATUM_ARCHIVE_INTERVAL_MS='1000', BENCH_CGROUP=self.group,

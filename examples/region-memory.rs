@@ -8,7 +8,6 @@ use granatum::keeper::state::{
     decode_response, encode_request, GroupState, PersistentStateMachine, RaftAppRequest,
     RaftAppResponse,
 };
-use granatum::model::objects::Fingerprint;
 use granatum::model::protocol::*;
 use granatum::model::request::RequestToken;
 use openraft::storage::RaftStateMachine;
@@ -95,46 +94,11 @@ fn request(mut record: granatum::model::protocol::WalTxnRecordV1) -> AppendCommi
     .unwrap()
 }
 
-fn catalog_commit_bytes(
-    identity: &WalIdentityV1,
-    revision: u64,
-    previous_decision_id: Option<[u8; 32]>,
-    head_lsn: u64,
-    head_commit_digest: [u8; 32],
-    manifest_digest: [u8; 32],
-) -> ([u8; 32], Vec<u8>) {
-    let commit = CatalogCommitV1 {
-        format_version: CATALOG_FORMAT_VERSION,
-        revision,
-        previous_revision: previous_decision_id.map(|_| revision - 1),
-        previous_commit_key: previous_decision_id
-            .map(|_| catalog_commit_object_key(identity, revision - 1)),
-        previous_commit_digest: previous_decision_id.map(hex::encode),
-        manifest_key: manifest_object_key(identity, manifest_digest),
-        manifest_digest: hex::encode(manifest_digest),
-        archived_lsn: head_lsn,
-        archived_commit_digest: hex::encode(head_commit_digest),
-    };
-    let bytes = serde_json::to_vec(&commit).unwrap();
-    (Fingerprint::digest(&bytes), bytes)
-}
-
-fn initialize_base_request(
-    identity: WalIdentityV1,
-    manifest_digest: [u8; 32],
-    page_size: u32,
-    logical_page_count: u32,
-) -> RaftAppRequest {
-    let (decision_id, catalog_commit_bytes) =
-        catalog_commit_bytes(&identity, 1, None, 0, [0; 32], manifest_digest);
+fn initialize_base_request(identity: WalIdentityV1, page_size: u32) -> RaftAppRequest {
     RaftAppRequest::InitializeBase {
         created_at_micros: 0,
         identity,
-        decision_id,
-        catalog_commit_bytes,
-        manifest_digest,
         page_size,
-        logical_page_count,
     }
 }
 
@@ -319,7 +283,7 @@ fn main() {
         let result = runtime
             .block_on(state.apply(vec![entry(
                 index,
-                initialize_base_request(identity.clone(), [8; 32], 4096, 1),
+                initialize_base_request(identity.clone(), 4096),
             )]))
             .unwrap();
         assert!(matches!(

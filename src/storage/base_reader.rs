@@ -2,23 +2,86 @@ use crate::formats::page_base::*;
 use crate::model::compaction::PAGE_BYTES;
 use crate::model::objects::{digest, ObjectRef};
 use crate::storage::objects::ObjectStore;
-use std::collections::VecDeque;
+use moka::{policy::EvictionPolicy, sync::Cache, Equivalent};
+use std::borrow::Borrow;
+use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-type IndexCache = VecDeque<(ObjectRef, usize, Arc<PageIndex>)>;
+use std::sync::Arc;
+
+const INDEX_CACHE_BYTES: usize = 8 * 1024 * 1024;
+const INDEX_CACHE_ENTRIES: usize = 64;
+
+#[derive(PartialEq, Eq)]
+struct IndexKey<R, S> {
+    reference: R,
+    tenant_id: S,
+    db_id: S,
+}
+
+impl<R: Borrow<IndexRef>, S: Hash> Hash for IndexKey<R, S> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let entry = self.reference.borrow();
+        entry.object.key.hash(state);
+        entry.object.size.hash(state);
+        entry.object.digest.hash(state);
+        entry.pages.first.hash(state);
+        entry.pages.end_exclusive.hash(state);
+        self.tenant_id.hash(state);
+        self.db_id.hash(state);
+    }
+}
+
+impl Equivalent<IndexKey<IndexRef, String>> for IndexKey<&IndexRef, &str> {
+    fn equivalent(&self, key: &IndexKey<IndexRef, String>) -> bool {
+        self.reference == &key.reference
+            && self.tenant_id == key.tenant_id
+            && self.db_id == key.db_id
+    }
+}
+
+impl IndexKey<IndexRef, String> {
+    fn weight(&self, index: &PageIndex) -> u32 {
+        let bytes = std::mem::size_of::<Self>()
+            + self.reference.object.key.capacity()
+            + self.tenant_id.capacity()
+            + self.db_id.capacity()
+            + std::mem::size_of::<PageIndex>()
+            + index.tenant_id.capacity()
+            + index.db_id.capacity()
+            + index.chunks.capacity() * std::mem::size_of::<ChunkRef>()
+            + index
+                .chunks
+                .iter()
+                .map(|chunk| {
+                    chunk.bundle.key.capacity()
+                        + chunk.source_lsns.capacity() * std::mem::size_of::<u64>()
+                })
+                .sum::<usize>();
+        // The minimum weight also caps the number of resident entries.
+        u32::try_from(bytes.max(INDEX_CACHE_BYTES / INDEX_CACHE_ENTRIES)).unwrap_or(u32::MAX)
+    }
+}
+
 pub struct BaseReader {
     pub(super) store: Arc<dyn ObjectStore>,
-    indexes: Mutex<IndexCache>,
+    indexes: Cache<IndexKey<IndexRef, String>, Arc<PageIndex>>,
     requests: AtomicU64,
     bytes: AtomicU64,
     hits: AtomicU64,
     disk: Option<super::object_cache::ObjectCache>,
 }
+
 impl BaseReader {
     pub fn new(store: Arc<dyn ObjectStore>) -> Self {
         Self {
             store,
-            indexes: Mutex::new(VecDeque::new()),
+            indexes: Cache::builder()
+                .max_capacity(INDEX_CACHE_BYTES as u64)
+                .eviction_policy(EvictionPolicy::lru())
+                .weigher(|key: &IndexKey<IndexRef, String>, index: &Arc<PageIndex>| {
+                    key.weight(index)
+                })
+                .build(),
             requests: AtomicU64::new(0),
             bytes: AtomicU64::new(0),
             hits: AtomicU64::new(0),
@@ -84,47 +147,38 @@ impl BaseReader {
         manifest: &BaseManifest,
         entry: &IndexRef,
     ) -> Result<Arc<PageIndex>, String> {
-        let mut cache = self.indexes.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(i) = cache.iter().position(|(key, _, _)| key == &entry.object) {
+        let key = IndexKey {
+            reference: entry,
+            tenant_id: manifest.identity.tenant_id.as_str(),
+            db_id: manifest.identity.db_id.as_str(),
+        };
+        if let Some(index) = self.indexes.get(&key) {
             self.hits.fetch_add(1, Ordering::Relaxed);
-            let item = cache.remove(i).unwrap();
-            let result = item.2.clone();
-            cache.push_back(item);
-            if result.tenant_id != manifest.identity.tenant_id
-                || result.db_id != manifest.identity.db_id
-                || result.pages != entry.pages
-            {
-                return Err("cached Page Index identity mismatch".into());
-            }
-            return Ok(result);
+            return Ok(index);
         }
-        drop(cache);
-        let bytes = self.read(&entry.object, 0, entry.object.size)?;
-        if bytes.len() as u64 != entry.object.size || digest(&bytes) != entry.object.digest {
-            return Err("Page Index size/digest mismatch".into());
+        let cached = self
+            .indexes
+            .entry(IndexKey {
+                reference: entry.clone(),
+                tenant_id: key.tenant_id.to_owned(),
+                db_id: key.db_id.to_owned(),
+            })
+            .or_try_insert_with(|| {
+                let bytes = self.read(&entry.object, 0, entry.object.size)?;
+                if bytes.len() as u64 != entry.object.size || digest(&bytes) != entry.object.digest
+                {
+                    return Err("Page Index size/digest mismatch".into());
+                }
+                PageIndex::decode(&bytes, &manifest.identity, entry.pages).map(Arc::new)
+            })
+            .map_err(Arc::unwrap_or_clone)?;
+        if cached.is_fresh() {
+            // Apply weighted eviction after admission to limit transient residency.
+            self.indexes.run_pending_tasks();
+        } else {
+            self.hits.fetch_add(1, Ordering::Relaxed);
         }
-        let index = Arc::new(PageIndex::decode(&bytes, &manifest.identity, entry.pages)?);
-        let used = std::mem::size_of::<PageIndex>()
-            + index.tenant_id.len()
-            + index.db_id.len()
-            + index.chunks.capacity() * std::mem::size_of::<ChunkRef>()
-            + index
-                .chunks
-                .iter()
-                .map(|c| c.bundle.key.len())
-                .sum::<usize>();
-        let mut cache = self.indexes.lock().unwrap_or_else(|e| e.into_inner());
-        while cache.len() >= 64
-            || cache.iter().map(|(_, n, _)| *n).sum::<usize>() + used > 8 * 1024 * 1024
-        {
-            if cache.pop_front().is_none() {
-                break;
-            }
-        }
-        if used <= 8 * 1024 * 1024 {
-            cache.push_back((entry.object.clone(), used, index.clone()));
-        }
-        Ok(index)
+        Ok(cached.into_value())
     }
     pub fn chunk(&self, base: &BaseManifest, page: u32) -> Result<ChunkRef, String> {
         let i = base
@@ -162,8 +216,7 @@ impl BaseReader {
         // only duplicated that path.
         let length = chunk.count as u64 * PAGE_BYTES as u64;
         let bytes = self.read(&chunk.bundle, chunk.offset, length)?;
-        if bytes.len() as u64 != length
-            || crate::model::objects::checksum(&bytes) != chunk.checksum
+        if bytes.len() as u64 != length || crate::model::objects::checksum(&bytes) != chunk.checksum
         {
             return Err("Page Bundle chunk size/digest mismatch".into());
         }
@@ -195,8 +248,8 @@ impl BaseReader {
         for (i, page) in order {
             let chunk = self.chunk(base, page)?;
             match batches.last_mut() {
-                Some(last) if last.chunk.bundle == chunk.bundle
-                    && last.chunk.offset == chunk.offset =>
+                Some(last)
+                    if last.chunk.bundle == chunk.bundle && last.chunk.offset == chunk.offset =>
                 {
                     last.pages.push((i, page));
                 }
@@ -222,6 +275,7 @@ impl BaseReader {
         }
         Ok(out)
     }
-
-
 }
+
+#[cfg(test)]
+mod tests;

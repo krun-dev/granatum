@@ -19,6 +19,7 @@ def main():
     args = parser.parse_args()
     binary = str(args.binary.resolve())
     env = os.environ.copy()
+    env.setdefault('GRANATUM_BASE_DISK_CACHE_BYTES', '1073741824')
     cluster = "raft-process-" + uuid.uuid4().hex
     identity = dict(tenant_id="raft-test", db_id="db-test", timeline_id="main",
                     storage_shard_id=41, shard_incarnation=1, placement_epoch=1)

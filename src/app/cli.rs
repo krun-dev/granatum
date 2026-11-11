@@ -1,4 +1,3 @@
-use crate::app::restore as object_store;
 use crate::formats::journal;
 use crate::model::protocol;
 use crate::model::protocol::{WalIdentityV1, MAX_CHECKPOINT_GENERATION_BYTES};
@@ -60,14 +59,10 @@ fn print_status(runtime: &Runtime) -> Result<(), String> {
             "archive_reads": runtime.archive_read_stats(),
             "journal_unarchived_bytes": journal.unarchived_bytes,
             "journal_local_bytes": runtime.journal_local_bytes()?,
-            "generation_wal_bytes": view.generation_command_bytes,
+            "generation_wal_bytes": view.wal_session_command_bytes,
             "wal_session_start_lsn": view.generation_start_lsn,
             "wal_session_bytes": view.wal_session_command_bytes,
             "generation_wal_limit_bytes": MAX_CHECKPOINT_GENERATION_BYTES,
-            "frozen_generation": view.frozen_generation.as_ref().map(|frozen| frozen.wal_generation),
-            "frozen_start_lsn": view.frozen_generation.as_ref().map(|frozen| frozen.start_lsn),
-            "frozen_end_lsn": view.frozen_generation.as_ref().map(|frozen| frozen.end_lsn),
-            "frozen_wal_bytes": view.frozen_generation.as_ref().map(|frozen| frozen.command_bytes),
             "raft_last_log_index": metrics.last_log_index,
             "raft_committed_index": metrics.committed_index,
             "raft_applied_index": metrics.applied_index,
@@ -177,14 +172,10 @@ fn command_run(root: &str, sql_path: &str) -> Result<(), String> {
             "page_cache_misses": status.page_cache_misses,
             "archived_lsn": view.archived_lsn,
             "base_lsn": view.base_lsn,
-            "generation_wal_bytes": view.generation_command_bytes,
+            "generation_wal_bytes": view.wal_session_command_bytes,
             "wal_session_start_lsn": view.generation_start_lsn,
             "wal_session_bytes": view.wal_session_command_bytes,
             "generation_wal_limit_bytes": MAX_CHECKPOINT_GENERATION_BYTES,
-            "frozen_generation": view.frozen_generation.as_ref().map(|frozen| frozen.wal_generation),
-            "frozen_start_lsn": view.frozen_generation.as_ref().map(|frozen| frozen.start_lsn),
-            "frozen_end_lsn": view.frozen_generation.as_ref().map(|frozen| frozen.end_lsn),
-            "frozen_wal_bytes": view.frozen_generation.as_ref().map(|frozen| frozen.command_bytes),
             "raft_last_log_index": metrics.last_log_index,
             "raft_committed_index": metrics.committed_index,
             "raft_applied_index": metrics.applied_index,
@@ -206,11 +197,43 @@ fn command_run(root: &str, sql_path: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn archive_current_cut(runtime: &Runtime) -> Result<(), String> {
+    let journal = runtime.journal_state()?;
+    let mut archived = journal.archived_seq;
+    while archived < journal.region_seq {
+        let next = match runtime.archive_journal()? {
+            Some(batch) => batch.archived_region_seq,
+            None => runtime.journal_state()?.archived_seq,
+        };
+        if next <= archived {
+            return Err("archive made no progress toward the checkpoint cut".into());
+        }
+        archived = next;
+    }
+    Ok(())
+}
+
 fn command_checkpoint(root: &str) -> Result<(), String> {
     let runtime = Runtime::open(root, runtime_config_from_env()?)?;
-    if let Some(publication) = runtime.publish_checkpoint()? {
-        runtime.rollover(publication)?;
+    let target = runtime.region_view()?.commit_lsn;
+    archive_current_cut(&runtime)?;
+    let mut base = runtime.region_view()?.base_lsn;
+    while base < target {
+        let next = match runtime.compact()? {
+            Some(result) => result.base_lsn,
+            None => runtime.region_view()?.base_lsn,
+        };
+        if next <= base {
+            return Err("compaction made no progress toward the checkpoint cut".into());
+        }
+        base = next;
     }
+    // Installation is a journal event; archive it before publishing the
+    // RecoveryRoot so a restore can use the compacted pages.
+    archive_current_cut(&runtime)?;
+    runtime
+        .recovery_checkpoint()?
+        .ok_or("no archived data to checkpoint")?;
     print_status(&runtime)?;
     Ok(())
 }
@@ -271,16 +294,8 @@ fn sqlite_cli_compat(database_arg: &str) -> Result<(), String> {
 
 fn usage(program: &str) {
     eprintln!(
-        "usage:\n  {program} run ROOT SQL_FILE\n  {program} checkpoint ROOT\n  {program} status ROOT\n  {program} archive ROOT REVISION [PREVIOUS_REVISION]\n  {program} restore ROOT\n  {program} set-current REVISION\n  {program} journal-archive ROOT\n  {program} journal-inspect\n  {program} compact ROOT\n  {program} request-key\n  {program} sql-request ROOT REQUEST_JSON\n  {program} recovery-checkpoint ROOT\n  {program} restore-region ROOT SOURCE_CLUSTER [UNIX_MICROS]\n  {program} recover-open ROOT\n  {program} keeper-node ROOT CLUSTER CONFIG_JSON\n  {program} raft-admin ENDPOINT CLUSTER ADMIN_JSON\n  {program} remote-run ROOT SEEDS_JSON SQL_FILE"
+        "usage:\n  {program} run ROOT SQL_FILE\n  {program} checkpoint ROOT\n  {program} status ROOT\n  {program} journal-archive ROOT\n  {program} journal-inspect\n  {program} compact ROOT\n  {program} request-key\n  {program} sql-request ROOT REQUEST_JSON\n  {program} recovery-checkpoint ROOT\n  {program} restore-region ROOT SOURCE_CLUSTER [UNIX_MICROS]\n  {program} recover-open ROOT\n  {program} keeper-node ROOT CLUSTER CONFIG_JSON\n  {program} raft-admin ENDPOINT CLUSTER ADMIN_JSON\n  {program} remote-run ROOT SEEDS_JSON SQL_FILE"
     );
-}
-
-fn positive_revision(value: &str) -> Result<u64, String> {
-    value
-        .parse::<u64>()
-        .ok()
-        .filter(|revision| *revision > 0)
-        .ok_or_else(|| format!("invalid catalog revision: {value}"))
 }
 
 fn real_main() -> Result<(), String> {
@@ -296,9 +311,6 @@ fn real_main() -> Result<(), String> {
                 | "run"
                 | "checkpoint"
                 | "status"
-                | "archive"
-                | "restore"
-                | "set-current"
                 | "journal-archive"
                 | "journal-inspect"
                 | "compact"
@@ -429,7 +441,7 @@ fn real_main() -> Result<(), String> {
         Some("benchmark") => super::benchmark::run(&args[2..]),
         Some("recovery-checkpoint") if args.len() == 3 => {
             let runtime = Runtime::open(&args[2], runtime_config_from_env()?)?;
-            runtime.archive_journal()?;
+            archive_current_cut(&runtime)?;
             let root = runtime
                 .recovery_checkpoint()?
                 .ok_or("no archived data to checkpoint")?;
@@ -565,25 +577,6 @@ fn real_main() -> Result<(), String> {
         Some("run") if args.len() == 4 => command_run(&args[2], &args[3]),
         Some("checkpoint") if args.len() == 3 => command_checkpoint(&args[2]),
         Some("status") if args.len() == 3 => command_status(&args[2]),
-        Some("archive") if args.len() == 4 || args.len() == 5 => {
-            let revision = positive_revision(&args[3])?;
-            let previous = args
-                .get(4)
-                .map(|value| positive_revision(value))
-                .transpose()?;
-            object_store::archive(
-                Path::new(&args[2]),
-                runtime_config_from_env()?,
-                revision,
-                previous,
-            )
-        }
-        Some("restore") if args.len() == 3 => {
-            object_store::restore(Path::new(&args[2]), runtime_config_from_env()?)
-        }
-        Some("set-current") if args.len() == 3 => {
-            object_store::set_current(runtime_config_from_env()?, positive_revision(&args[2])?)
-        }
         _ => {
             usage(args.first().map(String::as_str).unwrap_or("granatum"));
             Err("invalid arguments".to_string())
@@ -604,9 +597,6 @@ pub fn run() -> ExitCode {
                 | "run"
                 | "checkpoint"
                 | "status"
-                | "archive"
-                | "restore"
-                | "set-current"
                 | "journal-archive"
                 | "journal-inspect"
                 | "compact"

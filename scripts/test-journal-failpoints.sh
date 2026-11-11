@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+export GRANATUM_BASE_DISK_CACHE_BYTES="${GRANATUM_BASE_DISK_CACHE_BYTES:-1073741824}"
 
 unset GRANATUM_UNSAFE_LOCAL_NO_S3
 # These gates control every publication boundary explicitly.

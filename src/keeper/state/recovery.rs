@@ -125,7 +125,6 @@ impl PersistentStateMachine {
             return Err("recovery import does not match checkpoint bytes".into());
         }
         let mut streams = BTreeMap::new();
-        let mut catalogs = BTreeMap::new();
         let mut requests = ReceiptState {
             expiry_cutoff: recovered.expiry_cutoff,
             ..Default::default()
@@ -142,34 +141,10 @@ impl PersistentStateMachine {
                     "recovered stream must have a fresh WAL session at archived head".into(),
                 );
             }
-            let empty = crate::storage::checkpoint::canonical_empty_base_metadata(
-                &head.identity,
-                &crate::model::sqlite_image::empty_sqlite_page(),
-            )?;
-            if empty.manifest_digest != state.empty_digest {
+            if crate::model::sqlite_image::empty_base_digest(&head.identity) != state.empty_digest {
                 return Err("recovered EmptyBase mismatch".into());
             }
-            let catalog = CatalogStateV1 {
-                sealed: CheckpointDecisionV1 {
-                    decision_id: empty.decision_id,
-                    catalog_commit_bytes: empty.catalog_commit_bytes,
-                    revision: 1,
-                    previous_catalog_commit_digest: [0; 32],
-                    base_lsn: 0,
-                    base_manifest_digest: state.empty_digest,
-                    head_lsn: 0,
-                    head_commit_digest: [0; 32],
-                    writer_epoch: head.writer_epoch,
-                    wal_generation: 0,
-                    page_size: head.page_size,
-                    logical_page_count: 1,
-                    manifest_digest: state.empty_digest,
-                },
-                pending_decision: None,
-            };
-            validate_catalog_state(head, &catalog)?;
             streams.insert(stream.clone(), head.clone());
-            catalogs.insert(stream.clone(), catalog);
         }
         for receipt in recovered.receipts.values() {
             requests.count += 1;
@@ -180,7 +155,6 @@ impl PersistentStateMachine {
             region_id: recovered.namespace.region_id,
             shard_incarnation: recovered.namespace.incarnation,
             streams,
-            catalogs,
             requests,
             recovery: RecoveryPublication {
                 current: Some(root.encode()?),

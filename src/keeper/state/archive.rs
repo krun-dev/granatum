@@ -35,9 +35,6 @@ impl PersistentStateMachine {
                 "Meta group has no Region journal".into(),
             ));
         };
-        if region.journal.checkpoint_used {
-            return Err(RpcError::Rejected("Region has frozen-checkpoint history; journal export requires a fresh current-format Region".into()));
-        }
         let journal_state = region.journal.clone();
         if journal_state.pending.is_some() {
             return Ok(JournalBatch {
@@ -97,12 +94,6 @@ impl PersistentStateMachine {
     ) -> ApplyResult<[u8; 32]> {
         let commit = ArchiveCommit::decode(&bytes).map_err(RpcError::Protocol)?;
         let hash = crate::model::objects::digest(&bytes);
-        if region.journal.checkpoint_used {
-            return Err(RpcError::Rejected(
-                "frozen-checkpoint history cannot be archived as Region journal".into(),
-            )
-            .into());
-        }
         if commit.namespace.region_id != region.region_id
             || commit.namespace.incarnation != region.shard_incarnation
         {
@@ -254,10 +245,7 @@ impl PersistentStateMachine {
         let mut heads = Vec::new();
         for (stream, (lsn, digest)) in &projection.watermarks {
             let mut head = self.current_head_for_apply(changes, stream, log_id)?;
-            if *lsn < head.archived_lsn
-                || *lsn > head.commit_lsn
-                || head.frozen_generation.is_some()
-            {
+            if *lsn < head.archived_lsn || *lsn > head.commit_lsn {
                 return Err(RpcError::Rejected(
                     "archive watermark conflicts with stream state".into(),
                 )

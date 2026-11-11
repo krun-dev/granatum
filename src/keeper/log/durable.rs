@@ -8,8 +8,8 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 
-const MAGIC: &[u8] = b"granatum-raft-append-v2\n";
-const FRAME_MAGIC: &[u8; 8] = b"GRRAFT02";
+const MAGIC: &[u8] = b"granatum-raft-append-v3\n";
+const FRAME_MAGIC: &[u8; 8] = b"GRRAFT03";
 const HEADER_BYTES: usize = 32;
 const MAX_FRAME: u64 = crate::model::protocol::MAX_RECORD_BYTES as u64 + 1024 * 1024;
 

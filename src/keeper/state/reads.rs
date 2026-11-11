@@ -80,24 +80,11 @@ impl PersistentStateMachine {
         let stream = Self::validate_region_identity(region, identity)?;
         let head = self.load_head(&stream)?.ok_or(RpcError::StreamNotFound)?;
         validate_stream_placement(&head, identity)?;
-        let catalog = match self.load_catalog(&stream)? {
-            Some(catalog) => catalog,
-            None if head.base_manifest_digest == [0; 32] && head.commit_lsn == 0 => {
-                // A newly created Region may contain only its creation-time
-                // routing seed. It is not a database stream until EmptyBase
-                // and its revision-1 catalog decision are applied together.
-                return Err(RpcError::StreamNotFound);
-            }
-            None => {
-                return Err(RpcError::Protocol(
-                    "initialized database head has no catalog state".into(),
-                ));
-            }
-        };
-        validate_catalog_state(&head, &catalog).map_err(RpcError::Protocol)?;
+        if head.base_manifest_digest == [0; 32] {
+            return Err(RpcError::StreamNotFound);
+        }
         Ok(RegionView {
             identity: head.identity,
-            catalog,
             base_lsn: head.base_lsn,
             base_manifest_digest: head.base_manifest_digest,
             archived_lsn: head.archived_lsn,
@@ -108,8 +95,6 @@ impl PersistentStateMachine {
             generation_start_lsn: head.generation_start_lsn,
             generation_start_page_count: head.generation_start_page_count,
             wal_session_command_bytes: head.wal_session_command_bytes,
-            generation_command_bytes: head.generation_command_bytes,
-            frozen_generation: head.frozen_generation.clone(),
             page_size: head.page_size,
             logical_page_count: head.logical_page_count,
             commit_digest: head.commit_digest,
@@ -269,11 +254,7 @@ impl PersistentStateMachine {
         let stream = Self::validate_region_identity(region, identity)?;
         let head = self.load_head(&stream)?.ok_or(RpcError::StreamNotFound)?;
         validate_stream_placement(&head, identity)?;
-        let compacted_lsn = if use_archive && !region.journal.checkpoint_used {
-            0
-        } else {
-            head.base_lsn
-        };
+        let compacted_lsn = if use_archive { 0 } else { head.base_lsn };
         let commit_lsn = head.commit_lsn;
         if at_lsn < head.retention.gc_floor {
             return Err(RpcError::HistoryCompacted {

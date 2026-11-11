@@ -18,10 +18,7 @@ fn volatile_apply_restores_only_the_checkpoint_and_preserves_shared_payloads() {
     .unwrap();
     runtime
         .block_on(state.apply(vec![
-            entry(
-                1,
-                initialize_base_request(identity.clone(), [8; 32], 512, 1),
-            ),
+            entry(1, initialize_base_request(identity.clone(), 512)),
             entry(
                 2,
                 RaftAppRequest::Commit {

@@ -63,77 +63,12 @@ fn entry(index: u64, request: RaftAppRequest) -> Entry<RaftTypeConfig> {
     }
 }
 
-fn catalog_commit_bytes(
-    identity: &WalIdentityV1,
-    revision: u64,
-    previous_decision_id: Option<[u8; 32]>,
-    head_lsn: u64,
-    head_commit_digest: [u8; 32],
-    manifest_digest: [u8; 32],
-) -> ([u8; 32], Vec<u8>) {
-    let commit = CatalogCommitV1 {
-        format_version: CATALOG_FORMAT_VERSION,
-        revision,
-        previous_revision: previous_decision_id.map(|_| revision - 1),
-        previous_commit_key: previous_decision_id
-            .map(|_| catalog_commit_object_key(identity, revision - 1)),
-        previous_commit_digest: previous_decision_id.map(hex::encode),
-        manifest_key: manifest_object_key(identity, manifest_digest),
-        manifest_digest: hex::encode(manifest_digest),
-        archived_lsn: head_lsn,
-        archived_commit_digest: hex::encode(head_commit_digest),
-    };
-    let bytes = serde_json::to_vec(&commit).unwrap();
-    (Fingerprint::digest(&bytes), bytes)
-}
-
-fn initialize_base_request(
-    identity: WalIdentityV1,
-    manifest_digest: [u8; 32],
-    page_size: u32,
-    logical_page_count: u32,
-) -> RaftAppRequest {
-    let (decision_id, catalog_commit_bytes) =
-        catalog_commit_bytes(&identity, 1, None, 0, [0; 32], manifest_digest);
+fn initialize_base_request(identity: WalIdentityV1, page_size: u32) -> RaftAppRequest {
     RaftAppRequest::InitializeBase {
         created_at_micros: 0,
         identity,
-        decision_id,
-        catalog_commit_bytes,
-        manifest_digest,
         page_size,
-        logical_page_count,
     }
-}
-
-fn decide_checkpoint_request(
-    identity: WalIdentityV1,
-    previous_decision_id: [u8; 32],
-    revision: u64,
-    head_lsn: u64,
-    head_commit_digest: [u8; 32],
-    manifest_digest: [u8; 32],
-) -> ([u8; 32], RaftAppRequest) {
-    let (decision_id, catalog_commit_bytes) = catalog_commit_bytes(
-        &identity,
-        revision,
-        Some(previous_decision_id),
-        head_lsn,
-        head_commit_digest,
-        manifest_digest,
-    );
-    (
-        decision_id,
-        RaftAppRequest::DecideCheckpoint {
-            identity,
-            decision_id,
-            catalog_commit_bytes,
-            revision,
-            head_lsn,
-            head_commit_digest,
-            manifest_digest,
-        },
-    )
 }
 
 fn apply_response(
@@ -315,7 +250,7 @@ fn region_bootstrap_rejects_inline_commands() {
 }
 
 #[test]
-fn records_are_paged_persisted_and_compacted_after_frozen_checkpoint() {
+fn records_and_receipts_survive_snapshot_and_restart() {
     let path = test_path("paging-gc");
     let first = request(record(0, 1, 1));
     let second = request(record(1, 1, 2));
@@ -336,10 +271,7 @@ fn records_are_paged_persisted_and_compacted_after_frozen_checkpoint() {
         .unwrap();
         runtime
             .block_on(state.apply(vec![
-                entry(
-                    1,
-                    initialize_base_request(identity.clone(), [8; 32], 512, 1),
-                ),
+                entry(1, initialize_base_request(identity.clone(), 512)),
                 entry(
                     2,
                     RaftAppRequest::Commit {
@@ -406,49 +338,6 @@ fn records_are_paged_persisted_and_compacted_after_frozen_checkpoint() {
                 .retained_records,
             2
         );
-        let view = runtime.block_on(state.region_view(&identity)).unwrap();
-        let commit_digest = view.commit_digest;
-        runtime
-            .block_on(state.apply(vec![entry(
-                4,
-                RaftAppRequest::FreezeGeneration {
-                    expected_writer_epoch: 1,
-                    identity: identity.clone(),
-                    expected_head_lsn: 2,
-                    expected_head_commit_digest: commit_digest,
-                    new_generation: 2,
-                },
-            )]))
-            .unwrap();
-        let (decision_id, decide) = decide_checkpoint_request(
-            identity.clone(),
-            view.catalog.sealed.decision_id,
-            2,
-            2,
-            commit_digest,
-            [9; 32],
-        );
-
-        runtime
-            .block_on(state.apply(vec![
-                entry(5, decide),
-                entry(
-                    6,
-                    RaftAppRequest::ConfirmPublished {
-                        identity: identity.clone(),
-                        decision_id,
-                    },
-                ),
-            ]))
-            .unwrap();
-        runtime.block_on(wait_for_gc(&state));
-        let stats = runtime.block_on(state.storage_stats(&identity)).unwrap();
-        assert_eq!(stats.retained_records, 0);
-        assert_eq!(stats.compacted_lsn, 2);
-        assert!(matches!(
-            runtime.block_on(state.records_page(&identity, 0, 1, 1024)),
-            Err(RpcError::HistoryCompacted { compacted_lsn: 2 })
-        ));
         assert!(matches!(
             runtime
                 .block_on(state.commit_status(&first, &request_identity_for_test(&first), 1))
@@ -458,20 +347,6 @@ fn records_are_paged_persisted_and_compacted_after_frozen_checkpoint() {
         runtime.block_on(state.build_snapshot()).unwrap();
     }
 
-    {
-        let database = Arc::new(LocalStore::open(&path).unwrap());
-        let state = PersistentStateMachine::open_existing(database, 1).unwrap();
-        let view = runtime.block_on(state.region_view(&identity)).unwrap();
-        assert_eq!(view.base_lsn, 2);
-        assert_eq!(view.page_size, 512);
-        assert_eq!(
-            runtime
-                .block_on(state.storage_stats(&identity))
-                .unwrap()
-                .retained_records,
-            0
-        );
-    }
     let _ = std::fs::remove_file(path);
 }
 
@@ -508,10 +383,7 @@ fn page_lookup_does_not_resurrect_a_page_after_shrink_and_grow() {
     .unwrap();
     runtime
         .block_on(state.apply(vec![
-            entry(
-                1,
-                initialize_base_request(identity.clone(), [8; 32], 512, 1),
-            ),
+            entry(1, initialize_base_request(identity.clone(), 512)),
             entry(2, RaftAppRequest::Commit { request: first }),
             entry(3, RaftAppRequest::Commit { request: second }),
             entry(4, RaftAppRequest::Commit { request: third }),
@@ -584,10 +456,7 @@ fn snapshot_round_trip_preserves_retained_tail_and_idempotency() {
     .unwrap();
     runtime
         .block_on(source.apply(vec![
-            entry(
-                1,
-                initialize_base_request(identity.clone(), [8; 32], 512, 1),
-            ),
+            entry(1, initialize_base_request(identity.clone(), 512)),
             entry(
                 2,
                 RaftAppRequest::Commit {
@@ -700,98 +569,6 @@ fn snapshot_round_trip_preserves_retained_tail_and_idempotency() {
 }
 
 #[test]
-fn restart_and_raft_snapshot_preserve_frozen_and_active_generations() {
-    let source_path = test_path("frozen-snapshot-source");
-    let destination_path = test_path("frozen-snapshot-destination");
-    let first = request(record(0, 1, 1));
-    let second = request(record(1, 2, 1));
-    let RaftCommandV1::CommitWal(first_record) = RaftCommandV1::decode(&first.command).unwrap();
-    let first_record = *first_record;
-    let identity = first_record.identity.clone();
-    let first_digest = first_record.digest().unwrap();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let mut source = PersistentStateMachine::create(
-        Arc::new(LocalStore::open(&source_path).unwrap()),
-        1,
-        GroupState::region(identity.clone(), &[]).unwrap(),
-    )
-    .unwrap();
-    runtime
-        .block_on(source.apply(vec![
-            entry(
-                1,
-                initialize_base_request(identity.clone(), [8; 32], 512, 1),
-            ),
-            entry(
-                2,
-                RaftAppRequest::Commit {
-                    request: first.clone(),
-                },
-            ),
-            entry(
-                3,
-                RaftAppRequest::FreezeGeneration {
-                    expected_writer_epoch: 1,
-                    identity: identity.clone(),
-                    expected_head_lsn: 1,
-                    expected_head_commit_digest: first_digest,
-                    new_generation: 2,
-                },
-            ),
-            entry(
-                4,
-                RaftAppRequest::Commit {
-                    request: second.clone(),
-                },
-            ),
-        ]))
-        .unwrap();
-    let expected = runtime.block_on(source.region_view(&identity)).unwrap();
-    assert!(expected.frozen_generation.is_some());
-    let snapshot = runtime.block_on(source.build_snapshot()).unwrap();
-    drop(source);
-
-    let reopened =
-        PersistentStateMachine::open_existing(Arc::new(LocalStore::open(&source_path).unwrap()), 1)
-            .unwrap();
-    assert_eq!(
-        runtime.block_on(reopened.region_view(&identity)).unwrap(),
-        expected
-    );
-    drop(reopened);
-
-    let mut destination = PersistentStateMachine::create(
-        Arc::new(LocalStore::open(&destination_path).unwrap()),
-        2,
-        GroupState::region(identity.clone(), &[]).unwrap(),
-    )
-    .unwrap();
-    let meta = snapshot.meta.clone();
-    runtime
-        .block_on(destination.install_snapshot(&meta, snapshot.snapshot))
-        .unwrap();
-    assert_eq!(
-        runtime
-            .block_on(destination.region_view(&identity))
-            .unwrap(),
-        expected
-    );
-    assert_eq!(
-        runtime
-            .block_on(destination.records_page(&identity, 0, 10, 1024 * 1024))
-            .unwrap()
-            .commands,
-        vec![first.command, second.command]
-    );
-    drop(destination);
-    let _ = std::fs::remove_file(source_path);
-    let _ = std::fs::remove_file(destination_path);
-}
-
-#[test]
 fn receipt_window_expires_independently_from_wal_payload() {
     let path = test_path("receipt-window");
     let requests = (0_u64..5)
@@ -816,10 +593,7 @@ fn receipt_window_expires_independently_from_wal_payload() {
             GroupState::region(identity.clone(), &[]).unwrap(),
         )
         .unwrap();
-        let mut entries = vec![entry(
-            1,
-            initialize_base_request(identity.clone(), [8; 32], 512, 1),
-        )];
+        let mut entries = vec![entry(1, initialize_base_request(identity.clone(), 512))];
         entries.extend(requests.iter().enumerate().map(|(index, request)| {
             entry(
                 index as u64 + 2,
@@ -892,7 +666,7 @@ fn receipt_window_expires_independently_from_wal_payload() {
 }
 
 #[test]
-fn one_region_isolates_two_streams_across_restart_and_gc() {
+fn one_region_isolates_two_streams_across_restart() {
     let path = test_path("two-stream-isolation");
     let mut record_a = record(0, 1, 1);
     record_a.identity.db_id = "database-a".to_string();
@@ -928,14 +702,8 @@ fn one_region_isolates_two_streams_across_restart_and_gc() {
         ));
         runtime
             .block_on(state.apply(vec![
-                entry(
-                    1,
-                    initialize_base_request(identity_a.clone(), [0xa1; 32], 512, 1),
-                ),
-                entry(
-                    2,
-                    initialize_base_request(identity_b.clone(), [0xb1; 32], 512, 1),
-                ),
+                entry(1, initialize_base_request(identity_a.clone(), 512)),
+                entry(2, initialize_base_request(identity_b.clone(), 512)),
                 entry(
                     3,
                     RaftAppRequest::Commit {
@@ -985,55 +753,6 @@ fn one_region_isolates_two_streams_across_restart_and_gc() {
                 .commands,
             vec![request_b.command.clone()]
         );
-        let view_a = runtime.block_on(state.region_view(&identity_a)).unwrap();
-        let digest_a = view_a.commit_digest;
-        runtime
-            .block_on(state.apply(vec![entry(
-                5,
-                RaftAppRequest::FreezeGeneration {
-                    expected_writer_epoch: 1,
-                    identity: identity_a.clone(),
-                    expected_head_lsn: 1,
-                    expected_head_commit_digest: digest_a,
-                    new_generation: 2,
-                },
-            )]))
-            .unwrap();
-        let (decision_a, decide_a) = decide_checkpoint_request(
-            identity_a.clone(),
-            view_a.catalog.sealed.decision_id,
-            2,
-            1,
-            digest_a,
-            [0xa2; 32],
-        );
-        runtime
-            .block_on(state.apply(vec![
-                entry(6, decide_a),
-                entry(
-                    7,
-                    RaftAppRequest::ConfirmPublished {
-                        identity: identity_a.clone(),
-                        decision_id: decision_a,
-                    },
-                ),
-            ]))
-            .unwrap();
-        runtime.block_on(wait_for_gc(&state));
-        assert_eq!(
-            runtime
-                .block_on(state.storage_stats(&identity_a))
-                .unwrap()
-                .retained_records,
-            0
-        );
-        assert_eq!(
-            runtime
-                .block_on(state.storage_stats(&identity_b))
-                .unwrap()
-                .retained_records,
-            1
-        );
         assert!(matches!(
             runtime
                 .block_on(state.commit_status(
@@ -1065,15 +784,15 @@ fn one_region_isolates_two_streams_across_restart_and_gc() {
             runtime
                 .block_on(state.region_view(&identity_a))
                 .unwrap()
-                .base_lsn,
+                .commit_lsn,
             1
         );
         assert_eq!(
             runtime
                 .block_on(state.region_view(&identity_b))
                 .unwrap()
-                .base_lsn,
-            0
+                .commit_lsn,
+            1
         );
         assert_eq!(
             runtime
@@ -1087,553 +806,13 @@ fn one_region_isolates_two_streams_across_restart_and_gc() {
 }
 
 #[test]
-fn checkpoint_three_stage_protocol_is_exactly_idempotent_and_rejects_conflicts() {
-    let path = test_path("checkpoint-state-machine");
-    let request = request(record(0, 1, 1));
-    let RaftCommandV1::CommitWal(record) = RaftCommandV1::decode(&request.command).unwrap();
-    let identity = record.identity;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let mut state = PersistentStateMachine::create(
-        Arc::new(LocalStore::open(&path).unwrap()),
-        1,
-        GroupState::region(identity.clone(), &[]).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(
-        apply_response(
-            &runtime,
-            &mut state,
-            1,
-            initialize_base_request(identity.clone(), [2; 32], 512, 1),
-        ),
-        RaftAppResponse::Base(Ok([2; 32]))
-    );
-    assert!(matches!(
-        apply_response(
-            &runtime,
-            &mut state,
-            2,
-            RaftAppRequest::Commit {
-                request: request.clone(),
-            },
-        ),
-        RaftAppResponse::Commit(Ok(_))
-    ));
-    let head = runtime.block_on(state.region_view(&identity)).unwrap();
-    assert!(matches!(
-        apply_response(
-            &runtime,
-            &mut state,
-            3,
-            RaftAppRequest::FreezeGeneration {
-                expected_writer_epoch: 1,
-                identity: identity.clone(),
-                expected_head_lsn: 1,
-                expected_head_commit_digest: head.commit_digest,
-                new_generation: 2,
-            },
-        ),
-        RaftAppResponse::GenerationFrozen(Ok(_))
-    ));
-    let (decision_id, decide) = decide_checkpoint_request(
-        identity.clone(),
-        head.catalog.sealed.decision_id,
-        2,
-        1,
-        head.commit_digest,
-        [4; 32],
-    );
-    let (_conflicting_id, conflicting_decide) = decide_checkpoint_request(
-        identity.clone(),
-        head.catalog.sealed.decision_id,
-        2,
-        1,
-        head.commit_digest,
-        [5; 32],
-    );
-    let mut same_id_different_bytes = conflicting_decide.clone();
-    let RaftAppRequest::DecideCheckpoint {
-        decision_id: conflicting_request_id,
-        ..
-    } = &mut same_id_different_bytes
-    else {
-        unreachable!()
-    };
-    *conflicting_request_id = decision_id;
-
-    assert_eq!(
-        apply_response(&runtime, &mut state, 4, decide.clone()),
-        RaftAppResponse::Decision(Ok(decision_id))
-    );
-    assert_eq!(
-        apply_response(&runtime, &mut state, 5, decide),
-        RaftAppResponse::Decision(Ok(decision_id))
-    );
-    assert!(matches!(
-        apply_response(&runtime, &mut state, 6, same_id_different_bytes),
-        RaftAppResponse::Decision(Err(RpcError::Rejected(_)))
-    ));
-    assert!(matches!(
-        apply_response(&runtime, &mut state, 7, conflicting_decide),
-        RaftAppResponse::Decision(Err(RpcError::Rejected(_)))
-    ));
-    assert!(matches!(
-        apply_response(
-            &runtime,
-            &mut state,
-            8,
-            RaftAppRequest::ConfirmPublished {
-                identity: identity.clone(),
-                decision_id: [7; 32],
-            },
-        ),
-        RaftAppResponse::Published(Err(RpcError::Rejected(_)))
-    ));
-    for index in [9, 10] {
-        assert_eq!(
-            apply_response(
-                &runtime,
-                &mut state,
-                index,
-                RaftAppRequest::ConfirmPublished {
-                    identity: identity.clone(),
-                    decision_id,
-                },
-            ),
-            RaftAppResponse::Published(Ok(decision_id))
-        );
-    }
-    assert_eq!(
-        apply_response(
-            &runtime,
-            &mut state,
-            11,
-            RaftAppRequest::ConfirmPublished {
-                identity: identity.clone(),
-                decision_id,
-            },
-        ),
-        RaftAppResponse::Published(Ok(decision_id))
-    );
-    runtime.block_on(wait_for_gc(&state));
-    drop(state);
-    let _ = std::fs::remove_file(path);
-}
-
-#[test]
-fn frozen_checkpoint_allows_active_commits_and_confirms_without_moving_head() {
-    let path = test_path("frozen-checkpoint-pipeline");
-    let first = request(record(0, 1, 1));
-    let second = request(record(1, 2, 1));
-    let third = request(record(2, 2, 2));
-    let RaftCommandV1::CommitWal(first_record) = RaftCommandV1::decode(&first.command).unwrap();
-    let first_record = *first_record;
-    let identity = first_record.identity.clone();
-    let first_digest = first_record.digest().unwrap();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let mut state = PersistentStateMachine::create(
-        Arc::new(LocalStore::open(&path).unwrap()),
-        1,
-        GroupState::region(identity.clone(), &[]).unwrap(),
-    )
-    .unwrap();
-    assert!(matches!(
-        apply_response(
-            &runtime,
-            &mut state,
-            1,
-            initialize_base_request(identity.clone(), [8; 32], 512, 1),
-        ),
-        RaftAppResponse::Base(Ok(_))
-    ));
-    assert!(matches!(
-        apply_response(
-            &runtime,
-            &mut state,
-            2,
-            RaftAppRequest::Commit {
-                request: first.clone(),
-            },
-        ),
-        RaftAppResponse::Commit(Ok(_))
-    ));
-    let frozen = match apply_response(
-        &runtime,
-        &mut state,
-        3,
-        RaftAppRequest::FreezeGeneration {
-            expected_writer_epoch: 1,
-            identity: identity.clone(),
-            expected_head_lsn: 1,
-            expected_head_commit_digest: first_digest,
-            new_generation: 2,
-        },
-    ) {
-        RaftAppResponse::GenerationFrozen(Ok(frozen)) => frozen,
-        response => panic!("unexpected freeze response: {response:?}"),
-    };
-    assert_eq!((frozen.start_lsn, frozen.end_lsn), (0, 1));
-    assert!(matches!(
-        apply_response(
-            &runtime,
-            &mut state,
-            4,
-            RaftAppRequest::Commit {
-                request: second.clone(),
-            },
-        ),
-        RaftAppResponse::Commit(Ok(_))
-    ));
-
-    let view = runtime.block_on(state.region_view(&identity)).unwrap();
-    let (decision_id, decide) = decide_checkpoint_request(
-        identity.clone(),
-        view.catalog.sealed.decision_id,
-        2,
-        frozen.end_lsn,
-        frozen.end_commit_digest,
-        [9; 32],
-    );
-    assert!(matches!(
-        apply_response(&runtime, &mut state, 5, decide),
-        RaftAppResponse::Decision(Ok(id)) if id == decision_id
-    ));
-    // A pending decision binds the immutable frozen generation, not the
-    // active writer head, so new commits must remain available.
-    assert!(matches!(
-        apply_response(
-            &runtime,
-            &mut state,
-            6,
-            RaftAppRequest::Commit {
-                request: third.clone(),
-            },
-        ),
-        RaftAppResponse::Commit(Ok(_))
-    ));
-    let before_confirm = runtime.block_on(state.region_view(&identity)).unwrap();
-    assert_eq!(before_confirm.commit_lsn, 3);
-    assert_eq!(before_confirm.generation_start_lsn, 1);
-    assert_eq!(before_confirm.frozen_generation, Some(frozen.clone()));
-
-    assert!(matches!(
-        apply_response(
-            &runtime,
-            &mut state,
-            7,
-            RaftAppRequest::ConfirmPublished {
-                identity: identity.clone(),
-                decision_id,
-            },
-        ),
-        RaftAppResponse::Published(Ok(id)) if id == decision_id
-    ));
-    let after_confirm = runtime.block_on(state.region_view(&identity)).unwrap();
-    assert_eq!((after_confirm.base_lsn, after_confirm.archived_lsn), (1, 1));
-    assert_eq!(after_confirm.commit_lsn, 3);
-    assert_eq!(after_confirm.wal_generation, 2);
-    assert_eq!(after_confirm.generation_start_lsn, 1);
-    assert!(after_confirm.frozen_generation.is_none());
-    assert_eq!(after_confirm.catalog.sealed.decision_id, decision_id);
-    assert!(after_confirm.catalog.pending_decision.is_none());
-    runtime.block_on(wait_for_gc(&state));
-    let tail = runtime
-        .block_on(state.records_page(&identity, 1, 10, 1024 * 1024))
-        .unwrap();
-    assert_eq!(tail.commands, vec![second.command, third.command]);
-    runtime.block_on(state.build_snapshot()).unwrap();
-    drop(state);
-    let reopened =
-        PersistentStateMachine::open_existing(Arc::new(LocalStore::open(&path).unwrap()), 1)
-            .unwrap();
-    let reopened_view = runtime.block_on(reopened.region_view(&identity)).unwrap();
-    assert_eq!(reopened_view, after_confirm);
-    drop(reopened);
-    let _ = std::fs::remove_file(path);
-}
-
-#[test]
-fn active_commit_continues_while_frozen_checkpoint_is_pending() {
-    let path = test_path("checkpoint-pending-allows-active-commit");
-    let first = request(record(0, 1, 1));
-    let second = request(record(1, 2, 1));
-    let RaftCommandV1::CommitWal(record) = RaftCommandV1::decode(&first.command).unwrap();
-    let identity = record.identity;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let mut state = PersistentStateMachine::create(
-        Arc::new(LocalStore::open(&path).unwrap()),
-        1,
-        GroupState::region(identity.clone(), &[]).unwrap(),
-    )
-    .unwrap();
-    assert!(matches!(
-        apply_response(
-            &runtime,
-            &mut state,
-            1,
-            initialize_base_request(identity.clone(), [2; 32], 512, 1),
-        ),
-        RaftAppResponse::Base(Ok(_))
-    ));
-    assert!(matches!(
-        apply_response(
-            &runtime,
-            &mut state,
-            2,
-            RaftAppRequest::Commit {
-                request: first.clone(),
-            },
-        ),
-        RaftAppResponse::Commit(Ok(_))
-    ));
-    let view = runtime.block_on(state.region_view(&identity)).unwrap();
-    assert!(matches!(
-        apply_response(
-            &runtime,
-            &mut state,
-            3,
-            RaftAppRequest::FreezeGeneration {
-                expected_writer_epoch: 1,
-                identity: identity.clone(),
-                expected_head_lsn: view.commit_lsn,
-                expected_head_commit_digest: view.commit_digest,
-                new_generation: 2,
-            },
-        ),
-        RaftAppResponse::GenerationFrozen(Ok(_))
-    ));
-    let (decision_id, decide) = decide_checkpoint_request(
-        identity.clone(),
-        view.catalog.sealed.decision_id,
-        2,
-        view.commit_lsn,
-        view.commit_digest,
-        [4; 32],
-    );
-    assert_eq!(
-        apply_response(&runtime, &mut state, 4, decide),
-        RaftAppResponse::Decision(Ok(decision_id))
-    );
-    assert!(matches!(
-        apply_response(
-            &runtime,
-            &mut state,
-            5,
-            RaftAppRequest::Commit {
-                request: second.clone(),
-            },
-        ),
-        RaftAppResponse::Commit(Ok(_))
-    ));
-    assert_eq!(
-        runtime
-            .block_on(state.region_view(&identity))
-            .unwrap()
-            .commit_lsn,
-        2
-    );
-    assert_eq!(
-        apply_response(
-            &runtime,
-            &mut state,
-            6,
-            RaftAppRequest::ConfirmPublished {
-                identity: identity.clone(),
-                decision_id,
-            },
-        ),
-        RaftAppResponse::Published(Ok(decision_id))
-    );
-    assert_eq!(
-        runtime
-            .block_on(state.region_view(&identity))
-            .unwrap()
-            .commit_lsn,
-        2
-    );
-    drop(state);
-    let _ = std::fs::remove_file(path);
-}
-
-#[test]
-fn snapshot_and_restart_preserve_independent_pending_and_sealed_catalogs() {
-    let source_path = test_path("catalog-transitions-source");
-    let destination_path = test_path("catalog-transitions-destination");
-    let mut record_a = record(0, 1, 1);
-    record_a.identity.db_id = "pending-db".to_string();
-    let identity_a = record_a.identity.clone();
-    let request_a = request(record_a);
-    let mut record_b = record(0, 1, 1);
-    record_b.identity.db_id = "published-db".to_string();
-    record_b.identity.timeline_id = "published".to_string();
-    record_b.identity.placement_epoch = identity_a.placement_epoch.saturating_add(5);
-    let identity_b = record_b.identity.clone();
-    let request_b = request(record_b);
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let mut source = PersistentStateMachine::create(
-        Arc::new(LocalStore::open(&source_path).unwrap()),
-        1,
-        GroupState::region(identity_a.clone(), &[]).unwrap(),
-    )
-    .unwrap();
-    runtime
-        .block_on(source.apply(vec![
-            entry(
-                1,
-                initialize_base_request(identity_a.clone(), [0xa1; 32], 512, 1),
-            ),
-            entry(
-                2,
-                initialize_base_request(identity_b.clone(), [0xb1; 32], 512, 1),
-            ),
-            entry(3, RaftAppRequest::Commit { request: request_a }),
-            entry(4, RaftAppRequest::Commit { request: request_b }),
-        ]))
-        .unwrap();
-    let mut stale_identity_a = identity_a.clone();
-    stale_identity_a.placement_epoch = identity_a.placement_epoch.saturating_add(1);
-    assert_eq!(
-        runtime.block_on(source.region_view(&stale_identity_a)),
-        Err(RpcError::StalePlacement {
-            current_epoch: identity_a.placement_epoch,
-        })
-    );
-    let mut stale_record_a = record(1, 2, 2);
-    stale_record_a.identity = stale_identity_a;
-    assert_eq!(
-        apply_response(
-            &runtime,
-            &mut source,
-            5,
-            RaftAppRequest::Commit {
-                request: request(stale_record_a),
-            },
-        ),
-        RaftAppResponse::Commit(Err(RpcError::StalePlacement {
-            current_epoch: identity_a.placement_epoch,
-        }))
-    );
-    assert_eq!(
-        runtime
-            .block_on(source.region_view(&identity_b))
-            .unwrap()
-            .commit_lsn,
-        1
-    );
-    let view_a = runtime.block_on(source.region_view(&identity_a)).unwrap();
-    let view_b = runtime.block_on(source.region_view(&identity_b)).unwrap();
-    let digest_a = view_a.commit_digest;
-    let digest_b = view_b.commit_digest;
-    let (decision_a, decide_a) = decide_checkpoint_request(
-        identity_a.clone(),
-        view_a.catalog.sealed.decision_id,
-        2,
-        1,
-        digest_a,
-        [0xa3; 32],
-    );
-    let (decision_b, decide_b) = decide_checkpoint_request(
-        identity_b.clone(),
-        view_b.catalog.sealed.decision_id,
-        2,
-        1,
-        digest_b,
-        [0xb3; 32],
-    );
-    runtime
-        .block_on(source.apply(vec![
-            entry(
-                6,
-                RaftAppRequest::FreezeGeneration {
-                    expected_writer_epoch: 1,
-                    identity: identity_a.clone(),
-                    expected_head_lsn: 1,
-                    expected_head_commit_digest: digest_a,
-                    new_generation: 2,
-                },
-            ),
-            entry(
-                7,
-                RaftAppRequest::FreezeGeneration {
-                    expected_writer_epoch: 1,
-                    identity: identity_b.clone(),
-                    expected_head_lsn: 1,
-                    expected_head_commit_digest: digest_b,
-                    new_generation: 2,
-                },
-            ),
-            entry(8, decide_a),
-            entry(9, decide_b),
-            entry(
-                10,
-                RaftAppRequest::ConfirmPublished {
-                    identity: identity_b.clone(),
-                    decision_id: decision_b,
-                },
-            ),
-        ]))
-        .unwrap();
-
-    let assert_transitions = |state: &PersistentStateMachine| {
-        let view_a = runtime.block_on(state.region_view(&identity_a)).unwrap();
-        let view_b = runtime.block_on(state.region_view(&identity_b)).unwrap();
-        assert_eq!(
-            view_a
-                .catalog
-                .pending_decision
-                .as_ref()
-                .map(|decision| decision.decision_id),
-            Some(decision_a)
-        );
-        assert!(view_b.catalog.pending_decision.is_none());
-        assert_eq!(view_b.catalog.sealed.decision_id, decision_b);
-    };
-    assert_transitions(&source);
-    let snapshot = runtime.block_on(source.build_snapshot()).unwrap();
-    drop(source);
-
-    let reopened =
-        PersistentStateMachine::open_existing(Arc::new(LocalStore::open(&source_path).unwrap()), 1)
-            .unwrap();
-    assert_transitions(&reopened);
-    drop(reopened);
-
-    let mut destination = PersistentStateMachine::create(
-        Arc::new(LocalStore::open(&destination_path).unwrap()),
-        2,
-        GroupState::region(identity_a.clone(), &[]).unwrap(),
-    )
-    .unwrap();
-    let meta = snapshot.meta.clone();
-    runtime
-        .block_on(destination.install_snapshot(&meta, snapshot.snapshot))
-        .unwrap();
-    assert_transitions(&destination);
-    drop(destination);
-    let _ = std::fs::remove_file(source_path);
-    let _ = std::fs::remove_file(destination_path);
-}
-
-#[test]
 fn corrupt_state_stops_the_failing_entry_without_undoing_prior_entries() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
 
-    for corruption in ["head", "receipt", "catalog"] {
+    for corruption in ["head", "receipt"] {
         let path = test_path(corruption);
         let request_a = request(record(0, 1, 1));
         let RaftCommandV1::CommitWal(record) = RaftCommandV1::decode(&request_a.command).unwrap();
@@ -1650,7 +829,7 @@ fn corrupt_state_stops_the_failing_entry_without_undoing_prior_entries() {
         runtime
             .block_on(state.apply(vec![entry(
                 1,
-                initialize_base_request(identity_a.clone(), [2; 32], 512, 1),
+                initialize_base_request(identity_a.clone(), 512),
             )]))
             .unwrap();
         if corruption != "head" {
@@ -1664,22 +843,6 @@ fn corrupt_state_stops_the_failing_entry_without_undoing_prior_entries() {
                 .unwrap();
         }
         let before = runtime.block_on(state.last_applied_index());
-        let catalog_decide = if corruption == "catalog" {
-            let view = runtime.block_on(state.region_view(&identity_a)).unwrap();
-            Some(
-                decide_checkpoint_request(
-                    identity_a.clone(),
-                    view.catalog.sealed.decision_id,
-                    2,
-                    1,
-                    view.commit_digest,
-                    [4; 32],
-                )
-                .1,
-            )
-        } else {
-            None
-        };
         let stream = StreamKeyV1::from(&identity_a);
         match corruption {
             "head" => {
@@ -1690,29 +853,16 @@ fn corrupt_state_stops_the_failing_entry_without_undoing_prior_entries() {
                 REGION_RECEIPT_TABLE,
                 &stream_record_key(&stream, 1).unwrap(),
             ),
-            "catalog" => corrupt_table_value(
-                &state,
-                DB_CATALOG_TABLE,
-                &encode_stream_key(&stream).unwrap(),
-            ),
             _ => unreachable!(),
         }
-        let failing_request = match corruption {
-            "head" => RaftAppRequest::Commit {
-                request: request_a.clone(),
-            },
-            "receipt" => RaftAppRequest::Commit {
-                request: request_a.clone(),
-            },
-            "catalog" => catalog_decide.unwrap(),
-            _ => unreachable!(),
-        };
         let result = runtime.block_on(state.apply(vec![
+            entry(before + 1, initialize_base_request(identity_b.clone(), 512)),
             entry(
-                before + 1,
-                initialize_base_request(identity_b.clone(), [6; 32], 512, 1),
+                before + 2,
+                RaftAppRequest::Commit {
+                    request: request_a.clone(),
+                },
             ),
-            entry(before + 2, failing_request),
         ]));
         assert!(result.is_err(), "{corruption} corruption must stop apply");
         assert_eq!(runtime.block_on(state.last_applied_index()), before + 1);
@@ -1896,10 +1046,7 @@ fn archive_pending_survives_raft_snapshot_and_confirm_keeps_base_behind_head() {
     .unwrap();
     runtime
         .block_on(state.apply(vec![
-            entry(
-                1,
-                initialize_base_request(identity.clone(), [1; 32], 512, 1),
-            ),
+            entry(1, initialize_base_request(identity.clone(), 512)),
             entry(
                 2,
                 RaftAppRequest::Commit {
@@ -2048,22 +1195,6 @@ fn archive_pending_survives_raft_snapshot_and_confirm_keeps_base_behind_head() {
             .len(),
         2
     );
-    let response = runtime
-        .block_on(target.apply(vec![entry(
-            11,
-            RaftAppRequest::FreezeGeneration {
-                expected_writer_epoch: 1,
-                identity: identity.clone(),
-                expected_head_lsn: view.commit_lsn,
-                expected_head_commit_digest: view.commit_digest,
-                new_generation: 2,
-            },
-        )]))
-        .unwrap();
-    assert!(matches!(
-        decode_response(&response[0]).unwrap(),
-        RaftAppResponse::GenerationFrozen(Err(_))
-    ));
     runtime.block_on(target.build_snapshot()).unwrap();
     drop(target);
     drop(state);
@@ -2163,10 +1294,7 @@ fn confirmed_journal_pruning_preserves_live_tail_and_replays_an_older_snapshot()
     state.gc.signals.cancelled.store(true, Ordering::Release);
     runtime
         .block_on(state.apply(vec![
-            entry(
-                1,
-                initialize_base_request(identity.clone(), [1; 32], 512, 1),
-            ),
+            entry(1, initialize_base_request(identity.clone(), 512)),
             entry(
                 2,
                 RaftAppRequest::Commit {
@@ -2324,10 +1452,7 @@ fn record_gc_does_not_apply_a_marker_captured_before_snapshot_installation() {
     state.gc.signals.cancelled.store(true, Ordering::Release);
     runtime
         .block_on(state.apply(vec![
-            entry(
-                1,
-                initialize_base_request(identity.clone(), [1; 32], 512, 1),
-            ),
+            entry(1, initialize_base_request(identity.clone(), 512)),
             entry(
                 2,
                 RaftAppRequest::Commit {
@@ -2426,10 +1551,7 @@ fn journal_backlog_rejection_does_not_publish_any_part_of_a_commit() {
     .unwrap();
     runtime
         .block_on(state.apply(vec![
-            entry(
-                1,
-                initialize_base_request(identity.clone(), [1; 32], 512, 1),
-            ),
+            entry(1, initialize_base_request(identity.clone(), 512)),
             entry(2, RaftAppRequest::Commit { request: first }),
         ]))
         .unwrap();
@@ -2491,7 +1613,7 @@ fn journal_cumulative_archived_bytes_can_exceed_backlog_budget() {
     runtime
         .block_on(state.apply(vec![entry(
             1,
-            initialize_base_request(identity.clone(), [1; 32], 65536, 1),
+            initialize_base_request(identity.clone(), 65536),
         )]))
         .unwrap();
     let mut index = 2u64;
@@ -2621,7 +1743,7 @@ fn client_receipt_snapshot_expiry_and_wal_atomicity() {
         &runtime,
         &mut state,
         1,
-        initialize_base_request(identity.clone(), [1; 32], record.page_size, 1),
+        initialize_base_request(identity.clone(), record.page_size),
     );
     let token = RequestToken {
         id: new_key(now).unwrap(),
@@ -2744,10 +1866,7 @@ fn snapshot_mvcc_view_stays_consistent_while_new_commits_are_applied() {
     .unwrap();
     runtime
         .block_on(machine.apply(vec![
-            entry(
-                1,
-                initialize_base_request(identity.clone(), [8; 32], 512, 1),
-            ),
+            entry(1, initialize_base_request(identity.clone(), 512)),
             entry(
                 2,
                 RaftAppRequest::Commit {

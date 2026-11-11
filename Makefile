@@ -1,4 +1,5 @@
 CARGO ?= cargo
+export GRANATUM_BASE_DISK_CACHE_BYTES ?= 1073741824
 
 .PHONY: build check-structure test test-all test-full test-chaos test-failpoints test-sqltests test-upstream-sqlite test-minio test-journal-s3 test-journal-failpoints test-journal-cumulative test-compaction-failpoints fmt clippy clean
 

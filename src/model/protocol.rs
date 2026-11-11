@@ -3,16 +3,14 @@ use crate::model::objects::Fingerprint;
 pub const ENVELOPE_SIZE: usize = 24;
 const WAL_FRAME_HEADER_SIZE: usize = 24;
 pub const MAX_RECORD_BYTES: usize = 64 * 1024 * 1024;
-/// The hard bound keeps both the frozen checkpoint input and the active
-/// generation finite when an operator delays an explicit checkpoint.
+/// Hard bound on committed bytes in a single SQLite WAL session.
 pub const MAX_CHECKPOINT_GENERATION_BYTES: u64 = 128 * 1024 * 1024;
 /// Product limit for one logical SQLite database. The bound is evaluated from
 /// the committed SQLite page size and page count, not from local sparse-file
 /// allocation, so every protocol entry point enforces the same 100 GiB limit.
 pub const MAX_LOGICAL_DATABASE_BYTES: u64 = 100 * 1024 * 1024 * 1024;
-pub const CATALOG_FORMAT_VERSION: u32 = 4;
 const WAL_RECORD_MAGIC: [u8; 8] = *b"WALTXN1\0";
-const SNAPSHOT_MAGIC: [u8; 8] = *b"SHARDSN2";
+const SNAPSHOT_MAGIC: [u8; 8] = *b"SHARDSN3";
 const FORMAT_VERSION: u32 = 4;
 
 pub fn validate_logical_database_size(page_size: u32, page_count: u32) -> Result<(), String> {
@@ -55,23 +53,6 @@ pub struct StreamKeyV1 {
     pub timeline_id: String,
 }
 
-/// Canonical immutable catalog commit persisted as `rN.json` in object
-/// storage. Region Raft stores the exact serialized bytes and verifies this
-/// schema so a decision id cannot be an opaque, caller-invented digest.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CatalogCommitV1 {
-    pub format_version: u32,
-    pub revision: u64,
-    pub previous_revision: Option<u64>,
-    pub previous_commit_key: Option<String>,
-    pub previous_commit_digest: Option<String>,
-    pub manifest_key: String,
-    pub manifest_digest: String,
-    pub archived_lsn: u64,
-    pub archived_commit_digest: String,
-}
-
 pub fn stream_object_namespace(identity: &WalIdentityV1) -> String {
     stream_key_object_namespace(&StreamKeyV1::from(identity))
 }
@@ -87,21 +68,6 @@ pub fn stream_key_object_namespace(stream: &StreamKeyV1) -> String {
         "tenants/{}/streams/{}",
         hex::encode(tenant_digest),
         hex::encode(stream_digest)
-    )
-}
-
-pub fn catalog_commit_object_key(identity: &WalIdentityV1, revision: u64) -> String {
-    format!(
-        "{}/catalog/commits/r{revision:020}.json",
-        stream_object_namespace(identity)
-    )
-}
-
-pub fn manifest_object_key(identity: &WalIdentityV1, digest: [u8; 32]) -> String {
-    format!(
-        "{}/manifests/{}.json",
-        stream_object_namespace(identity),
-        hex::encode(digest)
     )
 }
 
@@ -799,33 +765,6 @@ pub enum RaftCommandV1 {
     CommitWal(Box<WalTxnRecordV1>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct FrozenGenerationV1 {
-    pub wal_generation: u64,
-    pub start_lsn: u64,
-    pub end_lsn: u64,
-    pub end_commit_digest: [u8; 32],
-    pub writer_epoch: u64,
-    pub page_size: u32,
-    pub logical_page_count: u32,
-    pub command_bytes: u64,
-}
-
-impl FrozenGenerationV1 {
-    pub fn validate(&self) -> Result<(), String> {
-        if self.wal_generation == 0
-            || self.start_lsn >= self.end_lsn
-            || self.end_commit_digest == [0; 32]
-            || self.writer_epoch == 0
-            || self.command_bytes == 0
-            || self.command_bytes > MAX_CHECKPOINT_GENERATION_BYTES
-        {
-            return Err("frozen WAL generation contains invalid metadata".to_string());
-        }
-        validate_logical_database_size(self.page_size, self.logical_page_count)
-    }
-}
-
 impl RaftCommandV1 {
     // WAL is the only command payload. Its envelope already supplies magic
     // and length; an outer command envelope duplicates the same work.
@@ -853,8 +792,6 @@ pub struct ShardStateV1 {
     pub generation_start_lsn: u64,
     pub generation_start_page_count: u32,
     pub wal_session_command_bytes: u64,
-    pub generation_command_bytes: u64,
-    pub frozen_generation: Option<FrozenGenerationV1>,
     pub last_frame: u32,
     pub wal_salt: [u8; 8],
     pub checksum_end: [u32; 2],
@@ -880,8 +817,6 @@ impl ShardStateV1 {
             generation_start_lsn: 0,
             generation_start_page_count: 0,
             wal_session_command_bytes: 0,
-            generation_command_bytes: 0,
-            frozen_generation: None,
             last_frame: 0,
             wal_salt: [0; 8],
             checksum_end: [0; 2],
@@ -945,60 +880,6 @@ impl ShardStateV1 {
         self.commit_wal_validated(wal.record(), wal.encoded.len(), wal.digest)
     }
 
-    pub fn freeze_generation(
-        &mut self,
-        expected_head_lsn: u64,
-        expected_head_commit_digest: [u8; 32],
-        new_generation: u64,
-    ) -> Result<FrozenGenerationV1, String> {
-        if let Some(frozen) = &self.frozen_generation {
-            if frozen.end_lsn == expected_head_lsn
-                && frozen.end_commit_digest == expected_head_commit_digest
-                && self.wal_generation == new_generation
-            {
-                return Ok(frozen.clone());
-            }
-            return Err("another WAL generation is already frozen".to_string());
-        }
-        if self.base_lsn != self.archived_lsn
-            || self.commit_lsn == self.base_lsn
-            || self.commit_lsn != expected_head_lsn
-            || self.commit_digest != expected_head_commit_digest
-            || new_generation != self.wal_generation.saturating_add(1)
-            || self.generation_command_bytes == 0
-        {
-            return Err(
-                "freeze requires the current unarchived generation head and next generation"
-                    .to_string(),
-            );
-        }
-        let frozen = FrozenGenerationV1 {
-            wal_generation: self.wal_generation,
-            // Storage compaction always consumes the complete interval since
-            // the installed base. Local WAL session rotations are independent
-            // and may have advanced generation_start_lsn many times.
-            start_lsn: self.base_lsn,
-            end_lsn: self.commit_lsn,
-            end_commit_digest: self.commit_digest,
-            writer_epoch: self.writer_epoch,
-            page_size: self.page_size,
-            logical_page_count: self.logical_page_count,
-            command_bytes: self.generation_command_bytes,
-        };
-        frozen.validate()?;
-        self.frozen_generation = Some(frozen.clone());
-        self.wal_generation = new_generation;
-        self.generation_start_lsn = self.commit_lsn;
-        self.generation_start_page_count = self.logical_page_count;
-        self.wal_session_command_bytes = 0;
-        self.generation_command_bytes = 0;
-        self.last_frame = 0;
-        self.wal_salt = [0; 8];
-        self.checksum_end = [0; 2];
-        self.validate()?;
-        Ok(frozen)
-    }
-
     /// Start a fresh local SQLite WAL session without archiving or compacting
     /// the retained Region journal. This is a cheap metadata transition used
     /// only between SQLite connections, after the old WAL/SHM handles closed.
@@ -1007,11 +888,6 @@ impl ShardStateV1 {
         expected_head_lsn: u64,
         expected_head_commit_digest: [u8; 32],
     ) -> Result<u64, String> {
-        if self.frozen_generation.is_some() {
-            return Err(
-                "cannot rotate the active WAL while compaction publication is pending".to_string(),
-            );
-        }
         if self.commit_lsn == self.generation_start_lsn {
             if self.commit_lsn == expected_head_lsn
                 && self.commit_digest == expected_head_commit_digest
@@ -1032,30 +908,6 @@ impl ShardStateV1 {
         self.checksum_end = [0; 2];
         self.validate()?;
         Ok(self.generation_start_lsn)
-    }
-
-    pub fn install_frozen_checkpoint(
-        &mut self,
-        manifest_digest: [u8; 32],
-    ) -> Result<FrozenGenerationV1, String> {
-        let frozen = self
-            .frozen_generation
-            .clone()
-            .ok_or_else(|| "database has no frozen WAL generation".to_string())?;
-        if manifest_digest == [0; 32]
-            || frozen.start_lsn != self.base_lsn
-            || frozen.end_lsn > self.generation_start_lsn
-            || frozen.wal_generation >= self.wal_generation
-        {
-            return Err("frozen checkpoint does not match the active Region base".to_string());
-        }
-        self.base_lsn = frozen.end_lsn;
-        self.archived_lsn = frozen.end_lsn;
-        self.archived_commit_digest = frozen.end_commit_digest;
-        self.base_manifest_digest = manifest_digest;
-        self.frozen_generation = None;
-        self.validate()?;
-        Ok(frozen)
     }
 
     pub fn initialize_base(
@@ -1106,10 +958,6 @@ impl ShardStateV1 {
         command_bytes: usize,
         digest: [u8; 32],
     ) -> Result<(), String> {
-        let next_generation_bytes = self
-            .generation_command_bytes
-            .checked_add(command_bytes as u64)
-            .ok_or_else(|| "WAL generation byte budget overflow".to_string())?;
         let next_session_bytes = self
             .wal_session_command_bytes
             .checked_add(command_bytes as u64)
@@ -1165,7 +1013,6 @@ impl ShardStateV1 {
         self.commit_lsn = record.commit_lsn;
         self.commit_digest = digest;
         self.wal_session_command_bytes = next_session_bytes;
-        self.generation_command_bytes = next_generation_bytes;
         self.last_frame = record.end_frame;
         self.wal_salt = record.wal_salt;
         self.checksum_end = record.checksum_end;
@@ -1194,22 +1041,6 @@ impl ShardStateV1 {
             || (self.generation_start_lsn < self.commit_lsn && self.wal_session_command_bytes == 0)
         {
             return Err("WAL generation byte budget disagrees with Region watermarks".to_string());
-        }
-        if let Some(frozen) = &self.frozen_generation {
-            frozen.validate()?;
-            if self.base_lsn != self.archived_lsn
-                || frozen.start_lsn != self.base_lsn
-                || frozen.end_lsn > self.generation_start_lsn
-                || frozen.end_lsn > self.commit_lsn
-                || frozen.end_commit_digest == [0; 32]
-                || frozen.writer_epoch > self.writer_epoch
-                || frozen.wal_generation >= self.wal_generation
-                || frozen.page_size != self.page_size
-                || (frozen.end_lsn == self.commit_lsn
-                    && frozen.end_commit_digest != self.commit_digest)
-            {
-                return Err("frozen WAL generation disagrees with Region state".to_string());
-            }
         }
         if self.commit_lsn == 0 {
             let uninitialized = self.page_size == 0
@@ -1247,21 +1078,6 @@ impl ShardStateV1 {
         }
         put_u32(&mut body, self.generation_start_page_count);
         put_u64(&mut body, self.wal_session_command_bytes);
-        put_u64(&mut body, self.generation_command_bytes);
-        match &self.frozen_generation {
-            Some(frozen) => {
-                put_u32(&mut body, 1);
-                put_u64(&mut body, frozen.wal_generation);
-                put_u64(&mut body, frozen.start_lsn);
-                put_u64(&mut body, frozen.end_lsn);
-                body.extend_from_slice(&frozen.end_commit_digest);
-                put_u64(&mut body, frozen.writer_epoch);
-                put_u32(&mut body, frozen.page_size);
-                put_u32(&mut body, frozen.logical_page_count);
-                put_u64(&mut body, frozen.command_bytes);
-            }
-            None => put_u32(&mut body, 0),
-        }
         put_u32(&mut body, self.last_frame);
         body.extend_from_slice(&self.wal_salt);
         put_u32(&mut body, self.checksum_end[0]);
@@ -1294,21 +1110,6 @@ impl ShardStateV1 {
         let generation_start_lsn = cursor.u64()?;
         let generation_start_page_count = cursor.u32()?;
         let wal_session_command_bytes = cursor.u64()?;
-        let generation_command_bytes = cursor.u64()?;
-        let frozen_generation = match cursor.u32()? {
-            0 => None,
-            1 => Some(FrozenGenerationV1 {
-                wal_generation: cursor.u64()?,
-                start_lsn: cursor.u64()?,
-                end_lsn: cursor.u64()?,
-                end_commit_digest: cursor.array()?,
-                writer_epoch: cursor.u64()?,
-                page_size: cursor.u32()?,
-                logical_page_count: cursor.u32()?,
-                command_bytes: cursor.u64()?,
-            }),
-            value => return Err(format!("unknown frozen generation marker {value}")),
-        };
         let last_frame = cursor.u32()?;
         let wal_salt = cursor.array()?;
         let checksum_end = [cursor.u32()?, cursor.u32()?];
@@ -1349,8 +1150,6 @@ impl ShardStateV1 {
             generation_start_lsn,
             generation_start_page_count,
             wal_session_command_bytes,
-            generation_command_bytes,
-            frozen_generation,
             last_frame,
             wal_salt,
             checksum_end,

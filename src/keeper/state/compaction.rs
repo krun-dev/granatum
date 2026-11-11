@@ -52,7 +52,7 @@ impl PersistentStateMachine {
             let (key, value) = row.map_err(|e| e.to_string())?;
             let head: ShardStateV1 =
                 bincode::deserialize(value.value()).map_err(|e| e.to_string())?;
-            if head.archived_lsn > head.base_lsn && head.frozen_generation.is_none() {
+            if head.archived_lsn > head.base_lsn {
                 if after
                     .as_ref()
                     .is_none_or(|after| key.value() > after.as_slice())
@@ -75,9 +75,6 @@ impl PersistentStateMachine {
         let GroupState::Region(region) = &state.group else {
             return Err("Meta has no page compaction".into());
         };
-        if region.journal.checkpoint_used {
-            return Err("compaction requires current Journal history".into());
-        }
         let stream = Self::validate_region_identity(region, identity).map_err(|e| e.to_string())?;
         let head = self
             .load_head(&stream)
@@ -139,9 +136,7 @@ impl PersistentStateMachine {
             }
             return Err(RpcError::Rejected("a compaction plan is already pending".into()).into());
         }
-        if head.frozen_generation.is_some()
-            || region.journal.checkpoint_used
-            || plan.identity != head.identity
+        if plan.identity != head.identity
             || plan.timeline_epoch != head.writer_epoch
             || plan.expected_base
                 != (BaseVersion {

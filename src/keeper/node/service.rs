@@ -65,10 +65,7 @@ impl KeeperService {
             | RpcRequest::RetainView { identity, .. }
             | RpcRequest::WriterSession { identity, .. }
             | RpcRequest::RegionView { identity }
-            | RpcRequest::FreezeGeneration { identity, .. }
             | RpcRequest::RotateWalSession { identity, .. }
-            | RpcRequest::DecideCheckpoint { identity, .. }
-            | RpcRequest::ConfirmPublished { identity, .. }
             | RpcRequest::InitializeBase { identity, .. }
             | RpcRequest::Metrics { identity } => identity.storage_shard_id,
         };
@@ -126,7 +123,8 @@ impl RegionService {
             }
             _ => 0,
         };
-        self.write_region_with_required(request, required, deadline).await
+        self.write_region_with_required(request, required, deadline)
+            .await
     }
     /// Batch variant: `required` is the batch's total envelope so the
     /// admission precheck judges the whole batch before replication.
@@ -136,7 +134,8 @@ impl RegionService {
         required: u64,
         deadline: tokio::time::Instant,
     ) -> Result<RaftAppResponse, RpcError> {
-        self.write_region_with_required(request, required, deadline).await
+        self.write_region_with_required(request, required, deadline)
+            .await
     }
     async fn write_region_with_required(
         &self,
@@ -155,9 +154,7 @@ impl RegionService {
                         .await
                         .map_err(RpcError::Protocol)?;
                     let limit = self.journal_maintenance.backlog_bytes;
-                    if journal.checkpoint_used
-                        || journal.unarchived_bytes.saturating_add(required) <= limit
-                    {
+                    if journal.unarchived_bytes.saturating_add(required) <= limit {
                         break;
                     }
                     waiting.get_or_insert_with(|| {
@@ -217,7 +214,7 @@ impl RegionService {
                         checked_status = true
                     }
                     if required > limit || tokio::time::Instant::now() >= deadline {
-return Err(RpcError::ArchiveBackpressure {
+                        return Err(RpcError::ArchiveBackpressure {
                             unarchived_bytes: journal.unarchived_bytes,
                             attempted_bytes: required,
                             limit_bytes: limit,
@@ -465,40 +462,10 @@ return Err(RpcError::ArchiveBackpressure {
                     generation_start_lsn: state.generation_start_lsn,
                     generation_start_page_count: state.generation_start_page_count,
                     wal_session_command_bytes: state.wal_session_command_bytes,
-                    generation_command_bytes: state.generation_command_bytes,
-                    frozen_generation: state.frozen_generation,
                     page_size: state.page_size,
                     logical_page_count: state.logical_page_count,
                     commit_digest: state.commit_digest,
-                    catalog: state.catalog,
                 })))
-            }
-            RpcRequest::FreezeGeneration {
-                identity,
-                expected_writer_epoch,
-                expected_head_lsn,
-                expected_head_commit_digest,
-                new_generation,
-            } => {
-                self.check_region(identity.storage_shard_id)?;
-                match self
-                    .write_region(RaftAppRequest::FreezeGeneration {
-                        identity: identity.clone(),
-                        expected_writer_epoch,
-                        expected_head_lsn,
-                        expected_head_commit_digest,
-                        new_generation,
-                    })
-                    .await?
-                {
-                    RaftAppResponse::GenerationFrozen(result) => {
-                        result.map(|frozen| RpcResponse::GenerationFrozen {
-                            identity: identity.clone(),
-                            frozen,
-                        })
-                    }
-                    response => Err(unexpected_raft_response("FreezeGeneration", response)),
-                }
             }
             RpcRequest::RotateWalSession {
                 identity,
@@ -525,93 +492,20 @@ return Err(RpcError::ArchiveBackpressure {
                     response => Err(unexpected_raft_response("RotateWalSession", response)),
                 }
             }
-            RpcRequest::DecideCheckpoint {
-                identity,
-                decision_id,
-                catalog_commit_bytes,
-                revision,
-                head_lsn,
-                head_commit_digest,
-                manifest_digest,
-            } => {
+            RpcRequest::InitializeBase { identity } => {
                 self.check_region(identity.storage_shard_id)?;
-                match self
-                    .write_region(RaftAppRequest::DecideCheckpoint {
-                        identity: identity.clone(),
-                        decision_id,
-                        catalog_commit_bytes,
-                        revision,
-                        head_lsn,
-                        head_commit_digest,
-                        manifest_digest,
-                    })
-                    .await?
-                {
-                    RaftAppResponse::Decision(result) => {
-                        result.map(|decided_id| RpcResponse::CheckpointDecided {
-                            identity: identity.clone(),
-                            decision_id: decided_id,
-                        })
-                    }
-                    response => Err(unexpected_raft_response("DecideCheckpoint", response)),
-                }
-            }
-            RpcRequest::ConfirmPublished {
-                identity,
-                decision_id,
-            } => {
-                self.check_region(identity.storage_shard_id)?;
-                match self
-                    .write_region(RaftAppRequest::ConfirmPublished {
-                        identity: identity.clone(),
-                        decision_id,
-                    })
-                    .await?
-                {
-                    RaftAppResponse::Published(result) => {
-                        result.map(|confirmed_id| RpcResponse::CheckpointConfirmed {
-                            identity: identity.clone(),
-                            decision_id: confirmed_id,
-                        })
-                    }
-                    response => Err(unexpected_raft_response("ConfirmPublished", response)),
-                }
-            }
-            RpcRequest::InitializeBase {
-                identity,
-                decision_id,
-                catalog_commit_bytes,
-                manifest_digest,
-                page_size,
-                logical_page_count,
-            } => {
-                self.check_region(identity.storage_shard_id)?;
-                if page_size != 4096
-                    || logical_page_count != 1
-                    || decision_id == [0; 32]
-                    || manifest_digest == [0; 32]
-                {
-                    return Err(RpcError::Protocol(
-                        "canonical EmptyBase must be one 4096-byte SQLite page".to_string(),
-                    ));
-                }
                 match self
                     .write_region(RaftAppRequest::InitializeBase {
+                        page_size: 4096,
                         created_at_micros: crate::model::request::now_micros()
                             .map_err(RpcError::Protocol)?,
                         identity: identity.clone(),
-                        decision_id,
-                        catalog_commit_bytes,
-                        manifest_digest,
-                        page_size,
-                        logical_page_count,
                     })
                     .await?
                 {
                     RaftAppResponse::Base(result) => {
                         result.map(|manifest_digest| RpcResponse::BaseInitialized {
-                            identity: identity.clone(),
-                            decision_id,
+                            identity,
                             manifest_digest,
                         })
                     }
@@ -809,16 +703,11 @@ impl RegionService {
         let flush: crate::keeper::node::gateway::FlushFn = Arc::new(move |requests| {
             let region = region.clone();
             Box::pin(async move {
-                let deadline = tokio::time::Instant::now()
-                    + region.journal_maintenance.admission_wait;
-                let total: u64 =
-                    requests.iter().map(|r| r.command.len() as u64 + 1024).sum();
+                let deadline =
+                    tokio::time::Instant::now() + region.journal_maintenance.admission_wait;
+                let total: u64 = requests.iter().map(|r| r.command.len() as u64 + 1024).sum();
                 match region
-                    .write_batch_until(
-                        RaftAppRequest::CommitBatch { requests },
-                        total,
-                        deadline,
-                    )
+                    .write_batch_until(RaftAppRequest::CommitBatch { requests }, total, deadline)
                     .await
                 {
                     Ok(RaftAppResponse::CommitBatch(results)) => results,
@@ -829,10 +718,7 @@ impl RegionService {
                 }
             })
         });
-        let receipt = self
-            .commit_gateway
-            .submit(request, flush)
-            .await?;
+        let receipt = self.commit_gateway.submit(request, flush).await?;
         Ok(RpcResponse::CommitReceipt(receipt))
     }
 }

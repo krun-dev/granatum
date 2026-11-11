@@ -12,6 +12,7 @@ import time
 binary = str(Path(sys.argv[1]).resolve())
 assert os.environ.get('S3_BUCKET'), 'requires an isolated test S3 bucket'
 base_env = dict(os.environ, GRANATUM_ARCHIVE_INTERVAL_MS='0', GRANATUM_COMPACTION_INTERVAL_MS='0')
+base_env.setdefault('GRANATUM_BASE_DISK_CACHE_BYTES', '1073741824')
 base_env.pop('GRANATUM_UNSAFE_LOCAL_NO_S3', None)
 base_env.pop('GRANATUM_FAILPOINT', None)
 prefix = f'recovery-failpoints-{time.time_ns()}'
