@@ -355,9 +355,9 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
     let mut records_by_stream = BTreeMap::<Vec<u8>, Vec<WalTxnRecordV1>>::new();
     let mut session_bytes_by_stream = BTreeMap::<Vec<u8>, u64>::new();
     for (key, value) in &payload.records {
-        let command = RaftCommandV1::decode(value)
+        let command = WalTxnRecordV1::decode(value)
             .map_err(|error| format!("decode snapshot Region record: {error}"))?;
-        let RaftCommandV1::CommitWal(record) = command;
+        let record = command;
         record.validate()?;
         let stream = StreamKeyV1::from(&record.identity);
         let head_key = encode_stream_key(&stream)?;
@@ -380,7 +380,7 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
                 .checked_add(value.len() as u64)
                 .ok_or_else(|| "snapshot WAL session byte budget overflow".to_string())?;
         }
-        records_by_stream.entry(head_key).or_default().push(*record);
+        records_by_stream.entry(head_key).or_default().push(record);
     }
     for (key, head) in &heads {
         let mut expected = head.retained_floor_lsn().saturating_add(1);

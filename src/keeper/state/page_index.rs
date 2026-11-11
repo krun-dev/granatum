@@ -50,8 +50,7 @@ impl PersistentStateMachine {
             .files
             .read(reference)
             .map_err(RpcError::Protocol)?;
-        let RaftCommandV1::CommitWal(record) =
-            RaftCommandV1::decode(&bytes).map_err(RpcError::Protocol)?;
+        let record = WalTxnRecordV1::decode(&bytes).map_err(RpcError::Protocol)?;
         let offsets = record.encoded_page_offsets().map_err(RpcError::Protocol)?;
         let mut pages = BTreeMap::new();
         for (frame, offset) in record.frames.iter().zip(offsets) {

@@ -126,7 +126,70 @@ fn failed_ranges_retry_and_cache_memory_and_descriptors_are_bounded() {
             .read(&object, 16 * MAX_RANGE + i * 4096, 4096, false)
             .unwrap();
     }
-    let entries = cache.shared.entries.lock().unwrap();
+    let state = cache.shared.state.lock().unwrap();
+    let entries = &state.entries;
     assert!(entries.len() <= CACHE_ENTRIES);
     assert!(entries.iter().map(|e| e.range.length).sum::<u64>() <= CACHE_BYTES);
+}
+
+#[test]
+fn speculation_leaves_one_io_slot_for_foreground_demand() {
+    struct Blocking {
+        started: mpsc::Sender<u64>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+    impl ObjectStore for Blocking {
+        fn read_range(&self, _: &str, _: u64, offset: u64, length: u64) -> Result<Vec<u8>, String> {
+            self.started.send(offset).unwrap();
+            self.release.lock().unwrap().recv().unwrap();
+            Ok(vec![0; length as usize])
+        }
+        fn put_immutable(&self, _: &str, _: &[u8]) -> Result<(), String> {
+            unreachable!()
+        }
+        fn read_optional(&self, _: &str, _: usize) -> Result<Option<Vec<u8>>, String> {
+            unreachable!()
+        }
+    }
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let cache = RangeCache::new(
+        Arc::new(Blocking {
+            started: started_tx,
+            release: Mutex::new(release_rx),
+        }),
+        Arc::default(),
+    );
+    let object = ObjectRef {
+        key: "blocked".into(),
+        size: 32768,
+        digest: [0; 32],
+    };
+    std::thread::scope(|s| {
+        for i in 0..3 {
+            let shared = cache.shared.clone();
+            let range = Range {
+                object: object.clone(),
+                offset: i * 4096,
+                length: 4096,
+            };
+            s.spawn(move || shared.fetch(range, true, false).unwrap());
+            started_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap();
+        }
+        let fourth = Range {
+            object: object.clone(),
+            offset: 12288,
+            length: 4096,
+        };
+        assert!(cache.shared.fetch(fourth.clone(), true, false).is_err());
+        let shared = cache.shared.clone();
+        s.spawn(move || shared.fetch(fourth, false, false).unwrap());
+        let foreground = started_rx.recv_timeout(std::time::Duration::from_secs(2));
+        for _ in 0..4 {
+            release_tx.send(()).unwrap();
+        }
+        assert_eq!(foreground.unwrap(), 12288);
+    });
 }

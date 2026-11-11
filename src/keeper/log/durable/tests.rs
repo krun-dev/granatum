@@ -218,24 +218,8 @@ fn process_crashes_at_append_and_replacement_boundaries_preserve_durable_state()
     }
 }
 
-openraft::declare_raft_types!(
-    LegacyRaftConfig:
-        D = Vec<u8>,
-        R = Vec<u8>,
-        NodeId = NodeId,
-        Node = BasicNode,
-);
-
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
-enum LegacyMutation {
-    Entry(Entry<LegacyRaftConfig>),
-    Vote(Vote<NodeId>),
-    Truncate(u64),
-    Purge(LogId<NodeId>),
-}
-
 #[test]
-fn bulk_entries_preserve_payload_bytes_in_crc_frames() {
+fn bulk_entries_preserve_payload_bytes_in_checked_frames() {
     let root = Root::new();
     let mut file = File::create(root.path()).unwrap();
     file.write_all(MAGIC).unwrap();
@@ -249,24 +233,12 @@ fn bulk_entries_preserve_payload_bytes_in_crc_frames() {
             log_id: entry(i as u64 + 1).log_id,
             payload: EntryPayload::Normal(payload.clone().into()),
         };
-        let old = LegacyMutation::Entry(Entry::<LegacyRaftConfig> {
-            log_id: current.log_id,
-            payload: EntryPayload::Normal(payload),
-        });
-        let old_bytes = bincode::serialize(&old).unwrap();
-        let new_bytes = bincode::serialize(&Mutation::Entry(current.clone())).unwrap();
-        assert_eq!(new_bytes, old_bytes);
-        assert_eq!(
-            bincode::deserialize::<LegacyMutation>(&new_bytes).unwrap(),
-            old
-        );
-        // Produce a current CRC frame around a legacy-compatible payload.
+        let encoded = bincode::serialize(&Mutation::Entry(current.clone())).unwrap();
         file.write_all(FRAME_MAGIC).unwrap();
-        file.write_all(&(old_bytes.len() as u64).to_le_bytes())
+        file.write_all(&(encoded.len() as u64).to_le_bytes())
             .unwrap();
-        file.write_all(&frame_checksum(&old_bytes))
-            .unwrap();
-        file.write_all(&old_bytes).unwrap();
+        file.write_all(&frame_checksum(&encoded)).unwrap();
+        file.write_all(&encoded).unwrap();
         expected.push(current);
     }
     file.sync_all().unwrap();

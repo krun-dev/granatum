@@ -1,10 +1,10 @@
 # 运行与配置
 
-按 2026-11-06 当前代码核对。架构语义见[当前架构](sqlite-remote-storage-production-design.md)，多 voter 启动和成员管理见[多节点 Keeper](multi-node-raft.md)。以下配置不是生产规模验证结论。
+代码基线 `main@83c36af`；2026-11-11 更新缓存入口与测试约定。架构语义见[当前架构](sqlite-remote-storage-production-design.md)，多 voter 启动和成员管理见[多节点 Keeper](multi-node-raft.md)。以下配置不是生产规模验证结论。
 
 ## 存储模式与身份
 
-默认 `StoragePolicy::S3Required`，必须配置 `S3_BUCKET`。本地测试可以显式使用 `GRANATUM_UNSAFE_LOCAL_NO_S3=1`，此时必须移除 `S3_BUCKET`；不会静默降级。对象存储凭证通过运行环境或底层 SDK 支持的凭证来源提供，不放入仓库配置。
+默认 `StoragePolicy::S3Required`，必须配置 `S3_BUCKET`。远程开发机上的无 S3 单机测试可以显式使用 `GRANATUM_UNSAFE_LOCAL_NO_S3=1`，此时必须移除 `S3_BUCKET`；不会静默降级。对象存储凭证通过运行环境或底层 SDK 支持的凭证来源提供，不放入仓库配置。
 
 | 环境变量 | 默认/含义 |
 | --- | --- |
@@ -32,6 +32,7 @@
 | `status ROOT` | 查看 head、水位、积压、缓存、worker 与资源状态 |
 | `request-key` | 生成请求幂等 key |
 | `sql-request ROOT REQUEST_JSON` | 执行类型化完整请求；schema 见 `model/request.rs` |
+| `diagnostic ENDPOINT CLUSTER GROUP_JSON OPERATION` | 独立 JSON 管理载荷；仅 benchmarks 构建的服务端执行，普通构建明确拒绝，均不改变正式 RPC 编码 |
 | `journal-archive ROOT` | 手动执行归档流程，不代表等待全部未来积压清空 |
 | `compact ROOT` | 对已归档前缀规划并安装 Page Base |
 | `checkpoint ROOT` | 归档命令捕获的 Region 切点，合并该库的 Page Base，归档安装事件，再发布 RecoveryRoot |
@@ -77,23 +78,17 @@
 
 ## 缓存、TEMP 与固定限制
 
-目标块优先的实验路径可同时配置 `GRANATUM_BASE_DISK_CACHE_BYTES=1073741824`、`GRANATUM_BASE_FAST_WINDOW_BYTES=4194304`、`GRANATUM_BASE_FAST_GETS_PER_SECOND=32`。窗口默认 `0`（未启用）；允许 64 KiB–8 MiB 的 64 KiB 整数倍，GET 速率允许 1–1000，默认 32。正窗口必须配合足够的磁盘预算。容量的 1/16 用于完整校验的索引缓存，15/16 用于窗口缓存，目录为 Keeper root 下 `base-fast-cache-v1/{indexes,windows}`。切换模式不会删除旧缓存目录；旧目录占用应另外核算，必须停用对应实例后再清理。
-
-fast 模式先获取目标块至窗口尾部的 Range，再在后台补齐窗口前部；通常每窗口 1–2 GET，不下载整个 64 MiB Bundle。目标块通过已验证 Page Index 的 CRC 后即可交给查询，不等待窗口完成或 fsync。完整窗口才原子落盘，每次磁盘读取仍使用索引中的期望 CRC 校验；窗口不是通过整个 Bundle digest 验证的对象。同窗口并发缺页合并，最多 2 个活动窗口、4096 个驻留与活动条目。每个活动任务持有一个窗口缓冲，安装时另有一份副本；另计尚未释放的完成任务、客户端缓冲、已有内存缓存和读请求结果，不能将磁盘容量或并发上限当作进程 RSS 硬上限；驻留和下载预留字节受窗口磁盘预算限制。
-
-速率限制只覆盖该 Keeper Host 的 fast 窗口 GET 启动，前台首次 Range 优先于尚未开始的前部补齐；不覆盖索引、元数据、归档及原路径读取，也不是跨节点/bucket 总 QPS 配额。已开始的 HTTP 流不能抢占，两个槽位都忙时新窗口需要等待。流中断不发布部分文件，已独立校验并返回的块仍有效；后续需求可重新下载。磁盘安装失败后退回原范围读取。关闭 reader 会停止后续 GET、等待活动下载退出；进程被强杀后的 `.part` 在重启时删除。
-
-`archive_reads.fast_cache` 提供 `gets/bytes/hits/joined/early_returns/failures/corruptions/install_failures/evictions` 与 `active/resident_bytes/reserved_bytes`。`early_returns` 表示目标块交付时窗口任务尚未完成，不能等同于整个 SQL 已返回。比较 S3 成本必须等 `active=0` 再取总计数。基准脚本支持 `--fast-window-mib 4 --fast-gets-per-second 32`，保存查询结束与后台完成两套快照；[数据盘实验](../benchmarks/2026-11-05-fast-path/README.md)说明结果口径。
+当前使用有界整对象缓存与 Range 缓存。旧 fast-window 实验的 `GRANATUM_BASE_FAST_WINDOW_BYTES` / `GRANATUM_BASE_FAST_GETS_PER_SECOND` 已无生产实现，不能作为当前配置；空统计占位 `archive_reads.fast_cache` 也已删除。实验记录仅保留在[历史报告](../benchmarks/2026-11-05-fast-path/README.md)。
 
 Keeper 默认启用 1 GiB 的 Page Base 不可变对象磁盘缓存，等价于 `GRANATUM_BASE_DISK_CACHE_BYTES=1073741824`。缓存位于每个 Keeper root 的 `object-cache-v1/`，应将 Keeper root 放在数据盘。容量属于整个 Keeper Host，跨 Region 共用，不是每库各一份；最大 4096 个对象。显式设置为 `0` 可关闭磁盘缓存并使用范围读取，但不会自动删除既有缓存文件。
 
 常规正确性、集成和性能测试显式使用同样的 1 GiB Keeper 缓存预算；专项容量或故障测试可以覆盖该值。冷缓存测试保持缓存功能开启，通过新的或安全清空的缓存目录制造未命中。前后性能对照必须使用相同预算与初始缓存状态，并覆盖恢复后首次完整读取。
 
-缓存以 endpoint、region、bucket、S3 root、对象 key、size 和 digest 定位。首次缺页完整获取不超过 64 MiB + 64 B 的 Bundle 或索引，校验对象后 fsync 临时文件、原子改名并同步目录。后续按需读取本地块，保留原有内存缓存和快照/截断判断。重启后首次访问重新验证整个对象，驻留期间每次物理读取验证 64 KiB 块 CRC；损坏文件移除后重新下载。缓存目录必须独占，符号链接和未知文件会阻止打开。
+缓存以 endpoint、region、bucket、S3 root、对象 key、size 和 digest 定位。首次缺页完整获取不超过 64 MiB + 64 B 的 Bundle 或索引，校验对象后 fsync 临时文件、原子改名并同步目录。后续按需读取本地块，保留原有内存缓存和快照/截断判断。重启后首次访问重新验证整个对象，驻留期间每次物理读取验证 64 KiB 块内容校验值（XXH3）；损坏文件移除后重新下载。缓存目录必须独占，符号链接和未知文件会阻止打开。
 
 同一 Host 同时最多一个整对象下载；其他缺页等待后重查缓存，缓存命中不等待网络锁。按 LRU 在下载前腾出空间，使驻留对象与当前临时下载的逻辑文件字节之和不超过预算；最大对象下载 payload 约 64 MiB，另有 S3 客户端缓冲和块校验元数据。预算太小或对象太大时继续原范围读取。缓存安装失败时当前请求使用已校验的数据，此进程后续退回范围读取，并增加 `object_cache_install_failures`。
 
-这是可选的第一阶段实现：仅覆盖 Page Base；Segment/恢复对象仍沿用原路径。尚无磁盘空闲水位、租户公平配额、4/8 MiB 窗口策略和跨 Keeper 的 S3 QPS 限速。单下载并发限制不等于每秒请求限制。稀疏访问可能显著增加下载字节，应同时检查 GET 数、冷查询首包和总耗时。
+这个默认开启的磁盘缓存仅覆盖 Page Base；Segment/恢复对象仍沿用原路径。尚无磁盘空闲水位、租户公平配额、4/8 MiB 窗口策略和跨 Keeper 的 S3 QPS 限速。单下载并发限制不等于每秒请求限制。稀疏访问可能显著增加下载字节，应同时检查 GET 数、冷查询首包和总耗时。
 
 `archive_reads` 增加 `object_cache_hits/downloads/download_bytes/evictions/corruptions/install_failures/resident_bytes`。其中驻留字节是瞬时值，其余是进程累计计数；`base_range_requests` 和 `range_bytes` 记录实际存储读取，不把磁盘命中计成 S3 请求。HTTP 重试仍以 `s3_http` 计数为准。
 
@@ -113,9 +108,9 @@ Manager 默认最多 64 个活跃 Runtime，所有库动态借用同一缓存池
 
 需要跨独立 Manager/Compute 进程共享时，设置相同的绝对路径 `GRANATUM_NODE_CACHE_ROOT`，并使用一致的 RAM、元数据、在途和磁盘预算；活跃进程之间配置不一致会拒绝打开。该池用于同一主机的合作进程，不是跨机器共享内存。owner credit 由内核文件锁保护，进程退出后可回收；淘汰后仍被引用的页继续计入物理 pin 额度。
 
-L2 使用 `extents/` 下的不可变 sealed extent，包含页身份、CRC 和可见性证明。后台有界写入、小文件合并与磁盘压力下的大文件废页回收；合并先计费复制缓冲，在同一节点磁盘锁内封装替换文件，不扩大数据配额。CLOCK 回收冷候选，文件删除必须取得排他锁，读者的共享锁阻止删除。数据/proof 分别最多 3584/512 个文件，proof 有独立的有界空间；数据预算不等于目录全部文件的精确字节数。重开先确认权威 ReadView，符合身份与可见区间的候选才可使用。`CONTROL`、`DISK`、`LIMITS` 与 `owners/` 属于共享池控制状态，不能在其他进程使用期间单独删除。旧缓存格式不迁移。
+L2 使用 `extents/` 下的不可变 sealed extent，包含页身份、内容校验值和可见性证明。后台有界写入、小文件合并与磁盘压力下的大文件废页回收；合并先计费复制缓冲，在同一节点磁盘锁内封装替换文件，不扩大数据配额。CLOCK 回收冷候选，文件删除必须取得排他锁，读者的共享锁阻止删除。数据/proof 分别最多 3584/512 个文件，proof 有独立的有界空间；数据预算不等于目录全部文件的精确字节数。重开先确认权威 ReadView，符合身份与可见区间的候选才可使用。`CONTROL`、`DISK`、`LIMITS` 与 `owners/` 属于共享池控制状态，不能在其他进程使用期间单独删除。旧缓存格式不迁移。
 
-RAM、元数据、在途和 pin 额度分别核算；SQLite pager、Raft、网络、分配器保留及 OS page cache 仍影响 RSS。服务二进制使用固定版本 mimalloc，库调用方自行选择分配器。部署的总内存上限仍应使用 cgroup 等进程资源控制；[最终验收计划与进度](../benchmarks/2026-11-06-final-architecture/README.md)采用聚合 4 GiB；持续压力及最终性能结果尚待汇总。
+RAM、元数据、在途和 pin 额度分别核算；SQLite pager、Raft、网络、分配器保留及 OS page cache 仍影响 RSS。服务二进制使用固定版本 mimalloc，库调用方自行选择分配器。部署的总内存上限仍应使用 cgroup 等进程资源控制。[2026-11-06 验收记录](../benchmarks/2026-11-06-final-architecture/README.md)保留当时未完成项；[2026-11-11 远程实测](performance.md)使用各自明确的缓存预算，不等同于聚合 4 GiB 容量验收。
 
 以下目前是代码常量，不是可随意调整的环境变量：
 
@@ -134,6 +129,8 @@ RAM、元数据、在途和 pin 额度分别核算；SQLite pager、Raft、网�
 
 ## 验证入口
 
+所有产品测试统一在远程开发机 `10.132.0.5/.6/.7` 执行。常规测试显式设置 `GRANATUM_BASE_DISK_CACHE_BYTES=1073741824`，保持 Compute 缓存开启；例外专项单独记录。完整约定见 [AGENT.MD](../AGENT.MD)。
+
 | 命令 | 范围 |
 | --- | --- |
 | `cargo test --locked` | Rust 单元/模块测试；ignored 外部存储或长测须显式运行 |
@@ -141,10 +138,12 @@ RAM、元数据、在途和 pin 额度分别核算；SQLite pager、Raft、网�
 | `make fmt clippy` | 格式及 all-targets/all-features 静态检查 |
 | `make test-all` | 常规 SQL 集成、failpoint、多节点进程、混沌及静态检查 |
 | `make test-full` | 另加 SQLTest 与 SQLite upstream 门禁，需对应外部源码/runner |
-| `make test-minio` | 本地 MinIO 集成与故障路径，环境前提见脚本 |
+| `make test-minio` | 远程开发机上启动 MinIO 的集成与故障路径，环境前提见脚本 |
 | `make test-journal-s3` | 外部对象存储的多库/多 Region 归档恢复 |
 | `make test-journal-failpoints` / `make test-compaction-failpoints` | 归档/合并发布边界 |
 | `make test-recovery-failpoints` | RecoveryRoot/导入崩溃边界 |
 | `make test-multinode` | 多进程复制、换主、重启 |
 
-这些是可运行入口，不表示默认命令会执行全部环境专项。最新结果、源码与二进制指纹、ignored 专项和原始日志见[最终正确性验收](../benchmarks/2026-11-06-final-architecture/correctness.md)；早期独立恢复数据保留在[历史报告](../benchmarks/2026-11-05-independent-recovery/README.md)。
+这些是可运行入口，不表示默认命令会执行全部环境专项。本轮 `0835925` 的默认/all-features、SQLTest、真实 S3、PITR/GC、故障注入及三机验收见[架构收敛正确性记录](../benchmarks/2026-11-11-architecture-consolidation/correctness.md)。[2026-11-06 正确性验收](../benchmarks/2026-11-06-final-architecture/correctness.md)保存对应版本的源码、二进制指纹与原始日志；[2026-11-11 远程对照](../benchmarks/2026-11-11-master-review/README.md)只覆盖该轮读写及维护校验，没有重跑完整故障套件。不能把历史通过记录当作当前改动的验收。
+
+SQLTest 使用独立的 `sqlite-shell` example：先 `cargo build --example sqlite-shell`，再运行 `scripts/test-sqltests.sh`。生产 CLI 不解释未知单参数为数据库路径。

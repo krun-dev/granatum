@@ -2,18 +2,15 @@ use crate::formats::journal;
 use crate::model::protocol;
 use crate::model::protocol::{WalIdentityV1, MAX_CHECKPOINT_GENERATION_BYTES};
 use crate::runtime::engine::{Runtime, RuntimeConfig};
-use crate::sqlite::connection::{run_script, run_stdin};
+use crate::sqlite::connection::run_script;
 use crate::sqlite::vfs::RegisteredVfs;
 use crate::storage::s3 as s3_store;
 use serde_json::json;
 use std::env;
 use std::fs;
-use std::os::unix::fs::DirBuilderExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 fn print_status(runtime: &Runtime) -> Result<(), String> {
     let status = runtime.status();
@@ -72,13 +69,11 @@ fn print_status(runtime: &Runtime) -> Result<(), String> {
             "region_payload_memory_bytes": metrics.payload_memory_bytes,
             "region_page_index_bytes": metrics.page_index_bytes,
             "keeper_rpc_requests": metrics.rpc_requests,
-            "fetch_rpc_requests": metrics.fetch_rpc_requests,
             "page_read_requests": metrics.page_read_requests,
             "retained_records": metrics.retained_records,
             "retained_bytes": metrics.retained_bytes,
             "oldest_retained_lsn": metrics.oldest_retained_lsn,
             "compacted_lsn": metrics.compacted_lsn,
-            "embedded_transport": metrics.embedded_transport,
         })
     );
     Ok(())
@@ -185,13 +180,11 @@ fn command_run(root: &str, sql_path: &str) -> Result<(), String> {
             "region_payload_memory_bytes": metrics.payload_memory_bytes,
             "region_page_index_bytes": metrics.page_index_bytes,
             "keeper_rpc_requests": metrics.rpc_requests,
-            "fetch_rpc_requests": metrics.fetch_rpc_requests,
             "page_read_requests": metrics.page_read_requests,
             "retained_records": metrics.retained_records,
             "retained_bytes": metrics.retained_bytes,
             "oldest_retained_lsn": metrics.oldest_retained_lsn,
             "compacted_lsn": metrics.compacted_lsn,
-            "embedded_transport": metrics.embedded_transport,
         })
     );
     Ok(())
@@ -243,84 +236,14 @@ fn command_status(root: &str) -> Result<(), String> {
     print_status(&runtime)
 }
 
-fn cleanup_cli_root(root: &Path) {
-    let _ = fs::remove_dir_all(root);
-}
-
-fn create_cli_temp_root() -> Result<PathBuf, String> {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    let timestamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| "system clock is before UNIX epoch".to_string())?
-        .as_nanos();
-    for _ in 0..32 {
-        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
-        let root = env::temp_dir().join(format!(
-            "granatum-{}-{timestamp:x}-{sequence:x}",
-            std::process::id()
-        ));
-        let mut builder = fs::DirBuilder::new();
-        builder.mode(0o700);
-        match builder.create(&root) {
-            Ok(()) => return Ok(root),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => {
-                return Err(format!(
-                    "create private SQLite CLI temporary directory: {error}"
-                ))
-            }
-        }
-    }
-    Err("could not allocate a unique SQLite CLI temporary directory".to_string())
-}
-
-fn sqlite_cli_compat(database_arg: &str) -> Result<(), String> {
-    let memory = database_arg == ":memory:";
-    let root = if memory {
-        create_cli_temp_root()?
-    } else {
-        PathBuf::from(format!("{database_arg}.granatum"))
-    };
-    let result = (|| {
-        let runtime = Arc::new(Runtime::open(&root, runtime_config_from_env()?)?);
-        let vfs = Arc::new(RegisteredVfs::new(runtime.clone())?);
-        run_stdin(&vfs)
-    })();
-    if memory {
-        cleanup_cli_root(&root);
-    }
-    result
-}
-
 fn usage(program: &str) {
     eprintln!(
-        "usage:\n  {program} run ROOT SQL_FILE\n  {program} checkpoint ROOT\n  {program} status ROOT\n  {program} journal-archive ROOT\n  {program} journal-inspect\n  {program} compact ROOT\n  {program} request-key\n  {program} sql-request ROOT REQUEST_JSON\n  {program} recovery-checkpoint ROOT\n  {program} restore-region ROOT SOURCE_CLUSTER [UNIX_MICROS]\n  {program} recover-open ROOT\n  {program} keeper-node ROOT CLUSTER CONFIG_JSON\n  {program} raft-admin ENDPOINT CLUSTER ADMIN_JSON\n  {program} remote-run ROOT SEEDS_JSON SQL_FILE"
+        "usage:\n  {program} run ROOT SQL_FILE\n  {program} checkpoint ROOT\n  {program} status ROOT\n  {program} journal-archive ROOT\n  {program} journal-inspect\n  {program} compact ROOT\n  {program} request-key\n  {program} sql-request ROOT REQUEST_JSON\n  {program} recovery-checkpoint ROOT\n  {program} restore-region ROOT SOURCE_CLUSTER [UNIX_MICROS]\n  {program} recover-open ROOT\n  {program} keeper-node ROOT CLUSTER CONFIG_JSON\n  {program} raft-admin ENDPOINT CLUSTER ADMIN_JSON\n  {program} remote-run ROOT SEEDS_JSON SQL_FILE\n  {program} diagnostic ENDPOINT CLUSTER GROUP_JSON OPERATION"
     );
 }
 
 fn real_main() -> Result<(), String> {
     let args: Vec<String> = env::args().collect();
-    if args.len() == 2
-        && !matches!(
-            args[1].as_str(),
-            "recovery-checkpoint"
-                | "restore-region"
-                | "recover-open"
-                | "request-key"
-                | "sql-request"
-                | "run"
-                | "checkpoint"
-                | "status"
-                | "journal-archive"
-                | "journal-inspect"
-                | "compact"
-                | "keeper-node"
-                | "raft-admin"
-                | "remote-run"
-        )
-    {
-        return sqlite_cli_compat(&args[1]);
-    }
     match args.get(1).map(String::as_str) {
         Some("keeper-node") if args.len() == 5 => {
             let config: crate::keeper::node::KeeperNodeConfig =
@@ -378,6 +301,24 @@ fn real_main() -> Result<(), String> {
             loop {
                 std::thread::park();
             }
+        }
+        Some("diagnostic") if args.len() == 6 => {
+            let group = serde_json::from_str(&args[4]).map_err(|e| e.to_string())?;
+            let response = crate::keeper::rpc::RpcClient::default()
+                .call(
+                    &args[2],
+                    crate::keeper::rpc::RpcRequest::Diagnostic {
+                        cluster_id: args[3].clone(),
+                        group,
+                        operation: args[5].clone(),
+                    },
+                )
+                .map_err(|e| e.to_string())?;
+            let crate::keeper::rpc::RpcResponse::Diagnostic(payload) = response else {
+                return Err("unexpected diagnostic response".into());
+            };
+            println!("{payload}");
+            Ok(())
         }
         Some("raft-admin") if args.len() == 5 => {
             #[derive(serde::Deserialize)]
@@ -585,45 +526,11 @@ fn real_main() -> Result<(), String> {
 }
 
 pub fn run() -> ExitCode {
-    let arguments: Vec<String> = env::args().collect();
-    let sqlite_cli = arguments.len() == 2
-        && !matches!(
-            arguments[1].as_str(),
-            "recovery-checkpoint"
-                | "restore-region"
-                | "recover-open"
-                | "request-key"
-                | "sql-request"
-                | "run"
-                | "checkpoint"
-                | "status"
-                | "journal-archive"
-                | "journal-inspect"
-                | "compact"
-                | "keeper-node"
-                | "raft-admin"
-                | "remote-run"
-        );
     match real_main() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            if sqlite_cli {
-                if let Some(rest) = error.strip_prefix("execute SQL: rc=") {
-                    if let Some((code, message)) = rest.split_once(": ") {
-                        eprintln!("Runtime error: {message} ({code})");
-                    } else {
-                        eprintln!("Error: {error}");
-                    }
-                } else {
-                    eprintln!("Error: {error}");
-                }
-            } else {
-                eprintln!("granatum: {error}");
-            }
+            eprintln!("granatum: {error}");
             ExitCode::from(2)
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -78,9 +78,7 @@ fn entry(index: u64, request: RaftAppRequest) -> Entry<RaftTypeConfig> {
 
 fn request(mut record: granatum::model::protocol::WalTxnRecordV1) -> AppendCommitRequest {
     record.assign_request_identity().unwrap();
-    let command = RaftCommandV1::CommitWal(Box::new(record.clone()))
-        .encode()
-        .unwrap();
+    let command = record.encode().unwrap();
     AppendCommitRequest::new(
         record.identity.storage_shard_id,
         record.identity.placement_epoch,

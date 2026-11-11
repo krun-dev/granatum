@@ -9,7 +9,6 @@
 use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
 
@@ -38,9 +37,6 @@ struct GatewayState {
 #[derive(Default)]
 pub struct CommitGateway {
     state: Mutex<GatewayState>,
-    batch_flushes: AtomicU64,
-    batched_commits: AtomicU64,
-    lone_flushes: AtomicU64,
 }
 
 impl CommitGateway {
@@ -93,13 +89,6 @@ impl CommitGateway {
                 let take = state.queue.len().min(MAX_BATCH);
                 state.queue.drain(..take).collect()
             };
-            if waiters.len() == 1 {
-                self.lone_flushes.fetch_add(1, Ordering::Relaxed);
-            } else {
-                self.batch_flushes.fetch_add(1, Ordering::Relaxed);
-                self.batched_commits
-                    .fetch_add(waiters.len() as u64, Ordering::Relaxed);
-            }
             let requests: Vec<_> = waiters.iter().map(|w| w.request.clone()).collect();
             let count = requests.len();
             let receipts = flush(requests).await;
@@ -113,14 +102,5 @@ impl CommitGateway {
                 let _ = waiter.response.send(receipt);
             }
         }
-    }
-
-    /// (batch_flushes, batched_commits, lone_flushes) for benchmark stats.
-    pub fn stats(&self) -> (u64, u64, u64) {
-        (
-            self.batch_flushes.load(Ordering::Relaxed),
-            self.batched_commits.load(Ordering::Relaxed),
-            self.lone_flushes.load(Ordering::Relaxed),
-        )
     }
 }

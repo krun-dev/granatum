@@ -31,12 +31,12 @@ fn nodes(count: usize) -> (Vec<KeeperNodeConfig>, Vec<Option<KeeperHost>>, PathB
         .collect::<Vec<_>>();
     let mut hosts = Vec::new();
     for (i, guard) in guards.into_iter().enumerate() {
-        drop(guard);
         hosts.push(Some(
-            KeeperHost::start_node(
+            KeeperHost::start_node_from_listener(
                 &root.join(format!("node-{}", i + 1)),
                 "multi-test".into(),
                 configs[i].clone(),
+                guard,
             )
             .unwrap(),
         ));
@@ -406,13 +406,18 @@ fn snapshot_learner_promotion_and_removal_replicate_both_groups() {
     });
     let socket = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = socket.local_addr().unwrap();
-    drop(socket);
     let mut config = configs[0].clone();
     config.node_id = 4;
     config.bootstrap = false;
     config.listen = address.to_string();
     config.advertise = format!("tcp://{address}");
-    let new = KeeperHost::start_node(&root.join("node-4"), "multi-test".into(), config).unwrap();
+    let new = KeeperHost::start_node_from_listener(
+        &root.join("node-4"),
+        "multi-test".into(),
+        config,
+        socket,
+    )
+    .unwrap();
     let endpoint = new.endpoint().to_owned();
     hosts.push(Some(new));
     let meta = leader(&hosts, RaftGroup::Meta);
@@ -481,7 +486,7 @@ fn snapshot_learner_promotion_and_removal_replicate_both_groups() {
         s.voters.iter().copied().collect::<BTreeSet<_>>() == voters && s.joint.len() == 1
     });
     assert!(
-        matches!(RpcClient::default().read_page(hosts[next].as_ref().unwrap().endpoint(),&identity(),512,0,40).unwrap(),ReadPageResult::Found {page,source_lsn:1} if page==vec![0;4096])
+        matches!(read_retained_page(&RpcClient::default(), hosts[next].as_ref().unwrap().endpoint(),&identity(),512,0,40).unwrap(),ReadPageResult::Found {page,source_lsn:1} if page==vec![0;4096])
     );
     append_indexed(hosts[next].as_ref().unwrap(), &identity(), 40, 1, 65536, 42);
     let meta = leader(&hosts, RaftGroup::Meta);
@@ -703,7 +708,7 @@ fn archive_publication_and_cold_pages_continue_after_failover() {
         .unwrap();
     assert_eq!(checkpoint.cursor.seq, rotation_seq);
     assert!(
-        matches!(RpcClient::default().read_page(host.endpoint(),&identity(),1,0,2).unwrap(),ReadPageResult::Found {page,source_lsn:2} if page==vec![8;4096])
+        matches!(read_retained_page(&RpcClient::default(), host.endpoint(),&identity(),1,0,2).unwrap(),ReadPageResult::Found {page,source_lsn:2} if page==vec![8;4096])
     );
     let recovered = crate::storage::recovery::current_root(store.as_ref(), &namespace)
         .unwrap()
@@ -801,7 +806,7 @@ fn large_transaction_replicates_across_heartbeat_deadlines() {
         1
     );
     assert!(
-        matches!(RpcClient::default().read_page(host.endpoint(),&identity(),2047,0,1).unwrap(),ReadPageResult::Found {page,source_lsn:1} if page==vec![255;4096])
+        matches!(read_retained_page(&RpcClient::default(), host.endpoint(),&identity(),2047,0,1).unwrap(),ReadPageResult::Found {page,source_lsn:1} if page==vec![255;4096])
     );
     drop(hosts);
     fs::remove_dir_all(root).unwrap();
@@ -817,7 +822,7 @@ fn batch_request(pages: u32) -> AppendCommitRequest {
         1,
         record.request_id,
         record.request_digest,
-        RaftCommandV1::CommitWal(Box::new(record)).encode().unwrap(),
+        record.encode().unwrap(),
     )
     .unwrap()
 }

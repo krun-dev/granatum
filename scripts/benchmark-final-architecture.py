@@ -84,12 +84,11 @@ class Matrix(runner.Matrix):
         return result
 
     def keeper_stats(self):
-        stats = [json.loads(self.nodes.admin(i, {'benchmark': {'operation': 'stats'}})['benchmark']) for i in range(self.nodes.count)]
+        stats = [self.nodes.diagnostic(i, 'stats') for i in range(self.nodes.count)]
         # Read routing may land on any Keeper; sum physical source counters.
         first = stats[0]
         for field in ('range_bytes', 'base_range_requests'):
             first['archive_reads'][field] = sum(s['archive_reads'][field] for s in stats)
-        first['archive_reads']['fast_cache']['active'] = sum(s['archive_reads'].get('fast_cache',{}).get('active',0) for s in stats)
         for key in list(first['s3_http']):
             first['s3_http'][key] = sum(s['s3_http'].get(key,0) for s in stats)
         return first

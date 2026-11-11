@@ -1,5 +1,7 @@
 # Granatum Compute 读取与缓存长期设计
 
+> 历史设计，基线为 2026-11-05；文中的“当前”和预期接口均属于当时语境。当前事实以[架构文档](sqlite-remote-storage-production-design.md)为准，最新实测见[性能分析](performance.md)，本轮删减见[架构收敛方案](superpowers/specs/2026-11-11-architecture-consolidation-design.md)。
+
 状态：长期目标设计；2026-11-06 已落地分页 MAIN、节点缓存池、WriterSession、ReadView 保留及远端 GC 等协议。实际接口、能力边界和性能门禁见[实现与验证报告](compute-read-path-implementation.md)及[最终验收](../benchmarks/2026-11-06-final-architecture/README.md)，不把设计中的所有目标自动视为实测通过。设计日期：2026-11-05。
 
 推荐将 Compute 改为稳定的虚拟 MAIN 文件、SQLite 原生 WAL checkpoint，以及按不可变页版本寻址的节点缓存。Keeper 多数派持久提交继续承担事务持久性，S3 继续保存归档和页面历史。Compute 的 RAM、磁盘缓存、MAIN 目录和 WAL 均可重建。

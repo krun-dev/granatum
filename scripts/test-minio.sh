@@ -145,7 +145,9 @@ unset CLUSTER_ID GRANATUM_ARCHIVE_BATCH_BYTES
 
 # Verify Journal, compaction and RecoveryRoot on the same object store.
 export S3_ROOT="$suite_prefix/journal-roundtrip"
-"${CARGO:-cargo}" test --locked app::manager::tests::region_journal_s3_roundtrip_ -- --ignored
+# Keep the crash-enabled CLI built by test-minio: an unrestricted default-feature
+# cargo test also builds the CLI for integration tests and overwrites that binary.
+"${CARGO:-cargo}" test --locked --features test-failpoints --lib app::manager::tests::region_journal_s3_roundtrip_ -- --ignored
 "$project/scripts/test-journal-failpoints.sh"
 "$project/scripts/test-compaction-failpoints.sh"
 python3 "$project/tests/recovery_failpoints.py" "$bin"

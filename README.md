@@ -23,20 +23,24 @@ flowchart LR
 - [运行与配置](docs/operations.md)：CLI、环境变量、资源上限与验证入口。
 - [多节点 Keeper](docs/multi-node-raft.md)：启动、路由、成员变更与故障恢复。
 - [性能与剩余瓶颈](docs/performance.md)：最新实测、计时边界、待验证的优化点。
-- [Compute 读取与缓存长期设计](docs/compute-read-path-design.md)：稳定虚拟 MAIN、页版本缓存与原生 checkpoint 的最终目标。
-- [读取路径实现与验证](docs/compute-read-path-implementation.md)：当前实现、正确性测试、性能数据和剩余边界。
+- [架构收敛方案](docs/superpowers/specs/2026-11-11-architecture-consolidation-design.md)：保留多 Region/PITR，已完成正式读取、缓存加载、compaction 接口、状态规则与诊断边界收敛。
+- [Compute 读取与缓存长期设计](docs/compute-read-path-design.md)：2026-11-05 设计背景与目标。
+- [读取路径实现与验证](docs/compute-read-path-implementation.md)：2026-11-05/06 实现和测试历史。
 - [复测方法与历史记录](benchmarks/README.md)：相同负载对照原生 SQLite。
-- [最终架构验收与图表](benchmarks/2026-11-06-final-architecture/README.md)：正常缓存、等总内存的单机/真实三机/SQLite，以及 PostgreSQL、MySQL、Neon 单机对照。
+- [2026-11-11 远程对照数据](benchmarks/2026-11-11-master-review/README.md)：三台开发机上的重构前后、SQLite 与自建 Neon 对照。
+- [2026-11-06 架构验收与图表](benchmarks/2026-11-06-final-architecture/README.md)：历史版本的正确性记录及当时尚未完成的性能验收，不与最新轮次混合汇总。
 
-## 构建与本地验证
+## 构建与验证
+
+测试统一在远程开发机 `10.132.0.5`、`10.132.0.6`、`10.132.0.7` 执行。以下验证命令在远程 checkout 运行，常规缓存配置和同机对照规则见 [AGENT.MD](AGENT.MD)。
 
 ```sh
 cargo build --locked
-cargo test --locked
+GRANATUM_BASE_DISK_CACHE_BYTES=1073741824 cargo test --locked
 make check-structure
 ```
 
-仓库通过 `build.rs` 编译 [vendored SQLite](vendor/sqlite/README.md)。Rust 工具链和 C 编译器为构建前提。只做无 S3 的本地功能验证，可使用一个新的独立目录：
+仓库通过 `build.rs` 编译 [vendored SQLite](vendor/sqlite/README.md)。Rust 工具链和 C 编译器为构建前提。在远程开发机上做无 S3 的单机功能验证，可使用一个新的独立目录：
 
 ```sh
 # UnsafeLocal 与 S3_BUCKET 不能同时配置。
@@ -53,13 +57,15 @@ env -u S3_BUCKET GRANATUM_UNSAFE_LOCAL_NO_S3=1 \
 
 ## 性能对照
 
+在远程开发机执行；常规测试保持缓存开启：
+
 ```sh
-./scripts/compare-sqlite.sh --smoke
+./scripts/compare-sqlite.sh --smoke --base-disk-cache-mib 1024
 ```
 
 脚本构建 release 二进制、启动临时 MinIO，并运行同机三 Keeper 与原生 SQLite；需要 Python、Docker 及 C/Rust 构建环境。正式默认数据集为 64 MiB payload、三轮。`--topologies one` 测单 Keeper；`--native-baseline` 复用历史 SQLite 样本。
 
-[最新单 Keeper 结果](benchmarks/2026-11-05-independent-recovery/README.md)保留了源码/二进制指纹、原始延迟和 SQL 校验；它不是多机网络性能或生产规模验证。
+[最新远程对照](benchmarks/2026-11-11-master-review/README.md)保留版本、缓存条件及逐轮统计；[性能分析](docs/performance.md)区分短负载、冷启动、归档恢复和三机结果，不将其外推为生产容量。
 
 ## 代码导航
 

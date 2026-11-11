@@ -4,7 +4,6 @@ use crate::sqlite::ffi;
 use crate::sqlite::vfs::RegisteredVfs;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::fs;
-use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
@@ -961,15 +960,6 @@ pub fn run_script(vfs: &Arc<RegisteredVfs>, path: &str) -> Result<(), String> {
     }
     drop(database);
     Ok(())
-}
-
-pub fn run_stdin(vfs: &Arc<RegisteredVfs>) -> Result<(), String> {
-    let database = Database::open(vfs)?;
-    let mut sql = String::new();
-    io::stdin()
-        .read_to_string(&mut sql)
-        .map_err(|error| error.to_string())?;
-    database.exec_printing(&sql)
 }
 
 #[cfg(test)]

@@ -40,11 +40,8 @@ pub struct PageReadPlan {
     pub page_base: Option<crate::formats::page_base::InstalledBase>,
 }
 
-#[derive(Default, Debug, Clone, serde::Serialize)]
-pub struct DefaultFastStats {}
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct ReadStats {
-    pub fast_cache: DefaultFastStats,
     pub range_requests: u64,
     pub range_bytes: u64,
     pub index_cache_hits: u64,
@@ -107,9 +104,9 @@ pub struct ArchiveReader {
     store: Arc<dyn ObjectStore>,
     pub(crate) bases: Arc<crate::storage::base_reader::BaseReader>,
     cache: Cache<IndexKey<ArchiveExtent, WalIdentityV1>, Arc<StreamPageIndex>>,
-    ranges: Arc<crate::storage::prefetch::RangeStats>,
+    ranges: Arc<crate::storage::range_cache::RangeStats>,
     foreground: Arc<crate::storage::range_cache::RangeCache>,
-    prefetch: Option<crate::storage::prefetch::RangePrefetch>,
+    prefetch: Option<crate::storage::range_cache::RangeCache>,
     hits: Arc<AtomicU64>,
     skips: Arc<AtomicU64>,
 }
@@ -133,7 +130,7 @@ impl ArchiveReader {
         Ok(reader)
     }
     pub fn new(store: Arc<dyn ObjectStore>) -> Self {
-        let ranges = Arc::new(crate::storage::prefetch::RangeStats::default());
+        let ranges = Arc::new(crate::storage::range_cache::RangeStats::default());
         Self {
             foreground: Arc::new(crate::storage::range_cache::RangeCache::new(
                 store.clone(),
@@ -167,7 +164,7 @@ impl ArchiveReader {
             ranges: self.ranges.clone(),
             hits: self.hits.clone(),
             skips: self.skips.clone(),
-            prefetch: Some(crate::storage::prefetch::RangePrefetch::new(
+            prefetch: Some(crate::storage::range_cache::RangeCache::compaction(
                 self.store.clone(),
                 self.ranges.clone(),
             )),
@@ -180,7 +177,6 @@ impl ArchiveReader {
         let (base_requests, base_bytes, base_hits) = self.bases.stats();
         let disk = self.bases.disk_stats();
         ReadStats {
-            fast_cache: DefaultFastStats::default(),
             object_cache_hits: disk.hits,
             object_cache_downloads: disk.downloads,
             object_cache_download_bytes: disk.download_bytes,
@@ -198,7 +194,7 @@ impl ArchiveReader {
     }
     fn range(&self, extent: &ArchiveExtent, offset: u64, length: u64) -> Result<Vec<u8>, String> {
         if let Some(prefetch) = &self.prefetch {
-            return prefetch.read(&extent.segment.key, extent.segment.size, offset, length);
+            return prefetch.read(&extent.segment, offset, length, false);
         }
         self.foreground.read(&extent.segment, offset, length, false)
     }
@@ -402,7 +398,7 @@ impl ArchiveReader {
                 .iter()
                 .copied()
                 .enumerate()
-                .filter(|(i, p)| plan.local[*i].is_none())
+                .filter(|(i, _)| plan.local[*i].is_none())
                 .map(|(_, p)| p)
                 .collect();
             let mut resolved = self.bases.read_pages(&manifest, &missing)?;

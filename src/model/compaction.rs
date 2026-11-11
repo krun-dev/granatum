@@ -1,4 +1,4 @@
-//! Compaction contracts shared by the local worker and future remote executors.
+//! Durable compaction plans, input/output contracts and installation validation.
 use crate::model::objects::digest;
 use crate::model::objects::ObjectRef;
 use crate::model::protocol::{validate_logical_database_size, WalIdentityV1};
@@ -155,7 +155,7 @@ impl CompactionPlan {
 }
 
 impl InstallBaseRequest {
-    /// Structural/CAS checks shared by a future finalizer and Region apply.
+    /// Structural/CAS checks shared by the local finalizer and Region apply.
     /// The leader must additionally verify uploaded manifest/index bytes before proposing.
     pub fn validate(
         &self,
@@ -201,21 +201,6 @@ pub trait CompactionPageSource {
     fn dirty(&self, _first: u32, _end: u32) -> bool {
         true
     }
-    fn read_pages(&self, plan: &CompactionPlan, first: u32, count: u32) -> Result<Vec<u8>, String> {
-        let mut bytes = Vec::with_capacity(count as usize * PAGE_BYTES);
-        for page in first..first + count {
-            let mut buffer = [0; PAGE_BYTES];
-            self.read_page(plan, page, &mut buffer)?;
-            bytes.extend_from_slice(&buffer);
-        }
-        Ok(bytes)
-    }
-    fn read_page(
-        &self,
-        plan: &CompactionPlan,
-        page_no: u32,
-        output: &mut [u8; PAGE_BYTES],
-    ) -> Result<(), String>;
 }
 
 /// Writes only new objects under task.output_id; has no delete or install capability.
@@ -226,29 +211,6 @@ pub trait CompactionOutputStore: Sync {
         object_name: &str,
         bytes: &[u8],
     ) -> Result<ObjectRef, String>;
-}
-
-pub trait CompactionExecutor {
-    fn execute(
-        &self,
-        plan: &CompactionPlan,
-        task: &CompactionTask,
-        source: &dyn CompactionPageSource,
-        output: &dyn CompactionOutputStore,
-    ) -> Result<TaskOutput, String>;
-}
-
-pub trait CompactionFinalizer {
-    fn finalize(
-        &self,
-        plan: &CompactionPlan,
-        outputs: Vec<TaskOutput>,
-    ) -> Result<InstallBaseRequest, String>;
-}
-
-/// Installation belongs to Region/Raft. An executor/finalizer cannot advance base_lsn.
-pub trait CompactionInstaller {
-    fn install_base(&self, request: InstallBaseRequest) -> Result<BaseVersion, String>;
 }
 
 #[cfg(test)]

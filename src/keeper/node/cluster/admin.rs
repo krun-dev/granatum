@@ -57,10 +57,6 @@ impl KeeperService {
         }
         let raft = self.raft_group(group)?;
         match action {
-            #[cfg(feature = "benchmarks")]
-            RaftAdminAction::Benchmark { .. } => {
-                unreachable!("benchmark operations run outside Tokio")
-            }
             RaftAdminAction::Status => {}
             RaftAdminAction::ReadStatus => {
                 tokio::time::timeout(Duration::from_secs(3), raft.ensure_linearizable())
@@ -73,7 +69,7 @@ impl KeeperService {
             _ if !self.distributed => {
                 return Err(RpcError::Rejected(
                     "membership management requires explicit node configuration".into(),
-                ))
+                ));
             }
             RaftAdminAction::RegisterRegion { identity } => {
                 if group != RaftGroup::Meta {
@@ -238,8 +234,6 @@ impl KeeperService {
             applied_index: m.last_applied.map(|l| l.index),
             snapshot_index: m.snapshot.map(|l| l.index),
             purged_index: m.purged.map(|l| l.index),
-            #[cfg(feature = "benchmarks")]
-            benchmark: None,
         }))
     }
 }

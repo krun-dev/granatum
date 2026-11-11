@@ -292,7 +292,7 @@ def main():
             current['BENCH_KEEPER_SEEDS'] = json.dumps(nodes.endpoints)
         print('{} repeat {}: {}'.format(mode, repeat + 1, stage), flush=True)
         command = [str(binary), 'benchmark', 'native' if mode == 'native' else 'granatum', action, str(case)]
-        keeper_before_process = [json.loads(nodes.admin(i, {'benchmark': {'operation': 'stats'}})['benchmark']) for i in range(nodes.count)] if nodes else []
+        keeper_before_process = [nodes.diagnostic(i, 'stats') for i in range(nodes.count)] if nodes else []
         t = time.monotonic()
         backlog_samples = []
         monitor_stop = threading.Event()
@@ -300,9 +300,8 @@ def main():
             while not monitor_stop.wait(2):
                 try:
                     for i in range(nodes.count):
-                        status = nodes.admin(i, {'benchmark': {'operation': 'stats'}})
-                        if status['leader'] == status['node_id']:
-                            stats = json.loads(status['benchmark'])
+                        stats = nodes.diagnostic(i, 'stats')
+                        if stats['leader'] == stats['node_id']:
                             backlog_samples.append(dict(seconds=time.monotonic() - t,
                                 unarchived_bytes=stats['journal']['unarchived_bytes'],
                                 journal_local_bytes=stats['journal_local_bytes'], archiver=stats['archiver']))
@@ -330,20 +329,13 @@ def main():
         record = json.loads(stdout)
         process_wall_seconds = time.monotonic() - t
         if nodes and action in ('random', 'range'):
-            drain_started = time.monotonic()
-            while True:
-                drained = [json.loads(nodes.admin(i, {'benchmark': {'operation': 'stats'}})['benchmark']) for i in range(nodes.count)]
-                break
-                if time.monotonic() - drain_started > 60:
-                    raise RuntimeError('fast cache background downloads did not drain')
-                time.sleep(.01)
-            record['background_drain_seconds'] = time.monotonic() - drain_started
-            record['keeper_after_drain'] = drained
-            record['keeper_http_through_drain'] = {
-                key: sum(item.get('s3_http', {}).get(key, 0) for item in drained)
+            sampled = [nodes.diagnostic(i, 'stats') for i in range(nodes.count)]
+            record['keeper_after_query'] = sampled
+            record['keeper_http_through_query'] = {
+                key: sum(item.get('s3_http', {}).get(key, 0) for item in sampled)
                      - sum(item.get('s3_http', {}).get(key, 0) for item in keeper_before_process)
-                for key in drained[0].get('s3_http', {})}
-            record['keeper_base_bytes_through_drain'] = sum(item.get('archive_reads', {}).get('range_bytes', 0) for item in drained) - sum(item.get('archive_reads', {}).get('range_bytes', 0) for item in keeper_before_process)
+                for key in sampled[0].get('s3_http', {})}
+            record['keeper_base_bytes_through_query'] = sum(item.get('archive_reads', {}).get('range_bytes', 0) for item in sampled) - sum(item.get('archive_reads', {}).get('range_bytes', 0) for item in keeper_before_process)
         record['keeper_before_process'] = keeper_before_process
         if 'after' in record and 's3_http' in record['after']:
             record['process_s3_http'] = {key: value - sum(item.get('s3_http', {}).get(key, 0) for item in keeper_before_process)

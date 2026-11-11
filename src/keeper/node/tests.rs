@@ -22,22 +22,20 @@ fn benchmark_diagnostics_roundtrip_json_through_the_binary_transport() {
         let response = RpcClient::default()
             .call(
                 host.endpoint(),
-                RpcRequest::RaftAdmin {
+                RpcRequest::Diagnostic {
                     cluster_id: "benchmark-wire".into(),
                     group: RaftGroup::Region {
                         region_id: 41,
                         incarnation: 1,
                     },
-                    action: RaftAdminAction::Benchmark {
-                        operation: operation.into(),
-                    },
+                    operation: operation.into(),
                 },
             )
             .unwrap();
-        let RpcResponse::RaftStatus(status) = response else {
+        let RpcResponse::Diagnostic(payload) = response else {
             panic!("unexpected response")
         };
-        let value: serde_json::Value = serde_json::from_str(&status.benchmark.unwrap()).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
         assert!(value.is_object());
         if operation == "stats" {
             assert_eq!(value["node_id"], 1);
@@ -81,9 +79,7 @@ fn commit_request(
     );
     record.identity = identity.clone();
     record.assign_request_identity().unwrap();
-    let command = RaftCommandV1::CommitWal(Box::new(record.clone()))
-        .encode()
-        .unwrap();
+    let command = record.clone().encode().unwrap();
     AppendCommitRequest::new(
         identity.storage_shard_id,
         identity.placement_epoch,
@@ -139,6 +135,108 @@ fn initialize_indexed_stream(host: &KeeperHost, id: &WalIdentityV1) {
         .initialize_base(host.endpoint(), id)
         .unwrap();
 }
+
+// Network tests use the production retention contract. Pin the existing writer's
+// history without acquiring/taking over its session, and release only after I/O.
+fn read_retained_page(
+    client: &RpcClient,
+    endpoint: &str,
+    identity: &WalIdentityV1,
+    page_no: u32,
+    base_lsn: u64,
+    at_lsn: u64,
+) -> Result<ReadPageResult, RpcError> {
+    let owner = client.region_view(endpoint, identity)?.writer_owner;
+    let mut token = [0; 32];
+    token[..8].copy_from_slice(&NEXT_PATH.fetch_add(1, Ordering::Relaxed).to_be_bytes());
+    token[8] = 0xa1;
+    client.call(
+        endpoint,
+        RpcRequest::RetainView {
+            identity: identity.clone(),
+            token,
+            owner,
+            floor: Some(at_lsn),
+        },
+    )?;
+    let result = client.read_pages(endpoint, identity, vec![page_no], base_lsn, at_lsn, token);
+    let released = client.call(
+        endpoint,
+        RpcRequest::RetainView {
+            identity: identity.clone(),
+            token,
+            owner,
+            floor: None,
+        },
+    );
+    let mut pages = result?;
+    released?;
+    Ok(pages.remove(0).result)
+}
+
+#[test]
+fn retained_page_reads_reject_foreign_missing_and_future_views_without_writer_takeover() {
+    let root = test_root();
+    let id = identity();
+    let host = KeeperHost::start(
+        &root,
+        "read-contract".into(),
+        id.clone(),
+        KeeperInitialization::New,
+    )
+    .unwrap();
+    initialize_indexed_stream(&host, &id);
+    append_indexed(&host, &id, 0, 1, 1, 7);
+    let mut other = id.clone();
+    other.db_id = "other".into();
+    initialize_indexed_stream(&host, &other);
+    append_indexed(&host, &other, 0, 1, 1, 9);
+    let rpc = RpcClient::default();
+    let before = rpc.region_view(host.endpoint(), &id).unwrap();
+    let token = [85; 32];
+    rpc.call(
+        host.endpoint(),
+        RpcRequest::RetainView {
+            identity: id.clone(),
+            token,
+            owner: before.writer_owner,
+            floor: Some(1),
+        },
+    )
+    .unwrap();
+    for (stream, cut, credential) in [(&id, 1, [0; 32]), (&other, 1, token), (&id, 2, token)] {
+        assert!(matches!(
+            rpc.read_pages(host.endpoint(), stream, vec![1], 0, cut, credential),
+            Err(RpcError::Rejected(_))
+        ));
+    }
+    assert!(
+        matches!(read_retained_page(&rpc, host.endpoint(), &id, 1, 0, 1).unwrap(),
+        ReadPageResult::Found { page, source_lsn: 1 } if page == vec![7; 4096])
+    );
+    let after = rpc.region_view(host.endpoint(), &id).unwrap();
+    assert_eq!(
+        (after.writer_owner, after.writer_epoch),
+        (before.writer_owner, before.writer_epoch)
+    );
+    rpc.call(
+        host.endpoint(),
+        RpcRequest::RetainView {
+            identity: id.clone(),
+            token,
+            owner: before.writer_owner,
+            floor: None,
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        rpc.read_pages(host.endpoint(), &id, vec![1], 0, 1, token),
+        Err(RpcError::Rejected(_))
+    ));
+    drop(host);
+    fs::remove_dir_all(root).unwrap();
+}
+
 fn append_indexed(
     host: &KeeperHost,
     id: &WalIdentityV1,
@@ -172,9 +270,7 @@ fn append_indexed(
         size,
         value,
     );
-    let bytes = RaftCommandV1::CommitWal(Box::new(record.clone()))
-        .encode()
-        .unwrap();
+    let bytes = record.clone().encode().unwrap();
     let request = AppendCommitRequest::new(
         id.storage_shard_id,
         id.placement_epoch,
@@ -246,18 +342,18 @@ fn three_layer_rpc_reads_survive_local_record_pruning_truncate_and_restart() {
         append_indexed(&host, &id, 1, 1, 1, 8); // unarchived live tail shrinks the database.
         let client = RpcClient::default();
         assert!(matches!(
-            client.read_page(host.endpoint(), &id, 2, 0, 2).unwrap(),
+            read_retained_page(&client, host.endpoint(), &id, 2, 0, 2).unwrap(),
             ReadPageResult::PageAbsent
         ));
         host.archive_journal(indexed_namespace(&id), store.as_ref())
             .unwrap();
         append_indexed(&host, &id, 2, 1, 2, 9); // re-grow without writing page 2 again.
         assert!(matches!(
-            client.read_page(host.endpoint(), &id, 2, 0, 3).unwrap(),
+            read_retained_page(&client, host.endpoint(), &id, 2, 0, 3).unwrap(),
             ReadPageResult::PageAbsent
         ));
         assert!(
-            matches!(client.read_page(host.endpoint(),&id,2,0,1).unwrap(),ReadPageResult::Found {page,source_lsn:1} if page==vec![7;4096])
+            matches!(read_retained_page(&client, host.endpoint(),&id,2,0,1).unwrap(),ReadPageResult::Found {page,source_lsn:1} if page==vec![7;4096])
         );
         host.archive_journal(indexed_namespace(&id), store.as_ref())
             .unwrap();
@@ -273,7 +369,7 @@ fn three_layer_rpc_reads_survive_local_record_pruning_truncate_and_restart() {
             .unwrap();
         wait_empty_records(&host, &id);
         assert!(
-            matches!(client.read_page(host.endpoint(),&id,1,0,3).unwrap(),ReadPageResult::Found {page,source_lsn:3} if page==vec![9;4096])
+            matches!(read_retained_page(&client, host.endpoint(),&id,1,0,3).unwrap(),ReadPageResult::Found {page,source_lsn:3} if page==vec![9;4096])
         );
         let mut state = host
             .service
@@ -298,10 +394,10 @@ fn three_layer_rpc_reads_survive_local_record_pruning_truncate_and_restart() {
     wait_empty_records(&host, &id);
     let client = RpcClient::default();
     assert!(
-        matches!(client.read_page(host.endpoint(),&id,2,0,1).unwrap(),ReadPageResult::Found {page,source_lsn:1} if page==vec![7;4096])
+        matches!(read_retained_page(&client, host.endpoint(),&id,2,0,1).unwrap(),ReadPageResult::Found {page,source_lsn:1} if page==vec![7;4096])
     );
     assert!(matches!(
-        client.read_page(host.endpoint(), &id, 2, 0, 3).unwrap(),
+        read_retained_page(&client, host.endpoint(), &id, 2, 0, 3).unwrap(),
         ReadPageResult::PageAbsent
     ));
     assert!(host.archive_read_stats().range_requests > 0);
@@ -379,8 +475,9 @@ fn slow_s3_read_does_not_hold_the_region_write_lock_or_drift_its_snapshot() {
         .unwrap();
     let endpoint = host.endpoint().to_owned();
     let old = id.clone();
-    let reader =
-        std::thread::spawn(move || RpcClient::default().read_page(&endpoint, &old, 1, 0, 1));
+    let reader = std::thread::spawn(move || {
+        read_retained_page(&RpcClient::default(), &endpoint, &old, 1, 0, 1)
+    });
     waiting.recv_timeout(Duration::from_secs(3)).unwrap();
     let writer_host = host.clone();
     let writer_store = store.clone();
@@ -401,7 +498,7 @@ fn slow_s3_read_does_not_hold_the_region_write_lock_or_drift_its_snapshot() {
     assert!(progress.is_ok(), "S3 I/O blocked Region apply");
     assert!(matches!(result,ReadPageResult::Found {page,source_lsn:1} if page==vec![7;4096]));
     assert!(
-        matches!(RpcClient::default().read_page(host.endpoint(),&id,1,0,2).unwrap(),ReadPageResult::Found {page,source_lsn:2} if page==vec![9;4096])
+        matches!(read_retained_page(&RpcClient::default(), host.endpoint(),&id,1,0,2).unwrap(),ReadPageResult::Found {page,source_lsn:2} if page==vec![9;4096])
     );
     drop(host);
     fs::remove_dir_all(root).unwrap();
@@ -429,14 +526,14 @@ fn cold_page_in_300_segments_needs_only_one_index_and_one_page_range() {
     }
     let before = host.archive_read_stats();
     assert!(
-        matches!(RpcClient::default().read_page(host.endpoint(),&id,2,0,300).unwrap(),
+        matches!(read_retained_page(&RpcClient::default(), host.endpoint(),&id,2,0,300).unwrap(),
             ReadPageResult::Found {page,source_lsn:1} if page==vec![7;4096])
     );
     let after = host.archive_read_stats();
     assert_eq!(after.range_requests - before.range_requests, 2);
     assert_eq!(after.summary_skips - before.summary_skips, 299);
     assert!(
-        matches!(RpcClient::default().read_page(host.endpoint(),&id,1,0,300).unwrap(),
+        matches!(read_retained_page(&RpcClient::default(), host.endpoint(),&id,1,0,300).unwrap(),
             ReadPageResult::Found {page,source_lsn:300} if page==vec![9;4096])
     );
     drop(host);
@@ -451,7 +548,7 @@ fn cold_page_in_300_segments_needs_only_one_index_and_one_page_range() {
     .unwrap();
     host.bind_archive_store(store).unwrap();
     assert!(
-        matches!(RpcClient::default().read_page(host.endpoint(),&id,2,0,300).unwrap(),
+        matches!(read_retained_page(&RpcClient::default(), host.endpoint(),&id,2,0,300).unwrap(),
             ReadPageResult::Found {page,source_lsn:1} if page==vec![7;4096])
     );
     assert_eq!(host.archive_read_stats().range_requests, 2);
@@ -580,14 +677,38 @@ fn resume_compaction_plan_after_restart(takeover: bool) {
             .unwrap()
             .pending
             .is_none());
-        assert!(matches!(
-            runtime
-                .block_on(
-                    region.write_region(RaftAppRequest::PlanCompaction { plan: plan.clone() })
-                )
-                .unwrap(),
-            RaftAppResponse::Compaction(Err(RpcError::Rejected(_)))
-        ));
+        for reason in ["writer", "base", "cut", "archive"] {
+            let mut stale = plan.clone();
+            if reason != "writer" {
+                stale.timeline_epoch += 1;
+            }
+            match reason {
+                "base" => stale.expected_base.manifest_digest = [88; 32],
+                "cut" => stale.target.digest = [88; 32],
+                "archive" => stale.archive_revision += 1,
+                _ => {}
+            }
+            let root = stale.input_root().unwrap();
+            for task in &mut stale.tasks {
+                task.input_root = root;
+            }
+            stale.validate().unwrap();
+            let response = runtime
+                .block_on(region.write_region(RaftAppRequest::PlanCompaction { plan: stale }))
+                .unwrap();
+            let RaftAppResponse::Compaction(Err(error)) = response else {
+                panic!("stale {reason} accepted");
+            };
+            assert!(
+                matches!(error, RpcError::StaleCompactionPlan),
+                "{reason}: {error:?}"
+            );
+            assert!(runtime
+                .block_on(region.region_state.compaction_context(&id))
+                .unwrap()
+                .pending
+                .is_none());
+        }
     }
     assert_eq!(host.compact(&id).unwrap().unwrap().base_lsn, 1);
     let path = root.join("transferred.redb");
@@ -643,7 +764,7 @@ fn resident_base_preserves_snapshot_and_truncate_fence_across_restart() {
         .unwrap();
     host.compact(&id).unwrap().unwrap();
     assert!(
-        matches!(RpcClient::default().read_page(host.endpoint(), &id, 2, 0, 1).unwrap(),
+        matches!(read_retained_page(&RpcClient::default(), host.endpoint(), &id, 2, 0, 1).unwrap(),
         ReadPageResult::Found {page, source_lsn: 1} if page == vec![7; 4096])
     );
     assert_eq!(host.archive_read_stats().object_cache_downloads, 2);
@@ -654,9 +775,7 @@ fn resident_base_preserves_snapshot_and_truncate_fence_across_restart() {
     host.archive_journal(indexed_namespace(&id), store.as_ref())
         .unwrap();
     assert!(matches!(
-        RpcClient::default()
-            .read_page(host.endpoint(), &id, 2, 0, 3)
-            .unwrap(),
+        read_retained_page(&RpcClient::default(), host.endpoint(), &id, 2, 0, 3).unwrap(),
         ReadPageResult::PageAbsent
     ));
     drop(host);
@@ -669,13 +788,11 @@ fn resident_base_preserves_snapshot_and_truncate_fence_across_restart() {
     .unwrap();
     host.bind_archive_store(store.clone()).unwrap();
     assert!(
-        matches!(RpcClient::default().read_page(host.endpoint(), &id, 2, 0, 1).unwrap(),
+        matches!(read_retained_page(&RpcClient::default(), host.endpoint(), &id, 2, 0, 1).unwrap(),
         ReadPageResult::Found {page, source_lsn: 1} if page == vec![7; 4096])
     );
     assert!(matches!(
-        RpcClient::default()
-            .read_page(host.endpoint(), &id, 2, 0, 3)
-            .unwrap(),
+        read_retained_page(&RpcClient::default(), host.endpoint(), &id, 2, 0, 3).unwrap(),
         ReadPageResult::PageAbsent
     ));
     assert_eq!(host.archive_read_stats().object_cache_downloads, 0);
@@ -731,7 +848,7 @@ fn background_compactor_materializes_archived_pages_in_multiple_regions() {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(
-            matches!(RpcClient::default().read_page(host.endpoint(),stream,2,0,1).unwrap(),ReadPageResult::Found{page,source_lsn:1} if page==vec![7;4096])
+            matches!(read_retained_page(&RpcClient::default(), host.endpoint(),stream,2,0,1).unwrap(),ReadPageResult::Found{page,source_lsn:1} if page==vec![7;4096])
         );
         assert!(
             host.compaction_status(stream.storage_shard_id)
@@ -766,20 +883,18 @@ fn compacted_truncate_and_regrow_never_resurrect_old_page_contents() {
         .unwrap();
     host.compact(&id).unwrap().unwrap();
     assert_eq!(
-        RpcClient::default()
-            .read_page(host.endpoint(), &id, 2, 0, 2)
-            .unwrap(),
+        read_retained_page(&RpcClient::default(), host.endpoint(), &id, 2, 0, 2).unwrap(),
         ReadPageResult::PageAbsent
     );
     assert!(
-        matches!(RpcClient::default().read_page(host.endpoint(),&id,2,0,1).unwrap(),ReadPageResult::Found{page,source_lsn:1} if page==vec![7;4096])
+        matches!(read_retained_page(&RpcClient::default(), host.endpoint(),&id,2,0,1).unwrap(),ReadPageResult::Found{page,source_lsn:1} if page==vec![7;4096])
     );
     append_indexed(&host, &id, 2, 1, 2, 10);
     host.archive_journal(indexed_namespace(&id), store.as_ref())
         .unwrap();
     host.compact(&id).unwrap().unwrap();
     assert!(
-        matches!(RpcClient::default().read_page(host.endpoint(),&id,2,0,3).unwrap(),ReadPageResult::Found{page,source_lsn:3} if page==vec![0;4096])
+        matches!(read_retained_page(&RpcClient::default(), host.endpoint(),&id,2,0,3).unwrap(),ReadPageResult::Found{page,source_lsn:3} if page==vec![0;4096])
     );
     drop(host);
     fs::remove_dir_all(root).unwrap();
@@ -1435,16 +1550,8 @@ fn tcp_request_traverses_meta_and_region_raft_and_survives_restart() {
         let view = client.region_view(host.endpoint(), &identity).unwrap();
         assert_eq!(view.commit_lsn, 1);
         assert_eq!(view.page_size, 4096);
-        let records = client
-            .fetch_region_records_page(host.endpoint(), &identity, 0)
-            .unwrap()
-            .records;
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0].command, request.command);
         assert!(matches!(
-            client
-                .read_page(host.endpoint(), &identity, 1, 0, 1)
-                .unwrap(),
+            read_retained_page(&client, host.endpoint(), &identity, 1, 0, 1).unwrap(),
             ReadPageResult::Found { source_lsn: 1, .. }
         ));
         assert_eq!(
@@ -1474,22 +1581,12 @@ fn tcp_request_traverses_meta_and_region_raft_and_survives_restart() {
             3
         );
 
-        let active_records = client
-            .fetch_region_records_page(host.endpoint(), &identity, 1)
-            .unwrap()
-            .records;
-        assert_eq!(active_records.len(), 2);
-        assert_eq!(active_records[0].command, active_request.command);
-        assert_eq!(active_records[1].command, third_request.command);
-
         let metrics = client.metrics(host.endpoint(), &identity).unwrap();
         assert_eq!(metrics.current_leader, Some(NODE_ID));
-        assert!(!metrics.embedded_transport);
         assert!(metrics.meta_applied_index.is_some_and(|index| index > 0));
         assert!(metrics.applied_index.is_some_and(|index| index > 0));
         assert_eq!(metrics.committed_index, metrics.applied_index);
-        assert_eq!(metrics.client_writes, 7);
-        assert_eq!(metrics.fetch_rpc_requests, 2);
+        assert_eq!(metrics.client_writes, 9); // Includes the read fixture pin/release.
         assert_eq!(metrics.page_read_requests, 1);
         assert_eq!(metrics.retained_records, 3);
         assert!(metrics.rpc_requests >= 6);
@@ -1534,14 +1631,10 @@ fn tcp_request_traverses_meta_and_region_raft_and_survives_restart() {
             CommitStatus::Committed(receipt)
                 if receipt.request_id == third_request.request_id
         ));
-        assert_eq!(
-            RpcClient::default()
-                .fetch_region_records_page(host.endpoint(), &identity, 0)
-                .unwrap()
-                .records
-                .len(),
-            3
-        );
+        assert!(matches!(
+            read_retained_page(&RpcClient::default(), host.endpoint(), &identity, 1, 0, 3).unwrap(),
+            ReadPageResult::Found { source_lsn: 3, .. }
+        ));
         let view = RpcClient::default()
             .region_view(host.endpoint(), &identity)
             .unwrap();
@@ -1836,7 +1929,7 @@ fn exercise_physical_history_gc(objects: Arc<dyn crate::storage::objects::Object
     for object in &plan.objects {
         assert!(!store.exists(&object.key).unwrap());
     }
-    assert!(client.read_page(host.endpoint(), &id, 1, 0, 1).is_err());
+    assert!(read_retained_page(&client, host.endpoint(), &id, 1, 0, 1).is_err());
     drop(host);
     fs::remove_dir_all(&path).unwrap();
     // Both Keepers are entirely new: no Compute cache, window cache, WAL,
@@ -1858,14 +1951,12 @@ fn exercise_physical_history_gc(objects: Arc<dyn crate::storage::objects::Object
         .unwrap();
         recovered.bind_archive_store(store.clone()).unwrap();
         assert!(
-            matches!(client.read_page(recovered.endpoint(),&id,1,0,cut).unwrap(),ReadPageResult::Found {page,..} if page==vec![expected;4096])
+            matches!(read_retained_page(&client, recovered.endpoint(),&id,1,0,cut).unwrap(),ReadPageResult::Found {page,..} if page==vec![expected;4096])
         );
         assert!(
-            matches!(client.read_page(recovered.endpoint(),&id,17,0,cut).unwrap(),ReadPageResult::Found {page,source_lsn:1} if page==vec![11;4096])
+            matches!(read_retained_page(&client, recovered.endpoint(),&id,17,0,cut).unwrap(),ReadPageResult::Found {page,source_lsn:1} if page==vec![11;4096])
         );
-        assert!(client
-            .read_page(recovered.endpoint(), &id, 1, 0, 1)
-            .is_err());
+        assert!(read_retained_page(&client, recovered.endpoint(), &id, 1, 0, 1).is_err());
         drop(recovered);
         fs::remove_dir_all(directory).unwrap();
     }
@@ -1940,7 +2031,7 @@ fn compaction_replans_after_archive_advances_during_anchor_read() {
     let result = host.compact(&id).unwrap().unwrap();
     assert_eq!(result.base_lsn, 2);
     assert!(
-        matches!(RpcClient::default().read_page(host.endpoint(), &id, 2, 0, 2).unwrap(), ReadPageResult::Found { page, source_lsn: 2 } if page == vec![9; 4096])
+        matches!(read_retained_page(&RpcClient::default(), host.endpoint(), &id, 2, 0, 2).unwrap(), ReadPageResult::Found { page, source_lsn: 2 } if page == vec![9; 4096])
     );
     drop(host);
     fs::remove_dir_all(root).unwrap();

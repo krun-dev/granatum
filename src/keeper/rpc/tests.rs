@@ -1,6 +1,5 @@
 use super::*;
 use crate::keeper::client::{KeeperNode, RegionRoute};
-use crate::model::protocol::RaftCommandV1;
 
 #[derive(Debug)]
 struct LoopbackHandler {
@@ -13,7 +12,9 @@ impl RpcHandler for LoopbackHandler {
             RpcRequest::RetainView { .. } | RpcRequest::WriterSession { .. } => Err(
                 RpcError::Protocol("mock does not grant writer leases".into()),
             ),
-            RpcRequest::RaftPeer { .. } | RpcRequest::RaftAdmin { .. } => Err(RpcError::Protocol(
+            RpcRequest::RaftPeer { .. }
+            | RpcRequest::RaftAdmin { .. }
+            | RpcRequest::Diagnostic { .. } => Err(RpcError::Protocol(
                 "peer traffic requires a real Raft host".into(),
             )),
             RpcRequest::CheckRequest { .. }
@@ -49,26 +50,6 @@ impl RpcHandler for LoopbackHandler {
                     term: 2,
                 }),
             )),
-            RpcRequest::FetchRegionRecords {
-                identity,
-                after_lsn,
-                ..
-            } => Ok(RpcResponse::RegionRecords(RegionRecordsPage {
-                records: vec![CommittedRegionRecord {
-                    identity,
-                    commit_lsn: after_lsn + 1,
-                    request_id: [3; 16],
-                    request_digest: [4; 32],
-                    command: vec![5, 6],
-                }],
-                next_lsn: after_lsn + 1,
-                has_more: false,
-                compacted_lsn: 3,
-            })),
-            RpcRequest::ReadPage { .. } => Ok(RpcResponse::Page(ReadPageResult::Found {
-                page: vec![9; 4096],
-                source_lsn: 5,
-            })),
             RpcRequest::RegionView { identity } => {
                 Ok(RpcResponse::RegionView(Box::new(RegionView {
                     identity,
@@ -108,7 +89,6 @@ impl RpcHandler for LoopbackHandler {
                 meta_applied_index: Some(2),
                 client_writes: 5,
                 rpc_requests: 9,
-                fetch_rpc_requests: 1,
                 page_read_requests: 1,
                 metadata_image_bytes: 1024,
                 payload_memory_bytes: 200,
@@ -117,7 +97,6 @@ impl RpcHandler for LoopbackHandler {
                 retained_records: 2,
                 retained_bytes: 200,
                 oldest_retained_lsn: Some(4),
-                embedded_transport: false,
             })),
             RpcRequest::InitializeBase { identity } => Ok(RpcResponse::BaseInitialized {
                 manifest_digest: crate::model::sqlite_image::empty_base_digest(&identity),
@@ -144,9 +123,7 @@ fn request() -> AppendCommitRequest {
     record.identity.storage_shard_id = 17;
     record.identity.placement_epoch = 1;
     record.assign_request_identity().unwrap();
-    let command = RaftCommandV1::CommitWal(Box::new(record.clone()))
-        .encode()
-        .unwrap();
+    let command = record.clone().encode().unwrap();
     AppendCommitRequest::new(
         17,
         1,
@@ -219,11 +196,6 @@ fn admin_calls_round_trip_over_tcp() {
             .unwrap(),
         crate::model::sqlite_image::empty_base_digest(&identity)
     );
-    let records = client
-        .fetch_region_records_page(server.endpoint(), &identity, 5)
-        .unwrap()
-        .records;
-    assert_eq!(records[0].commit_lsn, 6);
     let pages = client
         .read_pages(server.endpoint(), &identity, vec![1, 2], 3, 5, [0; 32])
         .unwrap();
@@ -303,37 +275,48 @@ fn cloned_clients_reuse_connections_and_idle_connections_do_not_block_shutdown()
 
 #[test]
 fn a_lost_mutation_response_is_not_retried_by_the_connection_pool() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let endpoint = format!("tcp://{}", listener.local_addr().unwrap());
-    let worker = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let _ = read_frame(&mut stream).unwrap();
-        write_response(
-            &mut stream,
-            Err(RpcError::Protocol("seed idle connection".into())),
-        )
-        .unwrap();
-        let request: RequestEnvelope = decode(&read_frame(&mut stream).unwrap()).unwrap();
-        assert!(request.request.may_have_mutated_remote_state());
-        // Simulate a durable write whose ACK is lost. Dropping also closes the listener.
-    });
-    let client = RpcClient::default();
-    let _ = client.call(
-        &endpoint,
-        RpcRequest::GetClusterMap {
-            cluster_id: "test".into(),
-        },
-    );
-    let result = client.call(
-        &endpoint,
+    for mutation in [
         RpcRequest::AppendCommit {
             identity: rpc_identity(),
             request: request(),
         },
-    );
-    assert!(matches!(result, Err(RpcError::OutcomeUnknown(_))));
-    assert_eq!(client.stats().connects, 1);
-    worker.join().unwrap();
+        RpcRequest::Diagnostic {
+            cluster_id: "test".into(),
+            group: crate::keeper::node::RaftGroup::Meta,
+            operation: "archive".into(),
+        },
+        RpcRequest::Diagnostic {
+            cluster_id: "test".into(),
+            group: crate::keeper::node::RaftGroup::Meta,
+            operation: "unknown-future-mutation".into(),
+        },
+    ] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("tcp://{}", listener.local_addr().unwrap());
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_frame(&mut stream).unwrap();
+            write_response(
+                &mut stream,
+                Err(RpcError::Protocol("seed idle connection".into())),
+            )
+            .unwrap();
+            let request: RequestEnvelope = decode(&read_frame(&mut stream).unwrap()).unwrap();
+            assert!(request.request.may_have_mutated_remote_state());
+            // Simulate a durable write whose ACK is lost. Dropping also closes the listener.
+        });
+        let client = RpcClient::default();
+        let _ = client.call(
+            &endpoint,
+            RpcRequest::GetClusterMap {
+                cluster_id: "test".into(),
+            },
+        );
+        let result = client.call(&endpoint, mutation);
+        assert!(matches!(result, Err(RpcError::OutcomeUnknown(_))));
+        assert_eq!(client.stats().connects, 1);
+        worker.join().unwrap();
+    }
 }
 
 #[test]
@@ -398,61 +381,18 @@ fn routing_reads_only_prefix_but_commit_validation_rejects_corrupt_wal() {
     assert!(request_identity(&request).is_err());
 }
 
-// Deliberately retain the pre-bulk representation as a compatibility oracle.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct LegacyAppendCommitRequest {
-    region_id: u64,
-    placement_epoch: u64,
-    writer_epoch: u64,
-    previous_lsn: u64,
-    commit_lsn: u64,
-    request_id: RequestId,
-    request_digest: RequestDigest,
-    command_digest: RequestDigest,
-    command: Vec<u8>,
-}
-
 #[test]
-fn bulk_commit_payload_preserves_old_rpc_and_application_bytes() {
+fn borrowed_commit_payload_roundtrips_and_rejects_truncated_envelopes() {
     for size in [0, 1, 20 * 1024, 143 * 1024, 1024 * 1024] {
         let mut current = request();
         current.command = (0..size).map(|i| i as u8).collect();
-        let legacy = LegacyAppendCommitRequest {
-            region_id: current.region_id,
-            placement_epoch: current.placement_epoch,
-            writer_epoch: current.writer_epoch,
-            previous_lsn: current.previous_lsn,
-            commit_lsn: current.commit_lsn,
-            request_id: current.request_id,
-            request_digest: current.request_digest,
-            command_digest: current.command_digest,
-            command: current.command.clone(),
-        };
-        // The same nested type is embedded in the Raft application command.
-        let old_app = bincode::serialize(&legacy).unwrap();
-        let new_app = bincode::serialize(&current).unwrap();
-        assert_eq!(new_app, old_app);
+        let application = bincode::serialize(&current).unwrap();
         assert_eq!(
-            bincode::deserialize::<AppendCommitRequest>(&old_app).unwrap(),
+            bincode::deserialize::<AppendCommitRequest>(&application).unwrap(),
             current
         );
-        assert_eq!(
-            bincode::deserialize::<LegacyAppendCommitRequest>(&new_app).unwrap(),
-            legacy
-        );
         for status in [false, true] {
-            let old = if status {
-                RpcRequest::GetCommitStatus {
-                    identity: rpc_identity(),
-                    request: legacy.clone(),
-                }
-            } else {
-                RpcRequest::AppendCommit {
-                    identity: rpc_identity(),
-                    request: legacy.clone(),
-                }
-            };
-            let new = if status {
+            let borrowed = if status {
                 RpcRequest::GetCommitStatus {
                     identity: rpc_identity(),
                     request: &current,
@@ -463,28 +403,19 @@ fn bulk_commit_payload_preserves_old_rpc_and_application_bytes() {
                     request: &current,
                 }
             };
-            let old_bytes = encode(&RequestEnvelope {
+            let bytes = encode(&RequestEnvelope {
                 version: RPC_PROTOCOL_VERSION,
-                request: &old,
+                request: borrowed,
             })
             .unwrap();
-            let new_bytes = encode(&RequestEnvelope {
-                version: RPC_PROTOCOL_VERSION,
-                request: &new,
-            })
-            .unwrap();
-            assert_eq!(new_bytes, old_bytes);
-            let decoded: RequestEnvelope = decode(&old_bytes).unwrap();
-            let backwards: RequestEnvelope<RpcRequest<LegacyAppendCommitRequest>> =
-                decode(&new_bytes).unwrap();
-            assert_eq!(backwards.request, old);
+            let decoded: RequestEnvelope = decode(&bytes).unwrap();
             match decoded.request {
                 RpcRequest::AppendCommit { request, .. }
                 | RpcRequest::GetCommitStatus { request, .. } => assert_eq!(request, current),
                 _ => panic!("unexpected request variant"),
             }
-            assert!(decode::<RequestEnvelope>(&old_bytes[..old_bytes.len() - 1]).is_err());
-            let mut trailing = old_bytes;
+            assert!(decode::<RequestEnvelope>(&bytes[..bytes.len() - 1]).is_err());
+            let mut trailing = bytes;
             trailing.push(0);
             assert!(decode::<RequestEnvelope>(&trailing).is_err());
         }

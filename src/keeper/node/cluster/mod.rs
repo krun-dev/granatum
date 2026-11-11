@@ -113,9 +113,8 @@ impl ClusterRuntime {
             #[cfg(test)]
             region_log: log,
             client_writes: AtomicU64::new(0),
-        commit_gateway: std::sync::Arc::new(crate::keeper::node::gateway::CommitGateway::new()),
+            commit_gateway: std::sync::Arc::new(crate::keeper::node::gateway::CommitGateway::new()),
             rpc_requests: AtomicU64::new(0),
-            fetch_rpc_requests: AtomicU64::new(0),
             page_read_requests: AtomicU64::new(0),
         }))
     }
@@ -177,6 +176,16 @@ impl KeeperHost {
         cluster_id: String,
         config: KeeperNodeConfig,
     ) -> Result<Self, String> {
+        let listener = TcpListener::bind(&config.listen).map_err(|e| e.to_string())?;
+        Self::start_node_from_listener(root, cluster_id, config, listener)
+    }
+
+    pub(super) fn start_node_from_listener(
+        root: &Path,
+        cluster_id: String,
+        config: KeeperNodeConfig,
+        listener: TcpListener,
+    ) -> Result<Self, String> {
         config.validate()?;
         if cluster_id.is_empty()
             || cluster_id.len() > 255
@@ -199,7 +208,6 @@ impl KeeperHost {
             .map_err(|e| e.to_string())?;
         lock.try_lock()
             .map_err(|e| format!("Keeper root is already open: {e}"))?;
-        let listener = TcpListener::bind(&config.listen).map_err(|e| e.to_string())?;
         let marker = root.join("keeper/node.json");
         reject_symlink_components(&marker, "node identity", true)?;
         let exists = inspect_keeper_store_file(&meta_path, "Meta store")?;

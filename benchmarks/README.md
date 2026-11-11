@@ -1,19 +1,23 @@
-# Granatum 与单机 SQLite 性能对照
+# Granatum 性能对照与测量记录
 
-Fast 路径：[目标块优先与后台窗口缓存的数据盘对照](2026-11-05-fast-path/README.md)。使用 `--base-disk-cache-mib 1024 --fast-window-mib 4 --fast-gets-per-second 32 --cache-reuse-probes`，分别统计前台返回与后台下载完成的成本。
+最新结果：[2026-11-11 架构收敛验收](2026-11-11-architecture-consolidation/README.md)，覆盖完整正确性门禁、同机四轮读写/维护对照及恢复 I/O。[收敛前的 SQLite/Neon/三机对照](2026-11-11-master-review/README.md)保留为历史。当前结论见[性能分析](../docs/performance.md)，架构见[当前架构](../docs/sqlite-remote-storage-production-design.md)。
+
+所有测试在远程开发机 `10.132.0.5/.6/.7` 执行。常规缓存开启，Keeper 每节点显式 1 GiB；冷缓存保持功能开启但初始为空。以下命令在远程 checkout 运行；专项关闭/容量测试和历史基线单独标注，遵守 [AGENT.MD](../AGENT.MD)。下面的 11 月 5–6 日记录均为历史样本。
+
+历史 Fast 路径实验（当前生产实现已移除）：[目标块优先与后台窗口缓存的数据盘对照](2026-11-05-fast-path/README.md)。使用 `--base-disk-cache-mib 1024 --fast-window-mib 4 --fast-gets-per-second 32 --cache-reuse-probes`，分别统计前台返回与后台下载完成的成本。
 
 冷读缓存专项：[2026-11-05 数据盘上的单 Keeper、三机 Keeper 与 SQLite 对照](2026-11-05-cold-object-cache/README.md)。使用 `--base-disk-cache-mib 1024 --cache-reuse-probes` 比较首次空磁盘缓存、Compute 重启和 Keeper 重启；设为 0 即为原范围读取对照。测试输出目录决定 SQLite/Compute/Keeper 数据所在文件系统。
 
-最新结果：[轻量校验与验证复用的端到端复测](2026-11-05-lightweight-checksums/README.md)。架构说明见[当前实现](../docs/sqlite-remote-storage-production-design.md)，计时解释与待验证瓶颈见[性能分析](../docs/performance.md)。
+历史结果：[轻量校验与验证复用的端到端复测](2026-11-05-lightweight-checksums/README.md)。不与新版本混合汇总。
 
 ## 默认运行与单 Keeper 复测
 
 ```sh
 # 快速检查环境、端到端 SQL 和结果校验
-./scripts/compare-sqlite.sh --smoke
+./scripts/compare-sqlite.sh --smoke --base-disk-cache-mib 1024
 
 # 默认：64 MiB payload、3 轮、原生 SQLite 与同机三 Keeper
-./scripts/compare-sqlite.sh
+./scripts/compare-sqlite.sh --base-disk-cache-mib 1024
 
 # 单 Keeper：只重跑自身，SQLite 使用仓库内保存的历史样本
 ./scripts/compare-sqlite.sh --topologies one --rows 262144 --repeats 3 \
@@ -103,7 +107,7 @@ SQLite 冷读没有清 OS page cache；Granatum 的对象存储冷读与其条�
 
 | 记录 | 用途 |
 | --- | --- |
-| [WAL 整块字节编解码](2026-11-05-bulk-bytes/README.md) | 最新：RPC/日志整块字节处理与 Raft 共享缓冲，端到端对照 |
+| [WAL 整块字节编解码](2026-11-05-bulk-bytes/README.md) | RPC/日志整块字节处理与 Raft 共享缓冲，历史端到端对照 |
 | [独立恢复维护](2026-11-05-independent-recovery/README.md) | 恢复线程与归档解耦，端到端对照 |
 | [RPC 与恢复回放](2026-11-04-rpc-recovery/README.md) | 借用 RPC 请求、恢复回放复用；恢复仍与归档串行 |
 | [WAL 编码与验证复用](2026-11-04-wal-reuse/README.md) | 前一轮：Compute 大缓冲/clone 与 Keeper apply 去重 |

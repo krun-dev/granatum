@@ -32,9 +32,7 @@ use crate::keeper::client::{
     MAX_REGION_READ_PAGES,
 };
 use crate::keeper::log::{NodeId, RaftTypeConfig};
-use crate::model::protocol::{
-    RaftCommandV1, ShardStateV1, StreamKeyV1, WalIdentityV1, WalTxnRecordV1,
-};
+use crate::model::protocol::{ShardStateV1, StreamKeyV1, WalIdentityV1, WalTxnRecordV1};
 use openraft::storage::{RaftStateMachine, Snapshot};
 use openraft::{
     BasicNode, Entry, EntryPayload, ErrorSubject, ErrorVerb, LogId, RaftSnapshotBuilder,
@@ -475,14 +473,6 @@ pub struct RegionView {
     pub logical_page_count: u32,
     pub commit_digest: [u8; 32],
     pub last_applied_index: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RegionRecordsPage {
-    pub commands: Vec<Vec<u8>>,
-    pub next_lsn: u64,
-    pub has_more: bool,
-    pub compacted_lsn: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

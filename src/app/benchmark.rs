@@ -1,8 +1,8 @@
 //! Opt-in performance runner. Both backends use the same linked SQLite and SQL trace.
 mod remote;
 use super::manager::{ManagedDatabase, RuntimeLease, RuntimeManager, RuntimeManagerConfig};
-use crate::runtime::engine::StoragePolicy;
 use crate::model::protocol::WalIdentityV1;
+use crate::runtime::engine::StoragePolicy;
 use crate::sqlite::ffi;
 use remote::RemoteControl;
 use serde_json::{json, Value};
@@ -166,9 +166,9 @@ impl Session {
         }
         let identity = WalIdentityV1 {
             tenant_id: "benchmark".into(),
-            db_id: db_override.map(str::to_string).unwrap_or_else(|| {
-                std::env::var("BENCH_DB_ID").unwrap_or_else(|_| "kv".into())
-            }),
+            db_id: db_override
+                .map(str::to_string)
+                .unwrap_or_else(|| std::env::var("BENCH_DB_ID").unwrap_or_else(|_| "kv".into())),
             timeline_id: "main".into(),
             storage_shard_id: 1,
             shard_incarnation: 1,
@@ -785,7 +785,6 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-
 /// Concurrent write matrix: BENCH_WRITERS independent streams (or SQLite files)
 /// share one Keeper. Each writer runs its own serial transaction loop; the
 /// aggregate isolates Raft group-commit and tick interference from single-
@@ -860,9 +859,7 @@ fn concurrent_writes(
     let mut all_durations = Vec::new();
     let mut stats = Vec::new();
     for handle in handles {
-        let (durations, stat) = handle
-            .join()
-            .map_err(|_| "cwrites worker panicked")??;
+        let (durations, stat) = handle.join().map_err(|_| "cwrites worker panicked")??;
         all_durations.extend(durations);
         stats.push(stat);
     }

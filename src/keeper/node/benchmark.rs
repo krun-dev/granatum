@@ -123,14 +123,8 @@ impl KeeperService {
             }
             _ => return Err(RpcError::Rejected("unknown benchmark operation".into())),
         };
-        let RpcResponse::RaftStatus(mut status) =
-            self.handle
-                .block_on(self.admin(cluster.to_owned(), group, RaftAdminAction::Status))?
-        else {
-            unreachable!()
-        };
-        status.benchmark =
-            Some(serde_json::to_string(&payload).map_err(|e| RpcError::Protocol(e.to_string()))?);
-        Ok(RpcResponse::RaftStatus(status))
+        Ok(RpcResponse::Diagnostic(
+            serde_json::to_string(&payload).map_err(|e| RpcError::Protocol(e.to_string()))?,
+        ))
     }
 }

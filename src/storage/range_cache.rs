@@ -1,9 +1,9 @@
-//! Node-owned foreground ranges. Bytes are immutable; logical versions and
-//! truncation fences are resolved by ArchiveReader before using this cache.
+//! Bounded physical ranges for foreground reads and task-scoped compaction.
+//! Both policies share immutable identities, reservations, wakeups and eviction.
 use super::objects::ObjectStore;
-use super::prefetch::RangeStats;
 use crate::model::objects::ObjectRef;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 
 const CACHE_BYTES: u64 = 8 * 1024 * 1024;
@@ -11,6 +11,46 @@ const CACHE_ENTRIES: usize = 128;
 const MAX_IN_FLIGHT: usize = 4;
 const MAX_RANGE: u64 = 1024 * 1024;
 const SCAN_WINDOW: u64 = 256 * 1024;
+
+#[derive(Default)]
+pub(super) struct RangeStats {
+    pub requests: AtomicU64,
+    pub bytes: AtomicU64,
+}
+impl RangeStats {
+    pub fn read(
+        &self,
+        store: &dyn ObjectStore,
+        key: &str,
+        size: u64,
+        offset: u64,
+        length: u64,
+    ) -> Result<Vec<u8>, String> {
+        let bytes = store.read_range(key, size, offset, length)?;
+        self.requests.fetch_add(1, Ordering::Relaxed);
+        self.bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        if bytes.len() as u64 != length {
+            return Err("short archive range response".into());
+        }
+        Ok(bytes)
+    }
+}
+
+const COMPACTION_WINDOW_BYTES: u64 = 2 * 1024 * 1024;
+const COMPACTION_WINDOWS: usize = 16;
+
+struct Policy {
+    bytes: u64,
+    entries: usize,
+    in_flight: usize,
+    window: u64,
+    aligned: bool,
+}
+#[derive(Default)]
+struct State {
+    entries: VecDeque<Entry>,
+    stopped: bool,
+}
 
 #[derive(Clone)]
 struct Range {
@@ -32,7 +72,8 @@ struct Entry {
 struct Shared {
     store: Arc<dyn ObjectStore>,
     stats: Arc<RangeStats>,
-    entries: Mutex<VecDeque<Entry>>,
+    state: Mutex<State>,
+    policy: Policy,
     changed: Condvar,
 }
 impl Shared {
@@ -42,8 +83,12 @@ impl Shared {
         speculative: bool,
         scan: bool,
     ) -> Result<(Range, Arc<Vec<u8>>), String> {
-        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         loop {
+            if state.stopped {
+                return Err("range loading stopped".into());
+            }
+            let entries = &mut state.entries;
             if let Some(i) = entries.iter().position(|e| e.range.covers(&range)) {
                 if let Some(bytes) = entries[i].bytes.clone() {
                     let entry = entries.remove(i).unwrap();
@@ -60,20 +105,20 @@ impl Shared {
                 // demand I/O or evict an in-flight reservation.
                 if loading
                     < if speculative {
-                        MAX_IN_FLIGHT - 1
+                        self.policy.in_flight - 1
                     } else {
-                        MAX_IN_FLIGHT
+                        self.policy.in_flight
                     }
                 {
                     if scan {
                         range.length = range
                             .length
-                            .max(SCAN_WINDOW)
+                            .max(self.policy.window)
                             .min(range.object.size - range.offset);
                     }
-                    while entries.len() >= CACHE_ENTRIES
+                    while entries.len() >= self.policy.entries
                         || entries.iter().map(|e| e.range.length).sum::<u64>() + range.length
-                            > CACHE_BYTES
+                            > self.policy.bytes
                     {
                         if let Some(i) = entries.iter().position(|e| e.bytes.is_some()) {
                             entries.remove(i);
@@ -91,12 +136,9 @@ impl Shared {
                     return Err("foreground range budget busy".into());
                 }
             }
-            entries = self
-                .changed
-                .wait(entries)
-                .unwrap_or_else(|e| e.into_inner());
+            state = self.changed.wait(state).unwrap_or_else(|e| e.into_inner());
         }
-        drop(entries);
+        drop(state);
         let result = self
             .stats
             .read(
@@ -107,7 +149,8 @@ impl Shared {
                 range.length,
             )
             .map(Arc::new);
-        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let entries = &mut state.entries;
         let i = entries
             .iter()
             .position(|e| {
@@ -137,12 +180,39 @@ pub(super) struct RangeCache {
 }
 impl RangeCache {
     pub fn new(store: Arc<dyn ObjectStore>, stats: Arc<RangeStats>) -> Self {
+        Self::with_policy(
+            store,
+            stats,
+            Policy {
+                bytes: CACHE_BYTES,
+                entries: CACHE_ENTRIES,
+                in_flight: MAX_IN_FLIGHT,
+                window: SCAN_WINDOW,
+                aligned: false,
+            },
+        )
+    }
+    pub fn compaction(store: Arc<dyn ObjectStore>, stats: Arc<RangeStats>) -> Self {
+        Self::with_policy(
+            store,
+            stats,
+            Policy {
+                bytes: COMPACTION_WINDOW_BYTES * COMPACTION_WINDOWS as u64,
+                entries: COMPACTION_WINDOWS,
+                in_flight: COMPACTION_WINDOWS,
+                window: COMPACTION_WINDOW_BYTES,
+                aligned: true,
+            },
+        )
+    }
+    fn with_policy(store: Arc<dyn ObjectStore>, stats: Arc<RangeStats>, policy: Policy) -> Self {
         Self {
             shared: Arc::new(Shared {
                 store,
                 stats,
-                entries: Mutex::default(),
+                state: Mutex::default(),
                 changed: Condvar::new(),
+                policy,
             }),
             worker: Mutex::new(None),
         }
@@ -156,6 +226,8 @@ impl RangeCache {
         length: u64,
         scan: bool,
     ) -> Result<Vec<u8>, String> {
+        let policy = &self.shared.policy;
+        let scan = scan || policy.aligned;
         let end = offset
             .checked_add(length)
             .filter(|&end| end <= object.size)
@@ -167,10 +239,15 @@ impl RangeCache {
             Vec::with_capacity(usize::try_from(length).map_err(|_| "range too large")?);
         let mut position = offset;
         while position < end {
-            let length = (end - position).min(MAX_RANGE);
+            let (offset, length) = if policy.aligned {
+                let offset = position / policy.window * policy.window;
+                (offset, policy.window.min(object.size - offset))
+            } else {
+                (position, (end - position).min(MAX_RANGE))
+            };
             let range = Range {
                 object: object.clone(),
-                offset: position,
+                offset,
                 length,
             };
             let (actual, bytes) = self.shared.fetch(range, false, scan)?;
@@ -179,11 +256,11 @@ impl RangeCache {
             output.extend_from_slice(&bytes[start..start + take as usize]);
             position += take;
             let next = actual.offset + actual.length;
-            if scan && position >= next.saturating_sub(SCAN_WINDOW / 4) && next < object.size {
+            if scan && position >= next.saturating_sub(policy.window / 4) && next < object.size {
                 self.prefetch(Range {
                     object: object.clone(),
                     offset: next,
-                    length: SCAN_WINDOW.min(object.size - next),
+                    length: policy.window.min(object.size - next),
                 });
             }
         }
@@ -212,6 +289,14 @@ impl RangeCache {
 }
 impl Drop for RangeCache {
     fn drop(&mut self) {
+        // Change the wait predicate while holding its mutex: a notification
+        // between checking cancellation and waiting must never be lost.
+        self.shared
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .stopped = true;
+        self.shared.changed.notify_all();
         if let Some(Worker { sender, handle }) = self
             .worker
             .get_mut()
@@ -226,3 +311,6 @@ impl Drop for RangeCache {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod compaction_tests;

@@ -14,15 +14,14 @@ mod workers;
 use crate::keeper::client::{ClusterMap, KeeperNode, RegionRoute, RpcError, MAX_HOSTED_REGIONS};
 use crate::keeper::log::{FileLogStore, NodeId, RaftTypeConfig};
 use crate::keeper::rpc::{
-    CommittedRegionRecord, KeeperMetrics, ReadPageEntry, ReadPageResult,
-    RegionRecordsPage as RpcRegionRecordsPage, RegionView, RpcHandler, RpcRequest, RpcResponse,
-    RpcServer, MAX_REGION_FETCH_BYTES, MAX_REGION_FETCH_RECORDS,
+    KeeperMetrics, ReadPageEntry, ReadPageResult, RegionView, RpcHandler, RpcRequest, RpcResponse,
+    RpcServer,
 };
 use crate::keeper::state::{
     decode_response, encode_request, GroupState, PersistentStateMachine, RaftAppRequest,
     RaftAppResponse,
 };
-use crate::model::protocol::{RaftCommandV1, WalIdentityV1};
+use crate::model::protocol::WalIdentityV1;
 use crate::storage::reader::PageLookup;
 use crate::support::path_safety::reject_symlink_components;
 use archive::archive_region;
@@ -105,7 +104,6 @@ struct RegionService {
     region_log: FileLogStore,
     client_writes: AtomicU64,
     rpc_requests: AtomicU64,
-    fetch_rpc_requests: AtomicU64,
     page_read_requests: AtomicU64,
     /// Group-commit gateway: concurrent Commit RPCs share one Raft
     /// append/fsync/replication. Bounded wait, no protocol changes beyond the
@@ -311,7 +309,7 @@ impl KeeperHost {
             }
             EventPayload::CommitWal { command } => {
                 let record = crate::model::protocol::WalTxnRecordV1::decode(&command)?;
-                let bytes = RaftCommandV1::CommitWal(Box::new(record.clone())).encode()?;
+                let bytes = command;
                 let request = crate::keeper::client::AppendCommitRequest::new(
                     record.identity.storage_shard_id,
                     record.identity.placement_epoch,
@@ -404,7 +402,10 @@ impl KeeperHost {
             .unwrap_or_else(|e| e.into_inner());
         // Enabling background maintenance after manual binding must reuse the
         // reader that already owns the cache directory lock and residency.
-        if bound.as_ref().is_some_and(|reader| reader.uses_store(&store)) {
+        if bound
+            .as_ref()
+            .is_some_and(|reader| reader.uses_store(&store))
+        {
             return Ok(());
         }
         let capacity = match std::env::var("GRANATUM_BASE_DISK_CACHE_BYTES") {
@@ -970,7 +971,6 @@ async fn open_region(
         region_log: log,
         client_writes: AtomicU64::new(0),
         rpc_requests: AtomicU64::new(0),
-        fetch_rpc_requests: AtomicU64::new(0),
         page_read_requests: AtomicU64::new(0),
         commit_gateway: std::sync::Arc::new(gateway::CommitGateway::new()),
     }))

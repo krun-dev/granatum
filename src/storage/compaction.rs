@@ -35,8 +35,8 @@ pub struct LocalExecutor<'a> {
     pub reader: &'a BaseReader,
     pub previous: Option<BaseManifest>,
 }
-impl CompactionExecutor for LocalExecutor<'_> {
-    fn execute(
+impl LocalExecutor<'_> {
+    pub fn execute(
         &self,
         plan: &CompactionPlan,
         task: &CompactionTask,

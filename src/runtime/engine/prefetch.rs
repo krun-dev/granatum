@@ -34,31 +34,14 @@ impl PrefetchWork for Task {
         ) else {
             return;
         };
-        if !self.session.valid() || entries.len() != self.pages.len() {
+        let Ok(pages) = virtual_main::decode_pages(entries, self.at_lsn, None) else {
+            return;
+        };
+        if !self.session.valid() {
             return;
         }
-        for (entry, number) in entries.into_iter().zip(&self.pages) {
-            if entry.page_no != *number {
-                return;
-            }
-            let (source, bytes) = match entry.result {
-                ReadPageResult::Found { source_lsn, page }
-                    if source_lsn <= self.at_lsn && page.len() == SQLITE_PAGE_SIZE =>
-                {
-                    (source_lsn, page)
-                }
-                ReadPageResult::PageAbsent => (0, vec![0; SQLITE_PAGE_SIZE]),
-                ReadPageResult::NotInTail if *number == 1 => {
-                    (0, crate::model::sqlite_image::empty_sqlite_page())
-                }
-                _ => continue,
-            };
-            let key = PageKey {
-                version: source,
-                page_no: u64::from(*number),
-            };
-            let _ = self.cache.try_put(key, &bytes);
-            let _ = self.cache.confirm_visible(key, self.at_lsn);
+        for (page, bytes) in pages {
+            virtual_main::cache_page(&self.cache, page, &bytes, Some(self.at_lsn));
         }
     }
 }

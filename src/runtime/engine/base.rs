@@ -25,20 +25,6 @@ pub(super) struct ReadAhead {
     window: usize,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::ReadAhead;
-    #[test]
-    fn readahead_requires_continuity_and_respects_small_cache_quotas() {
-        let mut read = ReadAhead::default();
-        assert_eq!(read.count(100, 1024), 1);
-        assert_eq!(read.count(101, 1024), 16);
-        assert_eq!(read.count(117, 1024), 64);
-        assert_eq!(read.count(900, 1024), 1);
-        assert_eq!(read.count(901, 4), 1);
-        assert_eq!(ReadAhead::default().count(1, 1), 1);
-    }
-}
 impl ReadAhead {
     pub(super) fn count(&mut self, page: u64, capacity: usize) -> usize {
         self.window = if self.next == page {
@@ -192,5 +178,20 @@ impl Runtime {
         output: &mut [u8],
     ) -> Result<ReadOutcome, String> {
         self.read_virtual_main(pinned, offset, output)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ReadAhead;
+    #[test]
+    fn readahead_requires_continuity_and_respects_small_cache_quotas() {
+        let mut read = ReadAhead::default();
+        assert_eq!(read.count(100, 1024), 1);
+        assert_eq!(read.count(101, 1024), 16);
+        assert_eq!(read.count(117, 1024), 64);
+        assert_eq!(read.count(900, 1024), 1);
+        assert_eq!(read.count(901, 4), 1);
+        assert_eq!(ReadAhead::default().count(1, 1), 1);
     }
 }

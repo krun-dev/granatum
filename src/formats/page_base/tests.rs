@@ -8,12 +8,23 @@ struct Pages {
 impl CompactionPageSource for Pages {
     fn read_versioned_pages(
         &self,
-        plan: &CompactionPlan,
+        _plan: &CompactionPlan,
         first: u32,
         count: u32,
     ) -> Result<(Vec<u8>, Vec<u64>), String> {
         Ok((
-            self.read_pages(plan, first, count)?,
+            (first..first + count)
+                .flat_map(|page| {
+                    vec![
+                        if self.changed && page == 2 {
+                            99
+                        } else {
+                            (page % 251) as u8
+                        };
+                        PAGE_BYTES
+                    ]
+                })
+                .collect(),
             (first..first + count)
                 .map(|p| if self.changed && p == 2 { 2 } else { 1 })
                 .collect(),
@@ -21,19 +32,6 @@ impl CompactionPageSource for Pages {
     }
     fn dirty(&self, first: u32, _end: u32) -> bool {
         first == 1
-    }
-    fn read_page(
-        &self,
-        _plan: &CompactionPlan,
-        page: u32,
-        output: &mut [u8; PAGE_BYTES],
-    ) -> Result<(), String> {
-        output.fill(if self.changed && page == 2 {
-            99
-        } else {
-            (page % 251) as u8
-        });
-        Ok(())
     }
 }
 fn plan(identity: WalIdentityV1, version: u8, base: BaseVersion) -> CompactionPlan {

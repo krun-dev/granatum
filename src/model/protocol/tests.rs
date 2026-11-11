@@ -144,7 +144,7 @@ fn local_wal_codec_throughput() {
     use std::time::Instant;
     for (pages, iterations) in [(1, 10_000), (16, 1_000)] {
         let record = page_batch_record(identity(), pages);
-        let command = RaftCommandV1::CommitWal(Box::new(record));
+        let command = record;
         let encoded = command.encode().unwrap();
         let started = Instant::now();
         for _ in 0..iterations {
@@ -153,7 +153,7 @@ fn local_wal_codec_throughput() {
         let encode_seconds = started.elapsed().as_secs_f64();
         let started = Instant::now();
         for _ in 0..iterations {
-            black_box(RaftCommandV1::decode(black_box(&encoded)).unwrap());
+            black_box(WalTxnRecordV1::decode(black_box(&encoded)).unwrap());
         }
         let decode_seconds = started.elapsed().as_secs_f64();
         println!(
@@ -180,9 +180,9 @@ fn wal_record_and_command_round_trip_are_stable() {
         encoded
     );
 
-    let command = RaftCommandV1::CommitWal(Box::new(record));
+    let command = record;
     let bytes = command.encode().unwrap();
-    assert_eq!(RaftCommandV1::decode(&bytes).unwrap(), command);
+    assert_eq!(WalTxnRecordV1::decode(&bytes).unwrap(), command);
     assert_eq!(
         command_framed_len(&bytes[..ENVELOPE_SIZE]).unwrap(),
         bytes.len()
@@ -190,24 +190,20 @@ fn wal_record_and_command_round_trip_are_stable() {
 }
 
 #[test]
-fn command_uses_one_wal_envelope_and_rejects_nested_format() {
+fn wal_envelope_rejects_corruption_and_preserves_page_offsets() {
     let record = page_batch_record(identity(), 16);
     let encoded = record.encode().unwrap();
-    let command = RaftCommandV1::CommitWal(Box::new(record.clone()));
+    let command = record.clone();
     assert_eq!(command.encode().unwrap(), encoded);
     let mut damaged = encoded.clone();
     *damaged.last_mut().unwrap() ^= 1;
-    assert!(RaftCommandV1::decode(&damaged).is_err());
+    assert!(WalTxnRecordV1::decode(&damaged).is_err());
 
-    let mut nested = Vec::new();
-    put_u32(&mut nested, 1);
-    put_blob(&mut nested, &encoded).unwrap();
-    let obsolete = encode_envelope(*b"RAFTCMD1", &nested).unwrap();
-    assert!(RaftCommandV1::decode(&obsolete).is_err());
-    assert!(command_framed_len(&obsolete[..ENVELOPE_SIZE]).is_err());
-    let mut obsolete = encoded.clone();
-    obsolete[8..12].copy_from_slice(&2_u32.to_le_bytes());
-    assert!(RaftCommandV1::decode(&obsolete).is_err());
+    for offset in [0, 8, 12] {
+        let mut invalid = encoded.clone();
+        invalid[offset] ^= 0xff;
+        assert!(WalTxnRecordV1::decode(&invalid).is_err());
+    }
 
     // Offsets must still address the original page bytes after wrapper removal.
     for (offset, frame) in record
@@ -304,7 +300,7 @@ fn corruption_and_unknown_trailing_bytes_fail_closed() {
 fn shard_state_requires_and_idempotently_initializes_empty_base() {
     let mut state = ShardStateV1::new(identity()).unwrap();
     assert!(state
-        .apply(&RaftCommandV1::CommitWal(Box::new(record(0, 1, 1))))
+        .apply_commit(&record(0, 1, 1))
         .unwrap_err()
         .contains("EmptyBase"));
     state.initialize_base([8; 32], 512, 1).unwrap();
@@ -319,9 +315,7 @@ fn shard_state_requires_and_idempotently_initializes_empty_base() {
 fn wal_session_rotation_is_independent_from_archive_and_base_watermarks() {
     let mut state = ShardStateV1::new(identity()).unwrap();
     state.initialize_base([8; 32], 512, 1).unwrap();
-    state
-        .apply(&RaftCommandV1::CommitWal(Box::new(record(0, 1, 1))))
-        .unwrap();
+    state.apply_commit(&record(0, 1, 1)).unwrap();
     let first_digest = state.commit_digest;
 
     assert_eq!(state.rotate_wal_session(1, first_digest).unwrap(), 1);
@@ -331,9 +325,7 @@ fn wal_session_rotation_is_independent_from_archive_and_base_watermarks() {
     assert_eq!(state.generation_start_lsn, 1);
     assert_eq!(state.last_frame, 0);
 
-    state
-        .apply(&RaftCommandV1::CommitWal(Box::new(record(1, 1, 1))))
-        .unwrap();
+    state.apply_commit(&record(1, 1, 1)).unwrap();
     assert_eq!(state.commit_lsn, 2);
     assert_eq!(state.wal_generation, 1);
     assert_eq!(state.base_lsn, 0);
@@ -345,15 +337,13 @@ fn wal_session_rotation_is_independent_from_archive_and_base_watermarks() {
 fn shard_state_rejects_commit_before_checkpoint_budget_can_be_exceeded() {
     let mut state = ShardStateV1::new(identity()).unwrap();
     state.initialize_base([8; 32], 512, 1).unwrap();
-    state
-        .apply(&RaftCommandV1::CommitWal(Box::new(record(0, 1, 1))))
-        .unwrap();
+    state.apply_commit(&record(0, 1, 1)).unwrap();
 
-    let next = RaftCommandV1::CommitWal(Box::new(record(1, 1, 2)));
+    let next = record(1, 1, 2);
     let encoded_len = next.encode().unwrap().len() as u64;
     state.wal_session_command_bytes = MAX_CHECKPOINT_GENERATION_BYTES - encoded_len + 1;
     let before = state.clone();
-    let error = state.apply(&next).unwrap_err();
+    let error = state.apply_commit(&next).unwrap_err();
     assert!(error.contains("session requires rotation"));
     assert_eq!(
         state, before,
@@ -361,7 +351,7 @@ fn shard_state_rejects_commit_before_checkpoint_budget_can_be_exceeded() {
     );
 
     state.wal_session_command_bytes = MAX_CHECKPOINT_GENERATION_BYTES - encoded_len;
-    state.apply(&next).unwrap();
+    state.apply_commit(&next).unwrap();
     assert_eq!(
         state.wal_session_command_bytes,
         MAX_CHECKPOINT_GENERATION_BYTES
@@ -459,8 +449,7 @@ fn validated_wal_reuses_exact_wire_bytes_and_rejects_corruption() {
             let mut old = ShardStateV1::new(record.identity.clone()).unwrap();
             old.initialize_base([9; 32], record.page_size, 1).unwrap();
             let mut fast = old.clone();
-            old.apply(&RaftCommandV1::CommitWal(Box::new(record.clone())))
-                .unwrap();
+            old.apply_commit(&record.clone()).unwrap();
             fast.apply_validated_commit(&checked).unwrap();
             assert_eq!(old, fast);
             assert!(ValidatedWalTxn::decode(&bytes, [0; 32]).is_err());

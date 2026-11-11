@@ -31,7 +31,7 @@ test-failpoints:
 
 test-sqltests:
 	python3 tests/test_sqltest_gate.py
-	$(CARGO) build --locked
+	$(CARGO) build --locked --example sqlite-shell
 	./scripts/test-sqltests.sh
 
 test-upstream-sqlite:
