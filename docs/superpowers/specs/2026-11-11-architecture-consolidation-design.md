@@ -1,6 +1,6 @@
 # 架构收敛：保留能力，减少正式路径与状态所有者
 
-状态：待设计确认，尚未修改产品代码。审视基线：main 83c36af。
+状态：用户于 2026-11-11 确认开始实施；进度见[实施计划](../plans/2026-11-11-architecture-consolidation.md)。审视基线：main 83c36af。
 
 独立 builder check 已完成，未发现影响实施的未决问题。当前事实以[架构文档](../../sqlite-remote-storage-production-design.md)为准；本文件描述拟实施的改变。
 
