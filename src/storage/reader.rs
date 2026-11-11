@@ -104,9 +104,9 @@ pub struct ArchiveReader {
     store: Arc<dyn ObjectStore>,
     pub(crate) bases: Arc<crate::storage::base_reader::BaseReader>,
     cache: Cache<IndexKey<ArchiveExtent, WalIdentityV1>, Arc<StreamPageIndex>>,
-    ranges: Arc<crate::storage::prefetch::RangeStats>,
+    ranges: Arc<crate::storage::range_cache::RangeStats>,
     foreground: Arc<crate::storage::range_cache::RangeCache>,
-    prefetch: Option<crate::storage::prefetch::RangePrefetch>,
+    prefetch: Option<crate::storage::range_cache::RangeCache>,
     hits: Arc<AtomicU64>,
     skips: Arc<AtomicU64>,
 }
@@ -130,7 +130,7 @@ impl ArchiveReader {
         Ok(reader)
     }
     pub fn new(store: Arc<dyn ObjectStore>) -> Self {
-        let ranges = Arc::new(crate::storage::prefetch::RangeStats::default());
+        let ranges = Arc::new(crate::storage::range_cache::RangeStats::default());
         Self {
             foreground: Arc::new(crate::storage::range_cache::RangeCache::new(
                 store.clone(),
@@ -164,7 +164,7 @@ impl ArchiveReader {
             ranges: self.ranges.clone(),
             hits: self.hits.clone(),
             skips: self.skips.clone(),
-            prefetch: Some(crate::storage::prefetch::RangePrefetch::new(
+            prefetch: Some(crate::storage::range_cache::RangeCache::compaction(
                 self.store.clone(),
                 self.ranges.clone(),
             )),
@@ -194,7 +194,7 @@ impl ArchiveReader {
     }
     fn range(&self, extent: &ArchiveExtent, offset: u64, length: u64) -> Result<Vec<u8>, String> {
         if let Some(prefetch) = &self.prefetch {
-            return prefetch.read(&extent.segment.key, extent.segment.size, offset, length);
+            return prefetch.read(&extent.segment, offset, length, false);
         }
         self.foreground.read(&extent.segment, offset, length, false)
     }

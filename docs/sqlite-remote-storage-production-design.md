@@ -341,7 +341,6 @@ flowchart LR
 
 | 范围 | 当前实现 | 收敛方向 |
 | --- | --- | --- |
-| 范围缓存 | 前台 range cache 与后台 prefetch 分别管理在途工作 | 共用请求去重和完成处理，保留不同窗口与预算策略 |
 | Compaction | 本地 worker 配有未来远程执行接口，Finalizer/Installer 没有实现 | 删除预留接口；保留固定 plan、GC 输入保留和 Raft 安装 CAS |
 | 状态应用 | live apply 与恢复已有共享操作，仍有分散的事件约束 | 统一纯校验规则，保留 committed/archived 水位区别 |
 
@@ -352,3 +351,5 @@ flowchart LR
 诊断已使用独立的 `Diagnostic` 请求/JSON 响应。协议版本恒定，不受 `benchmarks` feature 影响；普通构建拒绝执行诊断，RaftStatus 不携带诊断字段。SQLTest 使用独立 `sqlite-shell` example，生产 CLI 对未知命令报错。空 fast-cache 统计和恒定 embedded-transport 标记已删除。
 
 Compute 的已知引用读取、基线解析和异步预读共用整批页面解码与缓存填充。已知引用额外验证版本/校验值；全部页通过校验后才填充，短页或无效批次不会留下部分缓存。基线目录仍用当前 base 身份与截断边界校验，晚到响应不覆盖 checkpoint。
+
+前台和 compaction 的物理范围读取共用 `RangeCache` 生命周期：相同对象身份/覆盖范围去重、在途预算、LRU 淘汰、完成/取消唤醒。前台维持 8 MiB/128 项、4 在途、256 KiB 连续窗口；compaction 维持 16 个 2 MiB 对齐窗口。推测读取保留一个需求 I/O 名额，worker 按需启动，短响应失败不缓存。

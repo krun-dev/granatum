@@ -67,9 +67,9 @@
 
 **Interfaces:** 共享范围键（不可变对象身份、offset、length）、覆盖判断、容量预留和完成通知。前台仍为 8 MiB/128 项、最多 4 在途、256 KiB 连续窗口、单次至多 1 MiB；compaction 仍为 2 MiB 窗口、16 个缓存窗口。
 
-- [ ] 保留并补齐并发相同/覆盖 miss、短响应失败重试、取消唤醒、预算满时前台名额的行为测试；新共享核心先运行边界测试。
-- [ ] 提取共同加载生命周期，策略参数表示预算与窗口；取消和推测读取不改变需求读取结果，不新增一层缓存或常驻线程。
-- [ ] 远程运行 all-features 套件和缓存并发专项，预期通过；提交 `refactor: share bounded range loading lifecycle`。
+- [x] 保留并补齐并发相同/覆盖 miss、短响应失败重试、取消唤醒、预算满时前台名额的行为测试；新共享核心先运行边界测试。
+- [x] 提取共同加载生命周期，策略参数表示预算与窗口；取消和推测读取不改变需求读取结果，不新增一层缓存或常驻线程。
+- [x] 远程运行 all-features 套件和缓存并发专项，预期通过；提交 `refactor: share bounded range loading lifecycle`。
 
 ### Task 5: 本地 compaction 接口与 typed stale-plan
 

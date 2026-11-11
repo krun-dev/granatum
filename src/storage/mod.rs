@@ -6,7 +6,6 @@ mod object_cache;
 pub mod objects;
 pub mod page_cache;
 pub mod page_directory;
-mod prefetch;
 mod range_cache;
 pub mod reader;
 pub mod recovery;
