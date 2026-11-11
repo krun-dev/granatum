@@ -151,6 +151,20 @@ fn corruption_is_refetched_both_during_residency_and_after_restart() {
 }
 
 #[test]
+fn retaining_a_new_object_evicts_a_single_entry_when_needed() {
+    let f = Fixture::new();
+    let old = f.object("old", 1, 100);
+    let new = f.object("new", 2, 100);
+    let cache = f.cache(100);
+    cache.retain(&old, &[1; 100]);
+    assert_eq!(cache.lookup(&old, 90, 1).unwrap(), Some(vec![1]));
+    cache.retain(&new, &[2; 100]);
+    assert_eq!(cache.lookup(&old, 90, 1).unwrap(), None);
+    assert_eq!(cache.lookup(&new, 90, 1).unwrap(), Some(vec![2]));
+    assert_eq!(cache.stats().resident_bytes, 100);
+}
+
+#[test]
 fn lru_budget_includes_download_space_and_is_reapplied_on_restart() {
     let f = Fixture::new();
     let a = f.object("a", 1, 100);

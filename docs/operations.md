@@ -88,7 +88,9 @@ Keeper 默认启用 1 GiB 的 Page Base 不可变对象磁盘缓存，等价于 
 
 同一 Host 同时最多一个整对象下载；其他缺页等待后重查缓存，缓存命中不等待网络锁。按 LRU 在下载前腾出空间，使驻留对象与当前临时下载的逻辑文件字节之和不超过预算；最大对象下载 payload 约 64 MiB，另有 S3 客户端缓冲和块校验元数据。预算太小或对象太大时继续原范围读取。缓存安装失败时当前请求使用已校验的数据，此进程后续退回范围读取，并增加 `object_cache_install_failures`。
 
-这个默认开启的磁盘缓存仅覆盖 Page Base；Segment/恢复对象仍沿用原路径。尚无磁盘空闲水位、租户公平配额、4/8 MiB 窗口策略和跨 Keeper 的 S3 QPS 限速。单下载并发限制不等于每秒请求限制。稀疏访问可能显著增加下载字节，应同时检查 GET 数、冷查询首包和总耗时。
+Journal Segment 另有每 Keeper 256 MiB 的磁盘预算，目录为 `journal-cache-v1/`。可用 `GRANATUM_JOURNAL_DISK_CACHE_BYTES` 调整，设置为 `0` 时跳过缓存。归档上传后、确认前，Keeper 尽力将已有的 Segment 字节保留到本地，单对象最多 128 MiB。读取已确认的归档时先查本地，缺失或损坏时继续用 S3 Range GET。缓存安装失败不影响归档确认，恢复对象仍沿用原路径。
+
+尚无磁盘空闲水位、租户公平配额、4/8 MiB 窗口策略和跨 Keeper 的 S3 QPS 限速。单下载并发限制不等于每秒请求限制。Page Base 整对象缓存可能放大稀疏读取的下载量，应同时检查 GET 数、冷查询首包和总耗时。
 
 `archive_reads` 增加 `object_cache_hits/downloads/download_bytes/evictions/corruptions/install_failures/resident_bytes`。其中驻留字节是瞬时值，其余是进程累计计数；`base_range_requests` 和 `range_bytes` 记录实际存储读取，不把磁盘命中计成 S3 请求。HTTP 重试仍以 `s3_http` 计数为准。
 

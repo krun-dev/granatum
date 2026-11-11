@@ -20,7 +20,7 @@ def main():
         allowed=[Path('/mnt/vdb/granatum-bench-20261105-cold-cache'), Path('/mnt/vdb/granatum-read-path-20261105'), Path('/mnt/vdb/granatum-refactor')]
         if not any(expected in root.parents for expected in allowed) or not root.name.startswith('node-') or root.parent.name != 'keepers' or not any(p.name.startswith('run-') for p in root.parents):
             raise RuntimeError('cache path is outside owned benchmark run')
-        for name in ('object-cache-v1', 'base-fast-cache-v1'):
+        for name in ('object-cache-v1', 'base-fast-cache-v1', 'journal-cache-v1'):
             path=root/name
             if path.exists():
                 if any(p.is_symlink() for p in [path]+list(path.parents)):

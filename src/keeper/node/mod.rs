@@ -415,9 +415,17 @@ impl KeeperHost {
             Err(std::env::VarError::NotPresent) => 1024 * 1024 * 1024,
             Err(_) => return Err("invalid GRANATUM_BASE_DISK_CACHE_BYTES".into()),
         };
-        let reader = if capacity > 0 {
-            let namespace = store
-                .cache_namespace()
+        let journal_capacity = match std::env::var("GRANATUM_JOURNAL_DISK_CACHE_BYTES") {
+            Ok(value) => value
+                .parse::<u64>()
+                .map_err(|_| "invalid GRANATUM_JOURNAL_DISK_CACHE_BYTES")?,
+            Err(std::env::VarError::NotPresent) => 256 * 1024 * 1024,
+            Err(_) => return Err("invalid GRANATUM_JOURNAL_DISK_CACHE_BYTES".into()),
+        };
+        let namespace = store.cache_namespace();
+        let mut reader = if capacity > 0 {
+            let namespace = namespace
+                .clone()
                 .ok_or("object store has no persistent cache namespace")?;
             crate::storage::reader::ArchiveReader::with_disk_cache(
                 store,
@@ -428,6 +436,15 @@ impl KeeperHost {
         } else {
             crate::storage::reader::ArchiveReader::new(store)
         };
+        if let Some(namespace) = namespace.filter(|_| journal_capacity > 0) {
+            if let Err(error) = reader.enable_journal_disk_cache(
+                &self.root.join("journal-cache-v1"),
+                namespace,
+                journal_capacity,
+            ) {
+                eprintln!("Keeper Journal disk cache unavailable: {error}");
+            }
+        }
         *bound = Some(Arc::new(reader));
         Ok(())
     }

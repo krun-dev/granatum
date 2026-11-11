@@ -42,7 +42,7 @@ fn fixture(size: u64) -> (Arc<Store>, RangeCache) {
         short: AtomicBool::new(false),
         observed: Mutex::new(None),
     });
-    let cache = RangeCache::compaction(store.clone(), Arc::new(RangeStats::default()));
+    let cache = RangeCache::compaction(store.clone(), Arc::new(RangeStats::default()), None);
     (store, cache)
 }
 #[test]
@@ -187,6 +187,7 @@ fn dropping_prefetch_wakes_demand_waiters_without_caching_an_error() {
             release: Mutex::new(release_rx),
         }),
         Arc::default(),
+        None,
     );
     let range = Range {
         object: object(4096),

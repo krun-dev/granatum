@@ -29,7 +29,7 @@ pub(super) fn archive_region(
                 .await
         })
         .map_err(|error| error.to_string())?;
-    let (commit_bytes, archived_events) = if let Some(pending) = batch.state.pending {
+    let (commit_bytes, archived_events, segment) = if let Some(pending) = batch.state.pending {
         let commit = ArchiveCommit::decode(&pending.bytes)?;
         if commit.namespace != namespace {
             return Err("pending archive namespace mismatch".into());
@@ -38,7 +38,7 @@ pub(super) fn archive_region(
             .read_optional(&commit.segment.key, journal::MAX_SEGMENT_BYTES)?
             .ok_or("pending archive Segment is missing")?;
         let events = journal::decode_segment(&segment, &commit)?;
-        (pending.bytes, events)
+        (pending.bytes, events, segment)
     } else {
         if batch.events.is_empty() {
             return Ok(None);
@@ -104,9 +104,20 @@ pub(super) fn archive_region(
         }
         drop(decide_timer);
         crate::support::failpoint::crash("journal-after-decide");
-        (bytes, batch.events)
+        (bytes, batch.events, segment)
     };
     let commit = ArchiveCommit::decode(&commit_bytes)?;
+    // Make the local copy available before ConfirmArchiveCommit switches
+    // reads to this segment. The archive directory remains authoritative.
+    let reader = service
+        .archive_reader
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if let Some(reader) = reader {
+        reader.retain_journal_segment(store, &commit.segment, &segment);
+    }
+    drop(segment);
     let key = namespace.commit_key(commit.revision)?;
     store.put_immutable(&key, &commit_bytes)?;
     if store
