@@ -1,0 +1,63 @@
+{
+  "host": "10.132.0.5",
+  "base": "41f2bef",
+  "source_kind": "working checkout snapshot, including pre-existing Keeper trace changes",
+  "source_dir": "/mnt/vdb/granatum-pragma-20261111/source",
+  "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+  "cache": {
+    "GRANATUM_BASE_DISK_CACHE_BYTES": 1073741824,
+    "GRANATUM_PAGE_CACHE_BYTES": 67108864,
+    "normal_paths_enabled": true,
+    "initial_state": "fresh per-test roots; tests exercise reuse/reopen where stated",
+    "exceptions": "existing capacity/corruption/cache-off\u4e13\u9879 retain their own test configuration"
+  },
+  "scope_sha256": {
+    "src/sqlite/connection.rs": "1127146b60ef1acb8c1401290e0d48225a28ff8ddb1c32198aa6042e6b75eeee",
+    "src/sqlite/connection/pragmas.rs": "40a71ab05a7f0eacf9be72683c17db72abc0fc55114e3d4dfc94e39595453ee0",
+    "src/sqlite/connection/requests.rs": "c58025dffaec16d1d316ed0e871f12e57897fd09f7de0010d9723f9611bba297",
+    "src/sqlite/connection/tests.rs": "926bbe5660dd3b8277acbcd928e895e011d38c29eea122139a9f9047799ae761",
+    "scripts/run-sqltests.py": "b50ca0d1ee0956a39773a920a1377bbc8e77d5b80914f3c6625fbf81cfae78ef",
+    "scripts/test-sqltests.sh": "2019ae7e7c3c36256beda7ed8baced0f5879e023d266b30efd129898e4dd27bf",
+    "tests/sqltest-exclusions.txt": "8e417ea2491f8ff48fb1f60899559d9789a9c1f2d517d32ce719a4fb500fbe37",
+    "tests/test_sqltest_gate.py": "67d198edfad2aee128e08ec7d920816fc8447bacb1894335b471176aa0c7a796"
+  },
+  "all_rust_sources_digest": "d9e70a9b216328d80f0d1e8f5db02a08cc0e8d46eee30976b51622f365bda3a7",
+  "binary_sha256": {
+    "target/debug/granatum": "8821a64770ac07927ae7517623e0b9cea7b781dca5c191fd99de8aeaa6fcf77a",
+    "target/debug/examples/sqlite-shell": "3b839a9383387e4e89c3ff3e2eae446a15740121c1af031318ebba328fc63266"
+  },
+  "lint_source": "clean HEAD 41f2bef plus the four scoped Rust files, same dependency/toolchain environment",
+  "binary_note": "granatum final all-features binary after Rust rerun; integration ran prior default binary (hash preserved below); sqlite-shell default binary unchanged throughout SQLTest",
+  "integration_default_binary_sha256": "15fe99aadcea462748c3010b9b5303361c49e35dbd6db83fb723247704cd968f",
+  "sqltest_workers": {
+    "initial": 1,
+    "final": 4
+  },
+  "sqltest_summary": {
+    "total": 2051,
+    "passed": 2024,
+    "failed": 0,
+    "skipped": 27,
+    "errors": 0,
+    "duration_ms": 45763
+  },
+  "previous_scope_sha256": {
+    "src/sqlite/connection.rs": "1127146b60ef1acb8c1401290e0d48225a28ff8ddb1c32198aa6042e6b75eeee",
+    "src/sqlite/connection/pragmas.rs": "40a71ab05a7f0eacf9be72683c17db72abc0fc55114e3d4dfc94e39595453ee0",
+    "src/sqlite/connection/requests.rs": "c58025dffaec16d1d316ed0e871f12e57897fd09f7de0010d9723f9611bba297",
+    "src/sqlite/connection/tests.rs": "366504f8dd7b1c5320a9fc87e2a2a8ba12f409dd2a6f2398ba945efe7f7b9bf9",
+    "scripts/run-sqltests.py": "df28dc77cc66a4c2c341c406613a0500374d74793d879e091bcac13834f98674",
+    "scripts/test-sqltests.sh": "2019ae7e7c3c36256beda7ed8baced0f5879e023d266b30efd129898e4dd27bf",
+    "tests/sqltest-exclusions.txt": "bae1ccbeabe81d337d1b638a79a5a7bce118881277308bfdd042f445a5ebd951",
+    "tests/test_sqltest_gate.py": "383f103ce995af13e62cb1ca87279a1d6342f23b93177a60c1ea713e68797b82"
+  },
+  "scope_note": "Final commit scope excludes proprietary PRAGMA from product tests/matrix; corpus retains common SQLite cases and filters the non-SQLite extension case. Production Rust files are unchanged; commit-* logs validate final tests and corpus adapter.",
+  "previous_sqltest_summary": {
+    "total": 2051,
+    "passed": 2024,
+    "failed": 0,
+    "skipped": 27,
+    "errors": 0,
+    "duration_ms": 45859
+  }
+}

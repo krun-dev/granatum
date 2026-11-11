@@ -1,4 +1,5 @@
 //! 服务拥有事务边界，查重覆盖全部 SQL 及类型化参数。
+use super::pragmas::request_authorizer;
 use super::*;
 use crate::model::request::{RequestOutcome, SqlRequest, SqlValue, StatementResult};
 
@@ -20,29 +21,17 @@ impl Drop for Statement {
         }
     }
 }
-struct Authorizer(*mut ffi::sqlite3);
-impl Drop for Authorizer {
+struct Authorizer<'a>(&'a Database);
+impl Drop for Authorizer<'_> {
     fn drop(&mut self) {
         unsafe {
-            ffi::sqlite3_set_authorizer(self.0, Some(storage_pragma_authorizer), ptr::null_mut());
+            ffi::sqlite3_set_authorizer(
+                self.0.raw,
+                Some(storage_pragma_authorizer),
+                self.0.authorization_context(),
+            );
         }
     }
-}
-unsafe extern "C" fn request_authorizer(
-    context: *mut c_void,
-    action: c_int,
-    a: *const c_char,
-    b: *const c_char,
-    db: *const c_char,
-    source: *const c_char,
-) -> c_int {
-    if matches!(
-        action,
-        ffi::SQLITE_TRANSACTION | ffi::SQLITE_SAVEPOINT | ffi::SQLITE_PRAGMA
-    ) {
-        return ffi::SQLITE_DENY;
-    }
-    unsafe { storage_pragma_authorizer(context, action, a, b, db, source) }
 }
 impl Database {
     pub fn execute_request(&self, request: &SqlRequest) -> Result<RequestOutcome, String> {
@@ -115,9 +104,13 @@ impl Database {
             .join("\n");
         let _execution = self.execution_guard(&sql_text)?;
         unsafe {
-            ffi::sqlite3_set_authorizer(self.raw, Some(request_authorizer), ptr::null_mut());
+            ffi::sqlite3_set_authorizer(
+                self.raw,
+                Some(request_authorizer),
+                self.authorization_context(),
+            );
         }
-        let _authorizer = Authorizer(self.raw);
+        let _authorizer = Authorizer(self);
         let mut results = Vec::new();
         let mut total_rows = 0usize;
         let mut total_bytes = 0usize;
@@ -129,7 +122,7 @@ impl Database {
                 unsafe { ffi::sqlite3_prepare_v2(self.raw, sql.as_ptr(), -1, &mut raw, &mut tail) };
             let statement = Statement(raw);
             if rc != ffi::SQLITE_OK {
-                return Err(sqlite_message(self.raw, rc));
+                return Err(self.authorized_message(sqlite_message(self.raw, rc)));
             }
             if raw.is_null() {
                 return Err("request statement is empty".into());
@@ -145,7 +138,7 @@ impl Database {
                 };
                 let _extra = Statement(extra);
                 if rc != ffi::SQLITE_OK {
-                    return Err(sqlite_message(self.raw, rc));
+                    return Err(self.authorized_message(sqlite_message(self.raw, rc)));
                 }
                 if !extra.is_null() {
                     return Err(
@@ -181,7 +174,7 @@ impl Database {
                     }
                 };
                 if rc != ffi::SQLITE_OK {
-                    return Err(sqlite_message(self.raw, rc));
+                    return Err(self.authorized_message(sqlite_message(self.raw, rc)));
                 }
             }
             let columns = unsafe { ffi::sqlite3_column_count(raw) };
@@ -201,7 +194,7 @@ impl Database {
                     break;
                 }
                 if rc != ffi::SQLITE_ROW {
-                    return Err(sqlite_message(self.raw, rc));
+                    return Err(self.authorized_message(sqlite_message(self.raw, rc)));
                 }
                 total_rows += 1;
                 if total_rows > 10_000 {

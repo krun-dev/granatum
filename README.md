@@ -26,6 +26,7 @@ flowchart LR
 - [架构收敛方案](docs/superpowers/specs/2026-11-11-architecture-consolidation-design.md)：保留多 Region/PITR，已完成正式读取、缓存加载、compaction 接口、状态规则与诊断边界收敛。
 - [Compute 读取与缓存长期设计](docs/compute-read-path-design.md)：2026-11-05 设计背景与目标。
 - [读取路径实现与验证](docs/compute-read-path-implementation.md)：2026-11-05/06 实现和测试历史。
+- [PRAGMA 支持矩阵](docs/sqlite-pragma-support.md)：可查询、可修改、不开放的项目及错误建议。
 - [复测方法与历史记录](benchmarks/README.md)：相同负载对照原生 SQLite。
 - [2026-11-11 远程对照数据](benchmarks/2026-11-11-master-review/README.md)：三台开发机上的重构前后、SQLite 与自建 Neon 对照。
 - [2026-11-06 架构验收与图表](benchmarks/2026-11-06-final-architecture/README.md)：历史版本的正确性记录及当时尚未完成的性能验收，不与最新轮次混合汇总。

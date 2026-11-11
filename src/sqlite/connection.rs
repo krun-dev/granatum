@@ -1,7 +1,9 @@
+mod pragmas;
 mod requests;
 use crate::runtime::engine::Runtime;
 use crate::sqlite::ffi;
 use crate::sqlite::vfs::RegisteredVfs;
+use pragmas::{storage_pragma_authorizer, AuthorizationState};
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
@@ -189,6 +191,7 @@ pub struct Database {
     _vfs: Arc<RegisteredVfs>,
     limits: ExecutionLimits,
     progress: Box<ProgressState>,
+    authorization: Box<AuthorizationState>,
     limits_enabled: bool,
 }
 
@@ -282,78 +285,6 @@ unsafe extern "C" fn storage_stat_function(
     };
     unsafe {
         ffi::sqlite3_result_int64(context, i64::try_from(value).unwrap_or(i64::MAX));
-    }
-}
-
-unsafe extern "C" fn storage_pragma_authorizer(
-    _: *mut c_void,
-    action: c_int,
-    argument_one: *const c_char,
-    argument_two: *const c_char,
-    database_name: *const c_char,
-    _: *const c_char,
-) -> c_int {
-    // A Runtime represents exactly one database stream. ATTACH (and VACUUM,
-    // which SQLite implements using an internal attached database) must not
-    // open a second MAIN_DB through the same storage context.
-    if matches!(action, ffi::SQLITE_ATTACH | ffi::SQLITE_DETACH) {
-        return ffi::SQLITE_DENY;
-    }
-    if action != ffi::SQLITE_PRAGMA || argument_one.is_null() {
-        return ffi::SQLITE_OK;
-    }
-    let name = unsafe { CStr::from_ptr(argument_one) }.to_bytes();
-    let mutating = !argument_two.is_null();
-    // TEMP cache tuning is not part of the durable database format and the
-    // integration gate deliberately forces a small cache to exercise spill.
-    // Keep it user-configurable only within a tiny hard bound: otherwise a
-    // tenant could bypass the TEMP-file quota by requesting an enormous
-    // in-memory temp pager. Main-database cache tuning remains server-owned.
-    if mutating && name.eq_ignore_ascii_case(b"cache_size") {
-        let is_temp = !database_name.is_null()
-            && unsafe { CStr::from_ptr(database_name) }
-                .to_bytes()
-                .eq_ignore_ascii_case(b"temp");
-        let value = unsafe { CStr::from_ptr(argument_two) }
-            .to_str()
-            .ok()
-            .and_then(|value| value.parse::<i64>().ok());
-        let bounded = matches!(value, Some(-64..=-1) | Some(0..=16));
-        return if is_temp && bounded {
-            ffi::SQLITE_OK
-        } else {
-            ffi::SQLITE_DENY
-        };
-    }
-    let always_forbidden = name.eq_ignore_ascii_case(b"wal_checkpoint");
-    let storage_setting = [
-        b"synchronous".as_slice(),
-        b"journal_mode".as_slice(),
-        b"wal_autocheckpoint".as_slice(),
-        b"locking_mode".as_slice(),
-        b"page_size".as_slice(),
-        b"auto_vacuum".as_slice(),
-        b"mmap_size".as_slice(),
-        b"journal_size_limit".as_slice(),
-        b"checkpoint_fullfsync".as_slice(),
-        b"fullfsync".as_slice(),
-        b"temp_store".as_slice(),
-        b"temp_store_directory".as_slice(),
-        b"data_store_directory".as_slice(),
-        b"writable_schema".as_slice(),
-        b"trusted_schema".as_slice(),
-        b"legacy_file_format".as_slice(),
-        b"cache_size".as_slice(),
-        b"soft_heap_limit".as_slice(),
-        b"hard_heap_limit".as_slice(),
-        b"threads".as_slice(),
-    ]
-    .iter()
-    .any(|candidate| name.eq_ignore_ascii_case(candidate));
-    if always_forbidden || (mutating && storage_setting) {
-        ffi::SQLITE_DENY
-    } else {
-        ffi::SQLITE_OK
     }
 }
 
@@ -550,6 +481,7 @@ impl Database {
                 active: Mutex::new(None),
                 interrupt_reason: AtomicU8::new(0),
             }),
+            authorization: Box::new(AuthorizationState::new(raw)),
             limits_enabled: false,
         };
         // Concurrent connections may contend while their first PRAGMA opens the WAL.
@@ -644,7 +576,11 @@ impl Database {
         check(
             raw,
             unsafe {
-                ffi::sqlite3_set_authorizer(raw, Some(storage_pragma_authorizer), ptr::null_mut())
+                ffi::sqlite3_set_authorizer(
+                    raw,
+                    Some(storage_pragma_authorizer),
+                    database.authorization_context(),
+                )
             },
             "lock storage-critical pragmas",
         )?;
@@ -734,7 +670,11 @@ impl Database {
             ffi::sqlite3_limit(self.raw, ffi::SQLITE_LIMIT_ATTACHED, attached);
         }
         unsafe {
-            ffi::sqlite3_set_authorizer(self.raw, Some(storage_pragma_authorizer), ptr::null_mut())
+            ffi::sqlite3_set_authorizer(
+                self.raw,
+                Some(storage_pragma_authorizer),
+                self.authorization_context(),
+            )
         };
         result
     }
@@ -798,8 +738,19 @@ impl Database {
         self.exec_with_callback(sql, None)
     }
 
+    fn authorization_context(&self) -> *mut c_void {
+        (&*self.authorization as *const AuthorizationState)
+            .cast_mut()
+            .cast()
+    }
+
+    fn authorized_message(&self, fallback: String) -> String {
+        self.authorization.take_error().unwrap_or(fallback)
+    }
+
     fn execution_guard(&self, sql: &str) -> Result<Option<ExecutionGuard<'_>>, String> {
         self._runtime.check_session()?;
+        self.authorization.take_error();
         if !self.limits_enabled {
             return Ok(None);
         }
@@ -849,6 +800,7 @@ impl Database {
         } else {
             message
         };
+        let message = self.authorized_message(message);
         Err(format!("execute SQL: rc={rc}: {message}"))
     }
 
@@ -885,6 +837,7 @@ impl Database {
             } else {
                 message
             };
+            let message = self.authorized_message(message);
             return Err(format!("query SQL: rc={rc}: {message}"));
         }
         self._runtime.check_session()?;
@@ -934,6 +887,7 @@ impl Drop for Database {
             self.progress.clear();
             unsafe {
                 ffi::sqlite3_progress_handler(self.raw, 0, None, ptr::null_mut());
+                ffi::sqlite3_set_authorizer(self.raw, None, ptr::null_mut());
             }
             let rc = unsafe { ffi::sqlite3_close(self.raw) };
             if rc != ffi::SQLITE_OK {
