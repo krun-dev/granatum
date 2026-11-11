@@ -59,8 +59,6 @@ impl KeeperService {
             RpcRequest::CheckRequest { identity, .. }
             | RpcRequest::CompleteRequest { identity, .. }
             | RpcRequest::ExpireRequests { identity }
-            | RpcRequest::FetchRegionRecords { identity, .. }
-            | RpcRequest::ReadPage { identity, .. }
             | RpcRequest::ReadPages { identity, .. }
             | RpcRequest::RetainView { identity, .. }
             | RpcRequest::WriterSession { identity, .. }
@@ -394,53 +392,7 @@ impl RegionService {
                 }
                 Ok(RpcResponse::CommitStatus(status))
             }
-            RpcRequest::FetchRegionRecords {
-                identity,
-                after_lsn,
-                max_records,
-                max_bytes,
-            } => {
-                self.check_region(identity.storage_shard_id)?;
-                if max_records == 0
-                    || max_records > MAX_REGION_FETCH_RECORDS
-                    || max_bytes == 0
-                    || max_bytes > MAX_REGION_FETCH_BYTES
-                {
-                    return Err(RpcError::Protocol(format!(
-                        "Region fetch limits exceed server bounds ({MAX_REGION_FETCH_RECORDS} records, {MAX_REGION_FETCH_BYTES} bytes)"
-                    )));
-                }
-                self.linearizable_region().await?;
-                self.fetch_rpc_requests.fetch_add(1, Ordering::Relaxed);
-                let page = self
-                    .region_state
-                    .records_page(
-                        &identity,
-                        after_lsn,
-                        max_records as usize,
-                        max_bytes as usize,
-                    )
-                    .await?;
-                let mut records = Vec::with_capacity(page.commands.len());
-                for command in page.commands {
-                    let decoded = RaftCommandV1::decode(&command).map_err(RpcError::Protocol)?;
-                    let RaftCommandV1::CommitWal(record) = decoded;
-                    records.push(CommittedRegionRecord {
-                        identity: record.identity.clone(),
-                        commit_lsn: record.commit_lsn,
-                        request_id: record.request_id,
-                        request_digest: record.request_digest,
-                        command,
-                    });
-                }
-                Ok(RpcResponse::RegionRecords(RpcRegionRecordsPage {
-                    records,
-                    next_lsn: page.next_lsn,
-                    has_more: page.has_more,
-                    compacted_lsn: page.compacted_lsn,
-                }))
-            }
-            RpcRequest::ReadPage { .. } | RpcRequest::ReadPages { .. } => Err(RpcError::Protocol(
+            RpcRequest::ReadPages { .. } => Err(RpcError::Protocol(
                 "page reads must use the synchronous resolver".into(),
             )),
             RpcRequest::RegionView { identity } => {
@@ -535,7 +487,6 @@ impl RegionService {
                     meta_applied_index: (meta_applied != 0).then_some(meta_applied),
                     client_writes: self.client_writes.load(Ordering::Relaxed),
                     rpc_requests: self.rpc_requests.load(Ordering::Relaxed),
-                    fetch_rpc_requests: self.fetch_rpc_requests.load(Ordering::Relaxed),
                     page_read_requests: self.page_read_requests.load(Ordering::Relaxed),
                     metadata_image_bytes,
                     payload_memory_bytes,
@@ -562,20 +513,14 @@ impl RpcHandler for KeeperService {
         {
             return self.benchmark_operation(cluster_id, *group, operation);
         }
-        let (identity, page_nos, base_lsn, at_lsn, single, retention_token) = match request {
-            RpcRequest::ReadPage {
-                identity,
-                page_no,
-                base_lsn,
-                at_lsn,
-            } => (identity, vec![page_no], base_lsn, at_lsn, true,None),
+        let (identity, page_nos, base_lsn, at_lsn, retention_token) = match request {
             RpcRequest::ReadPages {
                 retention_token,
                 identity,
                 page_nos,
                 base_lsn,
                 at_lsn,
-            } => (identity, page_nos, base_lsn, at_lsn, false,Some(retention_token)),
+            } => (identity, page_nos, base_lsn, at_lsn, retention_token),
             request => return self.handle.block_on(async {
                 tokio::time::timeout(crate::keeper::rpc::DEFAULT_RPC_TIMEOUT, self.dispatch(request))
                     .await.map_err(|_| RpcError::OutcomeUnknown("Keeper operation deadline exceeded; resolve the original request before retrying".into()))?
@@ -590,12 +535,10 @@ impl RpcHandler for KeeperService {
         // durable commit receipt. Repeating a quorum read for every batch adds
         // latency without strengthening the visibility of that fixed cut.
         let plan = self.handle.block_on(async {
-            if let Some(token) = retention_token {
-                region
-                    .region_state
-                    .validate_read_view(&identity, &token, at_lsn)
-                    .await?;
-            }
+            region
+                .region_state
+                .validate_read_view(&identity, &retention_token, at_lsn)
+                .await?;
 
             region
                 .region_state
@@ -627,22 +570,16 @@ impl RpcHandler for KeeperService {
             PageLookup::PageAbsent => ReadPageResult::PageAbsent,
             PageLookup::NotInTail => ReadPageResult::NotInTail,
         };
-        if single {
-            Ok(RpcResponse::Page(convert(
-                results.into_iter().next().expect("single page"),
-            )))
-        } else {
-            Ok(RpcResponse::Pages(
-                page_nos
-                    .into_iter()
-                    .zip(results)
-                    .map(|(page_no, result)| ReadPageEntry {
-                        page_no,
-                        result: convert(result),
-                    })
-                    .collect(),
-            ))
-        }
+        Ok(RpcResponse::Pages(
+            page_nos
+                .into_iter()
+                .zip(results)
+                .map(|(page_no, result)| ReadPageEntry {
+                    page_no,
+                    result: convert(result),
+                })
+                .collect(),
+        ))
     }
 }
 

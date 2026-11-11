@@ -287,22 +287,10 @@ fn records_and_receipts_survive_snapshot_and_restart() {
             ]))
             .unwrap();
 
-        let page = runtime
-            .block_on(state.records_page(&identity, 0, 1, 1024 * 1024))
-            .unwrap();
-        assert_eq!(page.commands, vec![first.command.clone()]);
-        assert_eq!(page.next_lsn, 1);
-        assert!(page.has_more);
-        let soft_byte_target = runtime
-            .block_on(state.records_page(&identity, 0, 1, 1))
-            .unwrap();
-        assert_eq!(soft_byte_target.commands, vec![first.command.clone()]);
-        assert!(soft_byte_target.has_more);
-        let page = runtime
-            .block_on(state.records_page(&identity, page.next_lsn, 1, 1024 * 1024))
-            .unwrap();
-        assert_eq!(page.commands, vec![second.command.clone()]);
-        assert!(!page.has_more);
+        assert!(
+            matches!(runtime.block_on(state.read_page(&identity, 1, 0, 1)).unwrap(),
+            PageLookup::Found { page, source_lsn: 1 } if page == vec![1; 512])
+        );
         assert_eq!(
             runtime
                 .block_on(state.storage_stats(&identity))
@@ -550,12 +538,9 @@ fn snapshot_round_trip_preserves_retained_tail_and_idempotency() {
     runtime
         .block_on(destination.install_snapshot(&meta, snapshot.snapshot))
         .unwrap();
-    assert_eq!(
-        runtime
-            .block_on(destination.records_page(&identity, 0, 10, 1024 * 1024))
-            .unwrap()
-            .commands,
-        vec![first.command.clone()]
+    assert!(
+        matches!(runtime.block_on(destination.read_page(&identity, 1, 0, 1)).unwrap(),
+        PageLookup::Found { page, source_lsn: 1 } if page == vec![1; 512])
     );
     assert!(matches!(
         runtime
@@ -739,19 +724,13 @@ fn one_region_isolates_two_streams_across_restart() {
         let mut state =
             PersistentStateMachine::open_existing(Arc::new(LocalStore::open(&path).unwrap()), 1)
                 .unwrap();
-        assert_eq!(
-            runtime
-                .block_on(state.records_page(&identity_a, 0, 10, 1024 * 1024))
-                .unwrap()
-                .commands,
-            vec![request_a.command.clone()]
+        assert!(
+            matches!(runtime.block_on(state.read_page(&identity_a, 1, 0, 1)).unwrap(),
+            PageLookup::Found { page, source_lsn: 1 } if page == vec![1; 512])
         );
-        assert_eq!(
-            runtime
-                .block_on(state.records_page(&identity_b, 0, 10, 1024 * 1024))
-                .unwrap()
-                .commands,
-            vec![request_b.command.clone()]
+        assert!(
+            matches!(runtime.block_on(state.read_page(&identity_b, 1, 0, 1)).unwrap(),
+            PageLookup::Found { page, source_lsn: 1 } if page == vec![1; 512])
         );
         assert!(matches!(
             runtime

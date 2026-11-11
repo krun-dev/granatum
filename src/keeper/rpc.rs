@@ -1,7 +1,7 @@
 mod transport;
 use crate::keeper::client::{
     AppendCommitRequest, ClusterMap, CommitReceipt, CommitStatus, KeeperTransport, NodeId,
-    RequestDigest, RequestId, RpcError, MAX_REGION_READ_PAGES,
+    RequestDigest, RpcError, MAX_REGION_READ_PAGES,
 };
 use crate::model::protocol::WalIdentityV1;
 use bincode::Options;
@@ -17,10 +17,6 @@ use std::time::Duration;
 // MiB covers the bincode response/request envelope without weakening the
 // 64 MiB command limit enforced by protocol::MAX_RECORD_BYTES.
 pub const MAX_RPC_FRAME_BYTES: usize = crate::model::protocol::MAX_RECORD_BYTES + 1024 * 1024;
-pub const MAX_REGION_FETCH_RECORDS: u32 = 1024;
-pub const MAX_REGION_FETCH_BYTES: u32 = crate::model::protocol::MAX_RECORD_BYTES as u32;
-pub const DEFAULT_REGION_FETCH_RECORDS: u32 = 256;
-pub const DEFAULT_REGION_FETCH_BYTES: u32 = MAX_REGION_FETCH_BYTES;
 // The default transaction budget is 32 MiB and the configured hard maximum is
 // just below the protocol's 64 MiB command limit. The timeout must cover
 // transfer plus durable Raft/redb apply; a five-second control-plane timeout
@@ -29,7 +25,7 @@ pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 // Benchmark diagnostics add an optional status payload; all benchmark peers use
 // the same binary and a separate wire version. Archive admission adds a typed
 // backpressure response; reject old peers before they can misdecode it.
-const RPC_PROTOCOL_VERSION: u16 = if cfg!(feature = "benchmarks") { 30 } else { 29 };
+const RPC_PROTOCOL_VERSION: u16 = if cfg!(feature = "benchmarks") { 32 } else { 31 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RpcRequest<C = AppendCommitRequest> {
@@ -79,18 +75,6 @@ pub enum RpcRequest<C = AppendCommitRequest> {
     GetCommitStatus {
         identity: WalIdentityV1,
         request: C,
-    },
-    FetchRegionRecords {
-        identity: WalIdentityV1,
-        after_lsn: u64,
-        max_records: u32,
-        max_bytes: u32,
-    },
-    ReadPage {
-        identity: WalIdentityV1,
-        page_no: u32,
-        base_lsn: u64,
-        at_lsn: u64,
     },
     RegionView {
         identity: WalIdentityV1,
@@ -148,16 +132,6 @@ impl<C> RpcRequest<C> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CommittedRegionRecord {
-    pub identity: WalIdentityV1,
-    pub commit_lsn: u64,
-    pub request_id: RequestId,
-    pub request_digest: RequestDigest,
-    #[serde(with = "serde_bytes")]
-    pub command: Vec<u8>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RegionView {
     pub identity: WalIdentityV1,
     pub leader_id: NodeId,
@@ -175,14 +149,6 @@ pub struct RegionView {
     pub page_size: u32,
     pub logical_page_count: u32,
     pub commit_digest: RequestDigest,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RegionRecordsPage {
-    pub records: Vec<CommittedRegionRecord>,
-    pub next_lsn: u64,
-    pub has_more: bool,
-    pub compacted_lsn: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -214,7 +180,6 @@ pub struct KeeperMetrics {
     pub meta_applied_index: Option<u64>,
     pub client_writes: u64,
     pub rpc_requests: u64,
-    pub fetch_rpc_requests: u64,
     pub page_read_requests: u64,
     /// Region-wide component sizes, not total allocations or per-database RSS.
     pub metadata_image_bytes: u64,
@@ -243,8 +208,6 @@ pub enum RpcResponse {
     ClusterMap(ClusterMap),
     CommitReceipt(CommitReceipt),
     CommitStatus(CommitStatus),
-    RegionRecords(RegionRecordsPage),
-    Page(ReadPageResult),
     // Box keeps the response envelope small. Serde serializes Box<T>
     // transparently, so this does not change the on-wire representation.
     RegionView(Box<RegionView>),
@@ -334,8 +297,6 @@ impl RpcClient {
                 RpcRequest::CheckRequest { identity, .. }
                 | RpcRequest::CompleteRequest { identity, .. }
                 | RpcRequest::ExpireRequests { identity }
-                | RpcRequest::FetchRegionRecords { identity, .. }
-                | RpcRequest::ReadPage { identity, .. }
                 | RpcRequest::ReadPages { identity, .. }
                 | RpcRequest::RetainView { identity, .. }
                 | RpcRequest::WriterSession { identity, .. }
@@ -417,68 +378,6 @@ impl RpcClient {
         envelope.response
     }
 
-    pub fn fetch_region_records_page(
-        &self,
-        endpoint: &str,
-        identity: &WalIdentityV1,
-        after_lsn: u64,
-    ) -> Result<RegionRecordsPage, RpcError> {
-        let max_records = region_fetch_limit(
-            "GRANATUM_REGION_FETCH_MAX_RECORDS",
-            DEFAULT_REGION_FETCH_RECORDS,
-            MAX_REGION_FETCH_RECORDS,
-        )?;
-        let max_bytes = region_fetch_limit(
-            "GRANATUM_REGION_FETCH_MAX_BYTES",
-            DEFAULT_REGION_FETCH_BYTES,
-            MAX_REGION_FETCH_BYTES,
-        )?;
-        match self.call(
-            endpoint,
-            RpcRequest::FetchRegionRecords {
-                identity: identity.clone(),
-                after_lsn,
-                max_records,
-                max_bytes,
-            },
-        )? {
-            RpcResponse::RegionRecords(page) => Ok(page),
-            other => Err(unexpected_response("RegionRecords", &other)),
-        }
-    }
-
-    #[allow(dead_code)] // Used by the sparse PageServer integration.
-    pub fn read_page(
-        &self,
-        endpoint: &str,
-        identity: &WalIdentityV1,
-        page_no: u32,
-        base_lsn: u64,
-        at_lsn: u64,
-    ) -> Result<ReadPageResult, RpcError> {
-        match self.call(
-            endpoint,
-            RpcRequest::ReadPage {
-                identity: identity.clone(),
-                page_no,
-                base_lsn,
-                at_lsn,
-            },
-        )? {
-            RpcResponse::Page(ReadPageResult::Found { page, source_lsn })
-                if source_lsn <= at_lsn =>
-            {
-                Ok(ReadPageResult::Found { page, source_lsn })
-            }
-            RpcResponse::Page(ReadPageResult::Found { .. }) => Err(RpcError::Protocol(
-                "ReadPage response source LSN is outside the request".to_string(),
-            )),
-            RpcResponse::Page(result) => Ok(result),
-            other => Err(unexpected_response("Page", &other)),
-        }
-    }
-
-    #[allow(dead_code)] // Retained as a bounded Region diagnostic/read API.
     pub fn read_pages(
         &self,
         endpoint: &str,
@@ -615,17 +514,6 @@ impl RpcClient {
                 "unexpected InitializeBase response: {other:?}"
             ))),
         }
-    }
-}
-
-fn region_fetch_limit(name: &str, default: u32, maximum: u32) -> Result<u32, RpcError> {
-    match std::env::var(name) {
-        Ok(value) => value
-            .parse::<u32>()
-            .ok()
-            .filter(|value| *value > 0 && *value <= maximum)
-            .ok_or_else(|| RpcError::Protocol(format!("{name} must be between 1 and {maximum}"))),
-        Err(_) => Ok(default),
     }
 }
 

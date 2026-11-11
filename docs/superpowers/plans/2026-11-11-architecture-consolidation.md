@@ -35,10 +35,10 @@
 
 **Interfaces:** 保留 `RpcClient::read_pages(endpoint, identity, Vec<u32>, base_lsn, at_lsn, retention_token) -> Result<Vec<ReadPageEntry>, RpcError>`。删除 FetchRegionRecords/RegionRecordsPage/CommittedRegionRecord、ReadPage/Page、专属 fetch 预算与计数。内部日志表继续服务页面索引与 GC。
 
-- [ ] 建立真实 ReadView 测试 fixture；先固定现有批量读取的正常、释放后拒绝、外库 token、未来 cut、截断扩容与换主行为。删除单页 RPC 后迁移所有网络读取测试，不提供免凭证测试入口。
-- [ ] 在 `.5` 运行原版 `cargo test --locked --all-features` 基线；现有能力测试应通过。对新协议/错误行为先运行新增断言，记录预期失败，不为纯删除制造文本断言。
-- [ ] 删除旧 RPC 及仅为其服务的 records_page 和指标，保留底层日志索引；协议统一升级，移除旧格式兼容 oracle，保留当前 codec 的损坏/截断/边界覆盖。
-- [ ] 远程运行 `cargo test --locked --all-features`，预期零失败；提交 `refactor: unify retained page reads and remove log-fetch RPC`。
+- [x] 建立真实 ReadView 测试 fixture；先固定现有批量读取的正常、释放后拒绝、外库 token、未来 cut、截断扩容与换主行为。删除单页 RPC 后迁移所有网络读取测试，不提供免凭证测试入口。
+- [x] 在 `.5` 运行原版 `cargo test --locked --all-features` 基线；现有能力测试应通过。对新协议/错误行为先运行新增断言，记录预期失败，不为纯删除制造文本断言。
+- [x] 删除旧 RPC 及仅为其服务的 records_page 和指标，保留底层日志索引；协议统一升级，移除旧格式兼容 oracle，保留当前 codec 的损坏/截断/边界覆盖。
+- [x] 远程运行 `cargo test --locked --all-features`，预期零失败；提交 `refactor: unify retained page reads and remove log-fetch RPC`。
 
 ### Task 2: 诊断协议与测试 CLI 隔离
 

@@ -477,14 +477,6 @@ pub struct RegionView {
     pub last_applied_index: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RegionRecordsPage {
-    pub commands: Vec<Vec<u8>>,
-    pub next_lsn: u64,
-    pub has_more: bool,
-    pub compacted_lsn: u64,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RegionStorageStats {
     pub compacted_lsn: u64,

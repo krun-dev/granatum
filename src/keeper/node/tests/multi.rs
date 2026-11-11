@@ -481,7 +481,7 @@ fn snapshot_learner_promotion_and_removal_replicate_both_groups() {
         s.voters.iter().copied().collect::<BTreeSet<_>>() == voters && s.joint.len() == 1
     });
     assert!(
-        matches!(RpcClient::default().read_page(hosts[next].as_ref().unwrap().endpoint(),&identity(),512,0,40).unwrap(),ReadPageResult::Found {page,source_lsn:1} if page==vec![0;4096])
+        matches!(read_retained_page(&RpcClient::default(), hosts[next].as_ref().unwrap().endpoint(),&identity(),512,0,40).unwrap(),ReadPageResult::Found {page,source_lsn:1} if page==vec![0;4096])
     );
     append_indexed(hosts[next].as_ref().unwrap(), &identity(), 40, 1, 65536, 42);
     let meta = leader(&hosts, RaftGroup::Meta);
@@ -703,7 +703,7 @@ fn archive_publication_and_cold_pages_continue_after_failover() {
         .unwrap();
     assert_eq!(checkpoint.cursor.seq, rotation_seq);
     assert!(
-        matches!(RpcClient::default().read_page(host.endpoint(),&identity(),1,0,2).unwrap(),ReadPageResult::Found {page,source_lsn:2} if page==vec![8;4096])
+        matches!(read_retained_page(&RpcClient::default(), host.endpoint(),&identity(),1,0,2).unwrap(),ReadPageResult::Found {page,source_lsn:2} if page==vec![8;4096])
     );
     let recovered = crate::storage::recovery::current_root(store.as_ref(), &namespace)
         .unwrap()
@@ -801,7 +801,7 @@ fn large_transaction_replicates_across_heartbeat_deadlines() {
         1
     );
     assert!(
-        matches!(RpcClient::default().read_page(host.endpoint(),&identity(),2047,0,1).unwrap(),ReadPageResult::Found {page,source_lsn:1} if page==vec![255;4096])
+        matches!(read_retained_page(&RpcClient::default(), host.endpoint(),&identity(),2047,0,1).unwrap(),ReadPageResult::Found {page,source_lsn:1} if page==vec![255;4096])
     );
     drop(hosts);
     fs::remove_dir_all(root).unwrap();

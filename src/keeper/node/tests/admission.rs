@@ -360,9 +360,15 @@ fn blocked_recovery_download_does_not_block_writes_or_next_archive() {
             );
             std::thread::sleep(Duration::from_millis(10));
         }
-        let page = RpcClient::default()
-            .read_page(writer_host.endpoint(), &writer_id, 1, 0, 3)
-            .unwrap();
+        let page = read_retained_page(
+            &RpcClient::default(),
+            writer_host.endpoint(),
+            &writer_id,
+            1,
+            0,
+            3,
+        )
+        .unwrap();
         assert!(matches!(page, ReadPageResult::Found {page, ..} if page == vec![3;4096]));
         done.send(()).unwrap();
     });

@@ -1,6 +1,6 @@
 # Granatum 当前架构与存储协议
 
-核对日期：2026-11-11，代码基线 `main@83c36af`。本文是当前架构事实入口，描述节点共享缓存、分页 MAIN、WriterSession、持久 ReadView 与远端历史 GC。测试结论以对应报告的版本和覆盖范围为准；待实施的删减另见[架构收敛方案](superpowers/specs/2026-11-11-architecture-consolidation-design.md)。
+核对日期：2026-11-11，重构基线 `main@83c36af`；当前分支已完成读取协议收敛。本文是当前架构事实入口，描述节点共享缓存、分页 MAIN、WriterSession、持久 ReadView 与远端历史 GC。测试结论以对应报告的版本和覆盖范围为准；待实施的删减另见[架构收敛方案](superpowers/specs/2026-11-11-architecture-consolidation-design.md)。
 
 Granatum 使用未修改的 upstream SQLite，通过 VFS 把完整 WAL 事务交给 Keeper；Keeper 用 Raft 日志提供提交持久性，异步把 Region Journal 归档到 S3 兼容对象存储。Compute 不保存完整本地 MAIN 数据库。当前入口是 Rust API 和 CLI，没有 HTTP SQL 服务。
 
@@ -168,7 +168,7 @@ Keeper 在状态锁/读事务中确定本地结果和精确的远端对象引用
 
 - Compute 页缓存按 history 身份隔离，键为页号与最后修改 LSN；未修改页可跨 checkpoint 与 Page Base compaction 复用。RAM 命中复制已验证字节；显式启用 xFetch 时可借用并 pin 不可变 RAM 页。L2 使用跨进程 sealed extent、pread 和 XXH3 校验，CLOCK 淘汰并优先回收无当前候选引用的文件。后台有界写入及小文件合并避免逐页同步落盘。
 - 连续提交先使修改页失效，再推进未修改页的可见性证明；截断或提交缺口不能继承。drain/关闭持久化固定切点证明，重开后须与权威 ReadView 核对。共享池与跨进程 owner credit 分别约束 RAM、元数据、在途和物理 pin；缓存不是最新 head 的权威来源。
-- Compute 使用的 `ReadPages` 在固定 LSN 取页时不逐批执行 quorum barrier，但必须有有效的持久 ReadView token，且接收端已应用 head 覆盖切点。最新 RegionView 执行线性化检查；Compute 最新读同时受 WriterSession 的有效期约束。当前仍存在不带该 token 的旧 `ReadPage` RPC，仓内主要由测试调用；这不是正式读取契约，待收敛范围见第 12 节。
+- Compute 使用的 `ReadPages` 在固定 LSN 取页时不逐批执行 quorum barrier，但必须有有效的持久 ReadView token，且接收端已应用 head 覆盖切点。最新 RegionView 执行线性化检查；Compute 最新读同时受 WriterSession 的有效期约束。单页同样使用此入口；旧 `ReadPage` 与 `FetchRegionRecords` RPC 已删除。
 - MAIN 使用四层分页 radix 目录，脏节点写回后淘汰，RAM/磁盘分别限额；驻留节点和工作缓冲还计入节点元数据预算。配置与进程共享方式见[运行文档](operations.md)，详细生命周期见[实现说明](compute-read-path-implementation.md)。
 - extent 目录分批逆序遍历，每批最多 128 项；页号范围/Bloom/truncate 摘要跳过无关段。历史较长不会仅因超过一个固定段数而拒读。
 - 节点共享 Segment 索引由 Moka 管理，目标为 8 MiB/128 项；前台物理 Range 缓存另为 8 MiB/128 项，并计入在途预留。
@@ -337,12 +337,10 @@ flowchart LR
 
 ## 12. 已存在的复杂度与收敛方向
 
-以下仍是 `83c36af` 的现状，尚未删除或合并。多 Region 和 PITR 保留，收敛对象是多余入口和重复流程。
+第一批已删除旧 `ReadPage` / `FetchRegionRecords`、专属 DTO、日志分页、fetch 配置与计数；网络测试使用真实保留凭证，内部日志索引继续服务读取与 GC。远程 all-features 回归 269 通过、11 项忽略、0 失败。以下为尚待收敛的范围，多 Region 和 PITR 保留。
 
 | 范围 | 当前实现 | 收敛方向 |
 | --- | --- | --- |
-| 页面 RPC | 正式 `ReadPages` 要求保留凭证，旧 `ReadPage` 不要求 | 单页也走批量协议，测试建立真实 ReadView |
-| 日志拉取 | `FetchRegionRecords` 仍在协议中，仓内已无生产调用者 | 删除入口及专属 DTO/配置，保留读取和 GC 仍使用的内部日志索引 |
 | Compute 读取 | 已知 PageRef 与未知基线页分别组织取页和填充 | 保留不同版本验证，共享后续批量加载 |
 | 范围缓存 | 前台 range cache 与后台 prefetch 分别管理在途工作 | 共用请求去重和完成处理，保留不同窗口与预算策略 |
 | Compaction | 本地 worker 配有未来远程执行接口，Finalizer/Installer 没有实现 | 删除预留接口；保留固定 plan、GC 输入保留和 Raft 安装 CAS |
