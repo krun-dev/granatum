@@ -1,6 +1,6 @@
 # Granatum 当前架构与存储协议
 
-核对日期：2026-11-11，重构基线 `main@83c36af`；当前分支已完成读取协议收敛和诊断/测试 CLI 隔离。本文是当前架构事实入口，描述节点共享缓存、分页 MAIN、WriterSession、持久 ReadView 与远端历史 GC。测试结论以对应报告的版本和覆盖范围为准；待实施的删减另见[架构收敛方案](superpowers/specs/2026-11-11-architecture-consolidation-design.md)。
+核对日期：2026-11-11，重构基线 `main@83c36af`；本轮实现为 `0835925`，已完成六项架构收敛。本文是当前架构事实入口，描述节点共享缓存、分页 MAIN、WriterSession、持久 ReadView 与远端历史 GC。测试结论以对应报告的版本和覆盖范围为准；本轮设计决策见[架构收敛方案](superpowers/specs/2026-11-11-architecture-consolidation-design.md)。
 
 Granatum 使用未修改的 upstream SQLite，通过 VFS 把完整 WAL 事务交给 Keeper；Keeper 用 Raft 日志提供提交持久性，异步把 Region Journal 归档到 S3 兼容对象存储。Compute 不保存完整本地 MAIN 数据库。当前入口是 Rust API 和 CLI，没有 HTTP SQL 服务。
 
@@ -19,7 +19,7 @@ Granatum 使用未修改的 upstream SQLite，通过 VFS 把完整 WAL 事务交
 | 后台维护 | 归档、页面合并、恢复投影；通过 Raft 确认结果 | 把未安装/未确认产物当作当前状态 |
 | S3 历史 | 已发布的归档、基线和恢复链 | 承诺恢复尚未归档的 ACK 尾部 |
 
-提交与读取见第 4–5 节；WAL、归档、compaction 是三个独立流程，见第 6–8 节；重启、PITR 与故障语义见第 9–10 节；尚未收敛的协议见第 12 节。
+提交与读取见第 4–5 节；WAL、归档、compaction 是三个独立流程，见第 6–8 节；重启、PITR 与故障语义见第 9–10 节；已收敛的接口与保留边界见第 12 节。
 
 ## 1. 组件与部署
 
@@ -335,15 +335,20 @@ flowchart LR
 
 代码依赖方向为 `app → sqlite → runtime → keeper → storage → formats → model`，`support` 为底层辅助。`make check-structure` 检查向上层依赖；SQL、恢复和多节点验证入口见[运行说明](operations.md)。
 
-## 12. 已存在的复杂度与收敛方向
+## 12. 本轮收敛结果与保留边界
 
-第一批已删除旧 `ReadPage` / `FetchRegionRecords`、专属 DTO、日志分页、fetch 配置与计数；网络测试使用真实保留凭证，内部日志索引继续服务读取与 GC。远程 all-features 回归 269 通过、11 项忽略、0 失败。以下为尚待收敛的范围，多 Region 和 PITR 保留。
+正式页面读取统一为带持久 ReadView 的 `ReadPages`。旧 `ReadPage` / `FetchRegionRecords`、专属 DTO、日志分页、fetch 配置与计数已删除；内部日志索引继续服务读取与 GC。多 Region 与 PITR 保留。
 
-| 范围 | 当前实现 | 收敛方向 |
+| 范围 | 当前所有者 / 共享实现 | 已删除的重复层 |
 | --- | --- | --- |
-| 状态应用 | live apply 与恢复已有共享操作，仍有分散的事件约束 | 统一纯校验规则，保留 committed/archived 水位区别 |
+| 页面读取 | ReadPages + 固定 ReadView | 单页 RPC、客户端日志拉取协议 |
+| Compute 页面加载 | 整批验证、版本解析与缓存填充 | 三条路径各自解析同一回复 |
+| 对象范围缓存 | RangeCache 的前台 / compaction 策略 | 独立 PrefetchCache 生命周期 |
+| Compaction | LocalExecutor + 持久 plan + 安装 CAS | 未实现的 Finalizer/Installer、Executor trait、单页包装 |
+| 状态推进 | ShardStateV1 纯规则，live/recovery 各自持久化 | 单变体 RaftCommandV1、重复 head/GC/base/ReadView 校验 |
+| 运维 / 测试入口 | Diagnostic 管理请求、独立 sqlite-shell example | feature 改变正常协议、空统计、未知 CLI 的隐式分支 |
 
-入口与调用关系可从 [RPC](../src/keeper/rpc.rs)、[服务分派](../src/keeper/node/service.rs)、[Compute 取页](../src/runtime/engine/virtual_main.rs)、[compaction 协议](../src/model/compaction.rs)追踪。具体删减范围、顺序和远程验收要求见[架构收敛方案](superpowers/specs/2026-11-11-architecture-consolidation-design.md)。
+入口与调用关系可从 [RPC](../src/keeper/rpc.rs)、[服务分派](../src/keeper/node/service.rs)、[Compute 取页](../src/runtime/engine/virtual_main.rs)、[compaction 协议](../src/model/compaction.rs)追踪。本轮设计与远程验收要求见[架构收敛方案](superpowers/specs/2026-11-11-architecture-consolidation-design.md)。
 
 不会把两阶段归档/恢复发布、SQL 与 WAL 两类回执、SQLite FULL 帧处理或条件 PUT 错误适配按“重复代码”直接删除。这些机制跨越不同提交或故障边界，需要先证明等价替代。
 

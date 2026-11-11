@@ -144,6 +144,6 @@ RAM、元数据、在途和 pin 额度分别核算；SQLite pager、Raft、网�
 | `make test-recovery-failpoints` | RecoveryRoot/导入崩溃边界 |
 | `make test-multinode` | 多进程复制、换主、重启 |
 
-这些是可运行入口，不表示默认命令会执行全部环境专项。[2026-11-06 正确性验收](../benchmarks/2026-11-06-final-architecture/correctness.md)保存对应版本的源码、二进制指纹与原始日志；[2026-11-11 远程对照](../benchmarks/2026-11-11-master-review/README.md)只覆盖该轮读写及维护校验，没有重跑完整故障套件。不能把历史通过记录当作当前改动的验收。
+这些是可运行入口，不表示默认命令会执行全部环境专项。本轮 `0835925` 的默认/all-features、SQLTest、真实 S3、PITR/GC、故障注入及三机验收见[架构收敛正确性记录](../benchmarks/2026-11-11-architecture-consolidation/correctness.md)。[2026-11-06 正确性验收](../benchmarks/2026-11-06-final-architecture/correctness.md)保存对应版本的源码、二进制指纹与原始日志；[2026-11-11 远程对照](../benchmarks/2026-11-11-master-review/README.md)只覆盖该轮读写及维护校验，没有重跑完整故障套件。不能把历史通过记录当作当前改动的验收。
 
 SQLTest 使用独立的 `sqlite-shell` example：先 `cargo build --example sqlite-shell`，再运行 `scripts/test-sqltests.sh`。生产 CLI 不解释未知单参数为数据库路径。

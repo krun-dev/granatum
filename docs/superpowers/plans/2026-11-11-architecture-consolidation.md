@@ -1,6 +1,6 @@
 # Architecture Consolidation Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** 保留多 Region/PITR，删掉无生产用途的协议与预留层，统一读取和状态推进规则。
 
@@ -89,6 +89,8 @@
 
 - [x] 对同一事件序列在相同归档切点比对 live/recovery 的 head、writer、页面版本、回执与截断；测试投影不得出现未归档尾部。记录事件转移表。
 - [x] 收敛重复校验，删除单变体命令包装；仅在确实有助于职责清晰时更名 stream 状态，不进行无价值全仓命名洗牌。
-- [ ] 远程运行默认/all-features、fmt/clippy、结构检查、SQL 集成、SQLite 上游/SQLTest、GC/PITR/S3-only、多 Region、ACK 丢失、归档/恢复/compaction failpoints、真实三机换主重启。记录环境专项及未覆盖项，预期全部适用门禁通过。
-- [ ] 用保留的 `83c36af` 二进制同机四轮 A/B：65,536 × 1 KiB、相同缓存、读写与归档恢复；另测持续预热写。记录 p50/p99、吞吐、S3 GET/字节、恢复首次完整读，不剔除启动慢样本。
-- [ ] 独立整分支代码审阅，修复重要问题并验证；文档现状与代码一致，统计产品/测试删行，提交 `refactor: consolidate stream transitions and document validation`。
+- [x] 远程运行默认/all-features、fmt/clippy、结构检查、SQL 集成、SQLite 上游/SQLTest、GC/PITR/S3-only、多 Region、ACK 丢失、归档/恢复/compaction failpoints、真实三机换主重启。记录环境专项及未覆盖项，预期全部适用门禁通过。
+- [x] 用保留的 `83c36af` 二进制同机四轮 A/B：65,536 × 1 KiB、相同缓存、读写与归档恢复；另测持续预热写。记录 p50/p99、吞吐、S3 GET/字节、恢复首次完整读，不剔除启动慢样本。
+- [x] 独立整分支代码审阅，修复重要问题并验证；文档现状与代码一致，统计产品/测试删行，提交 `refactor: consolidate stream transitions and document validation`。
+
+最终实现 `0835925`；验收中发现的 helper 就绪修复 `7e66c92`。完整门禁及同机四轮结果见[验收报告](../../../benchmarks/2026-11-11-architecture-consolidation/README.md)。局部指标回退（独立 compaction +13.1%、十行写 p99 +8.6%）如实保留，未宣称全部性能无回退。

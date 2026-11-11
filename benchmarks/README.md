@@ -1,6 +1,6 @@
 # Granatum 性能对照与测量记录
 
-最新结果：[2026-11-11 远程开发机对照](2026-11-11-master-review/README.md)，覆盖重构前后、SQLite、自建 Neon、三机 Keeper 和归档恢复。结论与限制见[性能分析](../docs/performance.md)，当前实现见[架构文档](../docs/sqlite-remote-storage-production-design.md)。
+最新结果：[2026-11-11 架构收敛验收](2026-11-11-architecture-consolidation/README.md)，覆盖完整正确性门禁、同机四轮读写/维护对照及恢复 I/O。[收敛前的 SQLite/Neon/三机对照](2026-11-11-master-review/README.md)保留为历史。当前结论见[性能分析](../docs/performance.md)，架构见[当前架构](../docs/sqlite-remote-storage-production-design.md)。
 
 所有测试在远程开发机 `10.132.0.5/.6/.7` 执行。常规缓存开启，Keeper 每节点显式 1 GiB；冷缓存保持功能开启但初始为空。以下命令在远程 checkout 运行；专项关闭/容量测试和历史基线单独标注，遵守 [AGENT.MD](../AGENT.MD)。下面的 11 月 5–6 日记录均为历史样本。
 
