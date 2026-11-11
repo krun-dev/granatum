@@ -1654,11 +1654,22 @@ fn tcp_request_traverses_meta_and_region_raft_and_survives_restart() {
             3
         );
 
-        let metrics = client.metrics(host.endpoint(), &identity).unwrap();
+        // Raft publishes applied metrics separately from its commit index.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let metrics = loop {
+            let metrics = client.metrics(host.endpoint(), &identity).unwrap();
+            if metrics.committed_index == metrics.applied_index {
+                break metrics;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "Raft metrics did not converge: {metrics:?}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        };
         assert_eq!(metrics.current_leader, Some(NODE_ID));
         assert!(metrics.meta_applied_index.is_some_and(|index| index > 0));
         assert!(metrics.applied_index.is_some_and(|index| index > 0));
-        assert_eq!(metrics.committed_index, metrics.applied_index);
         assert_eq!(metrics.client_writes, 9); // Includes the read fixture pin/release.
         assert_eq!(metrics.page_read_requests, 1);
         assert_eq!(metrics.retained_records, 3);
