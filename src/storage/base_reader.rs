@@ -171,71 +171,27 @@ impl BaseReader {
         Ok(bytes[offset..offset + PAGE_BYTES].to_vec())
     }
 
-    /// Coalesce adjacent requested verification blocks into bounded Range GETs.
-    /// Without disk residency a random miss downloads only one 64 KiB block.
+    /// Prefetch is residency warming: pull each bundle that covers the
+    /// requested pages (one whole-object download); read_page then serves
+    /// every page from the resident copy. Without residency there is nowhere
+    /// to keep prefetched bytes, so it is a no-op.
     pub(crate) fn prefetch(&self, base: &BaseManifest, pages: &[u32]) -> Result<(), String> {
-        // Without whole-object residency there is nowhere to keep prefetched
-        // bytes; issuing speculative ranges would only burn requests.
-        if self.disk.is_none() {
+        let Some(disk) = &self.disk else {
             return Ok(());
-        }
-        let mut wanted = pages.to_vec();
-        // Retain small random reads, but amortize GET latency for a proven
-        // sequential run by reading its aligned 1 MiB window once into cache.
-        let mut windows = std::collections::BTreeSet::new();
-        for run in pages.windows(16) {
-            if run.windows(2).all(|pair| pair[1] == pair[0] + 1)
-                && (run[0] - 1) / 256 == (run[15] - 1) / 256
-            {
-                windows.insert((run[0] - 1) / 256);
-            }
-        }
-        for window in windows {
-            let first = window * 256 + 1;
-            let end = (first + 256).min(base.logical_page_count + 1);
-            wanted.extend((first..end).step_by(CHUNK_PAGES as usize));
-        }
-        let mut chunks = Vec::new();
-        for &page in &wanted {
+        };
+        let mut bundles: Vec<ObjectRef> = Vec::new();
+        for &page in pages {
             let chunk = self.chunk(base, page)?;
-            if !chunks
-                .iter()
-                .any(|c: &ChunkRef| c.bundle == chunk.bundle && c.offset == chunk.offset)
-            {
-                chunks.push(chunk);
+            if !bundles.iter().any(|b| b == &chunk.bundle) {
+                bundles.push(chunk.bundle.clone());
             }
         }
-        chunks.sort_by(|a, b| {
-            a.bundle
-                .key
-                .cmp(&b.bundle.key)
-                .then(a.offset.cmp(&b.offset))
-        });
-        let mut first = 0;
-        while first < chunks.len() {
-            let start = chunks[first].offset;
-            let mut end = start + chunks[first].count as u64 * PAGE_BYTES as u64;
-            let mut last = first + 1;
-            while last < chunks.len()
-                && chunks[last].bundle == chunks[first].bundle
-                && chunks[last].offset >= end
-                && chunks[last].offset <= end + 64 * 1024
-                && chunks[last].offset + chunks[last].count as u64 * PAGE_BYTES as u64 - start
-                    <= 1024 * 1024
-            {
-                end = chunks[last].offset + chunks[last].count as u64 * PAGE_BYTES as u64;
-                last += 1;
-            }
-            let bytes = self.read(&chunks[first].bundle, start, end - start)?;
-            for chunk in &chunks[first..last] {
-                let offset = (chunk.offset - start) as usize;
-                let data = &bytes[offset..offset + chunk.count as usize * PAGE_BYTES];
-                if crate::model::objects::checksum(data) != chunk.checksum {
-                    return Err("Page Bundle block digest mismatch".into());
-                }
-            }
-            first = last;
+        for bundle in bundles {
+            // A one-byte read drives the whole-object download and install;
+            // the requested pages come back from the resident file.
+            disk.read(self.store.as_ref(), &bundle, 0, 1.min(bundle.size))?;
         }
         Ok(())
     }
+
 }
