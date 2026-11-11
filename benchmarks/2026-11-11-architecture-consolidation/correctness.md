@@ -31,6 +31,19 @@
 
 环境准备与失败处理：旧系统 Python 3.6 不支持现有测试语法，使用任务目录内 Python 3.12；上游 SQLite 使用精确源码、Tcl 8.6 和非 root 用户。曾因 default 构建覆盖正在测试的 all-features CLI 使一个 failpoint 未命中，随后冻结专用 gate 二进制并完整重跑对应门禁通过。100 MiB UnsafeLocal 测试先因继承 S3 环境拒绝启动，清除 S3 环境后通过。性能第三轮开始前还发现测试 helper 只等待 Raft leader、未等待 Region route 就绪；恢复为 ready-gated Diagnostic stats 检查。失败发生在加载前，未产生计时样本；失败记录保留，有效轮次不重跑。产品二进制不受该脚本修复影响。没有通过放宽断言或修改产品协议绕过这些失败。
 
-上游 SQLite 套件只验证 SQLite 内核；Granatum VFS 由 SQLTest、Rust、集成和故障门禁覆盖。本轮没有穷举所有调度、100 GiB 单库极限或生产长时间容量，因此通过记录不是数学意义的无缺陷证明。没有额外运行 Docker MinIO gate，采用上述真实 S3 等价路径。
+上游 SQLite 套件只验证 SQLite 内核；Granatum VFS 由 SQLTest、Rust、集成和故障门禁覆盖。本轮没有穷举所有调度、100 GiB 单库极限或生产长时间容量，因此通过记录不是数学意义的无缺陷证明。初次远程验收采用上述真实 S3 路径，未运行完整 `make test-minio`；该脚本的串联缺陷随后被 CI 检出，补验见下文。
+
+## PR #5 MinIO CI 补验
+
+`91dcf35` 的 [PR CI](https://github.com/krun-dev/granatum/actions/runs/42984279233) 中，Storage core、SQLTest、SQLite upstream 通过，MinIO 门禁失败：`journal-after-segment` 返回 0，预期为故障注入退出码 86。`test-minio.sh` 中途运行默认 features、未限定 target 的 `cargo test`，会为新增的 CLI 集成测试重新构建并覆盖 `target/debug/granatum`，把后续检查依赖的故障注入编译掉。初次验收使用冻结 gate 二进制，没有覆盖这条完整调用链。
+
+修复将该库测试命令限定为 `--features test-failpoints --lib`。没有修改产品代码、退出码断言或跳过用例。远程 `.5` 使用与 CI 相同的固定 MinIO 版本 `RELEASE.2025-09-07T16-13-09Z`（SHA-256 `7c5bd8512c6e966455b1d198209358b2d191c77a83ab377c4073281065fb855f`），保持正常缓存及 Keeper 1 GiB，串行执行完整 `make test-minio`：
+
+| 版本 | 结果 |
+| --- | --- |
+| 原脚本 | 23.41 秒，退出 2；复现相同的退出码 0/86 错误 |
+| 修复脚本 | 157.91 秒，退出 0；5 项 S3 库测试、6 个 Journal、4 个 compaction、5 个 RecoveryRoot、首根永久丢失、4 个请求/file-apply 崩溃边界，以及 S3 三进程换主/全节点重启均通过 |
+
+上述耗时是门禁整体执行时间，包含编译和不同的执行范围，不用于性能比较。远程默认端口 19100 被 `node_exporter` 占用，初次复现因此连接了错误服务；正式前后复验均使用空闲的 29100/29101。修复后日志保留了多节点启动阶段的两次既有 readiness 重试，最终数据断言通过。完整日志、执行环境和二进制指纹见 [MinIO 补验附件](minio-ci-validation.tar.gz)。
 
 原始日志、测试二进制指纹和真实三机运行记录保存在本目录验收附件；性能结果另见 [README](README.md)。
