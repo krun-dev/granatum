@@ -383,6 +383,7 @@ fn three_layer_rpc_reads_survive_local_record_pruning_truncate_and_restart() {
             .block_on(state.build_snapshot())
             .unwrap();
     }
+    fs::remove_dir_all(root.join("journal-cache-v1")).unwrap();
     let host = KeeperHost::start(
         &root,
         "keeper-node-test".into(),
@@ -473,6 +474,13 @@ fn slow_s3_read_does_not_hold_the_region_write_lock_or_drift_its_snapshot() {
     append_indexed(&host, &id, 0, 1, 1, 7);
     host.archive_journal(indexed_namespace(&id), store.as_ref())
         .unwrap();
+    // This test needs the read to reach the deliberately slow object store.
+    for entry in fs::read_dir(root.join("journal-cache-v1")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "blob") {
+            fs::remove_file(path).unwrap();
+        }
+    }
     let endpoint = host.endpoint().to_owned();
     let old = id.clone();
     let reader = std::thread::spawn(move || {
@@ -530,15 +538,20 @@ fn cold_page_in_300_segments_needs_only_one_index_and_one_page_range() {
             ReadPageResult::Found {page,source_lsn:1} if page==vec![7;4096])
     );
     let after = host.archive_read_stats();
-    assert_eq!(after.range_requests - before.range_requests, 2);
+    assert_eq!(
+        after.range_requests - before.range_requests + after.journal_cache_hits
+            - before.journal_cache_hits,
+        2
+    );
     assert_eq!(after.summary_skips - before.summary_skips, 299);
     assert!(
         matches!(read_retained_page(&RpcClient::default(), host.endpoint(),&id,1,0,300).unwrap(),
             ReadPageResult::Found {page,source_lsn:300} if page==vec![9;4096])
     );
     drop(host);
-    // A fresh reader has no index cache. The negative filters must survive
-    // restart with the authoritative extent directory.
+    // Exercise the remote path with an empty cache. The negative filters
+    // must survive restart with the authoritative extent directory.
+    fs::remove_dir_all(root.join("journal-cache-v1")).unwrap();
     let host = KeeperHost::start(
         &root,
         "keeper-node-test".into(),
@@ -737,6 +750,66 @@ fn resume_compaction_plan_after_restart(takeover: bool) {
         );
         assert_eq!(reader.stats().base_range_requests, 2);
     }
+    drop(host);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn recently_archived_pages_are_read_without_fetching_the_journal_from_storage() {
+    let root = test_root();
+    let id = identity();
+    let store = Arc::new(crate::storage::objects::TestStore::default());
+    let host = KeeperHost::start(
+        &root,
+        "keeper-node-test".into(),
+        id.clone(),
+        KeeperInitialization::New,
+    )
+    .unwrap();
+    host.bind_archive_store(store.clone()).unwrap();
+    initialize_indexed_stream(&host, &id);
+    append_indexed(&host, &id, 0, 2, 2, 7);
+    host.archive_journal(indexed_namespace(&id), store.as_ref())
+        .unwrap();
+
+    let check_read = |host: &KeeperHost| {
+        assert!(matches!(
+            read_retained_page(&RpcClient::default(), host.endpoint(), &id, 2, 0, 1).unwrap(),
+            ReadPageResult::Found { page, source_lsn: 1 } if page == vec![7; 4096]
+        ));
+    };
+    check_read(&host);
+    assert_eq!(host.archive_read_stats().range_requests, 0);
+    drop(host);
+
+    let restart = || {
+        let host = KeeperHost::start(
+            &root,
+            "keeper-node-test".into(),
+            id.clone(),
+            KeeperInitialization::Existing,
+        )
+        .unwrap();
+        host.bind_archive_store(store.clone()).unwrap();
+        host
+    };
+    let host = restart();
+    check_read(&host);
+    assert_eq!(host.archive_read_stats().range_requests, 0);
+    drop(host);
+
+    let cached = fs::read_dir(root.join("journal-cache-v1"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "blob"))
+        .unwrap();
+    let len = fs::metadata(&cached).unwrap().len() as usize;
+    fs::write(cached, vec![0; len]).unwrap();
+    let host = restart();
+    check_read(&host);
+    let stats = host.archive_read_stats();
+    assert_eq!(stats.journal_cache_corruptions, 1);
+    assert_eq!(stats.range_requests, 2);
     drop(host);
     fs::remove_dir_all(root).unwrap();
 }

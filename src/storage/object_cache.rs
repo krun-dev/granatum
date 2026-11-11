@@ -1,4 +1,4 @@
-//! Disposable, node-wide residency for immutable Page Base objects.
+//! Disposable, node-wide residency for immutable objects.
 //!
 //! One cold download is admitted at a time. Hits do not take the download lock;
 //! waiters recheck residency before fetching. This bounds both GET concurrency
@@ -40,6 +40,7 @@ pub struct ObjectCache {
     root: PathBuf,
     namespace: String,
     capacity: u64,
+    max_object_bytes: u64,
     state: Mutex<State>,
     download: Mutex<()>,
     _owner: File,
@@ -52,6 +53,15 @@ pub struct ObjectCache {
 }
 impl ObjectCache {
     pub fn open(root: &Path, namespace: String, capacity: u64) -> Result<Self, String> {
+        Self::open_with_limit(root, namespace, capacity, MAX_OBJECT_BYTES)
+    }
+
+    pub(super) fn open_with_limit(
+        root: &Path,
+        namespace: String,
+        capacity: u64,
+        max_object_bytes: u64,
+    ) -> Result<Self, String> {
         reject_symlink_components(root, "object cache", true)?;
         fs::create_dir_all(root).map_err(|e| e.to_string())?;
         reject_symlink_components(root, "object cache", false)?;
@@ -107,6 +117,7 @@ impl ObjectCache {
             root: root.to_owned(),
             namespace,
             capacity,
+            max_object_bytes,
             state: Mutex::new(State { entries, bytes }),
             download: Mutex::new(()),
             _owner: owner,
@@ -117,14 +128,14 @@ impl ObjectCache {
             corruptions: AtomicU64::new(0),
             install_failures: AtomicU64::new(0),
         };
-        cache.make_room(&mut cache.state.lock().unwrap(), 0, "")?;
+        cache.make_room(&mut cache.state.lock().unwrap(), 0)?;
         Ok(cache)
     }
     pub fn accepts(&self, object: &ObjectRef) -> bool {
-        self.install_failures.load(Ordering::Relaxed) == 0
-            && object.size > 0
-            && object.size <= MAX_OBJECT_BYTES
-            && object.size <= self.capacity
+        self.install_failures.load(Ordering::Relaxed) == 0 && self.fits(object)
+    }
+    fn fits(&self, object: &ObjectRef) -> bool {
+        object.size > 0 && object.size <= self.max_object_bytes && object.size <= self.capacity
     }
     fn name(&self, object: &ObjectRef) -> String {
         let mut hash = crate::model::objects::Fingerprint::new();
@@ -150,21 +161,94 @@ impl ObjectCache {
         state.entries.remove(index);
         Ok(())
     }
-    fn make_room(&self, state: &mut State, size: u64, keep: &str) -> Result<(), String> {
-        while (state.bytes > self.capacity.saturating_sub(size) && state.bytes > 0
-            || state.entries.len() >= MAX_ENTRIES)
-            && state.entries.len() > 1_usize
+    fn make_room(&self, state: &mut State, size: u64) -> Result<(), String> {
+        while state.bytes > self.capacity.saturating_sub(size) || state.entries.len() >= MAX_ENTRIES
         {
-            // Never evict the entry this download is about to refresh; a
-            // fresh install must survive its own admission check.
-            if state.entries.front().is_some_and(|e| e.name == keep) && state.entries.len() == 1 {
-                break;
-            }
             self.remove(state, 0)?;
             self.evictions.fetch_add(1, Ordering::Relaxed);
         }
         Ok(())
     }
+
+    /// Lookup only. A Journal miss is still a bounded range GET.
+    pub(super) fn lookup(
+        &self,
+        object: &ObjectRef,
+        offset: u64,
+        length: u64,
+    ) -> Result<Option<Vec<u8>>, String> {
+        if !self.fits(object)
+            || length == 0
+            || offset
+                .checked_add(length)
+                .is_none_or(|end| end > object.size)
+        {
+            return Ok(None);
+        }
+        self.cached(object, &self.name(object), offset, length)
+    }
+
+    /// Best effort install from bytes the archiver already holds. The cache
+    /// is disposable; a crash or incomplete file is handled by revalidation.
+    pub(super) fn retain(&self, object: &ObjectRef, bytes: &[u8]) {
+        if !self.fits(object) || bytes.len() as u64 != object.size {
+            return;
+        }
+        let Ok(_install) = self.download.try_lock() else {
+            return;
+        };
+        let name = self.name(object);
+        if self
+            .state
+            .lock()
+            .unwrap()
+            .entries
+            .iter()
+            .any(|e| e.name == name)
+        {
+            return;
+        }
+        let mut fingerprint = Fingerprint::new();
+        let checksums = bytes
+            .chunks(65536)
+            .map(|block| {
+                fingerprint.update(block);
+                crate::model::objects::checksum(block)
+            })
+            .collect::<Vec<_>>();
+        if fingerprint.finalize() != object.digest {
+            self.install_failures.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        let temp = self.root.join(name.replace(".blob", ".part"));
+        let install = || -> Result<(), String> {
+            self.make_room(&mut self.state.lock().unwrap(), object.size)?;
+            let mut file = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&temp)
+                .map_err(|e| e.to_string())?;
+            if let Err(error) = file
+                .write_all(bytes)
+                .and_then(|_| fs::rename(&temp, self.root.join(&name)))
+            {
+                let _ = fs::remove_file(&temp);
+                return Err(error.to_string());
+            }
+            let mut state = self.state.lock().unwrap();
+            state.bytes += object.size;
+            state.entries.push_back(Entry {
+                name,
+                size: object.size,
+                checksums: Some(checksums),
+            });
+            Ok(())
+        };
+        if install().is_err() {
+            self.install_failures.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     fn cached(
         &self,
         object: &ObjectRef,
@@ -263,7 +347,7 @@ impl ObjectCache {
         if let Some(bytes) = self.cached(object, &name, offset, length)? {
             return Ok(bytes);
         }
-        self.make_room(&mut self.state.lock().unwrap(), object.size, &name)?;
+        self.make_room(&mut self.state.lock().unwrap(), object.size)?;
         self.downloads.fetch_add(1, Ordering::Relaxed);
         // Stream the whole object into a .part file. The requested range is
         // served as soon as its bytes (and their CRC links) have landed; the

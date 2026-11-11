@@ -678,9 +678,10 @@ fn region_journal_s3_roundtrip_three_layer_background_reads_survive_restart() {
         }
     }
     drop(manager);
-    // Lose disposable Compute state and cached pages; Region contains only the directory/metadata.
+    // Force a remote read after losing disposable Compute and Keeper caches.
     fs::remove_dir_all(root.0.join("scratch")).unwrap();
     fs::remove_dir_all(root.0.join("node-pages")).unwrap();
+    fs::remove_dir_all(root.0.join("journal-cache-v1")).unwrap();
     let manager = RuntimeManager::open(&root.0, configuration(), second.clone()).unwrap();
     for (id, expected) in [(first, "later"), (second, "initial")] {
         let lease = manager.acquire(id).unwrap();

@@ -103,7 +103,7 @@ class ReadWriteMatrix(runner.Matrix):
                 if self.nodes:
                     self.nodes.stop()
                     self.clear_compute_cache(case)
-                    for name in ('object-cache-v1', 'base-fast-cache-v1'):
+                    for name in ('object-cache-v1', 'base-fast-cache-v1', 'journal-cache-v1'):
                         cache = self.nodes.root/'node-1'/name
                         if cache.exists(): shutil.rmtree(str(cache))
                     self.nodes.start(False)

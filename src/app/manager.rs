@@ -671,7 +671,14 @@ fn prepare_node_root(root: &Path) -> Result<(), RuntimeManagerError> {
         let name = entry.file_name();
         if !matches!(
             name.to_str(),
-            Some("node.lock" | "keeper" | "scratch" | "node-pages" | "object-cache-v1")
+            Some(
+                "node.lock"
+                    | "keeper"
+                    | "scratch"
+                    | "node-pages"
+                    | "object-cache-v1"
+                    | "journal-cache-v1"
+            )
         ) {
             return Err(RuntimeManagerError::Storage(format!(
                 "unsupported entry in node root: {}",

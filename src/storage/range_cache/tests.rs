@@ -30,7 +30,7 @@ impl ObjectStore for Store {
 }
 fn fixture() -> (Arc<Store>, RangeCache, ObjectRef) {
     let store = Arc::new(Store::default());
-    let cache = RangeCache::new(store.clone(), Arc::default());
+    let cache = RangeCache::new(store.clone(), Arc::default(), None);
     (
         store,
         cache,
@@ -159,6 +159,7 @@ fn speculation_leaves_one_io_slot_for_foreground_demand() {
             release: Mutex::new(release_rx),
         }),
         Arc::default(),
+        None,
     );
     let object = ObjectRef {
         key: "blocked".into(),

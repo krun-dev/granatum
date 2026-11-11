@@ -1,6 +1,6 @@
 //! Bounded physical ranges for foreground reads and task-scoped compaction.
 //! Both policies share immutable identities, reservations, wakeups and eviction.
-use super::objects::ObjectStore;
+use super::{object_cache::ObjectCache, objects::ObjectStore};
 use crate::model::objects::ObjectRef;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -71,6 +71,7 @@ struct Entry {
 }
 struct Shared {
     store: Arc<dyn ObjectStore>,
+    disk: Option<Arc<ObjectCache>>,
     stats: Arc<RangeStats>,
     state: Mutex<State>,
     policy: Policy,
@@ -140,13 +141,25 @@ impl Shared {
         }
         drop(state);
         let result = self
-            .stats
-            .read(
-                self.store.as_ref(),
-                &range.object.key,
-                range.object.size,
-                range.offset,
-                range.length,
+            .disk
+            .as_ref()
+            .and_then(|cache| {
+                cache
+                    .lookup(&range.object, range.offset, range.length)
+                    .ok()
+                    .flatten()
+            })
+            .map_or_else(
+                || {
+                    self.stats.read(
+                        self.store.as_ref(),
+                        &range.object.key,
+                        range.object.size,
+                        range.offset,
+                        range.length,
+                    )
+                },
+                Ok,
             )
             .map(Arc::new);
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -179,10 +192,15 @@ pub(super) struct RangeCache {
     worker: Mutex<Option<Worker>>,
 }
 impl RangeCache {
-    pub fn new(store: Arc<dyn ObjectStore>, stats: Arc<RangeStats>) -> Self {
+    pub fn new(
+        store: Arc<dyn ObjectStore>,
+        stats: Arc<RangeStats>,
+        disk: Option<Arc<ObjectCache>>,
+    ) -> Self {
         Self::with_policy(
             store,
             stats,
+            disk,
             Policy {
                 bytes: CACHE_BYTES,
                 entries: CACHE_ENTRIES,
@@ -192,10 +210,15 @@ impl RangeCache {
             },
         )
     }
-    pub fn compaction(store: Arc<dyn ObjectStore>, stats: Arc<RangeStats>) -> Self {
+    pub fn compaction(
+        store: Arc<dyn ObjectStore>,
+        stats: Arc<RangeStats>,
+        disk: Option<Arc<ObjectCache>>,
+    ) -> Self {
         Self::with_policy(
             store,
             stats,
+            disk,
             Policy {
                 bytes: COMPACTION_WINDOW_BYTES * COMPACTION_WINDOWS as u64,
                 entries: COMPACTION_WINDOWS,
@@ -205,10 +228,16 @@ impl RangeCache {
             },
         )
     }
-    fn with_policy(store: Arc<dyn ObjectStore>, stats: Arc<RangeStats>, policy: Policy) -> Self {
+    fn with_policy(
+        store: Arc<dyn ObjectStore>,
+        stats: Arc<RangeStats>,
+        disk: Option<Arc<ObjectCache>>,
+        policy: Policy,
+    ) -> Self {
         Self {
             shared: Arc::new(Shared {
                 store,
+                disk,
                 stats,
                 state: Mutex::default(),
                 changed: Condvar::new(),

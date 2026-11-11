@@ -100,7 +100,7 @@ class Nodes:
         if self.children:
             raise RuntimeError('stop Keepers before clearing disposable cache')
         for i in range(self.count):
-            for name in ('object-cache-v1', 'base-fast-cache-v1'):
+            for name in ('object-cache-v1', 'base-fast-cache-v1', 'journal-cache-v1'):
                 path = self.root / 'node-{}'.format(i + 1) / name
                 if path.exists():
                     if path.is_symlink():

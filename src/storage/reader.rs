@@ -1,6 +1,7 @@
 //! Resolve a fixed page view from a local tail and immutable per-stream Segment indexes.
 use crate::formats::journal::{self, ArchiveExtent, StreamPageIndex};
-use crate::model::protocol::WalIdentityV1;
+use crate::model::{objects::ObjectRef, protocol::WalIdentityV1};
+use crate::storage::object_cache::ObjectCache;
 use crate::storage::objects::ObjectStore;
 
 use moka::{policy::EvictionPolicy, sync::Cache, Equivalent};
@@ -55,6 +56,11 @@ pub struct ReadStats {
     pub object_cache_corruptions: u64,
     pub object_cache_install_failures: u64,
     pub object_cache_resident_bytes: u64,
+    pub journal_cache_hits: u64,
+    pub journal_cache_evictions: u64,
+    pub journal_cache_corruptions: u64,
+    pub journal_cache_install_failures: u64,
+    pub journal_cache_resident_bytes: u64,
 }
 
 #[derive(PartialEq, Eq)]
@@ -103,6 +109,7 @@ impl IndexKey<ArchiveExtent, WalIdentityV1> {
 pub struct ArchiveReader {
     store: Arc<dyn ObjectStore>,
     pub(crate) bases: Arc<crate::storage::base_reader::BaseReader>,
+    journal_disk: Option<Arc<ObjectCache>>,
     cache: Cache<IndexKey<ArchiveExtent, WalIdentityV1>, Arc<StreamPageIndex>>,
     ranges: Arc<crate::storage::range_cache::RangeStats>,
     foreground: Arc<crate::storage::range_cache::RangeCache>,
@@ -129,13 +136,49 @@ impl ArchiveReader {
         reader.bases = Arc::new(bases);
         Ok(reader)
     }
+    pub(crate) fn enable_journal_disk_cache(
+        &mut self,
+        root: &std::path::Path,
+        namespace: String,
+        capacity: u64,
+    ) -> Result<(), String> {
+        let disk = Arc::new(ObjectCache::open_with_limit(
+            root,
+            namespace,
+            capacity,
+            journal::MAX_SEGMENT_BYTES as u64,
+        )?);
+        self.foreground = Arc::new(crate::storage::range_cache::RangeCache::new(
+            self.store.clone(),
+            self.ranges.clone(),
+            Some(disk.clone()),
+        ));
+        self.journal_disk = Some(disk);
+        Ok(())
+    }
+    pub(crate) fn retain_journal_segment(
+        &self,
+        store: &dyn ObjectStore,
+        object: &ObjectRef,
+        bytes: &[u8],
+    ) {
+        if let Some(cache) = self.journal_disk.as_ref().filter(|_| {
+            std::ptr::addr_eq(self.store.as_ref(), store)
+                || self.store.cache_namespace() == store.cache_namespace()
+        }) {
+            cache.retain(object, bytes);
+        }
+    }
+
     pub fn new(store: Arc<dyn ObjectStore>) -> Self {
         let ranges = Arc::new(crate::storage::range_cache::RangeStats::default());
         Self {
             foreground: Arc::new(crate::storage::range_cache::RangeCache::new(
                 store.clone(),
                 ranges.clone(),
+                None,
             )),
+            journal_disk: None,
             bases: Arc::new(crate::storage::base_reader::BaseReader::new(store.clone())),
             store,
             cache: Cache::builder()
@@ -160,6 +203,7 @@ impl ArchiveReader {
             foreground: self.foreground.clone(),
             store: self.store.clone(),
             bases: self.bases.clone(),
+            journal_disk: self.journal_disk.clone(),
             cache: self.cache.clone(),
             ranges: self.ranges.clone(),
             hits: self.hits.clone(),
@@ -167,6 +211,7 @@ impl ArchiveReader {
             prefetch: Some(crate::storage::range_cache::RangeCache::compaction(
                 self.store.clone(),
                 self.ranges.clone(),
+                self.journal_disk.clone(),
             )),
         }
     }
@@ -176,6 +221,10 @@ impl ArchiveReader {
     pub fn stats(&self) -> ReadStats {
         let (base_requests, base_bytes, base_hits) = self.bases.stats();
         let disk = self.bases.disk_stats();
+        let journal = self
+            .journal_disk
+            .as_ref()
+            .map_or_else(Default::default, |cache| cache.stats());
         ReadStats {
             object_cache_hits: disk.hits,
             object_cache_downloads: disk.downloads,
@@ -184,6 +233,11 @@ impl ArchiveReader {
             object_cache_corruptions: disk.corruptions,
             object_cache_install_failures: disk.install_failures,
             object_cache_resident_bytes: disk.resident_bytes,
+            journal_cache_hits: journal.hits,
+            journal_cache_evictions: journal.evictions,
+            journal_cache_corruptions: journal.corruptions,
+            journal_cache_install_failures: journal.install_failures,
+            journal_cache_resident_bytes: journal.resident_bytes,
             base_cache_hits: base_hits,
             base_range_requests: base_requests,
             range_requests: self.ranges.requests.load(Ordering::Relaxed) + base_requests,
