@@ -17,6 +17,9 @@ test-failpoints = []
 benchmarks = []
 
 [dependencies]
+axum = "0.8"
+base64 = "0.22"
+subtle = "2.6"
 bincode = "1.3.3"
 bytes = { version = "1.12.1", features = ["serde"] }
 hex = "0.4.3"

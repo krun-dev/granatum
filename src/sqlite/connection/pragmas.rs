@@ -65,6 +65,44 @@ pub(super) unsafe extern "C" fn request_authorizer(
     unsafe { authorize(context, action, a, b, db, true) }
 }
 
+pub(super) unsafe extern "C" fn describe_authorizer(
+    context: *mut c_void,
+    action: c_int,
+    a: *const c_char,
+    b: *const c_char,
+    db: *const c_char,
+    source: *const c_char,
+) -> c_int {
+    if action == ffi::SQLITE_PRAGMA && !b.is_null() {
+        let name = unsafe { text(a) }.unwrap_or_default().to_ascii_lowercase();
+        if !pragma_has_selector(&name) {
+            return pragma_denied(
+                context,
+                &name,
+                "describing a setter could change the connection",
+                "execute the PRAGMA directly",
+            );
+        }
+    }
+    unsafe { storage_pragma_authorizer(context, action, a, b, db, source) }
+}
+
+fn pragma_has_selector(name: &str) -> bool {
+    matches!(
+        name,
+        "table_info"
+            | "table_xinfo"
+            | "table_list"
+            | "index_info"
+            | "index_xinfo"
+            | "index_list"
+            | "foreign_key_list"
+            | "foreign_key_check"
+            | "quick_check"
+            | "integrity_check"
+    )
+}
+
 unsafe fn authorize(
     context: *mut c_void,
     action: c_int,
@@ -102,9 +140,7 @@ unsafe fn authorize(
     };
     match name.as_str() {
         // Parameters name objects or bound the check; they do not set state.
-        "table_info" | "table_xinfo" | "table_list" | "index_info" | "index_xinfo"
-        | "index_list" | "foreign_key_list" | "foreign_key_check" | "quick_check"
-        | "integrity_check" => ffi::SQLITE_OK,
+        name if pragma_has_selector(name) => ffi::SQLITE_OK,
         "database_list" | "collation_list" | "compile_options" | "function_list"
         | "module_list" | "pragma_list" | "page_count" | "freelist_count" | "data_version"
         | "journal_mode" | "synchronous" | "wal_autocheckpoint" | "locking_mode"

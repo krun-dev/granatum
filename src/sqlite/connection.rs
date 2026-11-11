@@ -4,6 +4,7 @@ use crate::runtime::engine::Runtime;
 use crate::sqlite::ffi;
 use crate::sqlite::vfs::RegisteredVfs;
 use pragmas::{storage_pragma_authorizer, AuthorizationState};
+pub(crate) use requests::{QueryResult, ResultBudget};
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
@@ -772,6 +773,16 @@ impl Database {
     ) -> Result<(), String> {
         let _execution = self.execution_guard(sql)?;
         let sql = CString::new(sql).map_err(|_| "SQL contains NUL".to_string())?;
+        self.exec_cstr(&sql, callback)
+    }
+
+    fn exec_cstr(
+        &self,
+        sql: &CStr,
+        callback: Option<
+            unsafe extern "C" fn(*mut c_void, c_int, *mut *mut c_char, *mut *mut c_char) -> c_int,
+        >,
+    ) -> Result<(), String> {
         let mut error = ptr::null_mut();
         let rc = unsafe {
             ffi::sqlite3_exec(

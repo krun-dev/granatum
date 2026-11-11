@@ -238,7 +238,7 @@ fn command_status(root: &str) -> Result<(), String> {
 
 fn usage(program: &str) {
     eprintln!(
-        "usage:\n  {program} run ROOT SQL_FILE\n  {program} checkpoint ROOT\n  {program} status ROOT\n  {program} journal-archive ROOT\n  {program} journal-inspect\n  {program} compact ROOT\n  {program} request-key\n  {program} sql-request ROOT REQUEST_JSON\n  {program} recovery-checkpoint ROOT\n  {program} restore-region ROOT SOURCE_CLUSTER [UNIX_MICROS]\n  {program} recover-open ROOT\n  {program} keeper-node ROOT CLUSTER CONFIG_JSON\n  {program} raft-admin ENDPOINT CLUSTER ADMIN_JSON\n  {program} remote-run ROOT SEEDS_JSON SQL_FILE\n  {program} diagnostic ENDPOINT CLUSTER GROUP_JSON OPERATION"
+        "usage:\n  {program} run ROOT SQL_FILE\n  {program} checkpoint ROOT\n  {program} status ROOT\n  {program} journal-archive ROOT\n  {program} journal-inspect\n  {program} compact ROOT\n  {program} request-key\n  {program} sql-request ROOT REQUEST_JSON\n  {program} recovery-checkpoint ROOT\n  {program} restore-region ROOT SOURCE_CLUSTER [UNIX_MICROS]\n  {program} recover-open ROOT\n  {program} keeper-node ROOT CLUSTER CONFIG_JSON\n  {program} raft-admin ENDPOINT CLUSTER ADMIN_JSON\n  {program} serve-http ROOT LISTEN [SEEDS_JSON]\n  {program} remote-run ROOT SEEDS_JSON SQL_FILE\n  {program} diagnostic ENDPOINT CLUSTER GROUP_JSON OPERATION"
     );
 }
 
@@ -348,6 +348,33 @@ fn real_main() -> Result<(), String> {
                 serde_json::to_string(&status).map_err(|e| e.to_string())?
             );
             Ok(())
+        }
+        Some("serve-http") if args.len() == 4 || args.len() == 5 => {
+            let listen = args[3].parse().map_err(|_| "invalid HTTP listen address")?;
+            let token =
+                env::var("GRANATUM_HTTP_TOKEN").map_err(|_| "GRANATUM_HTTP_TOKEN is required")?;
+            let runtime = runtime_config_from_env()?;
+            let mut config =
+                super::manager::RuntimeManagerConfig::production_defaults(runtime.cluster_id);
+            config.storage_policy = runtime.storage_policy;
+            let manager = if let Some(seed_file) = args.get(4) {
+                let seeds =
+                    serde_json::from_slice(&fs::read(seed_file).map_err(|e| e.to_string())?)
+                        .map_err(|e| e.to_string())?;
+                super::manager::RuntimeManager::open_remote(
+                    &args[2],
+                    config,
+                    runtime.identity.clone(),
+                    seeds,
+                )
+            } else {
+                super::manager::RuntimeManager::open(&args[2], config, runtime.identity.clone())
+            }
+            .map_err(|e| e.to_string())?;
+            let lease = manager
+                .acquire(runtime.identity)
+                .map_err(|e| e.to_string())?;
+            super::sql_http::serve(lease, listen, token)
         }
         Some("remote-run") if args.len() == 5 => {
             let seeds: Vec<String> =

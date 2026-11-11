@@ -1,5 +1,5 @@
 //! 服务拥有事务边界，查重覆盖全部 SQL 及类型化参数。
-use super::pragmas::request_authorizer;
+use super::pragmas::{describe_authorizer, request_authorizer};
 use super::*;
 use crate::model::request::{RequestOutcome, SqlRequest, SqlValue, StatementResult};
 
@@ -14,6 +14,11 @@ impl Drop for Context<'_> {
     }
 }
 struct Statement(*mut ffi::sqlite3_stmt);
+impl Statement {
+    fn parameter_count(&self) -> usize {
+        unsafe { ffi::sqlite3_bind_parameter_count(self.0) as usize }
+    }
+}
 impl Drop for Statement {
     fn drop(&mut self) {
         unsafe {
@@ -103,168 +108,20 @@ impl Database {
             .collect::<Vec<_>>()
             .join("\n");
         let _execution = self.execution_guard(&sql_text)?;
-        unsafe {
-            ffi::sqlite3_set_authorizer(
-                self.raw,
-                Some(request_authorizer),
-                self.authorization_context(),
-            );
-        }
-        let _authorizer = Authorizer(self);
-        let mut results = Vec::new();
-        let mut total_rows = 0usize;
-        let mut total_bytes = 0usize;
-        for input in &request.statements {
-            let sql = CString::new(input.sql.as_str()).map_err(|_| "SQL contains NUL")?;
-            let mut raw = ptr::null_mut();
-            let mut tail = ptr::null();
-            let rc =
-                unsafe { ffi::sqlite3_prepare_v2(self.raw, sql.as_ptr(), -1, &mut raw, &mut tail) };
-            let statement = Statement(raw);
-            if rc != ffi::SQLITE_OK {
-                return Err(self.authorized_message(sqlite_message(self.raw, rc)));
-            }
-            if raw.is_null() {
-                return Err("request statement is empty".into());
-            }
-            if !unsafe { CStr::from_ptr(tail) }
-                .to_bytes()
-                .iter()
-                .all(u8::is_ascii_whitespace)
-            {
-                let mut extra = ptr::null_mut();
-                let rc = unsafe {
-                    ffi::sqlite3_prepare_v2(self.raw, tail, -1, &mut extra, ptr::null_mut())
-                };
-                let _extra = Statement(extra);
-                if rc != ffi::SQLITE_OK {
-                    return Err(self.authorized_message(sqlite_message(self.raw, rc)));
-                }
-                if !extra.is_null() {
-                    return Err(
-                        "each request statement must contain exactly one SQL statement".into(),
-                    );
-                }
-            }
-            if unsafe { ffi::sqlite3_bind_parameter_count(raw) } as usize != input.params.len() {
-                return Err("SQL parameter count mismatch".into());
-            }
-            for (index, value) in input.params.iter().enumerate() {
-                let i = (index + 1) as c_int;
-                // SQLITE_STATIC: input owns bytes until this statement is finalized.
-                let rc = unsafe {
-                    match value {
-                        SqlValue::Null => ffi::sqlite3_bind_null(raw, i),
-                        SqlValue::Integer(v) => ffi::sqlite3_bind_int64(raw, i, *v),
-                        SqlValue::Real(v) => ffi::sqlite3_bind_double(raw, i, *v),
-                        SqlValue::Text(v) => ffi::sqlite3_bind_text(
-                            raw,
-                            i,
-                            v.as_ptr().cast(),
-                            v.len() as c_int,
-                            ffi::SQLITE_STATIC(),
-                        ),
-                        SqlValue::Blob(v) => ffi::sqlite3_bind_blob(
-                            raw,
-                            i,
-                            v.as_ptr().cast(),
-                            v.len() as c_int,
-                            ffi::SQLITE_STATIC(),
-                        ),
-                    }
-                };
-                if rc != ffi::SQLITE_OK {
-                    return Err(self.authorized_message(sqlite_message(self.raw, rc)));
-                }
-            }
-            let columns = unsafe { ffi::sqlite3_column_count(raw) };
-            let mut names = Vec::new();
-            for i in 0..columns {
-                let name = unsafe { CStr::from_ptr(ffi::sqlite3_column_name(raw, i)) }
-                    .to_string_lossy()
-                    .into_owned();
-                total_bytes += name.len();
-                names.push(name);
-            }
-            let mut rows = Vec::new();
-            let changes_before = unsafe { ffi::sqlite3_total_changes64(self.raw) };
-            loop {
-                let rc = unsafe { ffi::sqlite3_step(raw) };
-                if rc == ffi::SQLITE_DONE {
-                    break;
-                }
-                if rc != ffi::SQLITE_ROW {
-                    return Err(self.authorized_message(sqlite_message(self.raw, rc)));
-                }
-                total_rows += 1;
-                if total_rows > 10_000 {
-                    return Err("request result exceeds 10000 rows".into());
-                }
-                let mut row = Vec::new();
-                for i in 0..columns {
-                    let value = unsafe {
-                        match ffi::sqlite3_column_type(raw, i) {
-                            ffi::SQLITE_INTEGER => {
-                                SqlValue::Integer(ffi::sqlite3_column_int64(raw, i))
-                            }
-                            ffi::SQLITE_FLOAT => {
-                                let v = ffi::sqlite3_column_double(raw, i);
-                                if !v.is_finite() {
-                                    return Err("non-finite result".into());
-                                }
-                                SqlValue::Real(v)
-                            }
-                            kind @ (ffi::SQLITE_TEXT | ffi::SQLITE_BLOB) => {
-                                let pointer = if kind == ffi::SQLITE_TEXT {
-                                    ffi::sqlite3_column_text(raw, i).cast::<u8>()
-                                } else {
-                                    ffi::sqlite3_column_blob(raw, i).cast::<u8>()
-                                };
-                                let len = ffi::sqlite3_column_bytes(raw, i) as usize;
-                                if len > 8 * 1024 * 1024 {
-                                    return Err("request result value exceeds 8 MiB".into());
-                                }
-                                if pointer.is_null() && len != 0 {
-                                    return Err("SQLite result allocation failed".into());
-                                }
-                                let bytes = if len == 0 {
-                                    &[][..]
-                                } else {
-                                    std::slice::from_raw_parts(pointer, len)
-                                };
-                                if kind == ffi::SQLITE_TEXT {
-                                    SqlValue::Text(
-                                        std::str::from_utf8(bytes)
-                                            .map_err(|_| {
-                                                "SQL text result is not UTF-8; cast it to BLOB"
-                                            })?
-                                            .to_owned(),
-                                    )
-                                } else {
-                                    SqlValue::Blob(bytes.to_vec())
-                                }
-                            }
-                            ffi::SQLITE_NULL => SqlValue::Null,
-                            _ => return Err("invalid SQL value type".into()),
-                        }
-                    };
-                    total_bytes += serde_json::to_vec(&value).map_err(|e| e.to_string())?.len();
-                    if total_bytes > 8 * 1024 * 1024 {
-                        return Err("request result exceeds 8 MiB".into());
-                    }
-                    row.push(value);
-                }
-                rows.push(row);
-            }
-            let changed_rows = unsafe { ffi::sqlite3_total_changes64(self.raw) } - changes_before;
-            results.push(StatementResult {
-                columns: names,
-                rows,
-                changed_rows,
-            });
-            drop(statement);
-        }
-        // Serialization is checked before COMMIT; response encoding cannot fail after ACK.
+        let _authorizer = self.with_authorizer(request_authorizer);
+        let mut budget = ResultBudget::default();
+        let results = request
+            .statements
+            .iter()
+            .map(|input| {
+                let result = self.run_single(&input.sql, &input.params, &[], true, &mut budget)?;
+                Ok(StatementResult {
+                    columns: result.cols.into_iter().map(|col| col.name).collect(),
+                    rows: result.rows,
+                    changed_rows: result.changed_rows,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         if serde_json::to_vec(&results)
             .map_err(|e| e.to_string())?
             .len()
@@ -273,5 +130,464 @@ impl Database {
             return Err("request result exceeds 8 MiB".into());
         }
         Ok(results)
+    }
+
+    fn with_authorizer(
+        &self,
+        callback: unsafe extern "C" fn(
+            *mut c_void,
+            c_int,
+            *const c_char,
+            *const c_char,
+            *const c_char,
+            *const c_char,
+        ) -> c_int,
+    ) -> Authorizer<'_> {
+        unsafe {
+            ffi::sqlite3_set_authorizer(self.raw, Some(callback), self.authorization_context());
+        }
+        Authorizer(self)
+    }
+
+    fn prepare_at(&self, sql: *const c_char) -> Result<(Statement, *const c_char), String> {
+        let mut raw = ptr::null_mut();
+        let mut tail = ptr::null();
+        let rc = unsafe { ffi::sqlite3_prepare_v2(self.raw, sql, -1, &mut raw, &mut tail) };
+        let statement = Statement(raw);
+        if rc != ffi::SQLITE_OK {
+            return Err(self.authorized_message(sqlite_message(self.raw, rc)));
+        }
+        Ok((statement, tail))
+    }
+
+    fn prepare_single(&self, sql: &CStr) -> Result<Statement, String> {
+        let (statement, tail) = self.prepare_at(sql.as_ptr())?;
+        if statement.0.is_null() {
+            return Err("request statement is empty".into());
+        }
+        if has_sql_tail(unsafe { CStr::from_ptr(tail) }.to_bytes()) {
+            return Err("each request statement must contain exactly one SQL statement".into());
+        }
+        Ok(statement)
+    }
+
+    pub(crate) fn http_describe(&self, sql: &str) -> Result<Description, String> {
+        let _execution = self.execution_guard(sql)?;
+        let _authorizer = self.with_authorizer(describe_authorizer);
+        let sql = CString::new(sql).map_err(|_| "SQL contains NUL")?;
+        let statement = self.prepare_single(&sql)?;
+        let raw = statement.0;
+        let params = (1..=unsafe { ffi::sqlite3_bind_parameter_count(raw) })
+            .map(|index| string_at(unsafe { ffi::sqlite3_bind_parameter_name(raw, index) }))
+            .collect();
+        Ok(Description {
+            params,
+            cols: column_info(raw),
+            is_explain: unsafe { ffi::sqlite3_stmt_isexplain(raw) != 0 },
+            is_readonly: unsafe { ffi::sqlite3_stmt_readonly(raw) != 0 },
+        })
+    }
+
+    pub(crate) fn http_statement(
+        &self,
+        sql: &str,
+        params: &[SqlValue],
+        named: &[(String, SqlValue)],
+        want_rows: bool,
+        budget: &mut ResultBudget,
+    ) -> Result<QueryResult, (&'static str, String)> {
+        let with_code = |error| (self.http_error_code(), error);
+        let execution = self.execution_guard(sql).map_err(with_code)?;
+        let sql = CString::new(sql).map_err(|_| ("INVALID_ARGUMENT", "SQL contains NUL".into()))?;
+        let statement = self.prepare_single(&sql).map_err(with_code)?;
+        let returning_write = want_rows
+            && unsafe {
+                ffi::sqlite3_stmt_readonly(statement.0) == 0
+                    && ffi::sqlite3_stmt_isexplain(statement.0) == 0
+                    && ffi::sqlite3_column_count(statement.0) > 0
+            };
+        if !returning_write {
+            return self
+                .run_prepared(&statement, params, named, want_rows, budget)
+                .map_err(with_code);
+        }
+
+        // SQLite may commit a write with RETURNING when its statement is
+        // finalized, even if converting the returned rows failed. Keep the
+        // write inside a savepoint until the complete result has been checked.
+        self.exec_cstr(c"SAVEPOINT granatum_http_result", None)
+            .map_err(with_code)?;
+        let result = self
+            .run_prepared(&statement, params, named, want_rows, budget)
+            .map_err(with_code);
+        drop(statement);
+        drop(execution);
+        let result = result.and_then(|result| {
+            self.exec_cstr(c"RELEASE granatum_http_result", None)
+                .map_err(with_code)?;
+            Ok(result)
+        });
+        if result.is_err()
+            && !self.is_autocommit()
+            && self
+                .exec_cstr(c"ROLLBACK TO granatum_http_result", None)
+                .is_ok()
+        {
+            let _ = self.exec_cstr(c"RELEASE granatum_http_result", None);
+        }
+        result
+    }
+
+    fn run_single(
+        &self,
+        sql: &str,
+        params: &[SqlValue],
+        named: &[(String, SqlValue)],
+        want_rows: bool,
+        budget: &mut ResultBudget,
+    ) -> Result<QueryResult, String> {
+        let sql = CString::new(sql).map_err(|_| "SQL contains NUL")?;
+        let statement = self.prepare_single(&sql)?;
+        self.run_prepared(&statement, params, named, want_rows, budget)
+    }
+
+    pub(crate) fn http_atomic_batch(
+        &self,
+        inputs: &[crate::model::request::SqlStatement],
+        object_rows: bool,
+    ) -> Result<Vec<QueryResult>, String> {
+        self.exec("BEGIN")?;
+        let results = (|| {
+            let _authorizer = self.with_authorizer(batch_authorizer);
+            let mut budget = ResultBudget {
+                object_rows,
+                ..ResultBudget::default()
+            };
+            let mut results = Vec::new();
+            for input in inputs {
+                let _execution = self.execution_guard(&input.sql)?;
+                let sql = CString::new(input.sql.as_str()).map_err(|_| "SQL contains NUL")?;
+                let mut tail = sql.as_ptr();
+                let mut bound = 0;
+                while unsafe { *tail } != 0 {
+                    let (statement, next) = self.prepare_at(tail)?;
+                    tail = next;
+                    if !statement.0.is_null() {
+                        if results.len() >= 1024 {
+                            return Err("request exceeds 1024 SQL statements".into());
+                        }
+                        let end = bound + statement.parameter_count();
+                        let params = input
+                            .params
+                            .get(bound..end)
+                            .ok_or("SQL parameter count mismatch")?;
+                        results.push(self.run_prepared(
+                            &statement,
+                            params,
+                            &[],
+                            true,
+                            &mut budget,
+                        )?);
+                        bound = end;
+                    }
+                }
+                if bound != input.params.len() {
+                    return Err("SQL parameter count mismatch".into());
+                }
+            }
+            if results.is_empty() {
+                return Err("request contains no SQL statements".into());
+            }
+            Ok(results)
+        })();
+        match results.and_then(|results| {
+            self.exec("COMMIT")?;
+            Ok(results)
+        }) {
+            Ok(results) => Ok(results),
+            Err(error) => {
+                if !self.is_autocommit() {
+                    let _ = self.exec("ROLLBACK");
+                }
+                Err(error)
+            }
+        }
+    }
+
+    fn run_prepared(
+        &self,
+        statement: &Statement,
+        params: &[SqlValue],
+        named: &[(String, SqlValue)],
+        want_rows: bool,
+        budget: &mut ResultBudget,
+    ) -> Result<QueryResult, String> {
+        let raw = statement.0;
+        let count = statement.parameter_count();
+        if params.len() > count {
+            return Err("SQL parameter count mismatch".into());
+        }
+        let mut values = vec![None; count];
+        for (slot, value) in values.iter_mut().zip(params) {
+            *slot = Some(value);
+        }
+        for (name, value) in named {
+            let index = bind_index(raw, name)?;
+            values[index - 1] = Some(value);
+        }
+        let started = std::time::Instant::now();
+        for (index, value) in values.into_iter().enumerate() {
+            let i = (index + 1) as c_int;
+            let value = value.ok_or("SQL parameter count mismatch")?;
+            // SQLITE_STATIC: input owns bytes until this statement is finalized.
+            let rc = unsafe {
+                match value {
+                    SqlValue::Null => ffi::sqlite3_bind_null(raw, i),
+                    SqlValue::Integer(v) => ffi::sqlite3_bind_int64(raw, i, *v),
+                    SqlValue::Real(v) => ffi::sqlite3_bind_double(raw, i, *v),
+                    SqlValue::Text(v) => ffi::sqlite3_bind_text(
+                        raw,
+                        i,
+                        v.as_ptr().cast(),
+                        c_int::try_from(v.len()).map_err(|_| "SQL parameter too large")?,
+                        ffi::SQLITE_STATIC(),
+                    ),
+                    SqlValue::Blob(v) => ffi::sqlite3_bind_blob(
+                        raw,
+                        i,
+                        v.as_ptr().cast(),
+                        c_int::try_from(v.len()).map_err(|_| "SQL parameter too large")?,
+                        ffi::SQLITE_STATIC(),
+                    ),
+                }
+            };
+            if rc != ffi::SQLITE_OK {
+                return Err(self.authorized_message(sqlite_message(self.raw, rc)));
+            }
+        }
+        let columns = unsafe { ffi::sqlite3_column_count(raw) };
+        let cols = column_info(raw);
+        budget.add_bytes(
+            cols.iter()
+                .map(|c| c.name.len() + c.decltype.as_ref().map_or(0, String::len))
+                .sum(),
+        )?;
+        let row_keys = if budget.object_rows {
+            cols.iter()
+                .try_fold(0, |bytes, col| {
+                    serde_json::to_vec(&col.name).map(|key| bytes + key.len() + 2)
+                })
+                .map_err(|error| error.to_string())?
+        } else {
+            0
+        };
+        let mut rows = Vec::new();
+        let changes_before = unsafe { ffi::sqlite3_total_changes64(self.raw) };
+        loop {
+            let rc = unsafe { ffi::sqlite3_step(raw) };
+            if rc == ffi::SQLITE_DONE {
+                break;
+            }
+            if rc != ffi::SQLITE_ROW {
+                return Err(self.authorized_message(sqlite_message(self.raw, rc)));
+            }
+            if !want_rows {
+                continue;
+            }
+            budget.rows += 1;
+            if budget.rows > 10_000 {
+                return Err("request result exceeds 10000 rows".into());
+            }
+            budget.add_bytes(row_keys)?;
+            let mut row = Vec::new();
+            for i in 0..columns {
+                let value = unsafe {
+                    match ffi::sqlite3_column_type(raw, i) {
+                        ffi::SQLITE_INTEGER => SqlValue::Integer(ffi::sqlite3_column_int64(raw, i)),
+                        ffi::SQLITE_FLOAT => {
+                            let v = ffi::sqlite3_column_double(raw, i);
+                            if !v.is_finite() {
+                                return Err("non-finite result".into());
+                            }
+                            SqlValue::Real(v)
+                        }
+                        kind @ (ffi::SQLITE_TEXT | ffi::SQLITE_BLOB) => {
+                            let pointer = if kind == ffi::SQLITE_TEXT {
+                                ffi::sqlite3_column_text(raw, i).cast::<u8>()
+                            } else {
+                                ffi::sqlite3_column_blob(raw, i).cast::<u8>()
+                            };
+                            let len = ffi::sqlite3_column_bytes(raw, i) as usize;
+                            if len > 8 * 1024 * 1024 {
+                                return Err("request result value exceeds 8 MiB".into());
+                            }
+                            if pointer.is_null() && len != 0 {
+                                return Err("SQLite result allocation failed".into());
+                            }
+                            let bytes = if len == 0 {
+                                &[][..]
+                            } else {
+                                std::slice::from_raw_parts(pointer, len)
+                            };
+                            if kind == ffi::SQLITE_TEXT {
+                                SqlValue::Text(
+                                    std::str::from_utf8(bytes)
+                                        .map_err(|_| {
+                                            "SQL text result is not UTF-8; cast it to BLOB"
+                                        })?
+                                        .to_owned(),
+                                )
+                            } else {
+                                SqlValue::Blob(bytes.to_vec())
+                            }
+                        }
+                        ffi::SQLITE_NULL => SqlValue::Null,
+                        _ => return Err("invalid SQL value type".into()),
+                    }
+                };
+                budget.add_bytes(serde_json::to_vec(&value).map_err(|e| e.to_string())?.len())?;
+                row.push(value);
+            }
+            rows.push(row);
+        }
+
+        self._runtime.check_session()?;
+        let changed_rows = unsafe { ffi::sqlite3_total_changes64(self.raw) } - changes_before;
+        Ok(QueryResult {
+            cols,
+            rows,
+            changed_rows,
+            last_insert_rowid: (changed_rows > 0)
+                .then(|| unsafe { ffi::sqlite3_last_insert_rowid(self.raw) }),
+            duration_ms: started.elapsed().as_secs_f64() * 1000.0,
+        })
+    }
+
+    pub(crate) fn http_error_code(&self) -> &'static str {
+        match unsafe { ffi::sqlite3_extended_errcode(self.raw) } {
+            ffi::SQLITE_CONSTRAINT_UNIQUE => "SQLITE_CONSTRAINT_UNIQUE",
+            ffi::SQLITE_CONSTRAINT_PRIMARYKEY => "SQLITE_CONSTRAINT_PRIMARYKEY",
+            ffi::SQLITE_CONSTRAINT_FOREIGNKEY => "SQLITE_CONSTRAINT_FOREIGNKEY",
+            ffi::SQLITE_CONSTRAINT_NOTNULL => "SQLITE_CONSTRAINT_NOTNULL",
+            rc => match rc & 255 {
+                ffi::SQLITE_BUSY => "SQLITE_BUSY",
+                ffi::SQLITE_LOCKED => "SQLITE_LOCKED",
+                ffi::SQLITE_CONSTRAINT => "SQLITE_CONSTRAINT",
+                ffi::SQLITE_INTERRUPT => "SQLITE_INTERRUPT",
+                ffi::SQLITE_AUTH => "SQLITE_AUTH",
+                ffi::SQLITE_READONLY => "SQLITE_READONLY",
+                ffi::SQLITE_IOERR => "SQLITE_IOERR",
+                _ => "SQLITE_ERROR",
+            },
+        }
+    }
+}
+
+// Do not prepare a second statement just to check for trailing SQL: some
+// SQLite PRAGMA setters take effect during preparation.
+fn has_sql_tail(mut tail: &[u8]) -> bool {
+    loop {
+        match tail {
+            [] => return false,
+            [byte, rest @ ..] if byte.is_ascii_whitespace() || *byte == b';' => tail = rest,
+            [b'-', b'-', rest @ ..] => {
+                tail = rest
+                    .iter()
+                    .position(|byte| *byte == b'\n')
+                    .map_or(&[], |i| &rest[i + 1..]);
+            }
+            [b'/', b'*', rest @ ..] => {
+                tail = rest
+                    .windows(2)
+                    .position(|bytes| bytes == b"*/")
+                    .map_or(&[], |i| &rest[i + 2..]);
+            }
+            _ => return true,
+        }
+    }
+}
+
+unsafe extern "C" fn batch_authorizer(
+    context: *mut c_void,
+    action: c_int,
+    a: *const c_char,
+    b: *const c_char,
+    db: *const c_char,
+    source: *const c_char,
+) -> c_int {
+    if matches!(action, ffi::SQLITE_TRANSACTION | ffi::SQLITE_SAVEPOINT) {
+        return ffi::SQLITE_DENY;
+    }
+    unsafe { storage_pragma_authorizer(context, action, a, b, db, source) }
+}
+
+fn bind_index(raw: *mut ffi::sqlite3_stmt, name: &str) -> Result<usize, String> {
+    let prefixed = name.starts_with([':', '@', '$', '?']);
+    for prefix in if prefixed {
+        &[""][..]
+    } else {
+        &[":", "@", "$"][..]
+    } {
+        let name =
+            CString::new(format!("{prefix}{name}")).map_err(|_| "parameter name contains NUL")?;
+        let index = unsafe { ffi::sqlite3_bind_parameter_index(raw, name.as_ptr()) };
+        if index != 0 {
+            return Ok(index as usize);
+        }
+    }
+    Err(format!("unknown SQL parameter {name}"))
+}
+
+fn string_at(pointer: *const c_char) -> Option<String> {
+    (!pointer.is_null()).then(|| {
+        unsafe { CStr::from_ptr(pointer) }
+            .to_string_lossy()
+            .into_owned()
+    })
+}
+
+fn column_info(raw: *mut ffi::sqlite3_stmt) -> Vec<Column> {
+    (0..unsafe { ffi::sqlite3_column_count(raw) })
+        .map(|index| Column {
+            name: string_at(unsafe { ffi::sqlite3_column_name(raw, index) }).unwrap_or_default(),
+            decltype: string_at(unsafe { ffi::sqlite3_column_decltype(raw, index) }),
+        })
+        .collect()
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct Column {
+    pub name: String,
+    pub decltype: Option<String>,
+}
+
+pub(crate) struct Description {
+    pub params: Vec<Option<String>>,
+    pub cols: Vec<Column>,
+    pub is_explain: bool,
+    pub is_readonly: bool,
+}
+
+pub(crate) struct QueryResult {
+    pub cols: Vec<Column>,
+    pub rows: Vec<Vec<SqlValue>>,
+    pub changed_rows: i64,
+    pub last_insert_rowid: Option<i64>,
+    pub duration_ms: f64,
+}
+
+#[derive(Default)]
+pub(crate) struct ResultBudget {
+    bytes: usize,
+    rows: usize,
+    object_rows: bool,
+}
+impl ResultBudget {
+    pub(crate) fn add_bytes(&mut self, bytes: usize) -> Result<(), String> {
+        if self.bytes.saturating_add(bytes) > 8 * 1024 * 1024 {
+            return Err("request result exceeds 8 MiB".into());
+        }
+        self.bytes += bytes;
+        Ok(())
     }
 }
