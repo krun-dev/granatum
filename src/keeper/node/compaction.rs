@@ -20,23 +20,6 @@ impl crate::model::compaction::CompactionPageSource for LocalPageSource {
                 .next()
                 .is_some()
     }
-    fn read_page(
-        &self,
-        plan: &crate::model::compaction::CompactionPlan,
-        page: u32,
-        output: &mut [u8; 4096],
-    ) -> Result<(), String> {
-        output.copy_from_slice(&self.read_pages(plan, page, 1)?);
-        Ok(())
-    }
-    fn read_pages(
-        &self,
-        plan: &crate::model::compaction::CompactionPlan,
-        first: u32,
-        count: u32,
-    ) -> Result<Vec<u8>, String> {
-        Ok(self.read_versioned_pages(plan, first, count)?.0)
-    }
     fn read_versioned_pages(
         &self,
         plan: &crate::model::compaction::CompactionPlan,
@@ -155,7 +138,7 @@ fn compact_database_inner(
     store: Arc<dyn crate::storage::objects::ObjectStore>,
     cancel: Option<WorkerSignal>,
 ) -> Result<Option<CompactionResult>, String> {
-    use crate::model::compaction::{CompactionExecutor, CompactionPlan, CompactionTask};
+    use crate::model::compaction::{CompactionPlan, CompactionTask};
     let region = service
         .region(identity.storage_shard_id)
         .map_err(|e| e.to_string())?;
@@ -254,10 +237,7 @@ fn compact_database_inner(
                 .map_err(|e| e.to_string())?
             {
                 RaftAppResponse::Compaction(Ok(_)) => {}
-                RaftAppResponse::Compaction(Err(RpcError::Rejected(reason)))
-                    if reason == "compaction plan has a stale input cut/base/epoch"
-                        && retries < 8 =>
-                {
+                RaftAppResponse::Compaction(Err(RpcError::StaleCompactionPlan)) if retries < 8 => {
                     // Explicit rejection proves this plan was not installed.
                     // Archival may advance during the remote anchor read; take
                     // a fresh authoritative context without retrying ambiguity.

@@ -341,7 +341,6 @@ flowchart LR
 
 | 范围 | 当前实现 | 收敛方向 |
 | --- | --- | --- |
-| Compaction | 本地 worker 配有未来远程执行接口，Finalizer/Installer 没有实现 | 删除预留接口；保留固定 plan、GC 输入保留和 Raft 安装 CAS |
 | 状态应用 | live apply 与恢复已有共享操作，仍有分散的事件约束 | 统一纯校验规则，保留 committed/archived 水位区别 |
 
 入口与调用关系可从 [RPC](../src/keeper/rpc.rs)、[服务分派](../src/keeper/node/service.rs)、[Compute 取页](../src/runtime/engine/virtual_main.rs)、[compaction 协议](../src/model/compaction.rs)追踪。具体删减范围、顺序和远程验收要求见[架构收敛方案](superpowers/specs/2026-11-11-architecture-consolidation-design.md)。
@@ -353,3 +352,5 @@ flowchart LR
 Compute 的已知引用读取、基线解析和异步预读共用整批页面解码与缓存填充。已知引用额外验证版本/校验值；全部页通过校验后才填充，短页或无效批次不会留下部分缓存。基线目录仍用当前 base 身份与截断边界校验，晚到响应不覆盖 checkpoint。
 
 前台和 compaction 的物理范围读取共用 `RangeCache` 生命周期：相同对象身份/覆盖范围去重、在途预算、LRU 淘汰、完成/取消唤醒。前台维持 8 MiB/128 项、4 在途、256 KiB 连续窗口；compaction 维持 16 个 2 MiB 对齐窗口。推测读取保留一个需求 I/O 名额，worker 按需启动，短响应失败不缓存。
+
+Compaction 由具体 `LocalExecutor` 执行，仅保留带版本批量 PageSource 和受限 OutputStore 接口。未实现的 Finalizer/Installer 及单实现 Executor trait 已删除。持久 plan、GC 输入锚点和安装 CAS 保留；仅 `StaleCompactionPlan` 明确拒绝可触发重新规划，传输/提交结果未知不重做。

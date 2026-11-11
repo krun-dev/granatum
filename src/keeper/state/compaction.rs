@@ -148,10 +148,7 @@ impl PersistentStateMachine {
             || plan.archive_revision != region.journal.archive_revision
             || plan.archive_commit_digest != region.journal.archive_commit_digest
         {
-            return Err(RpcError::Rejected(
-                "compaction plan has a stale input cut/base/epoch".into(),
-            )
-            .into());
+            return Err(RpcError::StaleCompactionPlan.into());
         }
         let tx = self
             .database

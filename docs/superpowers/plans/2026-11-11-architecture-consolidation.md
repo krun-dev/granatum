@@ -77,9 +77,9 @@
 
 **Interfaces:** `LocalExecutor::execute(&self, &CompactionPlan, &CompactionTask, &dyn CompactionPageSource, &dyn CompactionOutputStore) -> Result<TaskOutput, String>` 为具体方法。PageSource 仅有 versioned batch 与 dirty；新增 `RpcError::StaleCompactionPlan` 替代错误字符串分支。
 
-- [ ] 用实际状态机覆盖 stale input/base/epoch 拒绝以及 unknown outcome 不重做；保留未安装输出不可见、plan pin、chunk 复用和崩溃恢复覆盖。
-- [ ] 删除 Executor/Finalizer/Installer trait 和 PageSource 单页包装；保持持久 plan、输出验证、expected_base CAS 和有界执行不变。
-- [ ] 远程运行 all-features 套件及 `scripts/test-compaction-failpoints.sh`，预期通过；提交 `refactor: narrow local compaction contracts`。
+- [x] 用实际状态机覆盖 stale input/base/epoch 拒绝以及 unknown outcome 不重做；保留未安装输出不可见、plan pin、chunk 复用和崩溃恢复覆盖。
+- [x] 删除 Executor/Finalizer/Installer trait 和 PageSource 单页包装；保持持久 plan、输出验证、expected_base CAS 和有界执行不变。
+- [x] 远程运行 all-features 套件及 `scripts/test-compaction-failpoints.sh`，预期通过；提交 `refactor: narrow local compaction contracts`。
 
 ### Task 6: 共用状态规则、完整验收与文档
 

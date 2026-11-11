@@ -681,14 +681,38 @@ fn resume_compaction_plan_after_restart(takeover: bool) {
             .unwrap()
             .pending
             .is_none());
-        assert!(matches!(
-            runtime
-                .block_on(
-                    region.write_region(RaftAppRequest::PlanCompaction { plan: plan.clone() })
-                )
-                .unwrap(),
-            RaftAppResponse::Compaction(Err(RpcError::Rejected(_)))
-        ));
+        for reason in ["writer", "base", "cut", "archive"] {
+            let mut stale = plan.clone();
+            if reason != "writer" {
+                stale.timeline_epoch += 1;
+            }
+            match reason {
+                "base" => stale.expected_base.manifest_digest = [88; 32],
+                "cut" => stale.target.digest = [88; 32],
+                "archive" => stale.archive_revision += 1,
+                _ => {}
+            }
+            let root = stale.input_root().unwrap();
+            for task in &mut stale.tasks {
+                task.input_root = root;
+            }
+            stale.validate().unwrap();
+            let response = runtime
+                .block_on(region.write_region(RaftAppRequest::PlanCompaction { plan: stale }))
+                .unwrap();
+            let RaftAppResponse::Compaction(Err(error)) = response else {
+                panic!("stale {reason} accepted");
+            };
+            assert!(
+                matches!(error, RpcError::StaleCompactionPlan),
+                "{reason}: {error:?}"
+            );
+            assert!(runtime
+                .block_on(region.region_state.compaction_context(&id))
+                .unwrap()
+                .pending
+                .is_none());
+        }
     }
     assert_eq!(host.compact(&id).unwrap().unwrap().base_lsn, 1);
     let path = root.join("transferred.redb");

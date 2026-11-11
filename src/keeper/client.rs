@@ -345,6 +345,8 @@ pub enum RpcError {
         attempted_bytes: u64,
         limit_bytes: u64,
     },
+    /// Plan validation rejected before persistence; a fresh plan may be built.
+    StaleCompactionPlan,
 }
 
 impl fmt::Display for RpcError {
@@ -367,6 +369,7 @@ impl fmt::Display for RpcError {
                 "Region history through LSN {compacted_lsn} was compacted"
             ),
             Self::StreamNotFound => formatter.write_str("database stream is not initialized"),
+            Self::StaleCompactionPlan => formatter.write_str("compaction plan has a stale input cut/base/epoch"),
             Self::RequestConflict => formatter.write_str("commit request id was reused"),
             Self::Rejected(message) => write!(formatter, "Keeper rejected commit: {message}"),
             Self::Protocol(message) => write!(formatter, "Keeper protocol error: {message}"),
@@ -645,6 +648,11 @@ impl KeeperClient {
                     Err(error @ RpcError::ArchiveBackpressure { .. }) => {
                         return Err(ClientError::Rejected(error.to_string()))
                     }
+                    Err(RpcError::StaleCompactionPlan) => {
+                        return Err(ClientError::Protocol(
+                            "unexpected compaction rejection during commit".into(),
+                        ))
+                    }
                     Err(RpcError::Protocol(message)) => return Err(ClientError::Protocol(message)),
                 }
             }
@@ -756,6 +764,11 @@ impl KeeperClient {
                                     "{initial_reason}; status resolution: {error}"
                                 )));
                             }
+                            Err(RpcError::StaleCompactionPlan) => {
+                                return Err(ClientError::Protocol(
+                                    "unexpected compaction rejection during commit".into(),
+                                ))
+                            }
                             Err(RpcError::Protocol(message)) => {
                                 return Err(ClientError::Protocol(message))
                             }
@@ -817,6 +830,11 @@ impl KeeperClient {
                                 return Err(ClientError::CommitOutcomeUnknown(format!(
                                     "{initial_reason}; same-request resolution: {error}"
                                 )));
+                            }
+                            Err(RpcError::StaleCompactionPlan) => {
+                                return Err(ClientError::Protocol(
+                                    "unexpected compaction rejection during commit".into(),
+                                ))
                             }
                             Err(RpcError::Protocol(message)) => {
                                 return Err(ClientError::Protocol(message))
