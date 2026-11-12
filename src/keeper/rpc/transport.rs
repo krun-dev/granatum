@@ -8,7 +8,8 @@ use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
 const MAX_IDLE: usize = 32;
-const MAX_CONNECTIONS: usize = 128;
+const MAX_UNARY_CONNECTIONS: usize = 128;
+const MAX_APPEND_STREAMS: usize = 80;
 const IDLE_LIFETIME: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Default)]
@@ -154,6 +155,8 @@ impl Drop for RpcServer {
 }
 fn accept_loop(listener: TcpListener, handler: Arc<dyn RpcHandler>, shutdown: Arc<AtomicBool>) {
     let mut connections: Vec<(TcpStream, JoinHandle<()>)> = Vec::new();
+    let append_streams = Arc::new(tokio::sync::Semaphore::new(MAX_APPEND_STREAMS));
+    let unary_connections = Arc::new(tokio::sync::Semaphore::new(MAX_UNARY_CONNECTIONS));
     while !shutdown.load(Ordering::Acquire) {
         let stream = match listener.accept() {
             Ok((stream, _)) => stream,
@@ -172,7 +175,7 @@ fn accept_loop(listener: TcpListener, handler: Arc<dyn RpcHandler>, shutdown: Ar
                 i += 1;
             }
         }
-        if connections.len() >= MAX_CONNECTIONS {
+        if connections.len() >= MAX_UNARY_CONNECTIONS + MAX_APPEND_STREAMS {
             continue;
         }
         let control = match stream.try_clone() {
@@ -180,9 +183,11 @@ fn accept_loop(listener: TcpListener, handler: Arc<dyn RpcHandler>, shutdown: Ar
             Err(_) => continue,
         };
         let handler = handler.clone();
+        let append_streams = append_streams.clone();
+        let unary_connections = unary_connections.clone();
         match thread::Builder::new()
             .name("granatum-keeper-rpc-connection".into())
-            .spawn(move || handle_connection(stream, handler))
+            .spawn(move || handle_connection(stream, handler, append_streams, unary_connections))
         {
             Ok(worker) => connections.push((control, worker)),
             Err(_) => break,
@@ -196,12 +201,18 @@ fn accept_loop(listener: TcpListener, handler: Arc<dyn RpcHandler>, shutdown: Ar
         let _ = worker.join();
     }
 }
-fn handle_connection(mut stream: TcpStream, handler: Arc<dyn RpcHandler>) {
+fn handle_connection(
+    mut stream: TcpStream,
+    handler: Arc<dyn RpcHandler>,
+    append_streams: Arc<tokio::sync::Semaphore>,
+    unary_connections: Arc<tokio::sync::Semaphore>,
+) {
     if stream.set_nonblocking(false).is_err() || stream.set_nodelay(true).is_err() {
         return;
     }
     let _ = stream.set_read_timeout(Some(DEFAULT_RPC_TIMEOUT));
     let _ = stream.set_write_timeout(Some(DEFAULT_RPC_TIMEOUT));
+    let mut unary_slot = None;
     loop {
         let bytes = match read_frame(&mut stream) {
             Ok(bytes) => bytes,
@@ -229,6 +240,33 @@ fn handle_connection(mut stream: TcpStream, handler: Arc<dyn RpcHandler>) {
                 return;
             }
         };
+        if let RpcRequest::RaftAppendStream {
+            cluster_id,
+            target,
+            group,
+        } = request
+        {
+            let stream = IncomingAppendStream::new(stream);
+            if unary_slot.is_some() {
+                stream.reject(RpcError::Protocol(
+                    "Raft stream requires a fresh socket".into(),
+                ));
+                return;
+            }
+            match append_streams.try_acquire() {
+                Ok(_slot) => handler.handle_append_stream(stream, &cluster_id, target, group),
+                Err(_) => {
+                    stream.reject(RpcError::Unavailable("Raft stream capacity reached".into()))
+                }
+            }
+            return;
+        }
+        if unary_slot.is_none() {
+            let Ok(slot) = unary_connections.try_acquire() else {
+                return;
+            };
+            unary_slot = Some(slot);
+        }
         if write_response(&mut stream, handler.handle(request)).is_err() {
             return;
         }

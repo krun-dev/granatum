@@ -81,6 +81,7 @@ fn stale_vote_on_intermediate_snapshot_chunk_keeps_transfer_open() {
         let mut peer = factory
             .new_client(2, &BasicNode::new(server.endpoint()))
             .await
+            .legacy
             .into_inner();
         let vote = Vote::new_committed(2, 1);
         let meta = SnapshotMeta {
@@ -108,5 +109,164 @@ fn stale_vote_on_intermediate_snapshot_chunk_keeps_transfer_open() {
                 .unwrap();
             assert_eq!(response.vote, expected);
         }
+    });
+}
+
+#[test]
+fn streaming_sends_next_batch_before_the_first_acknowledgement() {
+    pipeline_roundtrip(true);
+}
+
+#[test]
+fn streaming_reports_eof_with_an_unacknowledged_batch() {
+    pipeline_roundtrip(false);
+}
+
+fn pipeline_roundtrip(send_last_reply: bool) {
+    use crate::keeper::log::{CommittedLeaderId, LogId, Vote};
+    use crate::keeper::rpc::{append_stream as wire, IncomingAppendStream};
+    use futures_util::StreamExt;
+    use openraft::raft::StreamAppendResult;
+
+    #[derive(Debug)]
+    struct Follower {
+        runtime: Handle,
+        send_last_reply: bool,
+    }
+    impl RpcHandler for Follower {
+        fn handle(&self, _: RpcRequest) -> Result<RpcResponse, RpcError> {
+            Err(RpcError::Protocol("expected a dedicated stream".into()))
+        }
+
+        fn handle_append_stream(
+            &self,
+            socket: IncomingAppendStream,
+            _: &str,
+            _: NodeId,
+            _: RaftGroup,
+        ) {
+            self.runtime.block_on(async {
+                let mut socket = socket.accept().unwrap();
+                let mut acknowledgements = Vec::new();
+                for expected in [1, 2] {
+                    let length = wire::read_request_length(&mut socket).await.unwrap();
+                    let bytes = wire::read_body(&mut socket, length).await.unwrap();
+                    let request: AppendEntriesRequest<RaftTypeConfig> = decode(&bytes).unwrap();
+                    let last = request.last_log_id().unwrap();
+                    assert_eq!(last.index, expected);
+                    acknowledgements.push(last);
+                }
+                let replies = if self.send_last_reply { 2 } else { 1 };
+                for log_id in acknowledgements.into_iter().take(replies) {
+                    let reply: Result<
+                        StreamAppendResult<RaftTypeConfig>,
+                        openraft::errors::Fatal<RaftTypeConfig>,
+                    > = Ok(Ok(Some(log_id)));
+                    wire::write(&mut socket, &encode(&reply).unwrap())
+                        .await
+                        .unwrap();
+                }
+            });
+        }
+    }
+
+    let runtime = Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(2)
+        .build()
+        .unwrap();
+    let server = RpcServer::start(Arc::new(Follower {
+        runtime: runtime.handle().clone(),
+        send_last_reply,
+    }))
+    .unwrap();
+    runtime.block_on(async {
+        let mut factory =
+            PeerNetworkFactory::new("append-pipeline", RaftGroup::Meta, Default::default());
+        factory.stream_append = true;
+        let mut peer = factory
+            .new_client(2, &BasicNode::new(server.endpoint()))
+            .await;
+        let log_id = |index| LogId::new(CommittedLeaderId::new(1, 1), index);
+        let requests = futures_util::stream::iter([1, 2].map(|index| AppendEntriesRequest {
+            vote: Vote::new_committed(1, 1),
+            prev_log_id: (index == 2).then(|| log_id(1)),
+            leader_commit: None,
+            entries: vec![openraft::Entry {
+                log_id: log_id(index),
+                payload: openraft::EntryPayload::Blank,
+            }],
+        }));
+        let mut replies = peer
+            .stream_append(requests, RPCOption::new(Duration::from_secs(1)))
+            .await
+            .unwrap();
+        assert_eq!(
+            replies.next().await.unwrap().unwrap().unwrap(),
+            Some(log_id(1))
+        );
+        let second = replies.next().await.unwrap();
+        if send_last_reply {
+            assert_eq!(second.unwrap().unwrap(), Some(log_id(2)));
+        } else {
+            assert!(matches!(second, Err(RaftRpcError::Unreachable(_))));
+        }
+        assert!(replies.next().await.is_none());
+    });
+}
+
+#[test]
+fn streaming_falls_back_when_the_peer_rejects_the_handshake() {
+    use crate::keeper::log::{CommittedLeaderId, LogId, Vote};
+    use futures_util::StreamExt;
+
+    #[derive(Debug)]
+    struct UnaryFollower;
+    impl RpcHandler for UnaryFollower {
+        fn handle(&self, request: RpcRequest) -> Result<RpcResponse, RpcError> {
+            let RpcRequest::RaftPeer { payload, .. } = request else {
+                panic!("expected unary Raft RPC after stream refusal");
+            };
+            let PeerRequest::Append(request) = decode(&payload).unwrap() else {
+                panic!("expected unary AppendEntries");
+            };
+            assert_eq!(request.last_log_id().unwrap().index, 1);
+            let reply: Result<AppendEntriesResponse<RaftTypeConfig>, RaftError<RaftTypeConfig>> =
+                Ok(AppendEntriesResponse::Success);
+            Ok(RpcResponse::RaftPeer(encode(&reply).unwrap()))
+        }
+    }
+
+    let server = RpcServer::start(Arc::new(UnaryFollower)).unwrap();
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let mut factory =
+            PeerNetworkFactory::new("unary-fallback", RaftGroup::Meta, Default::default());
+        factory.stream_append = true;
+        let mut peer = factory
+            .new_client(2, &BasicNode::new(server.endpoint()))
+            .await;
+        let log_id = LogId::new(CommittedLeaderId::new(1, 1), 1);
+        let request = AppendEntriesRequest {
+            vote: Vote::new_committed(1, 1),
+            prev_log_id: None,
+            leader_commit: None,
+            entries: vec![openraft::Entry {
+                log_id,
+                payload: openraft::EntryPayload::Blank,
+            }],
+        };
+        let mut replies = peer
+            .stream_append(
+                futures_util::stream::iter([request]),
+                RPCOption::new(Duration::from_secs(1)),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            replies.next().await.unwrap().unwrap().unwrap(),
+            Some(log_id)
+        );
+        assert!(replies.next().await.is_none());
     });
 }

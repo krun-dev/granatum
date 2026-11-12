@@ -1,16 +1,34 @@
 //! Typed OpenRaft messages over the bounded Keeper TCP transport.
+mod append_stream;
+pub(super) use append_stream::{delay_ack, serve as serve_append_stream};
 #[cfg(test)]
 mod tests;
 use super::*;
 use crate::keeper::rpc::{MAX_RAFT_APPEND_BYTES, MAX_RAFT_PEER_BYTES};
 use bincode::Options;
+use futures_util::future::BoxFuture;
+use futures_util::stream::{BoxStream, Stream};
+use openraft::errors::{ReplicationClosed, StreamingError};
+use openraft::network::{stream_append_sequential, RaftNetworkV2};
+use openraft::raft::{AppendResult, SnapshotResponse};
+use openraft::type_config::alias::SnapshotOf;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::future::Future;
+use std::io::Cursor;
 pub(super) fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
     bincode::DefaultOptions::new()
         .with_fixint_encoding()
         .with_limit(MAX_RAFT_PEER_BYTES)
         .serialize(value)
         .map_err(|e| e.to_string())
+}
+fn encoded_size(value: &impl Serialize) -> io::Result<usize> {
+    bincode::DefaultOptions::new()
+        .with_fixint_encoding()
+        .with_limit(MAX_RAFT_PEER_BYTES)
+        .serialized_size(value)
+        .map(|size| size as usize)
+        .map_err(io::Error::other)
 }
 pub(super) fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
     bincode::DefaultOptions::new()
@@ -32,6 +50,7 @@ pub(super) struct PeerNetworkFactory {
     group: RaftGroup,
     rpc: crate::keeper::rpc::RpcClient,
     bulk_slots: Arc<Mutex<BTreeMap<NodeId, Arc<tokio::sync::Semaphore>>>>,
+    stream_append: bool,
 }
 impl PeerNetworkFactory {
     pub fn new(cluster_id: &str, group: RaftGroup, rpc: crate::keeper::rpc::RpcClient) -> Self {
@@ -40,6 +59,7 @@ impl PeerNetworkFactory {
             group,
             rpc,
             bulk_slots: Arc::default(),
+            stream_append: std::env::var("GRANATUM_RAFT_STREAM_APPEND").as_deref() != Ok("0"),
         }
     }
 }
@@ -51,7 +71,7 @@ pub(super) struct PeerNetwork {
     bulk: Arc<tokio::sync::Semaphore>,
 }
 impl RaftNetworkFactory<RaftTypeConfig> for PeerNetworkFactory {
-    type Network = Adapter<RaftTypeConfig, PeerNetwork, std::io::Cursor<Vec<u8>>>;
+    type Network = PeerTransport;
     async fn new_client(&mut self, target: NodeId, node: &BasicNode) -> Self::Network {
         let bulk = self
             .bulk_slots
@@ -60,13 +80,98 @@ impl RaftNetworkFactory<RaftTypeConfig> for PeerNetworkFactory {
             .entry(target)
             .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(1)))
             .clone();
-        PeerNetwork {
-            factory: self.clone(),
-            target,
-            node: node.clone(),
-            bulk,
+        PeerTransport {
+            legacy: PeerNetwork {
+                factory: self.clone(),
+                target,
+                node: node.clone(),
+                bulk,
+            }
+            .into_v2(),
+            stream_append: self.stream_append,
         }
-        .into_v2()
+    }
+
+    async fn new_heartbeat_client(&mut self, target: NodeId, node: &BasicNode) -> Self::Network {
+        let mut network = self.new_client(target, node).await;
+        network.stream_append = false;
+        network
+    }
+}
+
+pub(super) struct PeerTransport {
+    legacy: Adapter<RaftTypeConfig, PeerNetwork, Cursor<Vec<u8>>>,
+    stream_append: bool,
+}
+
+impl RaftNetworkV2<RaftTypeConfig> for PeerTransport {
+    type SnapshotData = Cursor<Vec<u8>>;
+
+    async fn append_entries(
+        &mut self,
+        rpc: AppendEntriesRequest<RaftTypeConfig>,
+        option: RPCOption,
+    ) -> Result<AppendResult<RaftTypeConfig>, RaftRpcError<RaftTypeConfig>> {
+        self.legacy.append_entries(rpc, option).await
+    }
+
+    async fn vote(
+        &mut self,
+        rpc: VoteRequest<RaftTypeConfig>,
+        option: RPCOption,
+    ) -> Result<VoteResponse<RaftTypeConfig>, RaftRpcError<RaftTypeConfig>> {
+        self.legacy.vote(rpc, option).await
+    }
+
+    async fn full_snapshot(
+        &mut self,
+        vote: crate::keeper::log::Vote,
+        snapshot: SnapshotOf<RaftTypeConfig, Self::SnapshotData>,
+        cancel: impl Future<Output = ReplicationClosed> + Send + 'static,
+        option: RPCOption,
+    ) -> Result<SnapshotResponse<RaftTypeConfig>, StreamingError<RaftTypeConfig>> {
+        self.legacy
+            .full_snapshot(vote, snapshot, cancel, option)
+            .await
+    }
+
+    fn stream_append<'s, S>(
+        &'s mut self,
+        input: S,
+        option: RPCOption,
+    ) -> BoxFuture<'s, Result<BoxStream<'s, append_stream::StreamItem>, RaftRpcError<RaftTypeConfig>>>
+    where
+        S: Stream<Item = AppendEntriesRequest<RaftTypeConfig>> + Send + Unpin + 'static,
+    {
+        Box::pin(async move {
+            let peer = self.legacy.inner();
+            let timeout = option.soft_ttl().max(Duration::from_millis(1));
+            if self.stream_append {
+                let open = crate::keeper::rpc::append_stream::open(
+                    &peer.node.addr,
+                    RpcRequest::RaftAppendStream {
+                        cluster_id: peer.factory.cluster_id.clone(),
+                        target: peer.target,
+                        group: peer.factory.group,
+                    },
+                );
+                match tokio::time::timeout(timeout, open).await {
+                    Ok(Ok(Some(socket))) => {
+                        return Ok(append_stream::pipeline(
+                            socket,
+                            input,
+                            timeout,
+                            peer.factory.group,
+                            peer.target,
+                        ));
+                    }
+                    Ok(Ok(None)) => self.stream_append = false,
+                    Ok(Err(error)) => return Err(append_stream::transport_error(error)),
+                    Err(error) => return Err(append_stream::transport_error(error)),
+                }
+            }
+            stream_append_sequential(&mut self.legacy, input, option).await
+        })
     }
 }
 impl PeerNetwork {

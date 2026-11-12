@@ -37,12 +37,15 @@ impl KeeperService {
         }
         let raft = self.raft_group(group)?;
         let bytes = match network::decode(&payload).map_err(RpcError::Protocol)? {
-            network::PeerRequest::Append(rpc) => network::encode(
-                &raft
+            network::PeerRequest::Append(rpc) => {
+                let index = rpc.entries.last().map(|entry| entry.log_id.index);
+                let result = raft
                     .append_entries(rpc)
                     .await
-                    .map(AppendEntriesResponse::from),
-            ),
+                    .map(AppendEntriesResponse::from);
+                network::delay_ack(group, target, index).await;
+                network::encode(&result)
+            }
             network::PeerRequest::Vote(rpc) => network::encode(&raft.vote(rpc).await),
             network::PeerRequest::Snapshot(rpc) => {
                 network::encode(&raft.install_snapshot(rpc).await)

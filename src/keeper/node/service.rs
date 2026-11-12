@@ -32,6 +32,11 @@ impl KeeperService {
                 group,
                 action,
             } => return self.admin(cluster_id, group, action).await,
+            RpcRequest::RaftAppendStream { .. } => {
+                return Err(RpcError::Protocol(
+                    "Raft streaming requires a dedicated socket".into(),
+                ));
+            }
             request => request,
         };
         if let RpcRequest::GetClusterMap { cluster_id } = &request {
@@ -56,6 +61,7 @@ impl KeeperService {
         let region_id = match &request {
             RpcRequest::GetClusterMap { .. }
             | RpcRequest::RaftPeer { .. }
+            | RpcRequest::RaftAppendStream { .. }
             | RpcRequest::Diagnostic { .. }
             | RpcRequest::RaftAdmin { .. } => unreachable!(),
             RpcRequest::AppendCommit { request, .. }
@@ -388,6 +394,7 @@ impl RegionService {
             }
             RpcRequest::GetClusterMap { .. }
             | RpcRequest::RaftPeer { .. }
+            | RpcRequest::RaftAppendStream { .. }
             | RpcRequest::RaftAdmin { .. }
             | RpcRequest::Diagnostic { .. } => Err(RpcError::Protocol(
                 "metadata request routed to a Region".into(),
@@ -554,6 +561,33 @@ impl KeeperService {
 }
 
 impl RpcHandler for KeeperService {
+    fn handle_append_stream(
+        &self,
+        socket: crate::keeper::rpc::IncomingAppendStream,
+        cluster_id: &str,
+        target: NodeId,
+        group: RaftGroup,
+    ) {
+        if cluster_id != self.cluster_id || target != self.node_id {
+            socket.reject(RpcError::Protocol(
+                "Raft cluster or target node mismatch".into(),
+            ));
+            return;
+        }
+        let raft = match self.raft_group(group) {
+            Ok(raft) => raft,
+            Err(error) => {
+                socket.reject(error);
+                return;
+            }
+        };
+        self.handle.block_on(async {
+            if let Ok(socket) = socket.accept() {
+                network::serve_append_stream(raft, socket, group, target).await;
+            }
+        });
+    }
+
     fn handle(&self, request: RpcRequest) -> Result<RpcResponse, RpcError> {
         if let RpcRequest::Diagnostic {
             cluster_id,
