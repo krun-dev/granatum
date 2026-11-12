@@ -5,7 +5,7 @@ impl PersistentStateMachine {
         &self,
         state: &PersistentState,
         changes: &StateChanges,
-    ) -> Result<(), StorageError<NodeId>> {
+    ) -> Result<(), StorageError<RaftTypeConfig>> {
         let subject = ErrorSubject::StateMachine;
         macro_rules! w {
             ($expression:expr) => {
@@ -246,8 +246,8 @@ impl PersistentStateMachine {
     pub(super) fn load_head_for_apply(
         &self,
         stream: &StreamKeyV1,
-        log_id: LogId<NodeId>,
-    ) -> Result<Option<ShardStateV1>, StorageError<NodeId>> {
+        log_id: LogId,
+    ) -> Result<Option<ShardStateV1>, StorageError<RaftTypeConfig>> {
         let subject = ErrorSubject::Apply(log_id);
         let key = encode_stream_key(stream)
             .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?;
@@ -281,8 +281,8 @@ impl PersistentStateMachine {
     pub(super) fn load_receipt_floor_for_apply(
         &self,
         stream: &StreamKeyV1,
-        log_id: LogId<NodeId>,
-    ) -> Result<u64, StorageError<NodeId>> {
+        log_id: LogId,
+    ) -> Result<u64, StorageError<RaftTypeConfig>> {
         let subject = ErrorSubject::Apply(log_id);
         let key = encode_stream_key(stream)
             .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?;
@@ -303,8 +303,8 @@ impl PersistentStateMachine {
         &self,
         stream: &StreamKeyV1,
         request_id: RequestId,
-        log_id: LogId<NodeId>,
-    ) -> Result<Option<CommitReceipt>, StorageError<NodeId>> {
+        log_id: LogId,
+    ) -> Result<Option<CommitReceipt>, StorageError<RaftTypeConfig>> {
         let subject = ErrorSubject::Apply(log_id);
         let request_key = stream_request_key(stream, request_id)
             .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?;
@@ -353,7 +353,7 @@ impl PersistentStateMachine {
         &self,
         changes: &StateChanges,
         stream: &StreamKeyV1,
-        log_id: LogId<NodeId>,
+        log_id: LogId,
     ) -> ApplyResult<ShardStateV1> {
         changes
             .heads
@@ -370,7 +370,7 @@ impl PersistentStateMachine {
         &self,
         region: &mut RegionState,
         request: AppendCommitRequest,
-        log_id: LogId<NodeId>,
+        log_id: LogId,
         changes: &mut StateChanges,
     ) -> ApplyResult<CommitReceipt> {
         let _timing =
@@ -458,9 +458,9 @@ impl PersistentStateMachine {
         &self,
         state: &mut PersistentState,
         request: RaftAppRequest,
-        log_id: LogId<NodeId>,
+        log_id: LogId,
         changes: &mut StateChanges,
-    ) -> Result<RaftAppResponse, StorageError<NodeId>> {
+    ) -> Result<RaftAppResponse, StorageError<RaftTypeConfig>> {
         Ok(match (&mut state.group, request) {
             (GroupState::Region(region), RaftAppRequest::PrepareRecoveryRoot { bytes }) => {
                 RaftAppResponse::RecoveryRoot(Self::prepare_recovery_root(region, bytes))

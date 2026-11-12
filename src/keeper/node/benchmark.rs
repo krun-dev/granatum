@@ -38,8 +38,13 @@ impl KeeperService {
                     .map_err(RpcError::Protocol)?,
             )
             .map_err(|e| RpcError::Protocol(e.to_string()))?,
+            "commit-trace" => serde_json::to_value(crate::support::commit_trace::snapshot((
+                region_id,
+                incarnation,
+            )))
+            .map_err(|e| RpcError::Protocol(e.to_string()))?,
             "stats" => {
-                let metrics = region.region_raft.metrics().borrow().clone();
+                let metrics = region.region_raft.metrics().borrow_watched().clone();
                 let reader = self
                     .archive_reader
                     .read()

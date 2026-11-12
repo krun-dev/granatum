@@ -37,7 +37,12 @@ impl KeeperService {
         }
         let raft = self.raft_group(group)?;
         let bytes = match network::decode(&payload).map_err(RpcError::Protocol)? {
-            network::PeerRequest::Append(rpc) => network::encode(&raft.append_entries(rpc).await),
+            network::PeerRequest::Append(rpc) => network::encode(
+                &raft
+                    .append_entries(rpc)
+                    .await
+                    .map(AppendEntriesResponse::from),
+            ),
             network::PeerRequest::Vote(rpc) => network::encode(&raft.vote(rpc).await),
             network::PeerRequest::Snapshot(rpc) => {
                 network::encode(&raft.install_snapshot(rpc).await)
@@ -59,12 +64,13 @@ impl KeeperService {
         match action {
             RaftAdminAction::Status => {}
             RaftAdminAction::ReadStatus => {
-                tokio::time::timeout(Duration::from_secs(3), raft.ensure_linearizable())
-                    .await
-                    .map_err(|_| {
-                        RpcError::Unavailable("Raft quorum read deadline exceeded".into())
-                    })?
-                    .map_err(super::super::service::map_read_error)?;
+                tokio::time::timeout(
+                    Duration::from_secs(3),
+                    raft.ensure_linearizable(ReadPolicy::ReadIndex),
+                )
+                .await
+                .map_err(|_| RpcError::Unavailable("Raft quorum read deadline exceeded".into()))?
+                .map_err(super::super::service::map_read_error)?;
             }
             _ if !self.distributed => {
                 return Err(RpcError::Rejected(
@@ -77,12 +83,13 @@ impl KeeperService {
                         "Region registration belongs to the Meta group".into(),
                     ));
                 }
-                tokio::time::timeout(Duration::from_secs(3), raft.ensure_linearizable())
-                    .await
-                    .map_err(|_| {
-                        RpcError::Unavailable("Meta quorum read deadline exceeded".into())
-                    })?
-                    .map_err(super::super::service::map_read_error)?;
+                tokio::time::timeout(
+                    Duration::from_secs(3),
+                    raft.ensure_linearizable(ReadPolicy::ReadIndex),
+                )
+                .await
+                .map_err(|_| RpcError::Unavailable("Meta quorum read deadline exceeded".into()))?
+                .map_err(super::super::service::map_read_error)?;
                 self.register_cluster_region(identity)
                     .await
                     .map_err(RpcError::OutcomeUnknown)?;
@@ -116,7 +123,7 @@ impl KeeperService {
                     && !self
                         .meta_raft
                         .metrics()
-                        .borrow()
+                        .borrow_watched()
                         .membership_config
                         .membership()
                         .get_node(&node_id)
@@ -128,7 +135,7 @@ impl KeeperService {
                 }
                 if raft
                     .metrics()
-                    .borrow()
+                    .borrow_watched()
                     .membership_config
                     .membership()
                     .get_node(&node_id)
@@ -174,12 +181,12 @@ impl KeeperService {
                 if node_id == 0 {
                     return Err(RpcError::Rejected("node id must be positive".into()));
                 }
-                raft.ensure_linearizable()
+                raft.ensure_linearizable(ReadPolicy::ReadIndex)
                     .await
                     .map_err(super::super::service::map_read_error)?;
                 if raft
                     .metrics()
-                    .borrow()
+                    .borrow_watched()
                     .membership_config
                     .membership()
                     .voter_ids()
@@ -209,7 +216,7 @@ impl KeeperService {
                 .map_err(map_write_error)?;
             }
         }
-        let m = raft.metrics().borrow().clone();
+        let m = raft.metrics().borrow_watched().clone();
         Ok(RpcResponse::RaftStatus(RaftGroupStatus {
             node_id: self.node_id,
             group,

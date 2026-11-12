@@ -29,13 +29,16 @@ pub use cluster::{KeeperNodeConfig, RaftAdminAction, RaftGroup, RaftGroupStatus}
 use compaction::compact_database;
 pub use config::{ArchiveConfig, ArchiveStatus, CompactionResult, CompactionStatus};
 use network::PeerNetworkFactory;
-use openraft::error::{RPCError as RaftRpcError, RaftError, Unreachable};
-use openraft::network::{RPCOption, RaftNetwork, RaftNetworkFactory};
-use openraft::raft::{
-    AppendEntriesRequest, AppendEntriesResponse, InstallSnapshotRequest, InstallSnapshotResponse,
-    VoteRequest, VoteResponse,
-};
+use openraft::async_runtime::WatchReceiver;
+use openraft::errors::{RPCError as RaftRpcError, RaftError, Unreachable};
+use openraft::network::{RPCOption, RaftNetworkFactory};
+use openraft::raft::{AppendEntriesRequest, AppendEntriesResponse, VoteRequest, VoteResponse};
+use openraft::ReadPolicy;
 use openraft::{BasicNode, Config, Raft, SnapshotPolicy};
+use openraft_legacy::network_v1::{
+    Adapter, ChunkedSnapshotReceiver, InstallSnapshotError, InstallSnapshotRequest,
+    InstallSnapshotResponse, RaftNetwork,
+};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
@@ -60,7 +63,7 @@ pub enum KeeperInitialization {
     },
 }
 
-type AppRaft = Raft<RaftTypeConfig>;
+type AppRaft = Raft<RaftTypeConfig, PersistentStateMachine>;
 
 struct KeeperService {
     node_id: NodeId,
@@ -566,7 +569,7 @@ impl KeeperHost {
             meta_state.clone(),
         ))?;
         runtime
-            .block_on(meta_raft.ensure_linearizable())
+            .block_on(meta_raft.ensure_linearizable(ReadPolicy::ReadIndex))
             .map_err(|e| format!("recover Meta registry: {e}"))?;
         let registered = runtime.block_on(meta_state.registered_regions())?;
         if registered.len() > MAX_HOSTED_REGIONS {
@@ -866,6 +869,7 @@ async fn start_group(
     let config = Config {
         cluster_name: cluster_name.to_string(),
         snapshot_policy: SnapshotPolicy::LogsSinceLast(snapshot_logs),
+        broadcast_submitted_on_append: Some(true),
         max_in_snapshot_log_to_keep: 64,
         ..Config::default()
     };
@@ -897,7 +901,7 @@ async fn start_group(
             .map_err(|error| format!("initialize {cluster_name} Raft: {error}"))?;
     }
     wait_for_leader(&raft, cluster_name).await?;
-    raft.ensure_linearizable()
+    raft.ensure_linearizable(ReadPolicy::ReadIndex)
         .await
         .map_err(|e| format!("recover {cluster_name} committed state: {e}"))?;
     Ok(raft)
@@ -906,7 +910,7 @@ async fn start_group(
 async fn wait_for_leader(raft: &AppRaft, cluster_name: &str) -> Result<(), String> {
     let deadline = Instant::now() + LEADER_WAIT;
     loop {
-        let metrics = raft.metrics().borrow().clone();
+        let metrics = raft.metrics().borrow_watched().clone();
         if metrics.current_leader == Some(NODE_ID) {
             return Ok(());
         }
@@ -939,6 +943,8 @@ async fn open_region(
         ));
     }
     let log = FileLogStore::open(&path)?;
+    #[cfg(feature = "benchmarks")]
+    log.set_commit_trace_region((seed.storage_shard_id, seed.shard_incarnation));
     let state = if exists {
         PersistentStateMachine::open_existing(log.database(), NODE_ID)?
     } else if let Some((state, root)) = recovered {
@@ -1000,7 +1006,7 @@ async fn install_cluster_map(
     endpoint: String,
     registration: Option<WalIdentityV1>,
 ) -> Result<(), String> {
-    raft.ensure_linearizable()
+    raft.ensure_linearizable(ReadPolicy::ReadIndex)
         .await
         .map_err(|e| format!("read Meta before route update: {e}"))?;
     let current = state.cluster_map().await?;
@@ -1074,7 +1080,7 @@ async fn install_cluster_map(
         None => RaftAppRequest::SetClusterMap { map },
     };
     let response = raft
-        .client_write(encode_request(&command)?)
+        .client_write(encode_request(&command)?.into())
         .await
         .map_err(|e| format!("publish Region routes through Meta: {e}"))?;
     match decode_response(&response.data)? {
