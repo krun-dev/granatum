@@ -754,6 +754,11 @@ impl<P: AsRef<[u8]>> WalTxnRecordV1<P> {
 }
 
 impl<'a> WalTxnRecordV1<&'a [u8]> {
+    /// Validate the complete WAL record while borrowing its frame pages.
+    pub(crate) fn decode_borrowed(bytes: &'a [u8]) -> Result<Self, String> {
+        Self::decode_with(bytes, |page| page)
+    }
+
     /// Routing/admission view only, never a proof that page contents are valid.
     pub(crate) fn inspect(bytes: &'a [u8]) -> Result<Self, String> {
         Self::decode_with_checks(bytes, |page| page, false)

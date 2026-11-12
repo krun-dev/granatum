@@ -1,5 +1,7 @@
 //! Raft snapshot codec, validation, construction and installation.
 use super::*;
+#[cfg(feature = "benchmarks")]
+use crate::support::commit_trace::{self, Phase};
 pub(super) fn snapshot_meta_digest(meta: &SnapshotMeta) -> Result<[u8; 32], String> {
     let bytes =
         bincode::serialize(meta).map_err(|error| format!("encode snapshot meta: {error}"))?;
@@ -350,13 +352,11 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
         }
     }
 
-    let mut records_by_stream = BTreeMap::<Vec<u8>, Vec<WalTxnRecordV1>>::new();
+    let mut records_by_stream = BTreeMap::<Vec<u8>, Vec<WalTxnRecordV1<&[u8]>>>::new();
     let mut session_bytes_by_stream = BTreeMap::<Vec<u8>, u64>::new();
     for (key, value) in &payload.records {
-        let command = WalTxnRecordV1::decode(value)
+        let record = WalTxnRecordV1::decode_borrowed(value)
             .map_err(|error| format!("decode snapshot Region record: {error}"))?;
-        let record = command;
-        record.validate()?;
         let stream = StreamKeyV1::from(&record.identity);
         let head_key = encode_stream_key(&stream)?;
         let head = heads
@@ -385,8 +385,11 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
         let mut previous_frame = 0u32;
         let mut previous_salt = [0; 8];
         let mut previous_checksum = [0; 2];
-        let mut last_digest = None;
-        for record in records_by_stream.get(key).into_iter().flatten() {
+        let records = records_by_stream.get(key).map_or(&[][..], Vec::as_slice);
+        if records.len() as u64 != head.commit_lsn.saturating_sub(head.retained_floor_lsn()) {
+            return Err("snapshot Region tail does not cover the retained LSN range".into());
+        }
+        for record in records {
             if record.commit_lsn == head.generation_start_lsn
                 && record.db_size_after_commit != head.generation_start_page_count
             {
@@ -417,7 +420,6 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
             previous_frame = record.end_frame;
             previous_salt = record.wal_salt;
             previous_checksum = record.checksum_end;
-            last_digest = Some(record.digest()?);
             expected = expected.saturating_add(1);
         }
         if expected != head.commit_lsn.saturating_add(1) {
@@ -431,7 +433,8 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
             && (previous_frame != head.last_frame
                 || previous_salt != head.wal_salt
                 || previous_checksum != head.checksum_end
-                || last_digest != Some(head.commit_digest))
+                || records.last().map(WalTxnRecordV1::digest).transpose()?
+                    != Some(head.commit_digest))
         {
             return Err("snapshot Region tail does not reproduce database head".into());
         }
@@ -472,8 +475,9 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
                 .get(head_key)
                 .and_then(|records| {
                     records
-                        .iter()
-                        .find(|record| record.commit_lsn == receipt.commit_lsn)
+                        .binary_search_by_key(&receipt.commit_lsn, |record| record.commit_lsn)
+                        .ok()
+                        .map(|index| &records[index])
                 })
                 .ok_or_else(|| "snapshot receipt has no retained WAL record".to_string())?;
             if record.request_id != receipt.request_id
@@ -516,7 +520,7 @@ impl PersistentStateMachine {
             .map_err(|e| storage_error(subject, ErrorVerb::Write, e))
     }
 
-    pub(super) fn snapshot_payload(
+    pub(super) fn capture_snapshot_payload(
         &self,
         state: &PersistentState,
         transaction: &crate::keeper::files::FileReadTransaction,
@@ -679,7 +683,7 @@ impl PersistentStateMachine {
             }
             rows
         };
-        let payload = StateMachineSnapshot {
+        Ok(StateMachineSnapshot {
             magic: STATE_MACHINE_SNAPSHOT_MAGIC,
             format_version: STATE_MACHINE_SNAPSHOT_VERSION,
             state: state.clone(),
@@ -693,10 +697,7 @@ impl PersistentStateMachine {
             page_bases,
             compaction_plans,
             client_receipts,
-        };
-        validate_snapshot_payload(&payload)
-            .map_err(|error| storage_error(subject, ErrorVerb::Read, error))?;
-        Ok(payload)
+        })
     }
 
     pub(super) fn install_snapshot_payload(
@@ -887,6 +888,37 @@ impl PersistentStateMachine {
         Ok(())
     }
 }
+#[cfg(feature = "benchmarks")]
+struct SnapshotTrace(Option<(commit_trace::Region, u64, u64)>);
+
+#[cfg(feature = "benchmarks")]
+impl SnapshotTrace {
+    fn new(state: &PersistentState) -> Self {
+        let GroupState::Region(region) = &state.group else {
+            return Self(None);
+        };
+        Self(
+            state
+                .last_applied_log
+                .zip(commit_trace::now())
+                .map(|(log, start)| {
+                    (
+                        (region.region_id, region.shard_incarnation),
+                        log.index,
+                        start,
+                    )
+                }),
+        )
+    }
+
+    fn finish(&mut self, phase: Phase) {
+        if let (Some((region, index, start)), Some(end)) = (self.0, commit_trace::now()) {
+            commit_trace::record(region, phase, (index, index), start, end);
+            self.0 = Some((region, index, end));
+        }
+    }
+}
+
 impl RaftSnapshotBuilder<RaftTypeConfig> for PersistentStateMachine {
     type SnapshotData = Cursor<Vec<u8>>;
 
@@ -903,8 +935,16 @@ impl RaftSnapshotBuilder<RaftTypeConfig> for PersistentStateMachine {
         self.snapshot_index.fetch_add(1, Ordering::Relaxed);
         let this = self.clone();
         let (meta, data) = tokio::task::spawn_blocking(move || {
-            let payload = this.snapshot_payload(&state, &transaction)?;
+            #[cfg(feature = "benchmarks")]
+            let mut trace = SnapshotTrace::new(&state);
+            let payload = this.capture_snapshot_payload(&state, &transaction)?;
             drop(transaction);
+            #[cfg(feature = "benchmarks")]
+            trace.finish(Phase::SnapshotRead);
+            validate_snapshot_payload(&payload)
+                .map_err(|e| storage_error(ErrorSubject::StateMachine, ErrorVerb::Read, e))?;
+            #[cfg(feature = "benchmarks")]
+            trace.finish(Phase::SnapshotValidate);
             let meta = SnapshotMeta {
                 last_log_id: state.last_applied_log,
                 last_membership: state.last_membership,
@@ -913,11 +953,15 @@ impl RaftSnapshotBuilder<RaftTypeConfig> for PersistentStateMachine {
             let data = encode_snapshot_data(&meta, &payload)
                 .map_err(|e| storage_error(ErrorSubject::StateMachine, ErrorVerb::Read, e))?;
             drop(payload);
+            #[cfg(feature = "benchmarks")]
+            trace.finish(Phase::SnapshotEncode);
             let stored = StoredSnapshot {
                 meta: meta.clone(),
                 data,
             };
             this.persist_snapshot(&stored)?;
+            #[cfg(feature = "benchmarks")]
+            trace.finish(Phase::SnapshotPublish);
             Ok::<_, StorageError<RaftTypeConfig>>((meta, stored.data))
         })
         .await

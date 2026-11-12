@@ -147,8 +147,10 @@ impl PersistentStateMachine {
             // entries. This also covers S3 recovery imports with no Raft prefix.
             let tx = machine.database.begin_read().map_err(|e| e.to_string())?;
             let payload = machine
-                .snapshot_payload(&validation_state, &tx)
+                .capture_snapshot_payload(&validation_state, &tx)
                 .map_err(|e| e.to_string())?;
+            drop(tx);
+            validate_snapshot_payload(&payload)?;
             let meta = SnapshotMeta {
                 last_log_id: validation_state.last_applied_log,
                 last_membership: validation_state.last_membership.clone(),

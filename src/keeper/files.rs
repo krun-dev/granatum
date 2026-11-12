@@ -185,10 +185,13 @@ impl FileStore {
         {
             return Err("payload range is out of bounds".into());
         }
-        let writer = self.writer.lock().unwrap_or_else(|e| e.into_inner());
-        let bytes = writer
+        let bytes = self
+            .writer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
             .blobs
             .get(&reference.id)
+            .cloned()
             .ok_or("payload no longer retained")?;
         if bytes.len() as u64 != reference.record_length {
             return Err("payload length mismatch".into());

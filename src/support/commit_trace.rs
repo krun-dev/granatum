@@ -15,6 +15,12 @@ pub(crate) enum Phase {
     ArchiveDecision,
     ArchiveConfirm,
     Commit,
+    SnapshotRead,
+    SnapshotValidate,
+    SnapshotEncode,
+    SnapshotPublish,
+    ApplyFileLock,
+    ApplyMetadata,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -82,6 +88,14 @@ pub(crate) fn record(
             commit_lsns: None,
         },
     );
+}
+
+pub(crate) fn record_slow(region: Option<(Region, u64)>, phase: Phase, start: Option<u64>) {
+    if let (Some((region, index)), Some(start), Some(end)) = (region, start, now()) {
+        if end - start >= 250_000 {
+            record(region, phase, (index, index), start, end);
+        }
+    }
 }
 
 pub(crate) fn append_ack(

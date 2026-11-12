@@ -1,5 +1,7 @@
 //! Atomic command application and persistence.
 use super::*;
+#[cfg(feature = "benchmarks")]
+use crate::support::commit_trace::{self, Phase};
 impl PersistentStateMachine {
     pub(super) fn persist_state_and_changes(
         &self,
@@ -18,7 +20,18 @@ impl PersistentStateMachine {
         let _pin = self.database.files.pin();
         let mut transaction = w!(self.database.begin_write());
         w!(transaction.set_durability(Durability::Immediate));
+        #[cfg(feature = "benchmarks")]
+        let region = match (&state.group, state.last_applied_log) {
+            (GroupState::Region(region), Some(log)) => {
+                Some(((region.region_id, region.shard_incarnation), log.index))
+            }
+            _ => None,
+        };
+        #[cfg(feature = "benchmarks")]
+        let file_lock = commit_trace::now();
         let mut files = self.database.files.batch();
+        #[cfg(feature = "benchmarks")]
+        commit_trace::record_slow(region, Phase::ApplyFileLock, file_lock);
         {
             let mut table = w!(transaction.open_table(CLIENT_RECEIPT_TABLE));
             for (key, value) in &changes.client_receipts {
@@ -234,7 +247,11 @@ impl PersistentStateMachine {
         {
             let _metadata =
                 crate::support::timing::Timer::start(crate::support::timing::Phase::ApplyMetadata);
+            #[cfg(feature = "benchmarks")]
+            let metadata_start = commit_trace::now();
             w!(transaction.commit());
+            #[cfg(feature = "benchmarks")]
+            commit_trace::record_slow(region, Phase::ApplyMetadata, metadata_start);
         }
         if !changes.commits.is_empty() {
             crate::support::failpoint::crash("state-after-commit");
