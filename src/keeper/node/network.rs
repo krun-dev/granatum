@@ -2,20 +2,20 @@
 #[cfg(test)]
 mod tests;
 use super::*;
+use crate::keeper::rpc::{MAX_RAFT_APPEND_BYTES, MAX_RAFT_PEER_BYTES};
 use bincode::Options;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-pub(super) const MAX_PEER_BYTES: u64 = (crate::keeper::rpc::MAX_RPC_FRAME_BYTES - 4096) as u64;
 pub(super) fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
     bincode::DefaultOptions::new()
         .with_fixint_encoding()
-        .with_limit(MAX_PEER_BYTES)
+        .with_limit(MAX_RAFT_PEER_BYTES)
         .serialize(value)
         .map_err(|e| e.to_string())
 }
 pub(super) fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
     bincode::DefaultOptions::new()
         .with_fixint_encoding()
-        .with_limit(MAX_PEER_BYTES)
+        .with_limit(MAX_RAFT_PEER_BYTES)
         .reject_trailing_bytes()
         .deserialize(bytes)
         .map_err(|e| e.to_string())
@@ -23,7 +23,7 @@ pub(super) fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) enum PeerRequest {
     Append(AppendEntriesRequest<RaftTypeConfig>),
-    Vote(VoteRequest<NodeId>),
+    Vote(VoteRequest<RaftTypeConfig>),
     Snapshot(InstallSnapshotRequest<RaftTypeConfig>),
 }
 #[derive(Debug, Clone)]
@@ -51,7 +51,7 @@ pub(super) struct PeerNetwork {
     bulk: Arc<tokio::sync::Semaphore>,
 }
 impl RaftNetworkFactory<RaftTypeConfig> for PeerNetworkFactory {
-    type Network = PeerNetwork;
+    type Network = Adapter<RaftTypeConfig, PeerNetwork, std::io::Cursor<Vec<u8>>>;
     async fn new_client(&mut self, target: NodeId, node: &BasicNode) -> Self::Network {
         let bulk = self
             .bulk_slots
@@ -66,6 +66,7 @@ impl RaftNetworkFactory<RaftTypeConfig> for PeerNetworkFactory {
             node: node.clone(),
             bulk,
         }
+        .into_v2()
     }
 }
 impl PeerNetwork {
@@ -75,7 +76,7 @@ impl PeerNetwork {
         message: PeerRequest,
         option: RPCOption,
         bulk: bool,
-    ) -> Result<R, RaftRpcError<NodeId, BasicNode, RaftError<NodeId, E>>>
+    ) -> Result<R, RaftRpcError<RaftTypeConfig, RaftError<RaftTypeConfig, E>>>
     where
         R: DeserializeOwned,
         E: std::error::Error + DeserializeOwned,
@@ -129,26 +130,24 @@ impl PeerNetwork {
         let response = match encoded {
             Ok(response) => response.map_err(|e| self.unreachable(e.to_string()))?,
             Err(_) if count > 1 => {
-                return Err(
-                    openraft::error::PayloadTooLarge::new_entries_hint((count / 2) as u64).into(),
-                )
+                return Err(self.unreachable("Raft replication batch exceeds wire limit"))
             }
             Err(error) => return Err(self.unreachable(error)),
         };
         let RpcResponse::RaftPeer(bytes) = response else {
             return Err(self.unreachable("unexpected peer response"));
         };
-        let result: Result<R, RaftError<NodeId, E>> =
+        let result: Result<R, RaftError<RaftTypeConfig, E>> =
             decode(&bytes).map_err(|e| self.unreachable(e))?;
         result.map_err(|source| {
-            openraft::error::RemoteError::new_with_node(self.target, self.node.clone(), source)
+            openraft::errors::RemoteError::new_with_node(self.target, self.node.clone(), source)
                 .into()
         })
     }
     fn unreachable<E: std::error::Error>(
         &self,
         message: impl Into<String>,
-    ) -> RaftRpcError<NodeId, BasicNode, RaftError<NodeId, E>> {
+    ) -> RaftRpcError<RaftTypeConfig, RaftError<RaftTypeConfig, E>> {
         Unreachable::new(&io::Error::new(io::ErrorKind::NotConnected, message.into())).into()
     }
 }
@@ -157,8 +156,10 @@ impl RaftNetwork<RaftTypeConfig> for PeerNetwork {
         &mut self,
         rpc: AppendEntriesRequest<RaftTypeConfig>,
         option: RPCOption,
-    ) -> Result<AppendEntriesResponse<NodeId>, RaftRpcError<NodeId, BasicNode, RaftError<NodeId>>>
-    {
+    ) -> Result<
+        AppendEntriesResponse<RaftTypeConfig>,
+        RaftRpcError<RaftTypeConfig, RaftError<RaftTypeConfig>>,
+    > {
         let payload_bytes = rpc
             .entries
             .iter()
@@ -167,13 +168,9 @@ impl RaftNetwork<RaftTypeConfig> for PeerNetwork {
                 _ => 0,
             })
             .sum::<usize>();
-        // Size the raw app bytes before serialization: an oversized catch-up
-        // batch must return its split hint within the heartbeat deadline.
-        if rpc.entries.len() > 1 && payload_bytes > MAX_PEER_BYTES as usize - 64 * 1024 {
-            return Err(openraft::error::PayloadTooLarge::new_entries_hint(
-                (rpc.entries.len() / 2) as u64,
-            )
-            .into());
+        // The log reader caps catch-up batches before they reach the network.
+        if rpc.entries.len() > 1 && payload_bytes as u64 > MAX_RAFT_APPEND_BYTES {
+            return Err(self.unreachable("Raft replication batch exceeds wire limit"));
         }
         let bulk = payload_bytes >= 256 * 1024;
         if bulk {
@@ -186,7 +183,7 @@ impl RaftNetwork<RaftTypeConfig> for PeerNetwork {
                 leader_commit: rpc.leader_commit,
                 entries: vec![],
             };
-            let response: AppendEntriesResponse<NodeId> = self
+            let response: AppendEntriesResponse<RaftTypeConfig> = self
                 .send(PeerRequest::Append(probe), option.clone(), false)
                 .await?;
             match response {
@@ -199,13 +196,44 @@ impl RaftNetwork<RaftTypeConfig> for PeerNetwork {
                 }
             }
         }
-        self.send(PeerRequest::Append(rpc), option, bulk).await
+        #[cfg(not(feature = "benchmarks"))]
+        return self.send(PeerRequest::Append(rpc), option, bulk).await;
+        #[cfg(feature = "benchmarks")]
+        {
+            use crate::support::commit_trace;
+            let trace = match (self.factory.group, rpc.entries.first(), rpc.entries.last()) {
+                (
+                    RaftGroup::Region {
+                        region_id,
+                        incarnation,
+                    },
+                    Some(first),
+                    Some(last),
+                ) => commit_trace::now().map(|start| {
+                    (
+                        (region_id, incarnation),
+                        (first.log_id.index, last.log_id.index),
+                        start,
+                    )
+                }),
+                _ => None,
+            };
+            let result = self.send(PeerRequest::Append(rpc), option, bulk).await;
+            if let (Some((region, indexes, start)), Ok(AppendEntriesResponse::Success)) =
+                (trace, &result)
+            {
+                let end = commit_trace::now().unwrap_or(start);
+                commit_trace::append_ack(region, indexes, self.target, start, end);
+            }
+            result
+        }
     }
     async fn vote(
         &mut self,
-        rpc: VoteRequest<NodeId>,
+        rpc: VoteRequest<RaftTypeConfig>,
         option: RPCOption,
-    ) -> Result<VoteResponse<NodeId>, RaftRpcError<NodeId, BasicNode, RaftError<NodeId>>> {
+    ) -> Result<VoteResponse<RaftTypeConfig>, RaftRpcError<RaftTypeConfig, RaftError<RaftTypeConfig>>>
+    {
         self.send(PeerRequest::Vote(rpc), option, false).await
     }
     async fn install_snapshot(
@@ -213,9 +241,18 @@ impl RaftNetwork<RaftTypeConfig> for PeerNetwork {
         rpc: InstallSnapshotRequest<RaftTypeConfig>,
         option: RPCOption,
     ) -> Result<
-        InstallSnapshotResponse<NodeId>,
-        RaftRpcError<NodeId, BasicNode, RaftError<NodeId, openraft::error::InstallSnapshotError>>,
+        InstallSnapshotResponse<RaftTypeConfig>,
+        RaftRpcError<RaftTypeConfig, RaftError<RaftTypeConfig, InstallSnapshotError>>,
     > {
-        self.send(PeerRequest::Snapshot(rpc), option, true).await
+        let (done, vote) = (rpc.done, rpc.vote);
+        let mut response: InstallSnapshotResponse<RaftTypeConfig> =
+            self.send(PeerRequest::Snapshot(rpc), option, true).await?;
+        // The legacy receiver buffers intermediate chunks before adopting the
+        // leader's vote. Its sender stops on any unequal vote, so translate a
+        // successful chunk ACK with an older vote into a continuation.
+        if !done && response.vote < vote {
+            response.vote = vote;
+        }
+        Ok(response)
     }
 }

@@ -66,6 +66,8 @@ impl ClusterRuntime {
             }
         }
         let log = FileLogStore::open(&path)?;
+        #[cfg(feature = "benchmarks")]
+        log.set_commit_trace_region((seed.storage_shard_id, seed.shard_incarnation));
         let state = if exists {
             PersistentStateMachine::open_existing(log.database(), self.config.node_id)?
         } else {
@@ -141,6 +143,7 @@ impl ClusterRuntime {
             election_timeout_min: 1500,
             election_timeout_max: 3000,
             snapshot_policy: SnapshotPolicy::LogsSinceLast(snapshot_logs),
+            broadcast_submitted_on_append: Some(true),
             max_in_snapshot_log_to_keep: 64,
             max_payload_entries: 64,
             snapshot_max_chunk_size: 1024 * 1024,

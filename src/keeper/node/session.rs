@@ -21,7 +21,7 @@ impl RegionService {
         }
         let mut leases = self.writer_leases.lock().await;
         self.linearizable_region().await?;
-        let term = self.region_raft.metrics().borrow().current_term;
+        let term = self.region_raft.metrics().borrow_watched().current_term;
         let started = now().map_err(RpcError::Unavailable)?;
         if leases.term != term {
             leases.term = term;
@@ -78,7 +78,7 @@ impl RegionService {
         // A grant is usable only after a current-leader barrier. A leadership
         // change after this barrier is covered by the next leader's quarantine.
         self.linearizable_region().await?;
-        if self.region_raft.metrics().borrow().current_term != term {
+        if self.region_raft.metrics().borrow_watched().current_term != term {
             return Err(RpcError::Unavailable(
                 "leader changed while granting writer session".into(),
             ));

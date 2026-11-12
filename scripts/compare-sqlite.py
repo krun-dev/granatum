@@ -107,6 +107,8 @@ def main():
     parser.add_argument('--rows', type=int, default=65536, help='1024-byte payload per row (default: 65536)')
     parser.add_argument('--repeats', type=int, default=3)
     parser.add_argument('--write-batches', type=int, nargs='+', choices=[1, 10, 100], default=[1, 10, 100])
+    parser.add_argument('--raft-append', choices=['serial', 'parallel'], help='set Keeper Raft append mode')
+    parser.add_argument('--commit-trace', action='store_true', help='capture Keeper commit timings after write stages')
     parser.add_argument('--writes-only', action='store_true', help='stop after writes; retain load and hot-read preparation')
     parser.add_argument('--native-baseline', type=Path, help='reuse native samples.jsonl[.gz], never run native with this option')
     parser.add_argument('--rotation-stress', action='store_true', help='extra 100-row write transactions to exercise rotation and background archiving')
@@ -196,6 +198,11 @@ def main():
                S3_REGION=args.region, S3_VIRTUAL_HOST_STYLE=str(args.virtual_host_style).lower())
     secrets = (env['S3_ACCESS_KEY_ID'], env['S3_SECRET_ACCESS_KEY'])
 
+    if args.commit_trace:
+        env['GRANATUM_BENCH_COMMIT_TRACE'] = '1'
+    if args.raft_append:
+        env['GRANATUM_RAFT_PARALLEL_APPEND'] = '1' if args.raft_append == 'parallel' else '0'
+
     def redact(text):
         for secret in secrets:
             text = text.replace(secret, '[redacted]')
@@ -208,6 +215,7 @@ def main():
         patch=subprocess.check_output(['git', 'diff', '--', 'src', 'build.rs', 'Cargo.toml', 'Cargo.lock'], cwd=PROJECT, universal_newlines=True))
     metadata = dict(status='running', run_id=run_id, rows=args.rows, repeats=args.repeats, smoke=args.smoke,
                     write_batches=args.write_batches, writes_only=args.writes_only,
+                    raft_append=args.raft_append, commit_trace=args.commit_trace,
                     started_utc=datetime.datetime.now(datetime.timezone.utc).isoformat(),
                     topologies=args.topologies, wal_rotate_mib=args.wal_rotate_mib, wal_idle_mib=args.wal_idle_mib, wal_idle_ms=args.wal_idle_ms, wal_capacity_mib=args.wal_capacity_mib, same_host=not bool(args.remote_keepers), http_layer=False,
                     remote_keepers=args.remote_keepers, keeper_port=args.keeper_port,
@@ -328,6 +336,11 @@ def main():
             raise RuntimeError('{} {}: {}'.format(mode, stage, redact(stderr[-2000:])))
         record = json.loads(stdout)
         process_wall_seconds = time.monotonic() - t
+        if nodes and action == 'writes' and args.commit_trace:
+            traces = [nodes.diagnostic(i, 'commit-trace') for i in range(nodes.count)]
+            if any(not trace['enabled'] for trace in traces):
+                raise RuntimeError('Keeper commit trace was not enabled')
+            (case.parent / (stage + '.commit-trace.json')).write_text(json.dumps(traces) + '\n')
         if nodes and action in ('random', 'range'):
             sampled = [nodes.diagnostic(i, 'stats') for i in range(nodes.count)]
             record['keeper_after_query'] = sampled

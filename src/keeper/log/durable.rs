@@ -19,26 +19,57 @@ fn frame_checksum(data: &[u8]) -> [u8; 16] {
 
 #[derive(Serialize, Deserialize)]
 enum Mutation {
-    Entry(Entry<RaftTypeConfig>),
-    Vote(Vote<NodeId>),
+    Entry(Entry),
+    Vote(Vote),
     Truncate(u64),
-    Purge(LogId<NodeId>),
+    Purge(LogId),
 }
 #[derive(Clone, Copy, Debug)]
 struct Location {
     offset: u64,
     bytes: u64,
-    id: LogId<NodeId>,
+    id: LogId,
 }
 #[derive(Debug)]
 pub(super) struct DurableLog {
     path: PathBuf,
     file: File,
     entries: BTreeMap<u64, Location>,
-    vote: Option<Vote<NodeId>>,
-    purged: Option<LogId<NodeId>>,
+    vote: Option<Vote>,
+    purged: Option<LogId>,
     poisoned: bool,
+    #[cfg(feature = "benchmarks")]
+    pub(super) trace_region: Option<crate::support::commit_trace::Region>,
 }
+pub(super) struct PendingFlush {
+    file: File,
+    #[cfg(feature = "benchmarks")]
+    trace: Option<(crate::support::commit_trace::Region, (u64, u64))>,
+}
+
+impl PendingFlush {
+    pub(super) fn sync(self) -> Result<(), String> {
+        crate::support::failpoint::crash("raft-log-before-sync");
+        {
+            let _timer =
+                crate::support::timing::Timer::start(crate::support::timing::Phase::PayloadSync);
+            #[cfg(feature = "benchmarks")]
+            let trace_start = self.trace.and_then(|_| crate::support::commit_trace::now());
+            self.file
+                .sync_all()
+                .map_err(|e| format!("sync Raft append log: {e}"))?;
+            #[cfg(feature = "benchmarks")]
+            if let (Some((region, indexes)), Some(start)) = (self.trace, trace_start) {
+                use crate::support::commit_trace::{self, Phase};
+                let end = commit_trace::now().unwrap_or(start);
+                commit_trace::record(region, Phase::Sync, indexes, start, end);
+            }
+        }
+        crate::support::failpoint::crash("raft-log-after-sync");
+        Ok(())
+    }
+}
+
 impl Drop for DurableLog {
     fn drop(&mut self) {
         // Ownership belongs to this log, not to a descriptor temporarily
@@ -92,6 +123,8 @@ impl DurableLog {
             vote: None,
             purged: None,
             poisoned: false,
+            #[cfg(feature = "benchmarks")]
+            trace_region: None,
         };
         let mut offset = MAGIC.len() as u64;
         let length = log.file.metadata().map_err(|e| e.to_string())?.len();
@@ -107,7 +140,7 @@ impl DurableLog {
                 Location {
                     offset,
                     bytes,
-                    id: LogId::new(openraft::CommittedLeaderId::new(0, 0), 0),
+                    id: LogId::new(CommittedLeaderId::new(0, 0), 0),
                 },
             );
             offset += HEADER_BYTES as u64 + bytes;
@@ -178,9 +211,21 @@ impl DurableLog {
         Ok((offset, data.len() as u64))
     }
     fn append(&mut self, mutations: Vec<Mutation>) -> Result<(), String> {
+        let flush = self.prepare_append(mutations)?;
+        flush.sync()?;
+        self.finish_append();
+        Ok(())
+    }
+
+    pub(super) fn prepare_entries(&mut self, entries: Vec<Entry>) -> Result<PendingFlush, String> {
+        self.prepare_append(entries.into_iter().map(Mutation::Entry).collect())
+    }
+
+    fn prepare_append(&mut self, mutations: Vec<Mutation>) -> Result<PendingFlush, String> {
         if self.poisoned {
             return Err("Raft append log requires restart after an uncertain write".into());
         }
+        let file = self.file.try_clone().map_err(|e| e.to_string())?;
         self.poisoned = true;
         self.file
             .seek(SeekFrom::End(0))
@@ -189,35 +234,51 @@ impl DurableLog {
         for mutation in &mutations {
             locations.push(Self::write_frame(&mut self.file, mutation)?);
         }
-        crate::support::failpoint::crash("raft-log-before-sync");
-        {
-            let _timer =
-                crate::support::timing::Timer::start(crate::support::timing::Phase::PayloadSync);
-            self.file
-                .sync_all()
-                .map_err(|e| format!("sync Raft append log: {e}"))?;
-        }
-        crate::support::failpoint::crash("raft-log-after-sync");
+
+        #[cfg(feature = "benchmarks")]
+        let trace = match (self.trace_region, mutations.first(), mutations.last()) {
+            (Some(region), Some(Mutation::Entry(first)), Some(Mutation::Entry(last))) => {
+                Some((region, (first.log_id.index, last.log_id.index)))
+            }
+            _ => None,
+        };
         for (mutation, (offset, bytes)) in mutations.into_iter().zip(locations) {
             self.install(
                 mutation,
                 Location {
                     offset,
                     bytes,
-                    id: LogId::new(openraft::CommittedLeaderId::new(0, 0), 0),
+                    id: LogId::new(CommittedLeaderId::new(0, 0), 0),
                 },
             );
         }
+
+        Ok(PendingFlush {
+            file,
+            #[cfg(feature = "benchmarks")]
+            trace,
+        })
+    }
+
+    pub(super) fn finish_append(&mut self) {
         self.poisoned = false;
+    }
+
+    pub(super) fn check_durable(&self) -> Result<(), String> {
+        if self.poisoned {
+            return Err("Raft append log requires restart after an uncertain write".into());
+        }
         Ok(())
     }
-    pub fn append_entries(&mut self, entries: &[Entry<RaftTypeConfig>]) -> Result<(), String> {
+
+    #[cfg(test)]
+    pub fn append_entries(&mut self, entries: &[Entry]) -> Result<(), String> {
         self.append(entries.iter().cloned().map(Mutation::Entry).collect())
     }
-    pub fn save_vote(&mut self, vote: Vote<NodeId>) -> Result<(), String> {
+    pub fn save_vote(&mut self, vote: Vote) -> Result<(), String> {
         self.append(vec![Mutation::Vote(vote)])
     }
-    pub fn vote(&self) -> Option<Vote<NodeId>> {
+    pub fn vote(&self) -> Option<Vote> {
         self.vote
     }
     pub fn state(&self) -> LogState<RaftTypeConfig> {
@@ -230,7 +291,7 @@ impl DurableLog {
                 .or(self.purged),
         }
     }
-    fn read_entry(&mut self, location: Location) -> Result<Entry<RaftTypeConfig>, String> {
+    fn read_entry(&mut self, location: Location) -> Result<Entry, String> {
         self.file
             .seek(SeekFrom::Start(location.offset + HEADER_BYTES as u64))
             .map_err(|e| e.to_string())?;
@@ -243,10 +304,7 @@ impl DurableLog {
             _ => Err("Raft offset index points to a different record".into()),
         }
     }
-    pub fn read<R: RangeBounds<u64>>(
-        &mut self,
-        range: R,
-    ) -> Result<Vec<Entry<RaftTypeConfig>>, String> {
+    pub fn read<R: RangeBounds<u64>>(&mut self, range: R) -> Result<Vec<Entry>, String> {
         let locations = self
             .entries
             .range(range)
@@ -257,10 +315,32 @@ impl DurableLog {
             .map(|location| self.read_entry(location))
             .collect()
     }
-    pub fn truncate(&mut self, id: LogId<NodeId>) -> Result<(), String> {
-        self.append(vec![Mutation::Truncate(id.index)])
+    pub(super) fn read_limited(&mut self, start: u64, end: u64) -> Result<Vec<Entry>, String> {
+        // Reserve room for the AppendEntries envelope. The on-disk entry size
+        // also includes a mutation tag absent from the wire representation.
+        let mut bytes = 0;
+        let mut entries = Vec::new();
+        for location in self
+            .entries
+            .range(start..end)
+            .map(|(_, &location)| location)
+            .collect::<Vec<_>>()
+        {
+            if !entries.is_empty()
+                && bytes + location.bytes > crate::keeper::rpc::MAX_RAFT_APPEND_BYTES
+            {
+                break;
+            }
+            bytes += location.bytes;
+            entries.push(self.read_entry(location)?);
+        }
+        Ok(entries)
     }
-    pub fn purge(&mut self, id: LogId<NodeId>) -> Result<(), String> {
+
+    pub fn truncate(&mut self, index: u64) -> Result<(), String> {
+        self.append(vec![Mutation::Truncate(index)])
+    }
+    pub fn purge(&mut self, id: LogId) -> Result<(), String> {
         self.append(vec![Mutation::Purge(id)])?;
         let live: u64 = self
             .entries
