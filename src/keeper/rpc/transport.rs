@@ -8,7 +8,8 @@ use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
 const MAX_IDLE: usize = 32;
-const MAX_CONNECTIONS: usize = 128;
+const DEFAULT_MAX_CONNECTIONS: usize = 128;
+const MAX_CONNECTIONS_ENV: &str = "GRANATUM_KEEPER_RPC_MAX_CONNECTIONS";
 const IDLE_LIFETIME: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Default)]
@@ -117,6 +118,15 @@ impl RpcServer {
         listener: TcpListener,
         handler: Arc<dyn RpcHandler>,
     ) -> Result<Self, String> {
+        let max_connections = match std::env::var(MAX_CONNECTIONS_ENV) {
+            Ok(value) => value
+                .parse::<usize>()
+                .ok()
+                .filter(|&limit| limit > 0)
+                .ok_or_else(|| format!("{MAX_CONNECTIONS_ENV} must be a positive integer"))?,
+            Err(std::env::VarError::NotPresent) => DEFAULT_MAX_CONNECTIONS,
+            Err(error) => return Err(format!("read {MAX_CONNECTIONS_ENV}: {error}")),
+        };
         let address = listener.local_addr().map_err(|e| e.to_string())?;
         let mut wake = address;
         if wake.ip().is_unspecified() {
@@ -129,7 +139,7 @@ impl RpcServer {
         let flag = shutdown.clone();
         let accept_thread = thread::Builder::new()
             .name("granatum-keeper-rpc".into())
-            .spawn(move || accept_loop(listener, handler, flag))
+            .spawn(move || accept_loop(listener, handler, flag, max_connections))
             .map_err(|e| e.to_string())?;
         Ok(Self {
             endpoint: format!("tcp://{address}"),
@@ -152,7 +162,12 @@ impl Drop for RpcServer {
         }
     }
 }
-fn accept_loop(listener: TcpListener, handler: Arc<dyn RpcHandler>, shutdown: Arc<AtomicBool>) {
+fn accept_loop(
+    listener: TcpListener,
+    handler: Arc<dyn RpcHandler>,
+    shutdown: Arc<AtomicBool>,
+    max_connections: usize,
+) {
     let mut connections: Vec<(TcpStream, JoinHandle<()>)> = Vec::new();
     while !shutdown.load(Ordering::Acquire) {
         let stream = match listener.accept() {
@@ -172,7 +187,7 @@ fn accept_loop(listener: TcpListener, handler: Arc<dyn RpcHandler>, shutdown: Ar
                 i += 1;
             }
         }
-        if connections.len() >= MAX_CONNECTIONS {
+        if connections.len() >= max_connections {
             continue;
         }
         let control = match stream.try_clone() {

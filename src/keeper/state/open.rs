@@ -98,9 +98,6 @@ impl PersistentStateMachine {
             .open_table(DB_HISTORY_GC_TABLE)
             .map_err(|e| e.to_string())?;
         transaction
-            .open_table(DB_RECORD_GC_TABLE)
-            .map_err(|error| format!("open record GC table: {error}"))?;
-        transaction
             .open_table(DB_RECEIPT_GC_TABLE)
             .map_err(|error| format!("open receipt GC table: {error}"))?;
         if let Some(stored) = &snapshot {
@@ -168,10 +165,6 @@ impl PersistentStateMachine {
             .map_err(|e| e.to_string())?
             .is_some()
             || Self::journal_gc_pending_on(&machine.database).map_err(|error| error.to_string())?
-            || machine
-                .next_gc_marker(DB_RECORD_GC_TABLE)
-                .map_err(|error| format!("read pending record GC: {error}"))?
-                .is_some()
             || machine
                 .next_gc_marker(DB_RECEIPT_GC_TABLE)
                 .map_err(|error| format!("read pending receipt GC: {error}"))?

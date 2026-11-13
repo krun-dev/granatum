@@ -67,7 +67,7 @@ Keeper 不为每次提交再写一份磁盘 KV 或内容文件。Journal 与 WAL
 
 `DurableLog` 顺序写入 entry/vote/truncate/purge，追加 batch 完成 `sync_all()` 后才通知 Raft 日志已落盘。内存 offset 索引可从文件重建。正常确认顺序是**多数派日志持久化 → Raft commit → 有序状态机 apply → 返回回执**。
 
-本地完整快照通过 staging、同步文件、原子 rename、同步父目录发布；包含可恢复的 payload 和元数据，不只保存内存引用。快照传输按块发送，但构建/安装尚未做到流式处理整个大型 Region。
+本地完整快照通过 staging、同步文件、原子 rename、同步父目录发布；包含未归档 Journal、权威 head、回执和不可变归档目录，不保存进程内引用。未归档 WAL 只有 Journal 一份，页面记录索引由它派生，快照安装时重建。归档确认后，Journal 及其页面索引在同一个有界 GC 事务中回收；已归档页通过归档目录和有界对象缓存读取，不等待 Compute WAL 会话轮转。快照传输按块发送，但构建/安装尚未做到流式处理整个大型 Region。
 
 实现：[日志](../src/keeper/log/durable.rs)、[内存存储](../src/keeper/files.rs)、[状态机应用](../src/keeper/state/apply.rs)、[本地快照](../src/keeper/state/snapshots.rs)。
 
@@ -135,7 +135,7 @@ Compute 的 `PreparedWalTxn` 从捕获缓冲借用页内容，检查结构并生
 
 持久格式中的内容指纹使用 32 字节：16 字节 XXH3-128 与 16 字节算法标识。独立块校验使用不同的输入域，保存 16 字节 XXH3-128。这些校验用于发现意外损坏。对象 PUT 冲突已经取得双方字节时直接比较。
 
-旧 catalog 格式已移除。Journal/Segment 为 v6，Keeper 状态快照为 v19，Raft append log 为 v3；恢复对象和 RPC 也更换了版本标识。新部署使用新的本地目录和 S3 namespace。
+旧 catalog 格式已移除。Journal/Segment 为 v6，Keeper 状态快照为 v20，Raft append log 为 v3；恢复对象和 RPC 也更换了版本标识。新部署使用新的本地目录和 S3 namespace。
 
 Raft 状态机原子检查 identity、epoch、连续 LSN、请求冲突和容量，再发布 head、幂等回执及 `CommitWal` 事件。正常 apply 不访问 S3。已确认回执丢失时，客户端保留原请求身份查询结果；提交后超时不能当作“肯定没写入”来换 key 重做。
 

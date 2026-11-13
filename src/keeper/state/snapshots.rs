@@ -176,7 +176,6 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
     let GroupState::Region(region) = &payload.state.group else {
         if !payload.heads.is_empty()
             || !payload.receipt_floors.is_empty()
-            || !payload.records.is_empty()
             || !payload.receipts.is_empty()
             || !payload.journal.is_empty()
             || !payload.archive_extents.is_empty()
@@ -354,7 +353,13 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
 
     let mut records_by_stream = BTreeMap::<Vec<u8>, Vec<WalTxnRecordV1>>::new();
     let mut session_bytes_by_stream = BTreeMap::<Vec<u8>, u64>::new();
-    for (key, value) in &payload.records {
+    // WAL has one owner: the unarchived journal. The record table is only a
+    // derived page lookup index; archived pages are resolved through extents.
+    for (_, event) in &payload.journal {
+        let Some(range) = RegionEvent::encoded_wal_range(event)? else {
+            continue;
+        };
+        let value = &event[range];
         let command = WalTxnRecordV1::decode(value)
             .map_err(|error| format!("decode snapshot Region record: {error}"))?;
         let record = command;
@@ -365,12 +370,11 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
             .get(&head_key)
             .ok_or_else(|| "snapshot Region record has no database head".to_string())?;
         if record.identity != head.identity
-            || record.commit_lsn <= head.retained_floor_lsn()
+            || record.commit_lsn <= head.archived_lsn
             || record.commit_lsn > head.commit_lsn
             || record.writer_epoch > head.writer_epoch
             || record.wal_generation != head.wal_generation
             || record.page_size != head.page_size
-            || *key != stream_record_key(&stream, record.commit_lsn)?
         {
             return Err("snapshot Region record disagrees with database head".to_string());
         }
@@ -383,7 +387,7 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
         records_by_stream.entry(head_key).or_default().push(record);
     }
     for (key, head) in &heads {
-        let mut expected = head.retained_floor_lsn().saturating_add(1);
+        let mut expected = head.archived_lsn.saturating_add(1);
         let mut previous_frame = 0u32;
         let mut previous_salt = [0; 8];
         let mut previous_checksum = [0; 2];
@@ -405,9 +409,7 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
                 previous_checksum = [0; 2];
             }
             if previous_frame == 0 {
-                if record.start_frame != 1
-                    && expected != head.retained_floor_lsn().saturating_add(1)
-                {
+                if record.start_frame != 1 && expected != head.archived_lsn.saturating_add(1) {
                     return Err("snapshot WAL generation does not start at frame 1".into());
                 }
             } else if record.start_frame != previous_frame.saturating_add(1)
@@ -425,11 +427,21 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
         if expected != head.commit_lsn.saturating_add(1) {
             return Err("snapshot Region tail stops before commit_lsn".to_string());
         }
-        if session_bytes_by_stream.get(key).copied().unwrap_or(0) != head.wal_session_command_bytes
+        let tail_session_bytes = session_bytes_by_stream.get(key).copied().unwrap_or(0);
+        // Once a prefix is archived its validated counters live in the head,
+        // just like its commit digest. Do not retain page payloads to recount
+        // that prefix. With a complete session in the journal, check equality.
+        if tail_session_bytes > head.wal_session_command_bytes
+            || (head.archived_lsn <= head.generation_start_lsn
+                && tail_session_bytes != head.wal_session_command_bytes)
         {
-            return Err("snapshot WAL session budget disagrees with retained WAL".to_string());
+            return Err("snapshot WAL session budget disagrees with journal tail".into());
         }
-        if head.commit_lsn > head.generation_start_lsn
+        if head.archived_lsn == head.commit_lsn && head.archived_commit_digest != head.commit_digest
+        {
+            return Err("snapshot archived head digest mismatch".into());
+        }
+        if head.commit_lsn > head.archived_lsn.max(head.generation_start_lsn)
             && (previous_frame != head.last_frame
                 || previous_salt != head.wal_salt
                 || previous_checksum != head.checksum_end
@@ -469,7 +481,7 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
         if receipt_ids.insert(request_key, ()).is_some() {
             return Err("snapshot contains a duplicate receipt request".to_string());
         }
-        if receipt.commit_lsn > head.retained_floor_lsn() {
+        if receipt.commit_lsn > head.archived_lsn {
             let record = records_by_stream
                 .get(head_key)
                 .and_then(|records| {
@@ -583,11 +595,6 @@ impl PersistentStateMachine {
         let page_bases = bytes_rows!(PAGE_BASE_TABLE);
         let compaction_plans = bytes_rows!(COMPACTION_PLAN_TABLE);
         let client_receipts = bytes_rows!(CLIENT_RECEIPT_TABLE);
-        let mut base_by_stream = BTreeMap::new();
-        for (key, bytes) in &heads {
-            let head: ShardStateV1 = r!(bincode::deserialize(bytes));
-            base_by_stream.insert(key.clone(), head.retained_floor_lsn());
-        }
         let receipt_floors = {
             let table = r!(transaction.open_table(DB_RECEIPT_FLOOR_TABLE));
             r!(table.iter())
@@ -599,52 +606,6 @@ impl PersistentStateMachine {
                 .collect::<Result<Vec<_>, StorageError<NodeId>>>()?
         };
         let floor_by_stream = receipt_floors.iter().cloned().collect::<BTreeMap<_, _>>();
-        let records = {
-            let table = r!(transaction.open_table(REGION_RECORD_TABLE));
-            let mut rows = Vec::new();
-            let mut byte_count = 0usize;
-            for row in r!(table.iter()) {
-                let (key, value) =
-                    row.map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?;
-                let key = key.value();
-                if key.len() < 8 {
-                    return Err(storage_error(
-                        subject.clone(),
-                        ErrorVerb::Read,
-                        "invalid record key",
-                    ));
-                }
-                let prefix = &key[..key.len() - 8];
-                let lsn = u64::from_be_bytes(key[key.len() - 8..].try_into().unwrap());
-                let base_lsn = base_by_stream.get(prefix).ok_or_else(|| {
-                    storage_error(
-                        subject.clone(),
-                        ErrorVerb::Read,
-                        "record has no database head",
-                    )
-                })?;
-                if lsn <= *base_lsn {
-                    continue;
-                }
-                byte_count = byte_count
-                    .checked_add(
-                        key.len()
-                            .saturating_add(r!(FileRef::decode(value.value())).length as usize),
-                    )
-                    .ok_or_else(|| {
-                        storage_error(subject.clone(), ErrorVerb::Read, "snapshot size overflow")
-                    })?;
-                if rows.len() >= MAX_SNAPSHOT_ROWS || byte_count > MAX_SNAPSHOT_BYTES {
-                    return Err(storage_error(
-                        subject.clone(),
-                        ErrorVerb::Read,
-                        "Raft snapshot exceeds the in-memory safety limit",
-                    ));
-                }
-                rows.push((key.to_vec(), r!(self.database.files.read(value.value()))));
-            }
-            rows
-        };
         let receipts = {
             let table = r!(transaction.open_table(REGION_RECEIPT_TABLE));
             let mut rows = Vec::new();
@@ -687,7 +648,6 @@ impl PersistentStateMachine {
             state: state.clone(),
             heads,
             receipt_floors,
-            records,
             receipts,
             journal,
             archive_projection,
@@ -722,54 +682,25 @@ impl PersistentStateMachine {
         let mut transaction = w!(self.database.begin_write());
         w!(transaction.set_durability(Durability::Immediate));
         let mut files = self.database.files.batch();
-        let mut journal_commands = BTreeMap::<Vec<u8>, ([u8; 48], &[u8])>::new();
+        let mut journal_commands = BTreeMap::new();
         macro_rules! replace_bytes {
             ($definition:expr, $rows:expr) => {{
-                let keys = {
-                    let table = w!(transaction.open_table($definition));
-                    w!(table.iter())
-                        .map(|row| {
-                            row.map(|(key, _)| key.value().to_vec()).map_err(|error| {
-                                storage_error(subject.clone(), ErrorVerb::Write, error)
-                            })
-                        })
-                        .collect::<Result<Vec<_>, _>>()?
-                };
+                w!(transaction.delete_table($definition));
                 let mut table = w!(transaction.open_table($definition));
-                for key in keys {
-                    w!(table.remove(key.as_slice()));
-                }
                 for (key, value) in $rows {
                     let reference;
-                    let bytes = if $definition.name() == JOURNAL_TABLE.name()
-                        || $definition.name() == REGION_RECORD_TABLE.name()
-                    {
-                        reference = if $definition.name() == REGION_RECORD_TABLE.name() {
-                            match journal_commands.get(key) {
-                                Some((shared, command)) if *command == value.as_slice() => *shared,
-                                Some(_) => {
-                                    return Err(storage_error(
-                                        subject.clone(),
-                                        ErrorVerb::Write,
-                                        "snapshot journal and record disagree",
-                                    ))
-                                }
-                                None => w!(files.append(value)),
-                            }
-                        } else {
-                            let reference = w!(files.append(value));
-                            if let Some(range) = w!(RegionEvent::encoded_wal_range(value)) {
-                                let command = &value[range.clone()];
-                                let identity = w!(WalTxnRecordV1::encoded_identity(command));
-                                let lsn = w!(WalTxnRecordV1::encoded_lsn(command));
-                                let record_key =
-                                    w!(stream_record_key(&StreamKeyV1::from(&identity), lsn));
-                                let shared = w!(w!(FileRef::decode(&reference))
-                                    .slice(range.start as u64, range.len() as u64));
-                                journal_commands.insert(record_key, (shared, command));
-                            }
-                            reference
-                        };
+                    let bytes = if $definition.name() == JOURNAL_TABLE.name() {
+                        reference = w!(files.append(value));
+                        if let Some(range) = w!(RegionEvent::encoded_wal_range(value)) {
+                            let command = &value[range.clone()];
+                            let identity = w!(WalTxnRecordV1::encoded_identity(command));
+                            let lsn = w!(WalTxnRecordV1::encoded_lsn(command));
+                            let record_key =
+                                w!(stream_record_key(&StreamKeyV1::from(&identity), lsn));
+                            let shared = w!(w!(FileRef::decode(&reference))
+                                .slice(range.start as u64, range.len() as u64));
+                            journal_commands.insert(record_key, shared);
+                        }
                         reference.as_slice()
                     } else {
                         value.as_slice()
@@ -784,23 +715,17 @@ impl PersistentStateMachine {
         replace_bytes!(COMPACTION_PLAN_TABLE, &payload.compaction_plans);
         replace_bytes!(CLIENT_RECEIPT_TABLE, &payload.client_receipts);
         replace_bytes!(DB_HEAD_TABLE, &payload.heads);
-        replace_bytes!(REGION_RECORD_TABLE, &payload.records);
-        replace_bytes!(REGION_RECEIPT_TABLE, &payload.receipts);
-        for definition in [DB_RECORD_GC_TABLE, DB_RECEIPT_GC_TABLE, DB_HISTORY_GC_TABLE] {
-            let keys = {
-                let table = w!(transaction.open_table(definition));
-                w!(table.iter())
-                    .map(|row| {
-                        row.map(|(key, _)| key.value().to_vec()).map_err(|error| {
-                            storage_error(subject.clone(), ErrorVerb::Write, error)
-                        })
-                    })
-                    .collect::<Result<Vec<_>, _>>()?
-            };
-            let mut table = w!(transaction.open_table(definition));
-            for key in keys {
-                w!(table.remove(key.as_slice()));
+        w!(transaction.delete_table(REGION_RECORD_TABLE));
+        {
+            let mut records = w!(transaction.open_table(REGION_RECORD_TABLE));
+            for (key, reference) in &journal_commands {
+                w!(records.insert(key.as_slice(), reference.as_slice()));
             }
+        }
+        replace_bytes!(REGION_RECEIPT_TABLE, &payload.receipts);
+        for definition in [DB_RECEIPT_GC_TABLE, DB_HISTORY_GC_TABLE] {
+            w!(transaction.delete_table(definition));
+            w!(transaction.open_table(definition));
         }
         {
             let mut gc = w!(transaction.open_table(DB_HISTORY_GC_TABLE));
@@ -812,39 +737,15 @@ impl PersistentStateMachine {
             }
         }
         {
-            let keys = {
-                let table = w!(transaction.open_table(DB_RECEIPT_FLOOR_TABLE));
-                w!(table.iter())
-                    .map(|row| {
-                        row.map(|(key, _)| key.value().to_vec()).map_err(|error| {
-                            storage_error(subject.clone(), ErrorVerb::Write, error)
-                        })
-                    })
-                    .collect::<Result<Vec<_>, _>>()?
-            };
+            w!(transaction.delete_table(DB_RECEIPT_FLOOR_TABLE));
             let mut table = w!(transaction.open_table(DB_RECEIPT_FLOOR_TABLE));
-            for key in keys {
-                w!(table.remove(key.as_slice()));
-            }
             for (key, floor) in &payload.receipt_floors {
                 w!(table.insert(key.as_slice(), *floor));
             }
         }
         {
-            let keys = {
-                let table = w!(transaction.open_table(REGION_REQUEST_TABLE));
-                w!(table.iter())
-                    .map(|row| {
-                        row.map(|(key, _)| key.value().to_vec()).map_err(|error| {
-                            storage_error(subject.clone(), ErrorVerb::Write, error)
-                        })
-                    })
-                    .collect::<Result<Vec<_>, _>>()?
-            };
+            w!(transaction.delete_table(REGION_REQUEST_TABLE));
             let mut table = w!(transaction.open_table(REGION_REQUEST_TABLE));
-            for key in keys {
-                w!(table.remove(key.as_slice()));
-            }
             for (receipt_key, bytes) in &payload.receipts {
                 let receipt: CommitReceipt = w!(bincode::deserialize(bytes));
                 if receipt_key.len() < 8 {
@@ -987,7 +888,6 @@ impl RaftStateMachine<RaftTypeConfig> for PersistentStateMachine {
             })?);
             let gc_needed = !changes.gc_history_through.is_empty()
                 || changes.gc_journal_through.is_some()
-                || !changes.gc_records_through.is_empty()
                 || !changes.gc_receipts_through.is_empty();
             self.persist_state_and_changes(&state, &changes)?;
             *current = state;
