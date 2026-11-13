@@ -100,12 +100,41 @@ pub(super) fn start_archiver(
     let stop = Arc::new((Mutex::new(false), Condvar::new()));
     let signal = stop.clone();
     let worker = std::thread::spawn(move || {
+        // Each active Region holds at most one segment build and upload.
+        // Keep the number of concurrent segment buffers bounded per Keeper.
+        const MAX_ACTIVE_ARCHIVES: usize = 2;
         let mut pending: BTreeMap<u64, (Instant, Instant, u32)> = BTreeMap::new();
+        let mut active: BTreeMap<_, tokio::task::JoinHandle<_>> = BTreeMap::new();
+        let mut last_scheduled = 0;
         let poll = config
             .interval
-            .min(Duration::from_millis(250))
-            .max(Duration::from_millis(10));
+            .clamp(Duration::from_millis(10), Duration::from_millis(250));
         loop {
+            if *signal.0.lock().unwrap_or_else(|e| e.into_inner()) {
+                for (_, job) in active {
+                    let _ = handle.block_on(job);
+                }
+                return;
+            }
+            for (region_id, job) in active.extract_if(.., |_, job| job.is_finished()) {
+                let entry = pending
+                    .get_mut(&region_id)
+                    .expect("active archive has a schedule");
+                let now = Instant::now();
+                match handle.block_on(job) {
+                    Ok((archived_seq, observed_seq, true)) => {
+                        if archived_seq >= observed_seq {
+                            entry.0 = now;
+                        }
+                        entry.1 = now;
+                        entry.2 = 0;
+                    }
+                    _ => {
+                        entry.2 = entry.2.saturating_add(1);
+                        entry.1 = now + Duration::from_millis(250u64 << entry.2.min(7));
+                    }
+                }
+            }
             let regions = service
                 .regions
                 .read()
@@ -113,11 +142,14 @@ pub(super) fn start_archiver(
                 .values()
                 .cloned()
                 .collect::<Vec<_>>();
-            for region in regions {
-                if *signal.0.lock().unwrap_or_else(|e| e.into_inner()) {
-                    return;
+            let first = regions.partition_point(|region| region.region_id <= last_scheduled);
+            for region in regions[first..].iter().chain(&regions[..first]) {
+                if active.len() >= MAX_ACTIVE_ARCHIVES {
+                    break;
                 }
-                if !region.ready.load(Ordering::Acquire)
+                let region_id = region.region_id;
+                if active.contains_key(&region_id)
+                    || !region.ready.load(Ordering::Acquire)
                     || region.region_raft.metrics().borrow().current_leader != Some(service.node_id)
                 {
                     continue;
@@ -127,16 +159,15 @@ pub(super) fn start_archiver(
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .enabled = true;
-                let state = match handle.block_on(region.region_state.journal_state()) {
-                    Ok(state) => state,
-                    _ => continue,
+                let Ok(state) = handle.block_on(region.region_state.journal_state()) else {
+                    continue;
                 };
                 if state.unarchived_bytes == 0 && state.pending.is_none() {
-                    pending.remove(&region.region_id);
+                    pending.remove(&region_id);
                     continue;
                 }
                 let now = Instant::now();
-                let entry = pending.entry(region.region_id).or_insert((now, now, 0));
+                let entry = pending.entry(region_id).or_insert((now, now, 0));
                 if now < entry.1
                     || (state.pending.is_none()
                         && state.unarchived_bytes < config.target_bytes
@@ -146,53 +177,50 @@ pub(super) fn start_archiver(
                 }
                 let namespace = crate::formats::journal::Namespace {
                     cluster_id: service.cluster_id.clone(),
-                    region_id: region.region_id,
+                    region_id,
                     incarnation: region.incarnation,
                 };
-                region
-                    .archive_status
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .attempts += 1;
-                match archive_region(&service, &handle, namespace, store.as_ref()) {
-                    Ok(result) => {
-                        // Only a prefix of an already observed backlog should
-                        // drain immediately; newly arrived tail gets a fresh interval.
-                        if result
-                            .as_ref()
-                            .is_some_and(|done| done.archived_region_seq >= state.region_seq)
-                        {
-                            entry.0 = Instant::now();
+                let (service, store, region, runtime) = (
+                    service.clone(),
+                    store.clone(),
+                    region.clone(),
+                    handle.clone(),
+                );
+                let job = handle.spawn_blocking(move || {
+                    region
+                        .archive_status
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .attempts += 1;
+                    let result = archive_region(&service, &runtime, namespace, store.as_ref());
+                    let mut stats = region
+                        .archive_status
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    let (archived_seq, success) = match result {
+                        Ok(done) => {
+                            stats.completed_batches += u64::from(done.is_some());
+                            stats.last_error = None;
+                            (done.map_or(0, |done| done.archived_region_seq), true)
                         }
-                        entry.2 = 0;
-                        entry.1 = Instant::now();
-                        let mut stats = region
-                            .archive_status
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner());
-                        stats.completed_batches += u64::from(result.is_some());
-                        stats.last_error = None;
-                    }
-                    Err(error) => {
-                        entry.2 = entry.2.saturating_add(1);
-                        entry.1 = Instant::now()
-                            + Duration::from_millis(250u64.saturating_mul(1u64 << entry.2.min(7)));
-                        let mut stats = region
-                            .archive_status
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner());
-                        stats.failures += 1;
-                        stats.last_error = Some(error);
-                    }
-                }
+                        Err(error) => {
+                            stats.failures += 1;
+                            stats.last_error = Some(error);
+                            (0, false)
+                        }
+                    };
+                    (archived_seq, state.region_seq, success)
+                });
+                active.insert(region_id, job);
+                last_scheduled = region_id;
             }
-            let lock = signal.0.lock().unwrap_or_else(|e| e.into_inner());
-            if *lock {
-                return;
+            let guard = signal.0.lock().unwrap_or_else(|e| e.into_inner());
+            if *guard {
+                continue;
             }
-            let _ = signal
+            let _guard = signal
                 .1
-                .wait_timeout(lock, poll)
+                .wait_timeout(guard, poll)
                 .unwrap_or_else(|e| e.into_inner());
         }
     });
