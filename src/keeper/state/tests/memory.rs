@@ -117,7 +117,7 @@ fn archive_confirmation_releases_active_session_payloads_and_preserves_old_views
     )
     .unwrap();
     runtime
-        .block_on(state.apply(vec![
+        .block_on(state.apply_for_test(vec![
             entry(1, initialize_base_request(identity.clone(), 65536)),
             entry(
                 2,
