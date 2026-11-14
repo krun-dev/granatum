@@ -97,3 +97,158 @@ fn volatile_apply_restores_only_the_checkpoint_and_preserves_shared_payloads() {
     drop(restored);
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn archive_confirmation_releases_active_session_payloads_and_preserves_old_views() {
+    use crate::model::protocol::tests::record_with_page_size;
+    use crate::storage::objects::{ObjectStore, TestStore};
+    use crate::storage::reader::ArchiveReader;
+    let path = test_path("active-session-archive");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let first = request(record_with_page_size(0, 1, 1, 65536));
+    let identity = request_identity_for_test(&first);
+    let mut state = PersistentStateMachine::create(
+        Arc::new(LocalStore::open(&path).unwrap()),
+        1,
+        GroupState::region(identity.clone(), &[]).unwrap(),
+    )
+    .unwrap();
+    runtime
+        .block_on(state.apply_for_test(vec![
+            entry(1, initialize_base_request(identity.clone(), 65536)),
+            entry(
+                2,
+                RaftAppRequest::Commit {
+                    request: first.clone(),
+                },
+            ),
+            entry(
+                3,
+                RaftAppRequest::RetainView {
+                    identity: identity.clone(),
+                    token: [7; 32],
+                    owner: [0; 32],
+                    floor: Some(1),
+                },
+            ),
+        ]))
+        .unwrap();
+    let unarchived = runtime.block_on(state.build_snapshot()).unwrap();
+    let batch = runtime.block_on(state.journal_batch()).unwrap();
+    let bytes = journal_archive_command(&batch);
+    let commit = ArchiveCommit::decode(&bytes).unwrap();
+    let store = Arc::new(TestStore::default());
+    let segment =
+        journal::build_segment(&commit.namespace, batch.state.segment_digest, &batch.events)
+            .unwrap();
+    store.put_immutable(&commit.segment.key, &segment).unwrap();
+    let reader = ArchiveReader::new(store);
+    assert!(matches!(
+        apply_response(
+            &runtime,
+            &mut state,
+            4,
+            RaftAppRequest::DecideArchive {
+                commit_bytes: bytes.clone()
+            }
+        ),
+        RaftAppResponse::ArchiveDecision(Ok(_))
+    ));
+    // Upload/prepare alone must never authorize local payload reclamation.
+    let pending = runtime.block_on(state.build_snapshot()).unwrap();
+    assert!(pending.snapshot.get_ref().len() >= 65536);
+    assert!(matches!(
+        apply_response(
+            &runtime,
+            &mut state,
+            5,
+            RaftAppRequest::ConfirmArchiveCommit {
+                decision_digest: crate::model::objects::digest(&bytes)
+            }
+        ),
+        RaftAppResponse::ArchiveConfirmed(Ok(_))
+    ));
+    runtime.block_on(wait_for_gc(&state));
+    let compact = runtime.block_on(state.build_snapshot()).unwrap();
+    assert!(compact.snapshot.get_ref().len() * 8 < unarchived.snapshot.get_ref().len());
+    assert_eq!(
+        runtime
+            .block_on(state.storage_stats(&identity))
+            .unwrap()
+            .retained_records,
+        0
+    );
+    let head = runtime.block_on(state.region_view(&identity)).unwrap();
+    assert_eq!(
+        head.generation_start_lsn, 0,
+        "no SQLite WAL rotation was required"
+    );
+    assert_eq!(head.wal_session_command_bytes, first.command.len() as u64);
+    drop(state);
+    let mut state =
+        PersistentStateMachine::open_existing(Arc::new(LocalStore::open(&path).unwrap()), 1)
+            .unwrap();
+    runtime
+        .block_on(state.validate_read_view(&identity, &[7; 32], 1))
+        .unwrap();
+    let pages = reader
+        .resolve(
+            runtime
+                .block_on(state.page_read_plan(&identity, &[1], 0, 1))
+                .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        pages,
+        vec![PageLookup::Found {
+            page: vec![1; 65536],
+            source_lsn: 1
+        }]
+    );
+    // Continue the same checksum chain, archive boundary in its middle. Neither
+    // the session counter nor the first retained record starts from zero.
+    let second = request(record_with_page_size(1, 1, 2, 65536));
+    assert!(matches!(
+        apply_response(
+            &runtime,
+            &mut state,
+            6,
+            RaftAppRequest::Commit { request: second }
+        ),
+        RaftAppResponse::Commit(Ok(_))
+    ));
+    runtime.block_on(state.build_snapshot()).unwrap();
+    let latest = reader
+        .resolve(
+            runtime
+                .block_on(state.page_read_plan(&identity, &[1], 0, 2))
+                .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        latest,
+        vec![PageLookup::Found {
+            page: vec![2; 65536],
+            source_lsn: 2
+        }]
+    );
+    let old = reader
+        .resolve(
+            runtime
+                .block_on(state.page_read_plan(&identity, &[1], 0, 1))
+                .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(old, pages);
+    assert!(matches!(
+        runtime
+            .block_on(state.commit_status(&first, &identity, 1))
+            .unwrap(),
+        CommitStatus::Committed(_)
+    ));
+    drop(state);
+    std::fs::remove_file(path).unwrap();
+}

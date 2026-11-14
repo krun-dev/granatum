@@ -263,12 +263,6 @@ pub struct RegionState {
     pub streams: BTreeMap<StreamKeyV1, ShardStateV1>,
 }
 
-#[derive(Debug, Clone)]
-struct CommitEffect {
-    command: Vec<u8>,
-    receipt: CommitReceipt,
-}
-
 enum ApplyFailure {
     Business(RpcError),
     Storage(StorageError<RaftTypeConfig>),
@@ -310,8 +304,7 @@ struct StateChanges {
     compaction_plans: BTreeMap<StreamKeyV1, Option<CompactionPlan>>,
     heads: BTreeMap<StreamKeyV1, ShardStateV1>,
     receipt_floors: BTreeMap<StreamKeyV1, u64>,
-    commits: BTreeMap<(StreamKeyV1, RequestId), CommitEffect>,
-    gc_records_through: BTreeMap<StreamKeyV1, u64>,
+    commits: BTreeMap<(StreamKeyV1, RequestId), CommitReceipt>,
     gc_history_through: BTreeMap<StreamKeyV1, u64>,
     gc_receipts_through: BTreeMap<StreamKeyV1, u64>,
 }
@@ -426,7 +419,6 @@ struct StateMachineSnapshot {
     state: PersistentState,
     heads: Vec<(Vec<u8>, Vec<u8>)>,
     receipt_floors: Vec<(Vec<u8>, u64)>,
-    records: Vec<(Vec<u8>, Vec<u8>)>,
     receipts: Vec<(Vec<u8>, Vec<u8>)>,
     journal: Vec<(Vec<u8>, Vec<u8>)>,
     archive_extents: Vec<(Vec<u8>, Vec<u8>)>,

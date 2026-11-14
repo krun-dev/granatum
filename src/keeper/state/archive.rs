@@ -275,9 +275,6 @@ impl PersistentStateMachine {
                 RpcError::Protocol("archive event bytes exceed unarchived journal backlog".into())
             })?;
         for (stream, head) in heads {
-            changes
-                .gc_records_through
-                .insert(stream.clone(), head.retained_floor_lsn());
             changes.heads.insert(stream, head);
         }
         changes.archive_extents.extend(projection.extents);

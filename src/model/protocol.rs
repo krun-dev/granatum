@@ -845,10 +845,6 @@ impl ShardStateV1 {
         self.checksum_end = [0; 2];
     }
 
-    pub fn retained_floor_lsn(&self) -> u64 {
-        self.archived_lsn.min(self.generation_start_lsn)
-    }
-
     pub fn apply_commit(&mut self, record: &WalTxnRecordV1) -> Result<(), String> {
         self.commit_wal(record, record.encode()?.len())
     }

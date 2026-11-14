@@ -25,10 +25,6 @@ async fn wait_for_gc(machine: &PersistentStateMachine) {
         let markers_remain = PersistentStateMachine::journal_gc_pending_on(&machine.database)
             .unwrap()
             || machine
-                .next_gc_marker(DB_RECORD_GC_TABLE)
-                .unwrap()
-                .is_some()
-            || machine
                 .next_gc_marker(DB_RECEIPT_GC_TABLE)
                 .unwrap()
                 .is_some();
@@ -875,12 +871,11 @@ fn reopen_discards_uncheckpointed_gc_edits() {
         let mut transaction = database.begin_write().unwrap();
         transaction.set_durability(Durability::Immediate).unwrap();
         transaction
-            .open_table(DB_RECORD_GC_TABLE)
+            .open_table(DB_RECEIPT_GC_TABLE)
             .unwrap()
             .insert(stream_key.as_slice(), 1)
             .unwrap();
-        // Startup validation must not scan retained WAL. Snapshot build or
-        // install will still reject this deliberately malformed row.
+        // Uncheckpointed, disposable index corruption must not survive reopen.
         transaction
             .open_table(REGION_RECORD_TABLE)
             .unwrap()
@@ -898,7 +893,7 @@ fn reopen_discards_uncheckpointed_gc_edits() {
     assert_eq!(state.snapshot_index.load(Ordering::Relaxed), 0);
     assert!(runtime.block_on(state.current_snapshot.read()).is_some());
     runtime.block_on(wait_for_gc(&state));
-    assert!(state.next_gc_marker(DB_RECORD_GC_TABLE).unwrap().is_none());
+    assert!(state.next_gc_marker(DB_RECEIPT_GC_TABLE).unwrap().is_none());
     drop(state);
     let _ = std::fs::remove_file(path);
 }
@@ -919,19 +914,19 @@ fn dropping_last_state_machine_joins_gc_before_immediate_reopen() {
         let mut transaction = state.database.begin_write().unwrap();
         transaction.set_durability(Durability::None).unwrap();
         {
-            let _pin = state.database.files.pin();
-            let mut files = state.database.files.batch();
-            let reference = files.append(&[0x5a; 64]).unwrap();
-            let mut records = transaction.open_table(REGION_RECORD_TABLE).unwrap();
+            let mut receipts = transaction.open_table(REGION_RECEIPT_TABLE).unwrap();
             for lsn in 1..=4096_u64 {
                 let key = stream_record_key(&stream, lsn).unwrap();
-                records
-                    .insert(key.as_slice(), reference.as_slice())
-                    .unwrap();
+                let receipt = CommitReceipt {
+                    region_id: 7, term: 1, leader_id: 1, commit_lsn: lsn,
+                    request_id: [1; 16], request_digest: [2; 32],
+                };
+                let value = bincode::serialize(&receipt).unwrap();
+                receipts.insert(key.as_slice(), value.as_slice()).unwrap();
             }
         }
         transaction
-            .open_table(DB_RECORD_GC_TABLE)
+            .open_table(DB_RECEIPT_GC_TABLE)
             .unwrap()
             .insert(stream_key.as_slice(), 4096)
             .unwrap();
@@ -1414,7 +1409,7 @@ fn confirmed_journal_pruning_preserves_live_tail_and_replays_an_older_snapshot()
 }
 
 #[test]
-fn record_gc_does_not_apply_a_marker_captured_before_snapshot_installation() {
+fn journal_gc_rechecks_its_cut_after_snapshot_installation() {
     let path = test_path("stale-record-gc");
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1476,20 +1471,13 @@ fn record_gc_does_not_apply_a_marker_captured_before_snapshot_installation() {
             ),
         ]))
         .unwrap();
-    let stale = PersistentStateMachine::next_gc_marker_on(&state.database, DB_RECORD_GC_TABLE)
-        .unwrap()
-        .unwrap();
-    assert_eq!(stale.2, 2);
+    assert!(PersistentStateMachine::journal_gc_pending_on(&state.database).unwrap());
     runtime
         .block_on(state.install_snapshot(&old.meta, old.snapshot))
         .unwrap();
-    assert!(PersistentStateMachine::gc_record_batch_on(
-        &state.database,
-        stale,
-        256,
-        4 * 1024 * 1024
-    )
-    .unwrap());
+    assert!(PersistentStateMachine::prune_journal_batch_on(
+        &state.database, 256, 4 * 1024 * 1024
+    ).unwrap());
     assert_eq!(
         runtime
             .block_on(state.storage_stats(&identity))
@@ -1866,13 +1854,13 @@ fn snapshot_mvcc_view_stays_consistent_while_new_commits_are_applied() {
     let old = machine.snapshot_payload(&state, &transaction).unwrap();
     validate_snapshot_payload(&old).unwrap();
     assert_eq!(old.state.last_applied_log.unwrap().index, 2);
-    assert_eq!(old.records.len(), 1);
+    assert_eq!(old.journal.len(), 2);
     assert_eq!(old.journal.len(), 2);
     drop(transaction);
     let current = runtime.block_on(machine.build_snapshot()).unwrap();
     let current = decode_snapshot_payload(current.snapshot.get_ref()).unwrap();
     assert_eq!(current.state.last_applied_log.unwrap().index, 3);
-    assert_eq!(current.records.len(), 2);
+    assert_eq!(current.journal.len(), 3);
     assert_eq!(current.journal.len(), 3);
     // The journal and live record point into the same framed immutable payload.
     let tx = machine.database.begin_read().unwrap();

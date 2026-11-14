@@ -87,6 +87,10 @@ pub(super) fn archive_region(
             let _upload =
                 crate::support::timing::Timer::start(crate::support::timing::Phase::ArchiveUpload);
             store.put_immutable(&commit.segment.key, &segment)?;
+            crate::support::timing::bytes(
+                crate::support::timing::Phase::ArchiveUpload,
+                segment.len(),
+            );
         }
         crate::support::failpoint::crash("journal-after-segment");
         let decide_timer =

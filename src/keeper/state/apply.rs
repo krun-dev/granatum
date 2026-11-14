@@ -29,9 +29,9 @@ impl PersistentStateMachine {
                 }
             }
         }
-        let mut journal_commands = BTreeMap::new();
         {
             let mut journal = w!(transaction.open_table(JOURNAL_TABLE));
+            let mut records = w!(transaction.open_table(REGION_RECORD_TABLE));
             for (seq, event) in &changes.events {
                 let key = seq.to_be_bytes();
                 let reference = w!(files.append_shared(event.clone()));
@@ -42,7 +42,7 @@ impl PersistentStateMachine {
                     let record_key = w!(stream_record_key(&StreamKeyV1::from(&identity), lsn));
                     let shared = w!(w!(FileRef::decode(&reference))
                         .slice(range.start as u64, range.len() as u64));
-                    journal_commands.insert(record_key, (shared, command));
+                    w!(records.insert(record_key.as_slice(), shared.as_slice()));
                 }
                 w!(journal.insert(key.as_slice(), reference.as_slice()));
             }
@@ -100,37 +100,10 @@ impl PersistentStateMachine {
             }
         }
         {
-            let mut records = w!(transaction.open_table(REGION_RECORD_TABLE));
-            for ((stream, request_id), effect) in &changes.commits {
-                if request_id != &effect.receipt.request_id {
-                    return Err(storage_error(
-                        subject.clone(),
-                        ErrorVerb::Write,
-                        "Region commit effect key mismatch",
-                    ));
-                }
-                let key = w!(stream_record_key(stream, effect.receipt.commit_lsn));
-                let reference = match journal_commands.get(&key) {
-                    Some((reference, command)) if *command == effect.command.as_slice() => {
-                        *reference
-                    }
-                    Some(_) => {
-                        return Err(storage_error(
-                            subject.clone(),
-                            ErrorVerb::Write,
-                            "journal and Region command disagree",
-                        ))
-                    }
-                    None => w!(files.append(&effect.command)),
-                };
-                w!(records.insert(key.as_slice(), reference.as_slice()));
-            }
-        }
-        {
             let mut receipts = w!(transaction.open_table(REGION_RECEIPT_TABLE));
             for ((stream, _), effect) in &changes.commits {
-                let key = w!(stream_record_key(stream, effect.receipt.commit_lsn));
-                let value = w!(bincode::serialize(&effect.receipt));
+                let key = w!(stream_record_key(stream, effect.commit_lsn));
+                let value = w!(bincode::serialize(&effect));
                 w!(receipts.insert(key.as_slice(), value.as_slice()));
             }
         }
@@ -138,7 +111,7 @@ impl PersistentStateMachine {
             let mut requests = w!(transaction.open_table(REGION_REQUEST_TABLE));
             for ((stream, request_id), effect) in &changes.commits {
                 let key = w!(stream_request_key(stream, *request_id));
-                w!(requests.insert(key.as_slice(), effect.receipt.commit_lsn));
+                w!(requests.insert(key.as_slice(), effect.commit_lsn));
             }
         }
         // Sealing and receipt-window advancement only publish logical GC
@@ -150,16 +123,6 @@ impl PersistentStateMachine {
             for (stream, through) in &changes.gc_history_through {
                 let key = w!(encode_stream_key(stream));
                 let current = w!(gc.get(key.as_slice())).map_or(0, |v| v.value());
-                if *through > current {
-                    w!(gc.insert(key.as_slice(), *through));
-                }
-            }
-        }
-        {
-            let mut gc = w!(transaction.open_table(DB_RECORD_GC_TABLE));
-            for (stream, through) in &changes.gc_records_through {
-                let key = w!(encode_stream_key(stream));
-                let current = w!(gc.get(key.as_slice())).map_or(0, |value| value.value());
                 if *through > current {
                     w!(gc.insert(key.as_slice(), *through));
                 }
@@ -381,8 +344,8 @@ impl PersistentStateMachine {
         let mut head = self.current_head_for_apply(changes, &stream, log_id)?;
         validate_stream_placement(&head, &record.identity)?;
         if let Some(effect) = changes.commits.get(&(stream.clone(), request.request_id)) {
-            return if effect.receipt.request_digest == request.request_digest {
-                Ok(effect.receipt.clone())
+            return if effect.request_digest == request.request_digest {
+                Ok(effect.clone())
             } else {
                 Err(RpcError::RequestConflict.into())
             };
@@ -440,13 +403,9 @@ impl PersistentStateMachine {
             Self::insert_client_receipt(region, changes, receipt).map_err(RpcError::Rejected)?;
         }
         changes.heads.insert(stream.clone(), head);
-        changes.commits.insert(
-            (stream.clone(), request.request_id),
-            CommitEffect {
-                command: request.command,
-                receipt: receipt.clone(),
-            },
-        );
+        changes
+            .commits
+            .insert((stream.clone(), request.request_id), receipt.clone());
         if new_floor > old_floor {
             changes.receipt_floors.insert(stream.clone(), new_floor);
             changes.gc_receipts_through.insert(stream, new_floor);
@@ -760,9 +719,6 @@ impl PersistentStateMachine {
                             },
                         )?;
                     }
-                    changes
-                        .gc_records_through
-                        .insert(stream.clone(), head.retained_floor_lsn());
                     changes.heads.insert(stream, head);
                     Ok(generation)
                 })();
