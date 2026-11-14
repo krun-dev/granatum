@@ -31,13 +31,14 @@ use crate::keeper::client::{
     AppendCommitRequest, ClusterMap, CommitReceipt, CommitStatus, RequestId, RpcError,
     MAX_REGION_READ_PAGES,
 };
-use crate::keeper::log::{NodeId, RaftTypeConfig};
+use crate::keeper::log::{Entry, LogId, NodeId, RaftTypeConfig};
 use crate::model::protocol::{ShardStateV1, StreamKeyV1, WalIdentityV1, WalTxnRecordV1};
-use openraft::storage::{RaftStateMachine, Snapshot};
-use openraft::{
-    BasicNode, Entry, EntryPayload, ErrorSubject, ErrorVerb, LogId, RaftSnapshotBuilder,
-    SnapshotMeta, StorageError, StoredMembership,
-};
+use openraft::storage::RaftStateMachine;
+use openraft::{EntryPayload, ErrorSubject, ErrorVerb, RaftSnapshotBuilder, StorageError};
+type SnapshotMeta = openraft_legacy::network_v1::SnapshotMeta<RaftTypeConfig>;
+type RaftSnapshotMeta = openraft::type_config::alias::SnapshotMetaOf<RaftTypeConfig>;
+type Snapshot = openraft::type_config::alias::SnapshotOf<RaftTypeConfig, Cursor<Vec<u8>>>;
+type StoredMembership = openraft::type_config::alias::StoredMembershipOf<RaftTypeConfig>;
 use redb::{Durability, ReadableTable, TableDefinition, TableHandle};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -264,7 +265,7 @@ pub struct RegionState {
 
 enum ApplyFailure {
     Business(RpcError),
-    Storage(StorageError<NodeId>),
+    Storage(StorageError<RaftTypeConfig>),
 }
 
 impl From<RpcError> for ApplyFailure {
@@ -273,8 +274,8 @@ impl From<RpcError> for ApplyFailure {
     }
 }
 
-impl From<StorageError<NodeId>> for ApplyFailure {
-    fn from(error: StorageError<NodeId>) -> Self {
+impl From<StorageError<RaftTypeConfig>> for ApplyFailure {
+    fn from(error: StorageError<RaftTypeConfig>) -> Self {
         Self::Storage(error)
     }
 }
@@ -283,7 +284,7 @@ type ApplyResult<T> = Result<T, ApplyFailure>;
 
 fn finish_apply_result<T>(
     result: ApplyResult<T>,
-) -> Result<Result<T, RpcError>, StorageError<NodeId>> {
+) -> Result<Result<T, RpcError>, StorageError<RaftTypeConfig>> {
     match result {
         Ok(value) => Ok(Ok(value)),
         Err(ApplyFailure::Business(error)) => Ok(Err(error)),
@@ -400,14 +401,14 @@ impl GroupState {
 struct PersistentState {
     magic: [u8; 8],
     format_version: u32,
-    last_applied_log: Option<LogId<NodeId>>,
-    last_membership: StoredMembership<NodeId, BasicNode>,
+    last_applied_log: Option<LogId>,
+    last_membership: StoredMembership,
     group: GroupState,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredSnapshot {
-    meta: SnapshotMeta<NodeId, BasicNode>,
+    meta: SnapshotMeta,
     data: Vec<u8>,
 }
 
@@ -479,7 +480,7 @@ pub struct RegionStorageStats {
 pub struct PersistentStateMachine {
     database: Arc<LocalStore>,
     state: Arc<RwLock<PersistentState>>,
-    current_snapshot: Arc<RwLock<Option<SnapshotMeta<NodeId, BasicNode>>>>,
+    current_snapshot: Arc<RwLock<Option<SnapshotMeta>>>,
     snapshot_index: Arc<AtomicU64>,
     page_indexes: Arc<Mutex<page_index::PageIndexes>>,
     gc: Arc<GcController>,
@@ -581,10 +582,10 @@ impl Clone for PersistentStateMachine {
 }
 
 fn storage_error(
-    subject: ErrorSubject<NodeId>,
+    subject: ErrorSubject<RaftTypeConfig>,
     verb: ErrorVerb,
     error: impl fmt::Display,
-) -> StorageError<NodeId> {
+) -> StorageError<RaftTypeConfig> {
     StorageError::from_io_error(subject, verb, io::Error::other(error.to_string()))
 }
 

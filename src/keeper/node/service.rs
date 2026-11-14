@@ -38,10 +38,13 @@ impl KeeperService {
             if cluster_id != &self.cluster_id {
                 return Err(RpcError::Protocol("cluster id mismatch".into()));
             }
-            tokio::time::timeout(Duration::from_secs(3), self.meta_raft.ensure_linearizable())
-                .await
-                .map_err(|_| RpcError::Unavailable("Meta quorum read deadline exceeded".into()))?
-                .map_err(map_read_error)?;
+            tokio::time::timeout(
+                Duration::from_secs(3),
+                self.meta_raft.ensure_linearizable(ReadPolicy::ReadIndex),
+            )
+            .await
+            .map_err(|_| RpcError::Unavailable("Meta quorum read deadline exceeded".into()))?
+            .map_err(map_read_error)?;
             let map = self
                 .meta_state
                 .cluster_map()
@@ -91,7 +94,7 @@ impl RegionService {
     pub(super) async fn linearizable_region(&self) -> Result<(), RpcError> {
         tokio::time::timeout(
             Duration::from_secs(3),
-            self.region_raft.ensure_linearizable(),
+            self.region_raft.ensure_linearizable(ReadPolicy::ReadIndex),
         )
         .await
         .map_err(|_| RpcError::Unavailable("Region quorum read deadline exceeded".into()))?
@@ -142,6 +145,8 @@ impl RegionService {
         mut required: u64,
         deadline: tokio::time::Instant,
     ) -> Result<RaftAppResponse, RpcError> {
+        #[cfg(feature = "benchmarks")]
+        let trace_entry = crate::support::commit_trace::now();
         loop {
             if required > 0 {
                 let mut waiting = None;
@@ -163,7 +168,7 @@ impl RegionService {
                     });
                     // Never make a follower wait on local capacity, nor hold an
                     // apply/log/archive lock while the archiver releases capacity.
-                    let metrics = self.region_raft.metrics().borrow().clone();
+                    let metrics = self.region_raft.metrics().borrow_watched().clone();
                     if metrics.current_leader != Some(self.node_id) {
                         return Err(RpcError::NotLeader {
                             leader_hint: metrics.current_leader,
@@ -174,7 +179,7 @@ impl RegionService {
                     // before timeout, not on every capacity poll.
                     if !checked_status || tokio::time::Instant::now() >= deadline {
                         self.linearizable_region().await?;
-                        let term = self.region_raft.metrics().borrow().current_term;
+                        let term = self.region_raft.metrics().borrow_watched().current_term;
                         match &request {
                             RaftAppRequest::Commit { request } => {
                                 let identity = WalTxnRecordV1::encoded_identity(&request.command)
@@ -227,17 +232,48 @@ impl RegionService {
                 }
             }
             let bytes = encode_request(&request).map_err(RpcError::Protocol)?;
+            #[cfg(feature = "benchmarks")]
+            let trace_start = crate::support::commit_trace::now();
             let timing =
                 crate::support::timing::Timer::start(crate::support::timing::Phase::RaftWait);
             let response = tokio::time::timeout(
             crate::keeper::rpc::DEFAULT_RPC_TIMEOUT,
-            self.region_raft.client_write(bytes),
+            self.region_raft.client_write(bytes.into()),
         ).await.map_err(|_| RpcError::OutcomeUnknown(
             "Region quorum write deadline exceeded; resolve the original request before retrying".into()
         ))?.map_err(map_write_error)?;
             self.client_writes.fetch_add(1, Ordering::Relaxed);
             let mut result = decode_response(&response.data).map_err(RpcError::Protocol)?;
             drop(timing);
+            #[cfg(feature = "benchmarks")]
+            if let (Some(entered), Some(start)) = (trace_entry, trace_start) {
+                let end = crate::support::commit_trace::now().unwrap_or(start);
+                let lsns = match &result {
+                    RaftAppResponse::Commit(Ok(receipt)) => {
+                        Some((receipt.commit_lsn, receipt.commit_lsn))
+                    }
+                    RaftAppResponse::CommitBatch(results) => {
+                        let mut committed = results.iter().filter_map(|r| r.as_ref().ok());
+                        committed.next().map(|first| {
+                            (
+                                first.commit_lsn,
+                                committed.next_back().unwrap_or(first).commit_lsn,
+                            )
+                        })
+                    }
+                    _ => None,
+                };
+                if let Some(lsns) = lsns {
+                    crate::support::commit_trace::commit(
+                        (self.region_id, self.incarnation),
+                        response.log_id.index,
+                        lsns,
+                        entered,
+                        start,
+                        end,
+                    );
+                }
+            }
             if let Some((pending, attempted, limit)) = result.archive_backpressure() {
                 if tokio::time::Instant::now() >= deadline {
                     return Err(RpcError::ArchiveBackpressure {
@@ -254,7 +290,12 @@ impl RegionService {
             }
             if let RaftAppResponse::Commit(Ok(receipt)) = &mut result {
                 receipt.leader_id = self.node_id;
-                receipt.term = self.region_raft.metrics().borrow().current_term.max(1);
+                receipt.term = self
+                    .region_raft
+                    .metrics()
+                    .borrow_watched()
+                    .current_term
+                    .max(1);
             }
             return Ok(result);
         }
@@ -382,7 +423,7 @@ impl RegionService {
             RpcRequest::GetCommitStatus { identity, request } => {
                 self.check_region(request.region_id)?;
                 self.linearizable_region().await?;
-                let term = self.region_raft.metrics().borrow().current_term;
+                let term = self.region_raft.metrics().borrow_watched().current_term;
                 let status = self
                     .region_state
                     .commit_status(&request, &identity, term)
@@ -401,7 +442,7 @@ impl RegionService {
                 self.check_region(identity.storage_shard_id)?;
                 self.linearizable_region().await?;
                 let state = self.region_state.region_view(&identity).await?;
-                let metrics = self.region_raft.metrics().borrow().clone();
+                let metrics = self.region_raft.metrics().borrow_watched().clone();
                 Ok(RpcResponse::RegionView(Box::new(RegionView {
                     identity: state.identity.clone(),
                     leader_id: metrics.current_leader.unwrap_or(self.node_id),
@@ -468,11 +509,11 @@ impl RegionService {
             }
             RpcRequest::Metrics { identity } => {
                 self.check_region(identity.storage_shard_id)?;
-                let region = self.region_raft.metrics().borrow().clone();
+                let region = self.region_raft.metrics().borrow_watched().clone();
                 let meta_applied = self.meta_state.last_applied_index().await;
                 let committed = self
                     .region_raft
-                    .with_raft_state(|state| state.committed)
+                    .with_raft_state(|state| state.local_committed().copied())
                     .await
                     .map_err(|error| RpcError::Unavailable(format!("read Raft commit: {error}")))?;
                 let storage = self.region_state.storage_stats(&identity).await?;
@@ -598,9 +639,9 @@ pub(super) fn unexpected_raft_response(expected: &str, response: RaftAppResponse
     ))
 }
 
-pub(super) fn map_read_error<E>(error: openraft::error::RaftError<NodeId, E>) -> RpcError
+pub(super) fn map_read_error<E>(error: openraft::errors::RaftError<RaftTypeConfig, E>) -> RpcError
 where
-    E: fmt::Debug + openraft::TryAsRef<openraft::error::ForwardToLeader<NodeId, BasicNode>>,
+    E: fmt::Debug + openraft::TryAsRef<openraft::errors::ForwardToLeader<RaftTypeConfig>>,
 {
     if let Some(forward) = error.forward_to_leader() {
         return RpcError::NotLeader {
@@ -611,9 +652,9 @@ where
     RpcError::Unavailable(format!("Raft linearizable read failed: {error:?}"))
 }
 
-pub(super) fn map_write_error<E>(error: openraft::error::RaftError<NodeId, E>) -> RpcError
+pub(super) fn map_write_error<E>(error: openraft::errors::RaftError<RaftTypeConfig, E>) -> RpcError
 where
-    E: fmt::Debug + openraft::TryAsRef<openraft::error::ForwardToLeader<NodeId, BasicNode>>,
+    E: fmt::Debug + openraft::TryAsRef<openraft::errors::ForwardToLeader<RaftTypeConfig>>,
 {
     if let Some(forward) = error.forward_to_leader() {
         return RpcError::NotLeader {

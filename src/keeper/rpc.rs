@@ -17,6 +17,8 @@ use std::time::Duration;
 // MiB covers the bincode response/request envelope without weakening the
 // 64 MiB command limit enforced by protocol::MAX_RECORD_BYTES.
 pub const MAX_RPC_FRAME_BYTES: usize = crate::model::protocol::MAX_RECORD_BYTES + 1024 * 1024;
+pub(crate) const MAX_RAFT_PEER_BYTES: u64 = (MAX_RPC_FRAME_BYTES - 4096) as u64;
+pub(crate) const MAX_RAFT_APPEND_BYTES: u64 = MAX_RAFT_PEER_BYTES - 64 * 1024;
 // The default transaction budget is 32 MiB and the configured hard maximum is
 // just below the protocol's 64 MiB command limit. The timeout must cover
 // transfer plus durable Raft/redb apply; a five-second control-plane timeout

@@ -4,14 +4,13 @@
 use granatum::keeper::client::AppendCommitRequest;
 use granatum::keeper::files::LocalStore;
 use granatum::keeper::log::RaftTypeConfig;
-use granatum::keeper::state::{
-    decode_response, encode_request, GroupState, PersistentStateMachine, RaftAppRequest,
-    RaftAppResponse,
-};
+use granatum::keeper::state::{encode_request, GroupState, PersistentStateMachine, RaftAppRequest};
 use granatum::model::protocol::*;
 use granatum::model::request::RequestToken;
 use openraft::storage::RaftStateMachine;
-use openraft::{CommittedLeaderId, Entry, EntryPayload, LogId, RaftSnapshotBuilder};
+use openraft::type_config::alias::{CommittedLeaderIdOf, EntryOf, LogIdOf};
+use openraft::vote::RaftLeaderId;
+use openraft::{EntryPayload, RaftSnapshotBuilder};
 use std::sync::Arc;
 // Requested Rust heap bytes are independent of macOS page compression and
 // include the backend's Vec capacity, caches, and temporary snapshot buffers.
@@ -69,10 +68,13 @@ impl Drop for Cleanup {
     }
 }
 
-fn entry(index: u64, request: RaftAppRequest) -> Entry<RaftTypeConfig> {
-    Entry {
-        log_id: LogId::new(CommittedLeaderId::new(1, 1), index),
-        payload: EntryPayload::Normal(encode_request(&request).unwrap()),
+fn entry(index: u64, request: RaftAppRequest) -> EntryOf<RaftTypeConfig> {
+    EntryOf::<RaftTypeConfig> {
+        log_id: LogIdOf::<RaftTypeConfig>::new(
+            CommittedLeaderIdOf::<RaftTypeConfig>::new(1, 1),
+            index,
+        ),
+        payload: EntryPayload::Normal(encode_request(&request).unwrap().into()),
     }
 }
 
@@ -278,16 +280,13 @@ fn main() {
         .collect();
     for identity in &identities {
         index += 1;
-        let result = runtime
-            .block_on(state.apply(vec![entry(
-                index,
-                initialize_base_request(identity.clone(), 4096),
-            )]))
+        let create = entry(index, initialize_base_request(identity.clone(), 4096));
+        runtime
+            .block_on(state.apply(futures_util::stream::iter([Ok((create, None))])))
             .unwrap();
-        assert!(matches!(
-            decode_response(&result[0]).unwrap(),
-            RaftAppResponse::Base(Ok(_))
-        ));
+        let view = runtime.block_on(state.region_view(identity)).unwrap();
+        assert_eq!(view.commit_lsn, 0);
+        assert_eq!(view.page_size, 4096);
     }
     report("500_initialized", &state);
     for frame in 1..=writes {
@@ -302,18 +301,22 @@ fn main() {
                 digest: [9; 32],
             });
             index += 1;
-            let result = runtime
-                .block_on(state.apply(vec![entry(
-                    index,
-                    RaftAppRequest::Commit {
-                        request: request(record),
-                    },
-                )]))
+            let commit = entry(
+                index,
+                RaftAppRequest::Commit {
+                    request: request(record),
+                },
+            );
+            runtime
+                .block_on(state.apply(futures_util::stream::iter([Ok((commit, None))])))
                 .unwrap();
-            assert!(matches!(
-                decode_response(&result[0]).unwrap(),
-                RaftAppResponse::Commit(Ok(_))
-            ));
+            assert_eq!(
+                runtime
+                    .block_on(state.region_view(identity))
+                    .unwrap()
+                    .commit_lsn,
+                u64::from(frame)
+            );
         }
     }
     assert_eq!(

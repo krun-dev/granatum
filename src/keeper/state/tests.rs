@@ -1,7 +1,8 @@
 use super::*;
 use crate::keeper::client::AppendCommitRequest;
+use crate::keeper::log::CommittedLeaderId;
 use crate::model::protocol::tests::record;
-use openraft::{CommittedLeaderId, EntryPayload};
+use openraft::vote::RaftLeaderId;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_TEST_DB: AtomicU64 = AtomicU64::new(1);
@@ -50,10 +51,10 @@ fn request(mut record: crate::model::protocol::WalTxnRecordV1) -> AppendCommitRe
     .unwrap()
 }
 
-fn entry(index: u64, request: RaftAppRequest) -> Entry<RaftTypeConfig> {
+fn entry(index: u64, request: RaftAppRequest) -> Entry {
     Entry {
         log_id: LogId::new(CommittedLeaderId::new(1, 1), index),
-        payload: EntryPayload::Normal(encode_request(&request).unwrap()),
+        payload: EntryPayload::Normal(encode_request(&request).unwrap().into()),
     }
 }
 
@@ -72,7 +73,7 @@ fn apply_response(
     request: RaftAppRequest,
 ) -> RaftAppResponse {
     let encoded = runtime
-        .block_on(state.apply(vec![entry(index, request)]))
+        .block_on(state.apply_for_test(vec![entry(index, request)]))
         .unwrap();
     decode_response(&encoded[0]).unwrap()
 }
@@ -152,7 +153,7 @@ fn meta_registration_is_atomic_additive_idempotent_and_preserved_in_snapshots() 
     };
     for index in [1, 2] {
         let responses = runtime
-            .block_on(state.apply(vec![entry(index, command.clone())]))
+            .block_on(state.apply_for_test(vec![entry(index, command.clone())]))
             .unwrap();
         assert!(matches!(
             decode_response(&responses[0]).unwrap(),
@@ -165,7 +166,7 @@ fn meta_registration_is_atomic_additive_idempotent_and_preserved_in_snapshots() 
     route.region_id = 42;
     both.regions.push(route);
     let responses = runtime
-        .block_on(state.apply(vec![entry(
+        .block_on(state.apply_for_test(vec![entry(
             3,
             RaftAppRequest::RegisterRegion {
                 identity: second.clone(),
@@ -181,7 +182,7 @@ fn meta_registration_is_atomic_additive_idempotent_and_preserved_in_snapshots() 
     invalid.meta_revision = 3;
     invalid.regions.remove(0);
     let responses = runtime
-        .block_on(state.apply(vec![
+        .block_on(state.apply_for_test(vec![
             entry(
                 4,
                 RaftAppRequest::RegisterRegion {
@@ -262,7 +263,7 @@ fn records_and_receipts_survive_snapshot_and_restart() {
         )
         .unwrap();
         runtime
-            .block_on(state.apply(vec![
+            .block_on(state.apply_for_test(vec![
                 entry(1, initialize_base_request(identity.clone(), 512)),
                 entry(
                     2,
@@ -355,14 +356,14 @@ fn page_lookup_does_not_resurrect_a_page_after_shrink_and_grow() {
         .build()
         .unwrap();
     let database = Arc::new(LocalStore::open(&path).unwrap());
-    let mut state = PersistentStateMachine::create(
+    let state = PersistentStateMachine::create(
         database,
         1,
         GroupState::region(identity.clone(), &[]).unwrap(),
     )
     .unwrap();
     runtime
-        .block_on(state.apply(vec![
+        .block_on(state.apply_for_test(vec![
             entry(1, initialize_base_request(identity.clone(), 512)),
             entry(2, RaftAppRequest::Commit { request: first }),
             entry(3, RaftAppRequest::Commit { request: second }),
@@ -435,7 +436,7 @@ fn snapshot_round_trip_preserves_retained_tail_and_idempotency() {
     )
     .unwrap();
     runtime
-        .block_on(source.apply(vec![
+        .block_on(source.apply_for_test(vec![
             entry(1, initialize_base_request(identity.clone(), 512)),
             entry(
                 2,
@@ -446,23 +447,24 @@ fn snapshot_round_trip_preserves_retained_tail_and_idempotency() {
         ]))
         .unwrap();
     let snapshot = runtime.block_on(source.build_snapshot()).unwrap();
-    validate_snapshot_data_for_meta(snapshot.snapshot.get_ref(), &snapshot.meta).unwrap();
+    let stored_meta = SnapshotMeta::new(snapshot.meta.clone(), String::new());
+    validate_snapshot_data_for_meta(snapshot.snapshot.get_ref(), &stored_meta).unwrap();
     let mut corrupted_data = snapshot.snapshot.get_ref().clone();
     *corrupted_data.last_mut().unwrap() ^= 1;
     assert!(
-        validate_snapshot_data_for_meta(&corrupted_data, &snapshot.meta)
+        validate_snapshot_data_for_meta(&corrupted_data, &stored_meta)
             .unwrap_err()
             .contains("payload digest")
     );
-    let mut wrong_meta = snapshot.meta.clone();
-    wrong_meta.snapshot_id.push_str("-wrong");
+    let mut wrong_meta = stored_meta.clone();
+    wrong_meta.last_log_id = None;
     assert!(
         validate_snapshot_data_for_meta(snapshot.snapshot.get_ref(), &wrong_meta)
             .unwrap_err()
             .contains("meta digest")
     );
     let stored_size = bincode::serialized_size(&StoredSnapshot {
-        meta: snapshot.meta.clone(),
+        meta: stored_meta.clone(),
         data: snapshot.snapshot.get_ref().clone(),
     })
     .unwrap() as usize;
@@ -476,7 +478,7 @@ fn snapshot_round_trip_preserves_retained_tail_and_idempotency() {
 
     let second = request(record(1, 1, 2));
     runtime
-        .block_on(source.apply(vec![entry(
+        .block_on(source.apply_for_test(vec![entry(
             3,
             RaftAppRequest::Commit {
                 request: second.clone(),
@@ -485,7 +487,7 @@ fn snapshot_round_trip_preserves_retained_tail_and_idempotency() {
         .unwrap();
     let current_state = runtime.block_on(source.state.read()).clone();
     let valid_payload = decode_snapshot_payload(snapshot.snapshot.get_ref()).unwrap();
-    let mut ahead_meta = snapshot.meta.clone();
+    let mut ahead_meta = stored_meta;
     ahead_meta.last_log_id = Some(LogId::new(CommittedLeaderId::new(1, 1), 4));
     let ahead = StoredSnapshot {
         data: encode_snapshot_data(&ahead_meta, &valid_payload).unwrap(),
@@ -579,7 +581,7 @@ fn receipt_window_expires_independently_from_wal_payload() {
                 },
             )
         }));
-        runtime.block_on(state.apply(entries)).unwrap();
+        runtime.block_on(state.apply_for_test(entries)).unwrap();
         assert!(matches!(
             runtime
                 .block_on(state.commit_status(
@@ -678,7 +680,7 @@ fn one_region_isolates_two_streams_across_restart() {
             Err(RpcError::StreamNotFound)
         ));
         runtime
-            .block_on(state.apply(vec![
+            .block_on(state.apply_for_test(vec![
                 entry(1, initialize_base_request(identity_a.clone(), 512)),
                 entry(2, initialize_base_request(identity_b.clone(), 512)),
                 entry(
@@ -791,21 +793,21 @@ fn corrupt_state_stops_the_failing_entry_without_undoing_prior_entries() {
         let mut identity_b = identity_a.clone();
         identity_b.db_id = format!("uncommitted-{corruption}");
         identity_b.timeline_id = "other".to_string();
-        let mut state = PersistentStateMachine::create(
+        let state = PersistentStateMachine::create(
             Arc::new(LocalStore::open(&path).unwrap()),
             1,
             GroupState::region(identity_a.clone(), &[]).unwrap(),
         )
         .unwrap();
         runtime
-            .block_on(state.apply(vec![entry(
+            .block_on(state.apply_for_test(vec![entry(
                 1,
                 initialize_base_request(identity_a.clone(), 512),
             )]))
             .unwrap();
         if corruption != "head" {
             runtime
-                .block_on(state.apply(vec![entry(
+                .block_on(state.apply_for_test(vec![entry(
                     2,
                     RaftAppRequest::Commit {
                         request: request_a.clone(),
@@ -826,7 +828,7 @@ fn corrupt_state_stops_the_failing_entry_without_undoing_prior_entries() {
             ),
             _ => unreachable!(),
         }
-        let result = runtime.block_on(state.apply(vec![
+        let result = runtime.block_on(state.apply_for_test(vec![
             entry(before + 1, initialize_base_request(identity_b.clone(), 512)),
             entry(
                 before + 2,
@@ -1015,7 +1017,7 @@ fn archive_pending_survives_raft_snapshot_and_confirm_keeps_base_behind_head() {
     )
     .unwrap();
     runtime
-        .block_on(state.apply(vec![
+        .block_on(state.apply_for_test(vec![
             entry(1, initialize_base_request(identity.clone(), 512)),
             entry(
                 2,
@@ -1055,7 +1057,7 @@ fn archive_pending_survives_raft_snapshot_and_confirm_keeps_base_behind_head() {
     };
     let bytes = commit.encode().unwrap();
     let response = runtime
-        .block_on(state.apply(vec![entry(
+        .block_on(state.apply_for_test(vec![entry(
             4,
             RaftAppRequest::DecideArchive {
                 commit_bytes: bytes.clone(),
@@ -1069,7 +1071,7 @@ fn archive_pending_survives_raft_snapshot_and_confirm_keeps_base_behind_head() {
     let mut competing = commit.clone();
     competing.stream_summary_digest = [9; 32];
     let response = runtime
-        .block_on(state.apply(vec![entry(
+        .block_on(state.apply_for_test(vec![entry(
             5,
             RaftAppRequest::DecideArchive {
                 commit_bytes: competing.encode().unwrap(),
@@ -1082,7 +1084,7 @@ fn archive_pending_survives_raft_snapshot_and_confirm_keeps_base_behind_head() {
     ));
     let second = request(record(1, 1, 1));
     runtime
-        .block_on(state.apply(vec![
+        .block_on(state.apply_for_test(vec![
                 entry(
                     6,
                     RaftAppRequest::RotateWalSession {
@@ -1125,7 +1127,7 @@ fn archive_pending_survives_raft_snapshot_and_confirm_keeps_base_behind_head() {
     );
     let decision = crate::model::objects::digest(&bytes);
     let response = runtime
-        .block_on(target.apply(vec![entry(
+        .block_on(target.apply_for_test(vec![entry(
             8,
             RaftAppRequest::ConfirmArchiveCommit {
                 decision_digest: [9; 32],
@@ -1137,7 +1139,7 @@ fn archive_pending_survives_raft_snapshot_and_confirm_keeps_base_behind_head() {
         RaftAppResponse::ArchiveConfirmed(Err(_))
     ));
     runtime
-        .block_on(target.apply(vec![
+        .block_on(target.apply_for_test(vec![
             entry(
                 9,
                 RaftAppRequest::ConfirmArchiveCommit {
@@ -1263,7 +1265,7 @@ fn confirmed_journal_pruning_preserves_live_tail_and_replays_an_older_snapshot()
     .unwrap();
     state.gc.signals.cancelled.store(true, Ordering::Release);
     runtime
-        .block_on(state.apply(vec![
+        .block_on(state.apply_for_test(vec![
             entry(1, initialize_base_request(identity.clone(), 512)),
             entry(
                 2,
@@ -1299,7 +1301,9 @@ fn confirmed_journal_pruning_preserves_live_tail_and_replays_an_older_snapshot()
             },
         ),
     ];
-    let responses = runtime.block_on(state.apply(replay.clone())).unwrap();
+    let responses = runtime
+        .block_on(state.apply_for_test(replay.clone()))
+        .unwrap();
     assert!(matches!(
         decode_response(&responses[2]).unwrap(),
         RaftAppResponse::ArchiveConfirmed(Ok(_))
@@ -1358,7 +1362,7 @@ fn confirmed_journal_pruning_preserves_live_tail_and_replays_an_older_snapshot()
     runtime
         .block_on(target.install_snapshot(&old_meta, old_snapshot.snapshot))
         .unwrap();
-    runtime.block_on(target.apply(replay)).unwrap();
+    runtime.block_on(target.apply_for_test(replay)).unwrap();
     runtime.block_on(wait_for_gc(&target));
     assert_eq!(
         runtime.block_on(target.journal_batch()).unwrap().events,
@@ -1371,7 +1375,7 @@ fn confirmed_journal_pruning_preserves_live_tail_and_replays_an_older_snapshot()
     let next = journal_archive_command(&pending);
     let hash = crate::model::objects::digest(&next);
     runtime
-        .block_on(target.apply(vec![
+        .block_on(target.apply_for_test(vec![
             entry(6, RaftAppRequest::DecideArchive { commit_bytes: next }),
             entry(
                 7,
@@ -1421,7 +1425,7 @@ fn journal_gc_rechecks_its_cut_after_snapshot_installation() {
     .unwrap();
     state.gc.signals.cancelled.store(true, Ordering::Release);
     runtime
-        .block_on(state.apply(vec![
+        .block_on(state.apply_for_test(vec![
             entry(1, initialize_base_request(identity.clone(), 512)),
             entry(
                 2,
@@ -1435,7 +1439,7 @@ fn journal_gc_rechecks_its_cut_after_snapshot_installation() {
     let second = request(record(1, 1, 2));
     let record = WalTxnRecordV1::decode(&second.command).unwrap();
     runtime
-        .block_on(state.apply(vec![
+        .block_on(state.apply_for_test(vec![
             entry(3, RaftAppRequest::Commit { request: second }),
             entry(
                 4,
@@ -1452,7 +1456,7 @@ fn journal_gc_rechecks_its_cut_after_snapshot_installation() {
     let bytes = journal_archive_command(&batch);
     let hash = crate::model::objects::digest(&bytes);
     runtime
-        .block_on(state.apply(vec![
+        .block_on(state.apply_for_test(vec![
             entry(
                 5,
                 RaftAppRequest::DecideArchive {
@@ -1506,14 +1510,14 @@ fn journal_backlog_rejection_does_not_publish_any_part_of_a_commit() {
         .unwrap();
     let first = request(record(0, 1, 1));
     let identity = request_identity_for_test(&first);
-    let mut state = PersistentStateMachine::create(
+    let state = PersistentStateMachine::create(
         Arc::new(LocalStore::open(&path).unwrap()),
         1,
         GroupState::region(identity.clone(), &[]).unwrap(),
     )
     .unwrap();
     runtime
-        .block_on(state.apply(vec![
+        .block_on(state.apply_for_test(vec![
             entry(1, initialize_base_request(identity.clone(), 512)),
             entry(2, RaftAppRequest::Commit { request: first }),
         ]))
@@ -1530,7 +1534,7 @@ fn journal_backlog_rejection_does_not_publish_any_part_of_a_commit() {
     });
     let rejected = request(record(1, 1, 2));
     let response = runtime
-        .block_on(state.apply(vec![entry(
+        .block_on(state.apply_for_test(vec![entry(
             3,
             RaftAppRequest::Commit {
                 request: rejected.clone(),
@@ -1574,7 +1578,7 @@ fn journal_cumulative_archived_bytes_can_exceed_backlog_budget() {
     )
     .unwrap();
     runtime
-        .block_on(state.apply(vec![entry(
+        .block_on(state.apply_for_test(vec![entry(
             1,
             initialize_base_request(identity.clone(), 65536),
         )]))
@@ -1609,7 +1613,7 @@ fn journal_cumulative_archived_bytes_can_exceed_backlog_budget() {
             index += 1;
             lsn += 1;
         }
-        let responses = runtime.block_on(state.apply(entries)).unwrap();
+        let responses = runtime.block_on(state.apply_for_test(entries)).unwrap();
         for response in responses {
             let response = decode_response(&response).unwrap();
             assert!(
@@ -1624,7 +1628,7 @@ fn journal_cumulative_archived_bytes_can_exceed_backlog_budget() {
         let bytes = journal_archive_command(&batch);
         let decision = crate::model::objects::digest(&bytes);
         runtime
-            .block_on(state.apply(vec![
+            .block_on(state.apply_for_test(vec![
                 entry(
                     index,
                     RaftAppRequest::DecideArchive {
@@ -1828,7 +1832,7 @@ fn snapshot_mvcc_view_stays_consistent_while_new_commits_are_applied() {
     )
     .unwrap();
     runtime
-        .block_on(machine.apply(vec![
+        .block_on(machine.apply_for_test(vec![
             entry(1, initialize_base_request(identity.clone(), 512)),
             entry(
                 2,
@@ -1843,7 +1847,9 @@ fn snapshot_mvcc_view_stays_consistent_while_new_commits_are_applied() {
     let transaction = machine.database.begin_read().unwrap();
     drop(guard);
     runtime
-        .block_on(machine.apply(vec![entry(3, RaftAppRequest::Commit { request: second })]))
+        .block_on(
+            machine.apply_for_test(vec![entry(3, RaftAppRequest::Commit { request: second })]),
+        )
         .unwrap();
     let old = machine.snapshot_payload(&state, &transaction).unwrap();
     validate_snapshot_payload(&old).unwrap();

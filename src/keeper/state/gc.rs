@@ -25,7 +25,7 @@ impl PersistentStateMachine {
 
     pub(super) fn journal_gc_pending_on(
         database: &LocalStore,
-    ) -> Result<bool, StorageError<NodeId>> {
+    ) -> Result<bool, StorageError<RaftTypeConfig>> {
         let subject = ErrorSubject::StateMachine;
         let tx = database
             .begin_read()
@@ -46,7 +46,7 @@ impl PersistentStateMachine {
         database: &LocalStore,
         max_rows: usize,
         max_bytes: usize,
-    ) -> Result<bool, StorageError<NodeId>> {
+    ) -> Result<bool, StorageError<RaftTypeConfig>> {
         let subject = ErrorSubject::StateMachine;
         macro_rules! w {
             ($expr:expr) => {
@@ -162,14 +162,14 @@ impl PersistentStateMachine {
     pub(super) fn next_gc_marker(
         &self,
         definition: TableDefinition<&[u8], u64>,
-    ) -> Result<Option<GcMarker>, StorageError<NodeId>> {
+    ) -> Result<Option<GcMarker>, StorageError<RaftTypeConfig>> {
         Self::next_gc_marker_on(&self.database, definition)
     }
 
     pub(super) fn next_gc_marker_on(
         database: &LocalStore,
         definition: TableDefinition<&[u8], u64>,
-    ) -> Result<Option<GcMarker>, StorageError<NodeId>> {
+    ) -> Result<Option<GcMarker>, StorageError<RaftTypeConfig>> {
         let subject = ErrorSubject::StateMachine;
         let transaction = database
             .begin_read()
@@ -199,7 +199,7 @@ impl PersistentStateMachine {
         definition: TableDefinition<&[u8], u64>,
         key: &[u8],
         through: u64,
-    ) -> Result<bool, StorageError<NodeId>> {
+    ) -> Result<bool, StorageError<RaftTypeConfig>> {
         let table = transaction
             .open_table(definition)
             .map_err(|e| storage_error(ErrorSubject::StateMachine, ErrorVerb::Write, e))?;
@@ -213,7 +213,7 @@ impl PersistentStateMachine {
         database: &LocalStore,
         max_records: usize,
         max_bytes: usize,
-    ) -> Result<bool, StorageError<NodeId>> {
+    ) -> Result<bool, StorageError<RaftTypeConfig>> {
         if max_records == 0 || max_bytes == 0 {
             return Err(storage_error(
                 ErrorSubject::StateMachine,
@@ -314,7 +314,7 @@ impl PersistentStateMachine {
         marker: GcMarker,
         max_rows: usize,
         max_bytes: usize,
-    ) -> Result<bool, StorageError<NodeId>> {
+    ) -> Result<bool, StorageError<RaftTypeConfig>> {
         let (stream, key, floor) = marker;
         let subject = ErrorSubject::StateMachine;
         macro_rules! w {

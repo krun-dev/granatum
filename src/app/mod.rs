@@ -2,3 +2,4 @@
 mod benchmark;
 pub mod cli;
 pub mod manager;
+mod sql_http;

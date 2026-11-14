@@ -3,9 +3,9 @@ use super::*;
 impl KeeperService {
     pub(super) async fn reconcile_cluster(&self) -> Result<(), String> {
         let cluster = self.cluster.as_ref().ok_or("not a distributed node")?;
-        if self.meta_raft.metrics().borrow().current_leader == Some(self.node_id) {
+        if self.meta_raft.metrics().borrow_watched().current_leader == Some(self.node_id) {
             self.meta_raft
-                .ensure_linearizable()
+                .ensure_linearizable(ReadPolicy::ReadIndex)
                 .await
                 .map_err(|e| e.to_string())?;
         }
@@ -35,11 +35,11 @@ impl KeeperService {
                 .ready
                 .store(registered.contains_key(&id), Ordering::Release);
         }
-        if self.meta_raft.metrics().borrow().current_leader != Some(self.node_id) {
+        if self.meta_raft.metrics().borrow_watched().current_leader != Some(self.node_id) {
             return Ok(());
         }
         self.meta_raft
-            .ensure_linearizable()
+            .ensure_linearizable(ReadPolicy::ReadIndex)
             .await
             .map_err(|e| e.to_string())?;
         for seed in &cluster.config.regions {
@@ -56,7 +56,7 @@ impl KeeperService {
     ) -> Result<(), String> {
         seed.validate()?;
         self.meta_raft
-            .ensure_linearizable()
+            .ensure_linearizable(ReadPolicy::ReadIndex)
             .await
             .map_err(|e| e.to_string())?;
         let cluster = self.cluster.as_ref().ok_or("not a distributed node")?;
@@ -114,7 +114,12 @@ impl KeeperService {
             })
             .map_err(|e| e.to_string())?;
         if !raft.is_initialized().await.map_err(|e| e.to_string())? {
-            let m = self.meta_raft.metrics().borrow().membership_config.clone();
+            let m = self
+                .meta_raft
+                .metrics()
+                .borrow_watched()
+                .membership_config
+                .clone();
             let members = m
                 .membership()
                 .voter_ids()
@@ -124,7 +129,7 @@ impl KeeperService {
         }
         while raft
             .metrics()
-            .borrow()
+            .borrow_watched()
             .membership_config
             .membership()
             .nodes()
@@ -142,7 +147,12 @@ impl KeeperService {
             registered.insert(seed.storage_shard_id, seed.clone());
         }
         let mut nodes = BTreeMap::new();
-        let meta = self.meta_raft.metrics().borrow().membership_config.clone();
+        let meta = self
+            .meta_raft
+            .metrics()
+            .borrow_watched()
+            .membership_config
+            .clone();
         for (&id, node) in meta.membership().nodes() {
             nodes.insert(id, node.addr.clone());
         }
@@ -157,7 +167,7 @@ impl KeeperService {
                 registered.contains_key(&r.region_id)
                     && r.region_raft
                         .metrics()
-                        .borrow()
+                        .borrow_watched()
                         .membership_config
                         .membership()
                         .get_node(&self.node_id)
@@ -183,7 +193,7 @@ impl KeeperService {
                 .get(&id)
                 .cloned()
                 .ok_or("registered Region not open")?;
-            let m = region.region_raft.metrics().borrow().clone();
+            let m = region.region_raft.metrics().borrow_watched().clone();
             let mut region_nodes = m
                 .membership_config
                 .membership()
@@ -308,7 +318,7 @@ impl KeeperService {
         };
         let response = self
             .meta_raft
-            .client_write(encode_request(&request)?)
+            .client_write(encode_request(&request)?.into())
             .await
             .map_err(|e| e.to_string())?;
         match decode_response(&response.data)? {

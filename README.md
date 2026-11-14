@@ -2,13 +2,13 @@
 
 Granatum 用未修改的 SQLite 执行 SQL，通过 VFS 把 WAL 事务提交到 Raft Keeper，并将日志异步归档到 S3 兼容对象存储。Compute 的 MAIN 页面按固定 LSN 从缓存、Keeper 日志和对象存储读取，不保存完整本地数据库。
 
-当前提供 Rust API 和 CLI，支持多 Region、多节点 Raft、请求幂等、页面 compaction、S3-only 恢复和时间点恢复。Compute 使用分页 MAIN、节点共享页缓存、可续租 WriterSession 与持久 ReadView；远端历史 GC 受保留凭证和恢复依赖约束。HTTP SQL 服务及自动放置/在线迁移控制面尚未实现。
+当前提供 Rust API、CLI 和 SQL HTTP 服务，支持多 Region、多节点 Raft、请求幂等、页面 compaction、S3-only 恢复和时间点恢复。Compute 使用分页 MAIN、节点共享页缓存、可续租 WriterSession 与持久 ReadView；远端历史 GC 受保留凭证和恢复依赖约束。自动放置和在线迁移控制面尚未实现。
 
 ## 架构入口
 
 ```mermaid
 flowchart LR
-    A["Rust API / CLI"] --> B["Compute：SQLite + VFS"]
+    A["Rust API / CLI / HTTP"] --> B["Compute：SQLite + VFS"]
     B --> C["Keeper：Raft 持久提交 + 内存状态机"]
     C --> D["异步归档与页面合并"]
     D --> E["S3：归档日志 / Page Base / 恢复状态"]
@@ -20,6 +20,7 @@ flowchart LR
 正常 SQL 成功返回前等待 Keeper 多数派日志持久化与状态应用；不直接等待 S3。未归档积压达到上限时，Keeper 会等待后台释放容量。单 voter 部署永久丢盘，或多 voter 部署的整个 Region 副本全部丢失，只能恢复已归档的完整事务前缀。
 
 - [当前架构与存储协议](docs/sqlite-remote-storage-production-design.md)：提交、读取、WAL 轮转、归档、恢复与能力边界。
+- [SQL HTTP 接入](docs/sql-http.md)：Turso/libSQL 和 Cloudflare D1 REST 兼容接口。
 - [运行与配置](docs/operations.md)：CLI、环境变量、资源上限与验证入口。
 - [多节点 Keeper](docs/multi-node-raft.md)：启动、路由、成员变更与故障恢复。
 - [性能与剩余瓶颈](docs/performance.md)：最新实测、计时边界、待验证的优化点。
@@ -72,7 +73,7 @@ env -u S3_BUCKET GRANATUM_UNSAFE_LOCAL_NO_S3=1 \
 
 | 层 | 主要职责 |
 | --- | --- |
-| `app` | CLI、RuntimeManager、恢复导入、benchmark |
+| `app` | CLI、SQL HTTP、RuntimeManager、恢复导入、benchmark |
 | `sqlite` | SQLite FFI、连接策略、VFS、请求事务 |
 | `runtime` | Compute 状态、WAL 提交/会话同步、MAIN 视图 |
 | `keeper` | 路由/RPC、Raft、内存状态机、后台维护 |

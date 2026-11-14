@@ -17,7 +17,7 @@ fn volatile_apply_restores_only_the_checkpoint_and_preserves_shared_payloads() {
     )
     .unwrap();
     runtime
-        .block_on(state.apply(vec![
+        .block_on(state.apply_for_test(vec![
             entry(1, initialize_base_request(identity.clone(), 512)),
             entry(
                 2,
@@ -31,7 +31,7 @@ fn volatile_apply_restores_only_the_checkpoint_and_preserves_shared_payloads() {
     let payload_before = state.memory_usage().1;
     let checkpoint = std::fs::read(&path).unwrap();
     runtime
-        .block_on(state.apply(vec![entry(
+        .block_on(state.apply_for_test(vec![entry(
             3,
             RaftAppRequest::Commit {
                 request: second.clone(),
@@ -40,7 +40,7 @@ fn volatile_apply_restores_only_the_checkpoint_and_preserves_shared_payloads() {
         .unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), checkpoint);
     drop(state);
-    let mut restored =
+    let restored =
         PersistentStateMachine::open_existing(Arc::new(LocalStore::open(&path).unwrap()), 1)
             .unwrap();
     assert_eq!(
@@ -83,7 +83,9 @@ fn volatile_apply_restores_only_the_checkpoint_and_preserves_shared_payloads() {
     }
     // A real Raft node must establish a quorum-confirmed commit boundary first.
     runtime
-        .block_on(restored.apply(vec![entry(3, RaftAppRequest::Commit { request: second })]))
+        .block_on(
+            restored.apply_for_test(vec![entry(3, RaftAppRequest::Commit { request: second })]),
+        )
         .unwrap();
     assert_eq!(
         runtime

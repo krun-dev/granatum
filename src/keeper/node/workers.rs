@@ -41,7 +41,8 @@ pub(super) fn start_compactor(
                 .collect::<Vec<_>>();
             for region in regions {
                 if !region.ready.load(Ordering::Acquire)
-                    || region.region_raft.metrics().borrow().current_leader != Some(service.node_id)
+                    || region.region_raft.metrics().borrow_watched().current_leader
+                        != Some(service.node_id)
                 {
                     continue;
                 }
@@ -150,7 +151,8 @@ pub(super) fn start_archiver(
                 let region_id = region.region_id;
                 if active.contains_key(&region_id)
                     || !region.ready.load(Ordering::Acquire)
-                    || region.region_raft.metrics().borrow().current_leader != Some(service.node_id)
+                    || region.region_raft.metrics().borrow_watched().current_leader
+                        != Some(service.node_id)
                 {
                     continue;
                 }
@@ -255,7 +257,8 @@ pub(super) fn start_recovery(
                     return;
                 }
                 if !region.ready.load(Ordering::Acquire)
-                    || region.region_raft.metrics().borrow().current_leader != Some(service.node_id)
+                    || region.region_raft.metrics().borrow_watched().current_leader
+                        != Some(service.node_id)
                 {
                     continue;
                 }

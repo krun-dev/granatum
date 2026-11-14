@@ -1,0 +1,142 @@
+mod d1;
+mod hrana;
+
+use super::manager::RuntimeLease;
+use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::http::{header, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde_json::json;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use subtle::ConstantTimeEq;
+use tokio::sync::Semaphore;
+
+const MAX_REQUEST_BYTES: usize = 4 * 1024 * 1024;
+
+struct Service {
+    lease: RuntimeLease,
+    token: String,
+    sessions: hrana::Sessions,
+    d1_jobs: Arc<Semaphore>,
+    last_activity: Mutex<Instant>,
+}
+
+pub(super) fn serve(lease: RuntimeLease, listen: SocketAddr, token: String) -> Result<(), String> {
+    if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Err("GRANATUM_HTTP_TOKEN must contain a nonempty bearer token".into());
+    }
+    // Keeper and the Compute lease are initialized on the caller's thread.
+    let service = Arc::new(Service {
+        lease,
+        token,
+        sessions: hrana::Sessions::new(),
+        d1_jobs: Arc::new(Semaphore::new(32)),
+        last_activity: Mutex::new(Instant::now()),
+    });
+    let app = Router::new()
+        .route("/v2", get(|| async { StatusCode::OK }))
+        .route("/v3", get(|| async { StatusCode::OK }))
+        .route("/v2/pipeline", post(hrana::pipeline))
+        .route("/v3/pipeline", post(hrana::pipeline))
+        .route("/v3/cursor", post(hrana::cursor))
+        .route(
+            "/client/v4/accounts/{account}/d1/database/{database}/query",
+            post(d1::query),
+        )
+        .route(
+            "/client/v4/accounts/{account}/d1/database/{database}/raw",
+            post(d1::raw),
+        )
+        .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
+        .route_layer(middleware::from_fn_with_state(
+            service.clone(),
+            authenticate,
+        ))
+        .with_state(service.clone());
+
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?
+        .block_on(async move {
+            let listener = tokio::net::TcpListener::bind(listen)
+                .await
+                .map_err(|e| e.to_string())?;
+            let maintenance = Arc::downgrade(&service);
+            std::thread::Builder::new()
+                .name("granatum-sql-wal".into())
+                .spawn(move || {
+                    let mut db = None;
+                    loop {
+                        std::thread::sleep(Duration::from_millis(250));
+                        let Some(service) = maintenance.upgrade() else {
+                            break;
+                        };
+                        let idle_for = service.last_activity.lock().unwrap().elapsed();
+                        if let Err(error) = service.lease.maintain_wal(&mut db, idle_for) {
+                            eprintln!("SQL HTTP WAL maintenance: {error}");
+                        }
+                    }
+                })
+                .map_err(|e| e.to_string())?;
+            eprintln!(
+                "Granatum SQL HTTP listening on {}",
+                listener.local_addr().map_err(|e| e.to_string())?
+            );
+            axum::serve(listener, app).await.map_err(|e| e.to_string())
+        })
+}
+
+async fn authenticate(
+    State(service): State<Arc<Service>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let token = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|value| {
+            let (scheme, token) = value.to_str().ok()?.split_once(' ')?;
+            scheme.eq_ignore_ascii_case("Bearer").then_some(token)
+        });
+    if token.is_some_and(|token| bool::from(token.as_bytes().ct_eq(service.token.as_bytes()))) {
+        *service.last_activity.lock().unwrap() = Instant::now();
+        let response = next.run(request).await;
+        *service.last_activity.lock().unwrap() = Instant::now();
+        return response;
+    }
+    if request.uri().path().starts_with("/client/v4/") {
+        d1::failure(
+            StatusCode::UNAUTHORIZED,
+            10000,
+            "Authentication error".into(),
+        )
+    } else {
+        failure(
+            StatusCode::UNAUTHORIZED,
+            "AUTH_REQUIRED",
+            "Authentication error".into(),
+        )
+    }
+}
+
+fn failure(status: StatusCode, code: &str, message: String) -> Response {
+    (
+        status,
+        Json(json!({ "message": bounded_error(message), "code": code })),
+    )
+        .into_response()
+}
+
+fn bounded_error(mut message: String) -> String {
+    let mut end = message.len().min(2048);
+    while !message.is_char_boundary(end) {
+        end -= 1;
+    }
+    message.truncate(end);
+    message
+}

@@ -89,7 +89,7 @@ impl PersistentStateMachine {
         &self,
         region: &mut RegionState,
         changes: &mut StateChanges,
-        log_id: LogId<NodeId>,
+        log_id: LogId,
         bytes: Vec<u8>,
     ) -> ApplyResult<[u8; 32]> {
         let commit = ArchiveCommit::decode(&bytes).map_err(RpcError::Protocol)?;
@@ -194,7 +194,7 @@ impl PersistentStateMachine {
         &self,
         region: &mut RegionState,
         changes: &mut StateChanges,
-        log_id: LogId<NodeId>,
+        log_id: LogId,
         decision_digest: [u8; 32],
     ) -> ApplyResult<[u8; 32]> {
         if decision_digest != [0; 32] && decision_digest == region.journal.archive_commit_digest {
