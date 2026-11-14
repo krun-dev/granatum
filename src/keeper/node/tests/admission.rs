@@ -498,7 +498,7 @@ fn missing_handoff_batches_replay_from_s3_and_small_batches_keep_whole_events() 
 }
 
 #[test]
-fn successor_upload_overlaps_predecessor_without_advancing_archive_cursor() {
+fn successor_upload_survives_predecessor_publication_retry() {
     use crate::storage::objects::{ObjectStore, TestStore};
     use std::sync::mpsc::{channel, Sender};
 
@@ -506,13 +506,17 @@ fn successor_upload_overlaps_predecessor_without_advancing_archive_cursor() {
         store: TestStore,
         uploads: Sender<String>,
         gate: (Mutex<bool>, Condvar),
-        count: AtomicU64,
+        fail_publication: AtomicBool,
     }
 
     impl ObjectStore for GateStore {
         fn put_immutable(&self, key: &str, bytes: &[u8]) -> Result<(), String> {
             if key.ends_with(".segment") {
-                let first = self.count.fetch_add(1, Ordering::Relaxed) == 0;
+                let first = key
+                    .rsplit('/')
+                    .next()
+                    .unwrap()
+                    .starts_with("00000000000000000001-");
                 if first {
                     let (lock, changed) = &self.gate;
                     let _ = changed
@@ -524,6 +528,9 @@ fn successor_upload_overlaps_predecessor_without_advancing_archive_cursor() {
                 self.store.put_immutable(key, bytes)?;
                 self.uploads.send(key.into()).unwrap();
                 return Ok(());
+            }
+            if key.ends_with(".commit") && self.fail_publication.swap(false, Ordering::Relaxed) {
+                return Err("test archive publication unavailable".into());
             }
             self.store.put_immutable(key, bytes)
         }
@@ -580,7 +587,7 @@ fn successor_upload_overlaps_predecessor_without_advancing_archive_cursor() {
         store: TestStore::default(),
         uploads,
         gate: (Mutex::new(false), Condvar::new()),
-        count: AtomicU64::new(0),
+        fail_publication: AtomicBool::new(true),
     };
     std::thread::scope(|scope| {
         let worker = scope.spawn(|| {
@@ -604,10 +611,33 @@ fn successor_upload_overlaps_predecessor_without_advancing_archive_cursor() {
             .is_none();
         *store.gate.0.lock().unwrap() = true;
         store.gate.1.notify_all();
-        let final_result = worker.join().unwrap().unwrap().unwrap();
+        let error = worker.join().unwrap().unwrap_err();
         let successor = successor.expect("the next upload must finish while the first is blocked");
         assert_eq!(during.archived_seq, 0);
         assert!(unpublished);
+        assert_eq!(error, "test archive publication unavailable");
+        let pending = host.journal_state(id.storage_shard_id).unwrap();
+        assert!(pending.pending.is_some());
+        assert_eq!(pending.archived_seq, 0);
+        assert_eq!(pending.unarchived_bytes, during.unarchived_bytes);
+        assert!(store
+            .store
+            .read_optional(
+                &namespace.commit_key(2).unwrap(),
+                crate::formats::journal::MAX_COMMIT_BYTES
+            )
+            .unwrap()
+            .is_none());
+
+        let first = host
+            .archive_journal(namespace.clone(), &store)
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.revision, 1);
+        let final_result = host
+            .archive_journal(namespace.clone(), &store)
+            .unwrap()
+            .unwrap();
         assert_eq!(final_result.revision, 2);
         assert_eq!(final_result.segment.key, successor);
         let mut previous = [0; 32];
