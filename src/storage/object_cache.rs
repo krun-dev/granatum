@@ -3,7 +3,7 @@
 //! One cold download is admitted at a time. Hits do not take the download lock;
 //! waiters recheck residency before fetching. This bounds both GET concurrency
 //! and transient memory to one Bundle (it is not a requests/second limiter).
-use crate::model::objects::{digest, Fingerprint, ObjectRef};
+use crate::model::objects::{Fingerprint, ObjectRef};
 use crate::storage::objects::ObjectStore;
 use crate::support::path_safety::reject_symlink_components;
 use std::collections::VecDeque;
@@ -11,7 +11,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Condvar, Mutex};
 
 pub(crate) const MAX_OBJECT_BYTES: u64 = 64 * 1024 * 1024 + 64;
 const MAX_ENTRIES: usize = 4096;
@@ -36,13 +36,65 @@ pub struct CacheStats {
     pub install_failures: u64,
     pub resident_bytes: u64,
 }
+#[derive(Default)]
+struct DownloadProgress {
+    file: Option<File>,
+    bytes: u64,
+    result: Option<Result<(), String>>,
+}
+
+struct Download {
+    name: String,
+    progress: Mutex<DownloadProgress>,
+    changed: Condvar,
+}
+
+impl Download {
+    fn read(
+        &self,
+        offset: u64,
+        length: u64,
+        checksum: Option<[u8; 16]>,
+    ) -> Result<Vec<u8>, String> {
+        let mut progress = self.progress.lock().unwrap();
+        loop {
+            if checksum.is_some() && progress.bytes >= offset + length {
+                break;
+            }
+            if let Some(result) = &progress.result {
+                result.clone()?;
+                break;
+            }
+            progress = self.changed.wait(progress).unwrap();
+        }
+        let file = progress
+            .file
+            .as_mut()
+            .ok_or("missing object download file")?;
+        file.seek(SeekFrom::Start(offset))
+            .map_err(|e| e.to_string())?;
+        let mut bytes = vec![0; length as usize];
+        file.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+        if checksum.is_some_and(|expected| crate::model::objects::checksum(&bytes) != expected) {
+            return Err("Page Bundle chunk digest mismatch".into());
+        }
+        Ok(bytes)
+    }
+}
+
+#[derive(Default)]
+struct DownloadSlot {
+    active: Mutex<Option<Arc<Download>>>,
+    available: Condvar,
+}
+
 pub struct ObjectCache {
     root: PathBuf,
     namespace: String,
     capacity: u64,
     max_object_bytes: u64,
     state: Mutex<State>,
-    download: Mutex<()>,
+    download: Arc<DownloadSlot>,
     _owner: File,
     hits: AtomicU64,
     downloads: AtomicU64,
@@ -119,7 +171,7 @@ impl ObjectCache {
             capacity,
             max_object_bytes,
             state: Mutex::new(State { entries, bytes }),
-            download: Mutex::new(()),
+            download: Arc::default(),
             _owner: owner,
             hits: AtomicU64::new(0),
             downloads: AtomicU64::new(0),
@@ -194,9 +246,12 @@ impl ObjectCache {
         if !self.fits(object) || bytes.len() as u64 != object.size {
             return;
         }
-        let Ok(_install) = self.download.try_lock() else {
+        let Ok(install) = self.download.active.try_lock() else {
             return;
         };
+        if install.is_some() {
+            return;
+        }
         let name = self.name(object);
         if self
             .state
@@ -322,11 +377,12 @@ impl ObjectCache {
         }
     }
     pub fn read(
-        &self,
-        store: &dyn ObjectStore,
+        self: &Arc<Self>,
+        store: Arc<dyn ObjectStore>,
         object: &ObjectRef,
         offset: u64,
         length: u64,
+        checksum: Option<[u8; 16]>,
     ) -> Result<Vec<u8>, String> {
         if !self.accepts(object)
             || length == 0
@@ -340,136 +396,141 @@ impl ObjectCache {
         if let Some(bytes) = self.cached(object, &name, offset, length)? {
             return Ok(bytes);
         }
-        let _download = self.download.lock().unwrap_or_else(|e| e.into_inner());
-        if !self.accepts(object) {
-            return Err("object cache disabled after a disk install failure".into());
+        let mut slot = self.download.active.lock().unwrap();
+        let transfer = loop {
+            if !self.accepts(object) {
+                return Err("object cache disabled after a disk install failure".into());
+            }
+            if let Some(bytes) = self.cached(object, &name, offset, length)? {
+                return Ok(bytes);
+            }
+            match slot.as_ref() {
+                Some(transfer) if transfer.name == name => break transfer.clone(),
+                Some(_) => slot = self.download.available.wait(slot).unwrap(),
+                None => {
+                    let transfer = Arc::new(Download {
+                        name,
+                        progress: Mutex::default(),
+                        changed: Condvar::new(),
+                    });
+                    *slot = Some(transfer.clone());
+                    let (cache, job, object) = (self.clone(), transfer.clone(), object.clone());
+                    if let Err(error) = std::thread::Builder::new()
+                        .name("base-object-download".into())
+                        .spawn(move || cache.download_object(store.as_ref(), &object, &job))
+                    {
+                        *slot = None;
+                        self.download.available.notify_all();
+                        return Err(format!("start object download: {error}"));
+                    }
+                    break transfer;
+                }
+            }
+        };
+        drop(slot);
+        transfer.read(offset, length, checksum)
+    }
+
+    fn download_object(
+        self: Arc<Self>,
+        store: &dyn ObjectStore,
+        object: &ObjectRef,
+        job: &Download,
+    ) {
+        let temp = self.root.join(job.name.replace(".blob", ".part"));
+        let result = self.fill_object(store, object, job, &temp);
+        if result.is_err() {
+            let _ = fs::remove_file(&temp);
         }
-        if let Some(bytes) = self.cached(object, &name, offset, length)? {
-            return Ok(bytes);
-        }
+        let download = self.download.clone();
+        // Release the worker's cache ownership before waking teardown callers.
+        drop(self);
+        let mut slot = download.active.lock().unwrap();
+        job.progress.lock().unwrap().result = Some(result);
+        *slot = None;
+        download.available.notify_all();
+        job.changed.notify_all();
+    }
+
+    fn fill_object(
+        &self,
+        store: &dyn ObjectStore,
+        object: &ObjectRef,
+        job: &Download,
+        temp: &Path,
+    ) -> Result<(), String> {
         self.make_room(&mut self.state.lock().unwrap(), object.size)?;
+        let disk_error = |error: std::io::Error| {
+            self.install_failures.fetch_add(1, Ordering::Relaxed);
+            error.to_string()
+        };
+        let mut file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(temp)
+            .map_err(disk_error)?;
+        job.progress.lock().unwrap().file = Some(File::open(temp).map_err(disk_error)?);
         self.downloads.fetch_add(1, Ordering::Relaxed);
-        // Stream the whole object into a .part file. The requested range is
-        // served as soon as its bytes (and their CRC links) have landed; the
-        // remainder continues in the same download slot and installs
-        // atomically. A failed tail leaves nothing published and the caller
-        // still holds its verified range bytes.
-        let temp = self.root.join(name.replace(".blob", ".part"));
         let mut hasher = Fingerprint::new();
-        let mut checksums: Vec<[u8; 16]> = Vec::new();
-        let mut block: Vec<u8> = Vec::with_capacity(65536);
-        let mut downloaded: u64 = 0;
-        let range_end = offset + length;
-        let mut early: Option<Vec<u8>> = None;
-        // A pre-existing .part is never valid residency: its presence simulates
-        // or proves an install fault. Download into memory only, serve the
-        // requested range, and disable whole-object residency afterwards.
-        if temp.exists() {
-            self.install_failures.fetch_add(1, Ordering::Relaxed);
-            let mut all = Vec::with_capacity(object.size as usize);
-            store.stream_immutable(object, &mut |chunk| {
-                all.extend_from_slice(chunk);
-                Ok(())
-            })?;
-            self.download_bytes
-                .fetch_add(all.len() as u64, Ordering::Relaxed);
-            if all.len() as u64 != object.size || digest(&all) != object.digest {
-                return Err("downloaded object size/digest mismatch".into());
+        let mut checksums = Vec::new();
+        let mut block = Vec::with_capacity(65536);
+        let mut written = 0;
+        store.stream_immutable(object, &mut |chunk| {
+            if chunk.len() as u64 > object.size - written - block.len() as u64 {
+                return Err("oversize object download".into());
             }
-            return Ok(all[offset as usize..(offset + length) as usize].to_vec());
-        }
-        let download_result = (|| -> Result<(), String> {
-            let mut file = OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .read(true)
-                .open(&temp)
-                .map_err(|e| e.to_string())?;
-            store.stream_immutable(object, &mut |chunk| {
-                hasher.update(chunk);
-                block.extend_from_slice(chunk);
-                while block.len() >= 65536 {
+            hasher.update(chunk);
+            for bytes in chunk.chunks(65536) {
+                block.extend_from_slice(bytes);
+                if block.len() >= 65536 {
                     checksums.push(crate::model::objects::checksum(&block[..65536]));
-                    file.write_all(&block[..65536]).map_err(|e| e.to_string())?;
-                    file.flush().map_err(|e| e.to_string())?;
+                    file.write_all(&block[..65536]).map_err(disk_error)?;
                     block.drain(..65536);
-                    downloaded += 65536;
+                    written += 65536;
                 }
-                self.download_bytes
-                    .fetch_add(chunk.len() as u64, Ordering::Relaxed);
-                if early.is_none() && downloaded >= range_end {
-                    // The requested range is fully on disk; read it through a
-                    // separate handle so the writer's cursor is untouched.
-                    // These bytes came from the same stream that will be
-                    // digest-verified before residency is published.
-                    let mut reader = OpenOptions::new()
-                        .read(true)
-                        .open(&temp)
-                        .map_err(|e| e.to_string())?;
-                    use std::io::{Read, Seek, SeekFrom};
-                    reader
-                        .seek(SeekFrom::Start(offset))
-                        .map_err(|e| e.to_string())?;
-                    let mut bytes = vec![0u8; length as usize];
-                    reader.read_exact(&mut bytes).map_err(|e| e.to_string())?;
-                    early = Some(bytes);
-                }
-                Ok(())
-            })?;
-            if !block.is_empty() {
-                checksums.push(crate::model::objects::checksum(&block));
-                file.write_all(&block).map_err(|e| e.to_string())?;
-                downloaded += block.len() as u64;
-                block.clear();
+            }
+            self.download_bytes
+                .fetch_add(chunk.len() as u64, Ordering::Relaxed);
+            // Readers with a trusted Page Index checksum may use this prefix.
+            let mut progress = job.progress.lock().unwrap();
+            if written > progress.bytes {
+                progress.bytes = written;
+                job.changed.notify_all();
             }
             Ok(())
-        })();
-        let tail_ok = downloaded == object.size && hasher.finalize() == object.digest;
-        if !tail_ok {
-            let _ = fs::remove_file(&temp);
-            if let Some(bytes) = early {
-                // The served range carried its own CRC links; the mismatching
-                // tail is discarded and nothing stays resident.
-                return Ok(bytes);
-            }
-            return match download_result {
-                Err(error) => Err(format!("object download failed: {error}")),
-                Ok(()) => Err("downloaded object size/digest mismatch".into()),
-            };
+        })?;
+        if written + block.len() as u64 != object.size || hasher.finalize() != object.digest {
+            return Err("downloaded object size/digest mismatch".into());
         }
-        let install = (|| -> std::io::Result<()> {
-            let file = OpenOptions::new().write(true).open(&temp)?;
-            file.sync_all()?;
-            fs::rename(&temp, self.root.join(&name))?;
-            File::open(&self.root)?.sync_all()?;
-            Ok(())
-        })();
-        if install.is_err() {
-            let _ = fs::remove_file(&temp);
-            let _ = fs::remove_file(self.root.join(&name));
-            self.install_failures.fetch_add(1, Ordering::Relaxed);
-            if let Some(bytes) = early {
-                return Ok(bytes);
-            }
-            return Err("object cache install failed".into());
+        if !block.is_empty() {
+            checksums.push(crate::model::objects::checksum(&block));
+            file.write_all(&block).map_err(disk_error)?;
         }
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        file.sync_all().map_err(disk_error)?;
+        fs::rename(temp, self.root.join(&job.name)).map_err(disk_error)?;
+        if let Err(error) = File::open(&self.root).and_then(|dir| dir.sync_all()) {
+            let _ = fs::remove_file(self.root.join(&job.name));
+            return Err(disk_error(error));
+        }
+        let mut state = self.state.lock().unwrap();
         state.bytes += object.size;
         state.entries.push_back(Entry {
-            name: name.clone(),
+            name: job.name.clone(),
             size: object.size,
             checksums: Some(checksums),
         });
-        drop(state);
-        if let Some(bytes) = early {
-            return Ok(bytes);
-        }
-        // The request covered the object tail: serve from the installed entry.
-        if let Some(bytes) = self.cached(object, &name, offset, length)? {
-            return Ok(bytes);
-        }
-        Err("freshly installed object is missing".into())
+        Ok(())
     }
+    pub(super) fn wait_for_download(&self) {
+        let slot = self.download.active.lock().unwrap();
+        drop(
+            self.download
+                .available
+                .wait_while(slot, |job| job.is_some())
+                .unwrap(),
+        );
+    }
+
     pub fn stats(&self) -> CacheStats {
         CacheStats {
             hits: self.hits.load(Ordering::Relaxed),

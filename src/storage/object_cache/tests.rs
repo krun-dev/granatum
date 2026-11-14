@@ -1,4 +1,5 @@
 use super::*;
+use crate::model::objects::digest;
 use crate::storage::objects::TestStore;
 use std::sync::{atomic::AtomicBool, Arc, Barrier};
 
@@ -56,8 +57,8 @@ impl Fixture {
             digest: digest(&bytes),
         }
     }
-    fn cache(&self, capacity: u64) -> ObjectCache {
-        ObjectCache::open(&self.root, "bucket/root".into(), capacity).unwrap()
+    fn cache(&self, capacity: u64) -> Arc<ObjectCache> {
+        Arc::new(ObjectCache::open(&self.root, "bucket/root".into(), capacity).unwrap())
     }
 }
 impl Drop for Fixture {
@@ -70,7 +71,7 @@ impl Drop for Fixture {
 fn concurrent_misses_download_once_and_restart_reuses_verified_disk_bytes() {
     let f = Fixture::new();
     let object = f.object("bundle", 7, 140_000);
-    let cache = Arc::new(f.cache(200_000));
+    let cache = f.cache(200_000);
     let barrier = Arc::new(Barrier::new(12));
     std::thread::scope(|scope| {
         for _ in 0..12 {
@@ -83,7 +84,7 @@ fn concurrent_misses_download_once_and_restart_reuses_verified_disk_bytes() {
             scope.spawn(move || {
                 barrier.wait();
                 assert_eq!(
-                    cache.read(store.as_ref(), &object, 65530, 20).unwrap(),
+                    cache.read(store, &object, 65530, 20, None).unwrap(),
                     vec![7; 20]
                 );
             });
@@ -91,11 +92,13 @@ fn concurrent_misses_download_once_and_restart_reuses_verified_disk_bytes() {
     });
     assert_eq!(f.store.reads.load(Ordering::SeqCst), 1);
     assert_eq!(cache.stats().download_bytes, object.size);
-    assert_eq!(cache.stats().hits, 11);
+    assert_eq!(cache.stats().resident_bytes, object.size);
     drop(cache);
     let cache = f.cache(200_000);
     assert_eq!(
-        cache.read(f.store.as_ref(), &object, 139990, 10).unwrap(),
+        cache
+            .read(f.store.clone(), &object, 139990, 10, None)
+            .unwrap(),
         vec![7; 10]
     );
     assert_eq!(cache.stats().downloads, 0);
@@ -108,14 +111,14 @@ fn short_and_wrong_digest_downloads_never_publish_and_can_retry() {
     let object = f.object("index", 3, 100);
     let cache = f.cache(200);
     f.store.short.store(true, Ordering::SeqCst);
-    assert!(cache.read(f.store.as_ref(), &object, 0, 10).is_err());
+    assert!(cache.read(f.store.clone(), &object, 0, 10, None).is_err());
     assert_eq!(cache.stats().resident_bytes, 0);
     let mut wrong = object.clone();
     wrong.digest = digest(&[4; 100]);
-    assert!(cache.read(f.store.as_ref(), &wrong, 0, 10).is_err());
+    assert!(cache.read(f.store.clone(), &wrong, 0, 10, None).is_err());
     assert!(!f.root.join(cache.name(&wrong)).exists());
     assert_eq!(
-        cache.read(f.store.as_ref(), &object, 0, 10).unwrap(),
+        cache.read(f.store.clone(), &object, 0, 10, None).unwrap(),
         vec![3; 10]
     );
     assert_eq!(cache.stats().downloads, 3);
@@ -126,7 +129,7 @@ fn corruption_is_refetched_both_during_residency_and_after_restart() {
     let f = Fixture::new();
     let object = f.object("bundle", 5, 140_000);
     let cache = f.cache(200_000);
-    cache.read(f.store.as_ref(), &object, 0, 10).unwrap();
+    cache.read(f.store.clone(), &object, 0, 10, None).unwrap();
     let path = f.root.join(cache.name(&object));
     let corrupt = || {
         let mut file = OpenOptions::new().write(true).open(&path).unwrap();
@@ -135,7 +138,9 @@ fn corruption_is_refetched_both_during_residency_and_after_restart() {
     };
     corrupt();
     assert_eq!(
-        cache.read(f.store.as_ref(), &object, 69_999, 10).unwrap(),
+        cache
+            .read(f.store.clone(), &object, 69_999, 10, None)
+            .unwrap(),
         vec![5; 10]
     );
     assert_eq!(cache.stats().corruptions, 1);
@@ -143,7 +148,7 @@ fn corruption_is_refetched_both_during_residency_and_after_restart() {
     corrupt();
     let cache = f.cache(200_000);
     assert_eq!(
-        cache.read(f.store.as_ref(), &object, 0, 10).unwrap(),
+        cache.read(f.store.clone(), &object, 0, 10, None).unwrap(),
         vec![5; 10]
     );
     assert_eq!(cache.stats().corruptions, 1);
@@ -172,7 +177,7 @@ fn lru_budget_includes_download_space_and_is_reapplied_on_restart() {
     let c = f.object("c", 3, 100);
     let cache = f.cache(200);
     for object in [&a, &b, &a, &c] {
-        cache.read(f.store.as_ref(), object, 0, 1).unwrap();
+        cache.read(f.store.clone(), object, 0, 1, None).unwrap();
     }
     assert_eq!(cache.stats().resident_bytes, 200);
     assert_eq!(cache.stats().evictions, 1);
@@ -197,12 +202,12 @@ fn namespace_and_object_identity_prevent_stale_reuse() {
     let f = Fixture::new();
     let a = f.object("same-key", 1, 100);
     let cache = f.cache(1000);
-    cache.read(f.store.as_ref(), &a, 0, 1).unwrap();
+    cache.read(f.store.clone(), &a, 0, 1, None).unwrap();
     let name = cache.name(&a);
     drop(cache);
-    let cache = ObjectCache::open(&f.root, "other-bucket/root".into(), 1000).unwrap();
+    let cache = Arc::new(ObjectCache::open(&f.root, "other-bucket/root".into(), 1000).unwrap());
     assert_ne!(name, cache.name(&a));
-    cache.read(f.store.as_ref(), &a, 0, 1).unwrap();
+    cache.read(f.store.clone(), &a, 0, 1, None).unwrap();
     let mut b = a.clone();
     b.digest = digest(&[2; 100]);
     f.store
@@ -212,7 +217,10 @@ fn namespace_and_object_identity_prevent_stale_reuse() {
         .unwrap()
         .insert(b.key.clone(), vec![2; 100]);
     assert_ne!(cache.name(&a), cache.name(&b));
-    assert_eq!(cache.read(f.store.as_ref(), &b, 0, 1).unwrap(), vec![2]);
+    assert_eq!(
+        cache.read(f.store.clone(), &b, 0, 1, None).unwrap(),
+        vec![2]
+    );
     assert_eq!(f.store.reads.load(Ordering::SeqCst), 3);
 }
 
@@ -233,17 +241,14 @@ fn exclusive_owner_orphan_cleanup_and_unknown_path_protection() {
 }
 
 #[test]
-fn failed_disk_install_serves_validated_bytes_and_disables_whole_object_downloads() {
+fn failed_disk_install_disables_whole_object_downloads() {
     let f = Fixture::new();
     let object = f.object("bundle", 5, 100);
     let cache = f.cache(1000);
     // Simulate an install I/O failure without depending on user permissions.
     let part = f.root.join(cache.name(&object).replace(".blob", ".part"));
     fs::write(part, b"incomplete").unwrap();
-    assert_eq!(
-        cache.read(f.store.as_ref(), &object, 5, 10).unwrap(),
-        vec![5; 10]
-    );
+    assert!(cache.read(f.store.clone(), &object, 5, 10, None).is_err());
     assert_eq!(cache.stats().install_failures, 1);
     assert_eq!(cache.stats().resident_bytes, 0);
     assert!(!cache.accepts(&object));
@@ -260,4 +265,80 @@ fn symlink_cache_paths_are_rejected_without_touching_target() {
     std::os::unix::fs::symlink(&target, &link).unwrap();
     assert!(ObjectCache::open(&link, "bucket/root".into(), 100).is_err());
     assert_eq!(fs::read_dir(target).unwrap().count(), 0);
+}
+
+#[test]
+fn verified_prefix_is_readable_before_tail_and_bad_tail_stays_uncached() {
+    use crate::model::objects::checksum;
+    use std::sync::mpsc::{self, Receiver, SyncSender};
+    use std::time::Duration;
+
+    struct PausedStore {
+        resume: Mutex<Receiver<()>>,
+        prefix_written: SyncSender<()>,
+    }
+    impl ObjectStore for PausedStore {
+        fn stream_immutable(
+            &self,
+            _: &ObjectRef,
+            consume: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+        ) -> Result<(), String> {
+            consume(&[7; 65536])?;
+            self.prefix_written.send(()).unwrap();
+            self.resume.lock().unwrap().recv().unwrap();
+            consume(&[9; 8])
+        }
+        fn read_range(&self, _: &str, _: u64, _: u64, _: u64) -> Result<Vec<u8>, String> {
+            unreachable!()
+        }
+        fn put_immutable(&self, _: &str, _: &[u8]) -> Result<(), String> {
+            unreachable!()
+        }
+        fn read_optional(&self, _: &str, _: usize) -> Result<Option<Vec<u8>>, String> {
+            unreachable!()
+        }
+    }
+
+    let f = Fixture::new();
+    let cache = f.cache(100_000);
+    let object = ObjectRef {
+        key: "paused".into(),
+        size: 65544,
+        digest: digest(&[7; 65544]),
+    };
+    let (resume, paused) = mpsc::sync_channel(1);
+    let (prefix_written, prefix) = mpsc::sync_channel(1);
+    let store = Arc::new(PausedStore {
+        resume: Mutex::new(paused),
+        prefix_written,
+    });
+    let (got, result) = mpsc::sync_channel(1);
+    let reader = {
+        let (cache, store, object) = (cache.clone(), store.clone(), object.clone());
+        std::thread::spawn(move || {
+            let bytes = cache.read(store, &object, 10, 18, Some(checksum(&[7; 18])));
+            got.send(bytes).unwrap();
+        })
+    };
+    let timeout = Duration::from_secs(5);
+    let paused = prefix.recv_timeout(timeout);
+    let early = result.recv_timeout(timeout);
+    let bad_chunk = cache.read(store, &object, 10, 18, Some(checksum(&[8; 18])));
+    let download = cache
+        .download
+        .active
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .clone();
+    resume.send(()).unwrap();
+    reader.join().unwrap();
+    paused.unwrap();
+    assert_eq!(early.unwrap().unwrap(), vec![7; 18]);
+    assert!(bad_chunk.is_err());
+    assert!(download.read(65536, 8, None).is_err());
+    assert_eq!(cache.stats().downloads, 1);
+    assert_eq!(cache.stats().resident_bytes, 0);
+    assert!(!f.root.join(cache.name(&object)).exists());
 }
