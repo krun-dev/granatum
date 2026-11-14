@@ -68,7 +68,15 @@ pub struct BaseReader {
     requests: AtomicU64,
     bytes: AtomicU64,
     hits: AtomicU64,
-    disk: Option<super::object_cache::ObjectCache>,
+    disk: Option<Arc<super::object_cache::ObjectCache>>,
+}
+
+impl Drop for BaseReader {
+    fn drop(&mut self) {
+        if let Some(disk) = &self.disk {
+            disk.wait_for_download();
+        }
+    }
 }
 
 impl BaseReader {
@@ -102,9 +110,9 @@ impl BaseReader {
         namespace: String,
         capacity: u64,
     ) -> Result<Self, String> {
-        self.disk = Some(super::object_cache::ObjectCache::open(
+        self.disk = Some(Arc::new(super::object_cache::ObjectCache::open(
             root, namespace, capacity,
-        )?);
+        )?));
         Ok(self)
     }
     pub(crate) fn disk_stats(&self) -> super::object_cache::CacheStats {
@@ -114,10 +122,16 @@ impl BaseReader {
             .unwrap_or_default()
     }
 
-    fn read(&self, object: &ObjectRef, offset: u64, length: u64) -> Result<Vec<u8>, String> {
+    fn read(
+        &self,
+        object: &ObjectRef,
+        offset: u64,
+        length: u64,
+        checksum: Option<[u8; 16]>,
+    ) -> Result<Vec<u8>, String> {
         if let Some(disk) = &self.disk {
             if disk.accepts(object) {
-                match disk.read(self.store.as_ref(), object, offset, length) {
+                match disk.read(self.store.clone(), object, offset, length, checksum) {
                     Ok(bytes) => return Ok(bytes),
                     Err(_) if !disk.accepts(object) => {}
                     Err(error) => return Err(error),
@@ -164,7 +178,7 @@ impl BaseReader {
                 db_id: key.db_id.to_owned(),
             })
             .or_try_insert_with(|| {
-                let bytes = self.read(&entry.object, 0, entry.object.size)?;
+                let bytes = self.read(&entry.object, 0, entry.object.size, None)?;
                 if bytes.len() as u64 != entry.object.size || digest(&bytes) != entry.object.digest
                 {
                     return Err("Page Index size/digest mismatch".into());
@@ -215,7 +229,7 @@ impl BaseReader {
         // (and the OS page cache beneath it); a second in-memory block copy
         // only duplicated that path.
         let length = chunk.count as u64 * PAGE_BYTES as u64;
-        let bytes = self.read(&chunk.bundle, chunk.offset, length)?;
+        let bytes = self.read(&chunk.bundle, chunk.offset, length, Some(chunk.checksum))?;
         if bytes.len() as u64 != length || crate::model::objects::checksum(&bytes) != chunk.checksum
         {
             return Err("Page Bundle chunk size/digest mismatch".into());
@@ -262,7 +276,12 @@ impl BaseReader {
         let mut out: Vec<Option<Vec<u8>>> = vec![None; pages.len()];
         for batch in batches {
             let length = batch.chunk.count as u64 * PAGE_BYTES as u64;
-            let bytes = self.read(&batch.chunk.bundle, batch.chunk.offset, length)?;
+            let bytes = self.read(
+                &batch.chunk.bundle,
+                batch.chunk.offset,
+                length,
+                Some(batch.chunk.checksum),
+            )?;
             if bytes.len() as u64 != length
                 || crate::model::objects::checksum(&bytes) != batch.chunk.checksum
             {
