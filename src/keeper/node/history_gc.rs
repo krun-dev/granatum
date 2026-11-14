@@ -53,7 +53,13 @@ pub(super) fn collect_history(
         {
             break;
         }
-        archive_region(service, handle, namespace.clone(), store)?;
+        archive_region(
+            service,
+            handle,
+            namespace.clone(),
+            store,
+            archive::ArchiveMode::One,
+        )?;
     }
     recovery::update_recovery_root(&region, handle, store, namespace, true)?;
     crate::support::failpoint::crash("history-gc-after-recovery-root");

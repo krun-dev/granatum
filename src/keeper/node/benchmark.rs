@@ -77,6 +77,7 @@ impl KeeperService {
                     &self.handle,
                     namespace.clone(),
                     reader.object_store().as_ref(),
+                    archive::ArchiveMode::One,
                 )
                 .map_err(RpcError::OutcomeUnknown)?
                 .is_some()

@@ -101,6 +101,7 @@ impl ClusterRuntime {
             journal_maintenance,
             ready: AtomicBool::new(false),
             archive_lock: Mutex::new(()),
+            archive_publish_lock: Mutex::new(()),
             recovery_cache: Mutex::new(None),
             recovery_lock: Mutex::new(()),
             recovery_queue: Mutex::new(recovery::RecoveryQueue::default()),

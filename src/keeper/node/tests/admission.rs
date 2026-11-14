@@ -496,3 +496,138 @@ fn missing_handoff_batches_replay_from_s3_and_small_batches_keep_whole_events() 
     drop(host);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn successor_upload_overlaps_predecessor_without_advancing_archive_cursor() {
+    use crate::storage::objects::{ObjectStore, TestStore};
+    use std::sync::mpsc::{channel, Sender};
+
+    struct GateStore {
+        store: TestStore,
+        uploads: Sender<String>,
+        gate: (Mutex<bool>, Condvar),
+        count: AtomicU64,
+    }
+
+    impl ObjectStore for GateStore {
+        fn put_immutable(&self, key: &str, bytes: &[u8]) -> Result<(), String> {
+            if key.ends_with(".segment") {
+                let first = self.count.fetch_add(1, Ordering::Relaxed) == 0;
+                if first {
+                    let (lock, changed) = &self.gate;
+                    let _ = changed
+                        .wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(15), |open| {
+                            !*open
+                        })
+                        .unwrap();
+                }
+                self.store.put_immutable(key, bytes)?;
+                self.uploads.send(key.into()).unwrap();
+                return Ok(());
+            }
+            self.store.put_immutable(key, bytes)
+        }
+
+        fn read_optional(&self, key: &str, max: usize) -> Result<Option<Vec<u8>>, String> {
+            self.store.read_optional(key, max)
+        }
+
+        fn read_range(
+            &self,
+            key: &str,
+            size: u64,
+            offset: u64,
+            len: u64,
+        ) -> Result<Vec<u8>, String> {
+            self.store.read_range(key, size, offset, len)
+        }
+    }
+
+    let root = test_root();
+    let id = identity();
+    let second = WalIdentityV1 {
+        db_id: "second".into(),
+        ..id.clone()
+    };
+    let host = KeeperHost::start(
+        &root,
+        "keeper-node-test".into(),
+        id.clone(),
+        KeeperInitialization::New,
+    )
+    .unwrap();
+    for id in [&id, &second] {
+        initialize_indexed_stream(&host, id);
+        let record = crate::model::protocol::tests::page_batch_record(id.clone(), 8704);
+        let request = AppendCommitRequest::new(
+            id.storage_shard_id,
+            id.placement_epoch,
+            1,
+            0,
+            1,
+            record.request_id,
+            record.request_digest,
+            record.encode().unwrap(),
+        )
+        .unwrap();
+        TcpKeeperTransport::default()
+            .append_commit(host.endpoint(), &request)
+            .unwrap();
+    }
+    let namespace = indexed_namespace(&id);
+    let (uploads, started) = channel();
+    let store = GateStore {
+        store: TestStore::default(),
+        uploads,
+        gate: (Mutex::new(false), Condvar::new()),
+        count: AtomicU64::new(0),
+    };
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            archive::archive_region(
+                &host.service,
+                &host.service.handle,
+                namespace.clone(),
+                &store,
+                archive::ArchiveMode::Pipeline,
+            )
+        });
+        let successor = started.recv_timeout(Duration::from_secs(5));
+        let during = host.journal_state(id.storage_shard_id).unwrap();
+        let unpublished = store
+            .store
+            .read_optional(
+                &namespace.commit_key(1).unwrap(),
+                crate::formats::journal::MAX_COMMIT_BYTES,
+            )
+            .unwrap()
+            .is_none();
+        *store.gate.0.lock().unwrap() = true;
+        store.gate.1.notify_all();
+        let final_result = worker.join().unwrap().unwrap().unwrap();
+        let successor = successor.expect("the next upload must finish while the first is blocked");
+        assert_eq!(during.archived_seq, 0);
+        assert!(unpublished);
+        assert_eq!(final_result.revision, 2);
+        assert_eq!(final_result.segment.key, successor);
+        let mut previous = [0; 32];
+        let mut sequence = 0;
+        for revision in 1..=final_result.revision {
+            let key = namespace.commit_key(revision).unwrap();
+            let bytes = store
+                .read_optional(&key, crate::formats::journal::MAX_COMMIT_BYTES)
+                .unwrap()
+                .unwrap();
+            let commit = crate::formats::journal::ArchiveCommit::decode(&bytes).unwrap();
+            assert_eq!(commit.previous_segment_digest, previous);
+            assert_eq!(commit.first_seq, sequence + 1);
+            previous = commit.segment.digest;
+            sequence = commit.last_seq;
+        }
+        let finished = host.journal_state(id.storage_shard_id).unwrap();
+        assert_eq!(sequence, finished.region_seq);
+        assert_eq!(finished.unarchived_bytes, 0);
+    });
+    drop(host);
+    fs::remove_dir_all(root).unwrap();
+}

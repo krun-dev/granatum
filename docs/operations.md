@@ -76,6 +76,8 @@
 
 代码来源：[Runtime 配额](../src/runtime/engine/config.rs)、[Manager 字段](../src/app/manager.rs)、[Keeper worker 配置](../src/keeper/node/config.rs)。
 
+后台归档每个活跃 Region 最多预备两个连续 Segment。当前批上传时可以构建并上传下一批。Segment 保留前一批摘要，单 Region 的 Raft Decide、元数据发布和 Confirm 仍按连续前缀推进。只有已确认的批次释放写入准入额度。Keeper 最多并行处理两个活跃 Region，未归档容量及单批大小配置沿用原值。
+
 ## 缓存、TEMP 与固定限制
 
 当前使用有界整对象缓存与 Range 缓存。旧 fast-window 实验的 `GRANATUM_BASE_FAST_WINDOW_BYTES` / `GRANATUM_BASE_FAST_GETS_PER_SECOND` 已无生产实现，不能作为当前配置；空统计占位 `archive_reads.fast_cache` 也已删除。实验记录仅保留在[历史报告](../benchmarks/2026-11-05-fast-path/README.md)。

@@ -26,6 +26,16 @@ impl PersistentStateMachine {
         &self,
         target: usize,
     ) -> Result<JournalBatch, RpcError> {
+        self.journal_batch_after(target, None).await
+    }
+
+    /// Read the next contiguous batch after a staged or confirmed sequence.
+    /// Publication always checks the actual Raft cursor before advancing it.
+    pub(crate) async fn journal_batch_after(
+        &self,
+        target: usize,
+        after: Option<u64>,
+    ) -> Result<JournalBatch, RpcError> {
         if target == 0 || target > journal::TARGET_SEGMENT_BYTES {
             return Err(RpcError::Protocol("invalid archive batch target".into()));
         }
@@ -36,7 +46,14 @@ impl PersistentStateMachine {
             ));
         };
         let journal_state = region.journal.clone();
-        if journal_state.pending.is_some() {
+        if after
+            .is_some_and(|seq| seq < journal_state.archived_seq || seq > journal_state.region_seq)
+        {
+            return Err(RpcError::Protocol(
+                "archive batch starts outside the live journal".into(),
+            ));
+        }
+        if after.is_none() && journal_state.pending.is_some() {
             return Ok(JournalBatch {
                 state: journal_state,
                 events: Vec::new(),
@@ -49,8 +66,8 @@ impl PersistentStateMachine {
         let table = tx
             .open_table(JOURNAL_TABLE)
             .map_err(|e| RpcError::Protocol(e.to_string()))?;
-        let first = journal_state
-            .archived_seq
+        let first = after
+            .unwrap_or(journal_state.archived_seq)
             .checked_add(1)
             .ok_or_else(|| RpcError::Protocol("journal sequence overflow".into()))?;
         let mut events = Vec::new();

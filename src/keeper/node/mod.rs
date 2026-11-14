@@ -92,6 +92,7 @@ struct RegionService {
     journal_maintenance: config::JournalMaintenanceConfig,
     ready: AtomicBool,
     archive_lock: Mutex<()>,
+    archive_publish_lock: Mutex<()>,
     recovery_cache: Mutex<Option<crate::formats::recovery::RecoveryState>>,
     recovery_lock: Mutex<()>,
     recovery_queue: Mutex<recovery::RecoveryQueue>,
@@ -391,6 +392,7 @@ impl KeeperHost {
             self.runtime.as_ref().ok_or("Keeper is stopping")?.handle(),
             namespace,
             store,
+            archive::ArchiveMode::One,
         )
     }
 
@@ -979,6 +981,7 @@ async fn open_region(
         journal_maintenance,
         ready: AtomicBool::new(false),
         archive_lock: Mutex::new(()),
+        archive_publish_lock: Mutex::new(()),
         recovery_cache: Mutex::new(None),
         recovery_lock: Mutex::new(()),
         recovery_queue: Mutex::new(recovery::RecoveryQueue::default()),
