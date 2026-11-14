@@ -159,6 +159,18 @@ def main():
                 time.sleep(0.5)
             assert "verified|201|20301" in sql("SELECT 'verified|'||count(*)||'|'||sum(id) FROM items;")
             assert "integrity|ok" in sql("SELECT 'integrity|'||integrity_check FROM pragma_integrity_check;")
+            if not args.s3:
+                # Force a snapshot/purge past the original SQL writes. A fresh
+                # Compute after SIGKILL must then read those pages from restored
+                # Keeper state. Exercise more than the retained 64 Raft entries.
+                original = status(elected)["applied_index"]
+                sql(";".join(["UPDATE items SET value=value||'x' WHERE id=201"] * 80) + ";")
+                (root / "admin.json").write_text(json.dumps(dict(group=group, action="snapshot")))
+                command(["raft-admin", members[elected], cluster, str(root / "admin.json")])
+                deadline = time.monotonic() + 20
+                while (status(elected)["purged_index"] or 0) < original:
+                    assert time.monotonic() < deadline, "Raft did not purge the original SQL writes"
+                    time.sleep(0.05)
             # No process retains memory. A lone restarted replica must not
             # expose snapshot-only state before quorum confirmation/replay.
             for child in children.values():
@@ -186,6 +198,8 @@ def main():
             wait_application_ready()
             assert "verified|201|20301" in sql("SELECT 'verified|'||count(*)||'|'||sum(id) FROM items;")
             assert "integrity|ok" in sql("SELECT 'integrity|'||integrity_check FROM pragma_integrity_check;")
+            if not args.s3:
+                assert "length|94" in sql("SELECT 'length|'||length(value) FROM items WHERE id=201;")
             print(f"granatum: three-process Raft SQL, SIGKILL failover, whole-cluster restart and minority read gate passed ({'S3' if args.s3 else 'local'})")
         except BaseException:
             for log in logs:
