@@ -1,5 +1,9 @@
 //! Atomic command application and persistence.
 use super::*;
+
+// redb retains bookkeeping for each in-memory commit until the next
+// Immediate commit. Bound the run even with no archival or GC activity.
+const METADATA_COMMIT_INTERVAL: u64 = 128;
 impl PersistentStateMachine {
     pub(super) fn persist_state_and_changes(
         &self,
@@ -17,7 +21,15 @@ impl PersistentStateMachine {
         let _timing = crate::support::timing::Timer::start(crate::support::timing::Phase::Apply);
         let _pin = self.database.files.pin();
         let mut transaction = w!(self.database.begin_write());
-        w!(transaction.set_durability(Durability::Immediate));
+        // Raft has already flushed this entry. The redb image lives only in
+        // memory; recovery uses the separately published snapshot and Raft log.
+        if !changes.commits.is_empty()
+            && state
+                .last_applied_log
+                .is_some_and(|id| !id.index.is_multiple_of(METADATA_COMMIT_INTERVAL))
+        {
+            w!(transaction.set_durability(Durability::None));
+        }
         let mut files = self.database.files.batch();
         {
             let mut table = w!(transaction.open_table(CLIENT_RECEIPT_TABLE));
