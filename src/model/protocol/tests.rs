@@ -108,11 +108,19 @@ pub(crate) fn page_record(
 }
 
 pub(crate) fn page_batch_record(identity: WalIdentityV1, count: u32) -> WalTxnRecordV1 {
-    let mut record = record_with_page_size(0, 1, 1, 4096);
+    page_batch_record_with_size(identity, count, 4096)
+}
+
+pub(crate) fn page_batch_record_with_size(
+    identity: WalIdentityV1,
+    count: u32,
+    page_size: u32,
+) -> WalTxnRecordV1 {
+    let mut record = record_with_page_size(0, 1, 1, page_size);
     record.identity = identity;
     record.end_frame = count;
     record.db_size_after_commit = count;
-    record.committed_wal_end_offset = 32 + count as u64 * (24 + 4096);
+    record.committed_wal_end_offset = 32 + count as u64 * (24 + page_size as u64);
     record.frames.clear();
     let mut checksum = (record.checksum_start[0], record.checksum_start[1]);
     for page in 1..=count {
@@ -120,7 +128,7 @@ pub(crate) fn page_batch_record(identity: WalIdentityV1, count: u32) -> WalTxnRe
         header[..4].copy_from_slice(&page.to_be_bytes());
         header[4..8].copy_from_slice(&(if page == count { count } else { 0 }).to_be_bytes());
         header[8..16].copy_from_slice(&record.wal_salt);
-        let bytes = vec![page as u8; 4096];
+        let bytes = vec![page as u8; page_size as usize];
         wal_checksum_update(&header[..8], false, &mut checksum).unwrap();
         wal_checksum_update(&bytes, false, &mut checksum).unwrap();
         header[16..20].copy_from_slice(&checksum.0.to_be_bytes());

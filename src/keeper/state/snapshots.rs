@@ -349,7 +349,10 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
         }
     }
 
-    let mut records_by_stream = BTreeMap::<Vec<u8>, Vec<WalTxnRecordV1>>::new();
+    // Keep encoded page slices; validation needs one decoded page at a time,
+    // never an expanded copy of the entire compressed snapshot.
+    let mut records_by_stream =
+        BTreeMap::<Vec<u8>, Vec<crate::model::protocol::ValidatedWalTxn<'_>>>::new();
     let mut session_bytes_by_stream = BTreeMap::<Vec<u8>, u64>::new();
     // WAL has one owner: the unarchived journal. The record table is only a
     // derived page lookup index; archived pages are resolved through extents.
@@ -358,10 +361,10 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
             continue;
         };
         let value = &event[range];
-        let command = WalTxnRecordV1::decode(value)
+        let validated = crate::model::protocol::ValidatedWalTxn::from_bytes(value)
             .map_err(|error| format!("decode snapshot Region record: {error}"))?;
-        let record = command;
-        record.validate()?;
+        validated.validate_pages()?;
+        let record = validated.record();
         let stream = StreamKeyV1::from(&record.identity);
         let head_key = encode_stream_key(&stream)?;
         let head = heads
@@ -382,7 +385,10 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
                 .checked_add(record.logical_bytes()? as u64)
                 .ok_or_else(|| "snapshot WAL session byte budget overflow".to_string())?;
         }
-        records_by_stream.entry(head_key).or_default().push(record);
+        records_by_stream
+            .entry(head_key)
+            .or_default()
+            .push(validated);
     }
     for (key, head) in &heads {
         let mut expected = head.archived_lsn.saturating_add(1);
@@ -390,7 +396,8 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
         let mut previous_salt = [0; 8];
         let mut previous_checksum = [0; 2];
         let mut last_digest = None;
-        for record in records_by_stream.get(key).into_iter().flatten() {
+        for validated in records_by_stream.get(key).into_iter().flatten() {
+            let record = validated.record();
             if record.commit_lsn == head.generation_start_lsn
                 && record.db_size_after_commit != head.generation_start_page_count
             {
@@ -419,7 +426,7 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
             previous_frame = record.end_frame;
             previous_salt = record.wal_salt;
             previous_checksum = record.checksum_end;
-            last_digest = Some(record.digest()?);
+            last_digest = Some(validated.digest());
             expected = expected.saturating_add(1);
         }
         if expected != head.commit_lsn.saturating_add(1) {
@@ -485,6 +492,7 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
                 .and_then(|records| {
                     records
                         .iter()
+                        .map(|validated| validated.record())
                         .find(|record| record.commit_lsn == receipt.commit_lsn)
                 })
                 .ok_or_else(|| "snapshot receipt has no retained WAL record".to_string())?;
@@ -498,7 +506,8 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
     }
     for (head_key, records) in &records_by_stream {
         let floor = floors.get(head_key).copied().unwrap_or(0);
-        for record in records {
+        for validated in records {
+            let record = validated.record();
             if record.commit_lsn > floor
                 && !receipts_by_record.contains_key(&(head_key.clone(), record.commit_lsn))
             {

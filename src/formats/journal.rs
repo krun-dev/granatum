@@ -619,6 +619,54 @@ pub struct PendingArchive {
 pub struct JournalBatch {
     pub state: JournalState,
     pub events: Vec<Vec<u8>>,
+    /// True when this selection reached the captured journal head. A batch
+    /// limited by index space is full even if its compressed payload is small.
+    pub exhausted: bool,
+}
+
+/// A conservative format budget, independent of the compression ratio. Charge
+/// each WAL its own stream header (even when streams repeat), and every frame
+/// an index entry (even when a transaction overwrites a page more than once).
+/// This bounds the footer without retaining another per-stream index builder.
+pub(crate) struct SegmentBudget {
+    pub event_bytes: usize,
+    footer_bytes: usize,
+    events: usize,
+}
+
+impl SegmentBudget {
+    pub fn new() -> Self {
+        Self {
+            event_bytes: 0,
+            footer_bytes: 12 + 4 + 4 + TRAILER_BYTES,
+            events: 0,
+        }
+    }
+
+    pub fn push(&mut self, bytes: &[u8]) -> Result<bool, String> {
+        // Footer event: sequence, stream digest, LSN, offset, length, digest.
+        let mut added = 8 + 32 + 8 + 8 + 8 + 32;
+        if let Some(range) = RegionEvent::encoded_wal_range(bytes)? {
+            let wal = WalTxnRecordV1::inspect(&bytes[range])?;
+            let header = StreamPageIndex::header(&wal.identity, wal.page_size, 0)?;
+            // Footer stream range, index header, transaction header, frames.
+            added +=
+                32 + 8 + 8 + 32 + header.0.len() + 8 + 4 + 4 + wal.frames.len() * (4 + 8 + 4 + 16);
+        }
+        let footer = self.footer_bytes + added;
+        let events = self.event_bytes + bytes.len();
+        let header = 12 + 8 + 8 + 32 + 8 + 8 + 4;
+        if self.events == MAX_EVENTS
+            || footer > MAX_FOOTER_BYTES
+            || header + events + footer > MAX_SEGMENT_BYTES
+        {
+            return Ok(false);
+        }
+        self.events += 1;
+        self.event_bytes = events;
+        self.footer_bytes = footer;
+        Ok(true)
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -778,11 +826,20 @@ impl StreamPageIndex {
         result
     }
 
-    fn encode(&self) -> Result<Vec<u8>, String> {
+    fn header(
+        identity: &WalIdentityV1,
+        page_size: u32,
+        transactions: usize,
+    ) -> Result<Writer, String> {
         let mut w = Writer::versioned(b"GRPIDX02", VERSION);
-        w.identity(&self.identity)?;
-        w.u32(self.page_size);
-        w.u32(self.transactions.len() as u32);
+        w.identity(identity)?;
+        w.u32(page_size);
+        w.u32(transactions as u32);
+        Ok(w)
+    }
+
+    fn encode(&self) -> Result<Vec<u8>, String> {
+        let mut w = Self::header(&self.identity, self.page_size, self.transactions.len())?;
         for tx in &self.transactions {
             w.u64(tx.lsn);
             w.u32(tx.db_size);

@@ -57,6 +57,7 @@ impl PersistentStateMachine {
             return Ok(JournalBatch {
                 state: journal_state,
                 events: Vec::new(),
+                exhausted: true,
             });
         }
         let tx = self
@@ -74,7 +75,8 @@ impl PersistentStateMachine {
             .checked_add(1)
             .ok_or_else(|| RpcError::Protocol("journal sequence overflow".into()))?;
         let mut events = Vec::new();
-        let mut bytes = 0usize;
+        let mut budget = journal::SegmentBudget::new();
+        let mut exhausted = true;
         if first <= journal_state.region_seq {
             let lower = first.to_be_bytes();
             let upper = journal_state.region_seq.to_be_bytes();
@@ -92,26 +94,31 @@ impl PersistentStateMachine {
                 let length = FileRef::decode(value.value())
                     .map_err(RpcError::Protocol)?
                     .length as usize;
-                if !events.is_empty()
-                    && (events.len() >= journal::MAX_EVENTS
-                        || bytes.saturating_add(length) > target)
-                {
+                if !events.is_empty() && budget.event_bytes.saturating_add(length) > target {
+                    exhausted = false;
                     break;
                 }
-                bytes = bytes
-                    .checked_add(length)
-                    .ok_or_else(|| RpcError::Protocol("journal byte count overflow".into()))?;
-                events.push(
-                    self.database
-                        .files
-                        .read(value.value())
-                        .map_err(RpcError::Protocol)?,
-                );
+                let event = self
+                    .database
+                    .files
+                    .read(value.value())
+                    .map_err(RpcError::Protocol)?;
+                if !budget.push(&event).map_err(RpcError::Protocol)? {
+                    if events.is_empty() {
+                        return Err(RpcError::Protocol(
+                            "single event exceeds Segment format limits".into(),
+                        ));
+                    }
+                    exhausted = false;
+                    break;
+                }
+                events.push(event);
             }
         }
         Ok(JournalBatch {
             state: journal_state,
             events,
+            exhausted,
         })
     }
 

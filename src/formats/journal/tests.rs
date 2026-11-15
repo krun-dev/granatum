@@ -3,6 +3,53 @@ use crate::storage::objects::{ObjectStore, TestStore};
 use crate::storage::replay::replay_archive;
 
 #[test]
+fn compressed_archive_batches_stop_before_the_page_index_overflows() {
+    let identity = crate::model::protocol::tests::record(0, 1, 1).identity;
+    let namespace = Namespace {
+        cluster_id: "compressed-footer".into(),
+        region_id: identity.storage_shard_id,
+        incarnation: identity.shard_incarnation,
+    };
+    let mut record = crate::model::protocol::tests::page_batch_record_with_size(identity, 512, 512);
+    let mut budget = SegmentBudget::new();
+    let mut events = Vec::new();
+    let mut chain = [0; 32];
+    let mut prefix = None;
+    for seq in 1..MAX_EVENTS as u64 {
+        record.previous_lsn = seq - 1;
+        record.commit_lsn = seq;
+        record.assign_request_identity().unwrap();
+        let bytes = record.encode().unwrap();
+        let wal = ValidatedWalTxn::from_bytes(&bytes).unwrap();
+        let event = RegionEvent::encode_validated_wal(seq, chain, seq as i64, &wal).unwrap();
+        chain = digest(&event);
+        if !budget.push(&event).unwrap() {
+            prefix.get_or_insert(events.len());
+        }
+        events.push(event);
+        if prefix.is_some_and(|n| events.len() == n + 32) {
+            break;
+        }
+    }
+    let prefix = prefix.expect("index budget must bind before the event count");
+    assert!(events.iter().map(Vec::len).sum::<usize>() < TARGET_SEGMENT_BYTES);
+    // The old byte-only selection fits its payload target but is unarchivable.
+    assert!(build_segment(&namespace, [0; 32], &events)
+        .unwrap_err()
+        .contains("limit"));
+    let layout = segment_layout(&namespace, [0; 32], &events[..prefix]).unwrap();
+    assert!(layout.total - layout.event_end <= budget.footer_bytes as u64);
+    assert!(layout.total - layout.event_end <= MAX_FOOTER_BYTES as u64);
+    build_segment(&namespace, [0; 32], &events[..prefix]).unwrap();
+    // The rejected event starts the next independently bounded batch.
+    let mut next = SegmentBudget::new();
+    for event in &events[prefix..] {
+        assert!(next.push(event).unwrap());
+    }
+    build_segment(&namespace, [0; 32], &events[prefix..]).unwrap();
+}
+
+#[test]
 fn page_summaries_never_exclude_written_pages_or_truncation_fences() {
     let identity = crate::model::protocol::tests::record(0, 1, 1).identity;
     for count in [2, 64, 4096, 32768] {
