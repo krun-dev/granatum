@@ -1,0 +1,432 @@
+[
+  {
+    "case": "counter-b1-w1",
+    "paired_trials": 6,
+    "hosts": [
+      "10.132.16.74",
+      "10.132.20.114",
+      "10.132.32.4"
+    ],
+    "variants": {
+      "main": {
+        "tps": 2605.476565798632,
+        "p99_ms": 0.6126754999999999,
+        "p999_ms": 16.546266499999998,
+        "cpu_cores": 1.8567451757341513,
+        "process_write_bytes_per_txn": 78080.69094196202,
+        "cgroup_peak_mib": 1755.330078125,
+        "apply_ms_per_txn": 0.06366757500738218,
+        "apply_command_ms_per_txn": 0.0175183363465166,
+        "apply_metadata_ms_per_txn": 0.021865225734735507,
+        "admission_wait_ms_per_txn": 0.0,
+        "payload_sync_ms_per_txn": 0.11749199853802801,
+        "archive_upload_bytes_per_txn": 6773.678651898534,
+        "archive_build_active_equivalents": 0.01766483542008345,
+        "archive_upload_active_equivalents": 0.17869675239857236,
+        "sql_txns_per_sync": 0.9984600017731307,
+        "arena_end_mib": 61.87471628189087,
+        "metadata_end_mib": 73.017578125,
+        "process_lifetime_arena_peak_mib": 82.37326383590698,
+        "keeper_rss_end_mib": 859.654296875,
+        "compute_rss_end_mib": 43.2109375
+      },
+      "delta": {
+        "tps": 2883.9855835820617,
+        "p99_ms": 0.9070324999999999,
+        "p999_ms": 3.192596,
+        "cpu_cores": 1.7507483122068446,
+        "process_write_bytes_per_txn": 36596.90629227935,
+        "cgroup_peak_mib": 1885.16796875,
+        "apply_ms_per_txn": 0.0647858467710353,
+        "apply_command_ms_per_txn": 0.017595214515545788,
+        "apply_metadata_ms_per_txn": 0.022245284962930715,
+        "admission_wait_ms_per_txn": 0.0,
+        "payload_sync_ms_per_txn": 0.08866728678173541,
+        "checkpoint_publish_bytes_per_txn": 8963.321072345596,
+        "checkpoint_reuse_bytes_per_txn": 41388.64118736192,
+        "archive_upload_bytes_per_txn": 6848.09829815024,
+        "archive_build_active_equivalents": 0.018883578901742075,
+        "archive_upload_active_equivalents": 0.2010969159067077,
+        "sql_txns_per_sync": 0.9984238900489552,
+        "arena_end_mib": 58.80141305923462,
+        "metadata_end_mib": 53.08203125,
+        "process_lifetime_arena_peak_mib": 85.40550756454468,
+        "keeper_rss_end_mib": 1078.609375,
+        "compute_rss_end_mib": 42.7578125
+      },
+      "sqlite": {
+        "tps": 11283.763896709404,
+        "p99_ms": 0.108548,
+        "p999_ms": 0.192091,
+        "cpu_cores": 0.3611662434765468,
+        "process_write_bytes_per_txn": 12511.976033998664,
+        "cgroup_peak_mib": 118.486328125,
+        "compute_rss_end_mib": 52.279296875
+      }
+    },
+    "new_to_main_tps": {
+      "median": 1.0973401932975915,
+      "min": 1.0544745274492502,
+      "max": 1.139047912184387
+    },
+    "new_to_main_p99_ms": {
+      "median": 1.4521679014062188,
+      "min": 1.1261860782874926,
+      "max": 1.7032177661477623
+    },
+    "new_to_main_p999_ms": {
+      "median": 0.18119833668111027,
+      "min": 0.14658185364581536,
+      "max": 0.27591280631903353
+    },
+    "new_to_sqlite_tps": {
+      "median": 0.24912397863362185,
+      "min": 0.2277713759572566,
+      "max": 0.26929762047175887
+    }
+  },
+  {
+    "case": "counter-b1-w32",
+    "paired_trials": 6,
+    "hosts": [
+      "10.132.16.74",
+      "10.132.20.114",
+      "10.132.32.4"
+    ],
+    "variants": {
+      "main": {
+        "tps": 10729.537498105332,
+        "p99_ms": 6.54627,
+        "p999_ms": 194.3392075,
+        "cpu_cores": 3.341324947050838,
+        "process_write_bytes_per_txn": 33574.98575768896,
+        "cgroup_peak_mib": 4955.59765625,
+        "apply_ms_per_txn": 0.0253233226732356,
+        "apply_command_ms_per_txn": 0.013437161506143783,
+        "apply_metadata_ms_per_txn": 0.006467708097676944,
+        "admission_wait_ms_per_txn": 0.011057595200005762,
+        "payload_sync_ms_per_txn": 0.017824396083501927,
+        "archive_upload_bytes_per_txn": 6981.966580480475,
+        "archive_build_active_equivalents": 0.07405508630461241,
+        "archive_upload_active_equivalents": 0.7828156680059706,
+        "sql_txns_per_sync": 15.738704727302014,
+        "arena_end_mib": 110.33852577209473,
+        "metadata_end_mib": 145.00390625,
+        "process_lifetime_arena_peak_mib": 348.0063405036926,
+        "keeper_rss_end_mib": 1650.771484375,
+        "compute_rss_end_mib": 345.91796875
+      },
+      "delta": {
+        "tps": 11602.626256569436,
+        "p99_ms": 6.7957785,
+        "p999_ms": 178.025646,
+        "cpu_cores": 3.5469586726562854,
+        "process_write_bytes_per_txn": 30127.898602493755,
+        "cgroup_peak_mib": 6398.61328125,
+        "apply_ms_per_txn": 0.025632377913000604,
+        "apply_command_ms_per_txn": 0.013350605365023102,
+        "apply_metadata_ms_per_txn": 0.006566000829650211,
+        "admission_wait_ms_per_txn": 0.011645102931441728,
+        "payload_sync_ms_per_txn": 0.014676629122223532,
+        "checkpoint_publish_bytes_per_txn": 6000.340362474285,
+        "checkpoint_reuse_bytes_per_txn": 105.83661329351676,
+        "archive_upload_bytes_per_txn": 6994.744937447437,
+        "archive_build_active_equivalents": 0.07969677956951272,
+        "archive_upload_active_equivalents": 0.8568635207972963,
+        "sql_txns_per_sync": 15.72560220236366,
+        "arena_end_mib": 794.0788822174072,
+        "metadata_end_mib": 145.00390625,
+        "process_lifetime_arena_peak_mib": 1508.866497039795,
+        "keeper_rss_end_mib": 2482.689453125,
+        "compute_rss_end_mib": 350.728515625
+      },
+      "sqlite": {
+        "tps": 43141.95183619243,
+        "p99_ms": 0.9622995000000001,
+        "p999_ms": 2.809217,
+        "cpu_cores": 8.120117866651892,
+        "process_write_bytes_per_txn": 12513.55347392044,
+        "cgroup_peak_mib": 2516.40234375,
+        "compute_rss_end_mib": 258.033203125
+      }
+    },
+    "new_to_main_tps": {
+      "median": 1.0944023209219744,
+      "min": 1.0261795619383802,
+      "max": 1.1085266160513356
+    },
+    "new_to_main_p99_ms": {
+      "median": 1.0458854376629776,
+      "min": 0.8200914559027875,
+      "max": 1.233859292434631
+    },
+    "new_to_main_p999_ms": {
+      "median": 0.9509088279683556,
+      "min": 0.1873428282468764,
+      "max": 2.3405037798971313
+    },
+    "new_to_sqlite_tps": {
+      "median": 0.26654310943969883,
+      "min": 0.2183525517579859,
+      "max": 0.28103553549623067
+    }
+  },
+  {
+    "case": "counter-b10-w32",
+    "paired_trials": 3,
+    "hosts": [
+      "10.132.16.74",
+      "10.132.20.114",
+      "10.132.32.4"
+    ],
+    "variants": {
+      "main": {
+        "tps": 5981.905528550363,
+        "p99_ms": 13.359526,
+        "p999_ms": 675.321886,
+        "cpu_cores": 2.811905223609676,
+        "process_write_bytes_per_txn": 73205.76965482484,
+        "cgroup_peak_mib": 5541.7265625,
+        "apply_ms_per_txn": 0.026833014808913723,
+        "apply_command_ms_per_txn": 0.022068900618220314,
+        "apply_metadata_ms_per_txn": 0.006186857078158763,
+        "admission_wait_ms_per_txn": 0.05674537049976876,
+        "payload_sync_ms_per_txn": 0.024101118113483002,
+        "archive_upload_bytes_per_txn": 17038.096290025285,
+        "archive_build_active_equivalents": 0.08563127819697952,
+        "archive_upload_active_equivalents": 1.0386370211404141,
+        "sql_txns_per_sync": 15.597200141317789,
+        "arena_end_mib": 154.3933506011963,
+        "metadata_end_mib": 108.75390625,
+        "process_lifetime_arena_peak_mib": 291.9127655029297,
+        "keeper_rss_end_mib": 1597.203125,
+        "compute_rss_end_mib": 360.515625
+      },
+      "delta": {
+        "tps": 6081.512976260671,
+        "p99_ms": 12.594709,
+        "p999_ms": 714.028799,
+        "cpu_cores": 2.6782270572663602,
+        "process_write_bytes_per_txn": 67406.76310402987,
+        "cgroup_peak_mib": 5619.03125,
+        "apply_ms_per_txn": 0.027869394687976952,
+        "apply_command_ms_per_txn": 0.022131349405317483,
+        "apply_metadata_ms_per_txn": 0.006411034669555797,
+        "admission_wait_ms_per_txn": 0.06511395954575971,
+        "payload_sync_ms_per_txn": 0.024101083615505656,
+        "checkpoint_publish_bytes_per_txn": 6434.057097835283,
+        "checkpoint_reuse_bytes_per_txn": 0.0,
+        "archive_upload_bytes_per_txn": 16715.58750195577,
+        "archive_build_active_equivalents": 0.08243341063528255,
+        "archive_upload_active_equivalents": 1.051855850382073,
+        "sql_txns_per_sync": 15.609355031098236,
+        "arena_end_mib": 273.59122467041016,
+        "metadata_end_mib": 108.73046875,
+        "process_lifetime_arena_peak_mib": 395.3124303817749,
+        "keeper_rss_end_mib": 1850.578125,
+        "compute_rss_end_mib": 366.4140625
+      },
+      "sqlite": {
+        "tps": 35500.86769987956,
+        "p99_ms": 1.5450629999999999,
+        "p999_ms": 3.217645,
+        "cpu_cores": 7.015624053532312,
+        "process_write_bytes_per_txn": 25355.211869516952,
+        "cgroup_peak_mib": 2321.1328125,
+        "compute_rss_end_mib": 205.921875
+      }
+    },
+    "new_to_main_tps": {
+      "median": 1.023130007070845,
+      "min": 0.9437664871894188,
+      "max": 1.033184149195427
+    },
+    "new_to_main_p99_ms": {
+      "median": 0.9427511874298534,
+      "min": 0.5873849117347135,
+      "max": 1.0262216923977916
+    },
+    "new_to_main_p999_ms": {
+      "median": 1.102247379722579,
+      "min": 0.9651365603283978,
+      "max": 1.1625868349245239
+    },
+    "new_to_sqlite_tps": {
+      "median": 0.15902490088708712,
+      "min": 0.14294575532039216,
+      "max": 0.19067621749148858
+    }
+  },
+  {
+    "case": "partial-64k-w8",
+    "paired_trials": 3,
+    "hosts": [
+      "10.132.16.74",
+      "10.132.20.114",
+      "10.132.32.4"
+    ],
+    "variants": {
+      "main": {
+        "tps": 10126.938980386012,
+        "p99_ms": 2.259033,
+        "p999_ms": 28.065552,
+        "cpu_cores": 4.186642036232903,
+        "process_write_bytes_per_txn": 21513.547689480074,
+        "cgroup_peak_mib": 2577.1640625,
+        "apply_ms_per_txn": 0.03329278733087826,
+        "apply_command_ms_per_txn": 0.012333070716779046,
+        "apply_metadata_ms_per_txn": 0.010874238573057877,
+        "admission_wait_ms_per_txn": 0.0,
+        "payload_sync_ms_per_txn": 0.030659769185067666,
+        "archive_upload_bytes_per_txn": 1571.8564927808618,
+        "archive_build_active_equivalents": 0.0347449866917688,
+        "archive_upload_active_equivalents": 0.1658524008737404,
+        "sql_txns_per_sync": 3.681569763214658,
+        "arena_end_mib": 452.59213638305664,
+        "metadata_end_mib": 145.00390625,
+        "process_lifetime_arena_peak_mib": 450.8494710922241,
+        "keeper_rss_end_mib": 1422.265625,
+        "compute_rss_end_mib": 152.90234375
+      },
+      "delta": {
+        "tps": 10689.308098112277,
+        "p99_ms": 2.323149,
+        "p999_ms": 7.4920100000000005,
+        "cpu_cores": 4.3052828929259785,
+        "process_write_bytes_per_txn": 14884.375083339448,
+        "cgroup_peak_mib": 3342.171875,
+        "apply_ms_per_txn": 0.033249008078070866,
+        "apply_command_ms_per_txn": 0.012152003505839344,
+        "apply_metadata_ms_per_txn": 0.010796973345952232,
+        "admission_wait_ms_per_txn": 0.0,
+        "payload_sync_ms_per_txn": 0.027403609299526323,
+        "checkpoint_publish_bytes_per_txn": 2349.08435121288,
+        "checkpoint_reuse_bytes_per_txn": 7341.737401109507,
+        "archive_upload_bytes_per_txn": 1531.8692307806182,
+        "archive_build_active_equivalents": 0.03661795345316521,
+        "archive_upload_active_equivalents": 0.1788079985140766,
+        "sql_txns_per_sync": 3.74133373116515,
+        "arena_end_mib": 871.5069007873535,
+        "metadata_end_mib": 108.75,
+        "process_lifetime_arena_peak_mib": 865.687294960022,
+        "keeper_rss_end_mib": 2084.0234375,
+        "compute_rss_end_mib": 142.203125
+      },
+      "sqlite": {
+        "tps": 29625.035040545277,
+        "p99_ms": 0.443257,
+        "p999_ms": 0.58301,
+        "cpu_cores": 4.626982045073291,
+        "process_write_bytes_per_txn": 12323.853356579348,
+        "cgroup_peak_mib": 614.88671875,
+        "compute_rss_end_mib": 99.1640625
+      }
+    },
+    "new_to_main_tps": {
+      "median": 1.0624733583792985,
+      "min": 1.031818031318552,
+      "max": 1.0755409196849404
+    },
+    "new_to_main_p99_ms": {
+      "median": 1.0194924488019357,
+      "min": 1.004750960572001,
+      "max": 1.0293386595060807
+    },
+    "new_to_main_p999_ms": {
+      "median": 0.28087984871988264,
+      "min": 0.2522604757655853,
+      "max": 0.3209901633275109
+    },
+    "new_to_sqlite_tps": {
+      "median": 0.3579776254879619,
+      "min": 0.3527137850714479,
+      "max": 0.3651481366273214
+    }
+  },
+  {
+    "case": "replace-1024k-w1",
+    "paired_trials": 3,
+    "hosts": [
+      "10.132.16.74",
+      "10.132.20.114",
+      "10.132.32.4"
+    ],
+    "variants": {
+      "main": {
+        "tps": 83.76383975015628,
+        "p99_ms": 38.327835,
+        "p999_ms": 377.070772,
+        "cpu_cores": 1.372850692968708,
+        "process_write_bytes_per_txn": 3843486.104220329,
+        "cgroup_peak_mib": 3239.7578125,
+        "apply_ms_per_txn": 0.11506072602467171,
+        "apply_command_ms_per_txn": 0.6640948471945881,
+        "apply_metadata_ms_per_txn": 0.04079993095901313,
+        "admission_wait_ms_per_txn": 1.0335584995046563,
+        "payload_sync_ms_per_txn": 0.5908118070140678,
+        "archive_upload_bytes_per_txn": 1079868.3018304815,
+        "archive_build_active_equivalents": 0.06332162711735437,
+        "archive_upload_active_equivalents": 0.9326931473035582,
+        "sql_txns_per_sync": 0.9078757225433526,
+        "arena_end_mib": 75.4799690246582,
+        "metadata_end_mib": 1.5625,
+        "process_lifetime_arena_peak_mib": 127.51773643493652,
+        "keeper_rss_end_mib": 1351.640625,
+        "compute_rss_end_mib": 154.5625
+      },
+      "delta": {
+        "tps": 87.69847896635066,
+        "p99_ms": 37.664937,
+        "p999_ms": 347.779173,
+        "cpu_cores": 1.3735009656541148,
+        "process_write_bytes_per_txn": 3766311.7433663364,
+        "cgroup_peak_mib": 3341.67578125,
+        "apply_ms_per_txn": 0.11988027594070697,
+        "apply_command_ms_per_txn": 0.6593116598251615,
+        "apply_metadata_ms_per_txn": 0.04174660408086859,
+        "admission_wait_ms_per_txn": 1.0494956708910892,
+        "payload_sync_ms_per_txn": 0.5088732016343596,
+        "checkpoint_publish_bytes_per_txn": 79366.03800074878,
+        "checkpoint_reuse_bytes_per_txn": 0.0,
+        "archive_upload_bytes_per_txn": 1077937.9211881189,
+        "archive_build_active_equivalents": 0.06678221795915827,
+        "archive_upload_active_equivalents": 0.989698431026037,
+        "sql_txns_per_sync": 0.9076204169662113,
+        "arena_end_mib": 81.599853515625,
+        "metadata_end_mib": 1.48046875,
+        "process_lifetime_arena_peak_mib": 127.5185489654541,
+        "keeper_rss_end_mib": 1427.8515625,
+        "compute_rss_end_mib": 154.7265625
+      },
+      "sqlite": {
+        "tps": 170.21909225086358,
+        "p99_ms": 41.836887000000004,
+        "p999_ms": 47.21366,
+        "cpu_cores": 0.9194230780771631,
+        "process_write_bytes_per_txn": 1594027.6926159703,
+        "cgroup_peak_mib": 136.90234375,
+        "compute_rss_end_mib": 38.77734375
+      }
+    },
+    "new_to_main_tps": {
+      "median": 1.0508043019007862,
+      "min": 1.0426948696332203,
+      "max": 1.062811375675963
+    },
+    "new_to_main_p99_ms": {
+      "median": 0.9845808780584436,
+      "min": 0.9827045279233748,
+      "max": 1.0068796623994916
+    },
+    "new_to_main_p999_ms": {
+      "median": 0.8683649166461176,
+      "min": 0.8168836061506313,
+      "max": 0.9223180337085369
+    },
+    "new_to_sqlite_tps": {
+      "median": 0.5071890409567767,
+      "min": 0.4939816011000904,
+      "max": 0.5273577811572052
+    }
+  }
+]

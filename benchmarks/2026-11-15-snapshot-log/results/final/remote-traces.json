@@ -1,0 +1,218 @@
+[
+  {
+    "host": "10.132.16.74",
+    "path": "/data/granatum-snapshot-log-sweep-20261115/paired-/c8e6347011/counter-b1-w1-delta/trace.json",
+    "bytes": 82460490,
+    "sha256": "b4f183245bfc71bafb7efaa2ed0d4d0a8806918dc75bf928442a3d9c656c3202"
+  },
+  {
+    "host": "10.132.16.74",
+    "path": "/data/granatum-snapshot-log-sweep-20261115/paired-/c8e6347011/counter-b1-w1-delta/compute-trace.json",
+    "bytes": 42468892,
+    "sha256": "3dcbe78c044479e949540f57aeddf9401b986d58332e0e46a90639f24d2c6c13"
+  },
+  {
+    "host": "10.132.16.74",
+    "path": "/data/granatum-snapshot-log-sweep-20261115/paired-/c8e6347011/counter-b1-w1-delta/stdout.json",
+    "bytes": 36832401,
+    "sha256": "4e4a03ed86f306b9eebe1fa6ae6519e31208277942d08d8894ca85ff6a4dba42"
+  },
+  {
+    "host": "10.132.16.74",
+    "path": "/data/granatum-snapshot-log-sweep-20261115/paired-/c8e6347011/counter-b1-w1-main/trace.json",
+    "bytes": 68634871,
+    "sha256": "1fc5b62be752d1d347eda3361cee7a5c4eeca3ea07349e8ac1247c3f58a90d47"
+  },
+  {
+    "host": "10.132.16.74",
+    "path": "/data/granatum-snapshot-log-sweep-20261115/paired-/c8e6347011/counter-b1-w1-main/compute-trace.json",
+    "bytes": 35372093,
+    "sha256": "67b6c148e1939f69b0c1af490a071d386441c34df80262dccdd42ae99a1d28b7"
+  },
+  {
+    "host": "10.132.16.74",
+    "path": "/data/granatum-snapshot-log-sweep-20261115/paired-/c8e6347011/counter-b1-w1-main/stdout.json",
+    "bytes": 30684078,
+    "sha256": "7e3e41e0e35919842745fce3779f24480584a050f80487851f328377b226666c"
+  },
+  {
+    "host": "10.132.16.74",
+    "path": "/data/granatum-snapshot-log-sweep-20261115/paired-/c8e6347011/counter-b1-w32-delta/trace.json",
+    "bytes": 184306848,
+    "sha256": "fd8e4f6906eebe60bc2dec5d08bece6e70c51b69b0598e6ddaaab411b6a521e3"
+  },
+  {
+    "host": "10.132.16.74",
+    "path": "/data/granatum-snapshot-log-sweep-20261115/paired-/c8e6347011/counter-b1-w32-delta/compute-trace.json",
+    "bytes": 174947865,
+    "sha256": "fc7531f23e1584fe30af3cfee9e4ca3b61c3d832b1daf777a553cdfb58489f7b"
+  },
+  {
+    "host": "10.132.16.74",
+    "path": "/data/granatum-snapshot-log-sweep-20261115/paired-/c8e6347011/counter-b1-w32-delta/stdout.json",
+    "bytes": 151829082,
+    "sha256": "91d1c33f1ce981fa589e437592a8f9d5d553aa54045cb7d51ba135fb024e1e61"
+  },
+  {
+    "host": "10.132.16.74",
+    "path": "/data/granatum-snapshot-log-sweep-20261115/paired-/c8e6347011/counter-b1-w32-main/trace.json",
+    "bytes": 173580777,
+    "sha256": "aa87e2be80188adccd0d06397b63fe3b8f3c4d81ba6a04017474225948f5fd73"
+  },
+  {
+    "host": "10.132.16.74",
+    "path": "/data/granatum-snapshot-log-sweep-20261115/paired-/c8e6347011/counter-b1-w32-main/compute-trace.json",
+    "bytes": 164721460,
+    "sha256": "2d3b30b0e63fd95bb1696de18f11a8753528dabebc20c4c3a8668d221bb8f57f"
+  },
+  {
+    "host": "10.132.16.74",
+    "path": "/data/granatum-snapshot-log-sweep-20261115/paired-/c8e6347011/counter-b1-w32-main/stdout.json",
+    "bytes": 142954449,
+    "sha256": "de546692878821a442bb6a840e6c947666e576925d9ef9e2ccff82b6611cf054"
+  },
+  {
+    "host": "10.132.20.114",
+    "path": "/data/granatum-snapshot-log-sweep-20261115/paired-/65dd1ecf6e/counter-b1-w1-delta/trace.json",
+    "bytes": 79463543,
+    "sha256": "463ab76da0064eb76720016d20b70d53a05f3dd433067f1261f4c98265a3e732"
+  },
+  {
+    "host": "10.132.20.114",
+    "path": "/data/granatum-snapshot-log-sweep-20261115/paired-/65dd1ecf6e/counter-b1-w1-delta/compute-trace.json",
+    "bytes": 40930178,
+    "sha256": "bc9a04f0a347087fab812bfed7261ddf8d0d9459cb4d319b0a6c076e25b0dc73"
+  },
+  {
+    "host": "10.132.20.114",
+    "path": "/data/granatum-snapshot-log-sweep-20261115/paired-/65dd1ecf6e/counter-b1-w1-delta/stdout.json",
+    "bytes": 35498585,
+    "sha256": "a74e640658aaea086ba3a3565b9966ef12b47c64c70219d1bb25e47a8aa9d4ad"
+  },
+  {
+    "host": "10.132.20.114",
+    "path": "/data/granatum-snapshot-log-sweep-20261115/paired-/65dd1ecf6e/counter-b1-w1-main/trace.json",
+    "bytes": 65109923,
+    "sha256": "72f4835da3d927f6f62be60c8d10f14f85130ae2d0d6a523ed039f590158a3fd"
+  },
+  {
+    "host": "10.132.20.114",
+    "path": "/data/granatum-snapshot-log-sweep-20261115/paired-/65dd1ecf6e/counter-b1-w1-main/compute-trace.json",
+    "bytes": 33563690,
+    "sha256": "6aa04ec54c42eb415df47dffc98bba7ebcad3ed40e62b0f1eb127ab89387bc02"
+  },
+  {
+    "host": "10.132.20.114",
+    "path": "/data/granatum-snapshot-log-sweep-20261115/paired-/65dd1ecf6e/counter-b1-w1-main/stdout.json",
+    "bytes": 29114735,
+    "sha256": "2087c70fc9aa291f2ace5eeec701beb34d375ef600b02bc6cd8e43f2c4384512"
+  },
+  {
+    "host": "10.132.20.114",
+    "path": "/data/granatum-snapshot-log-sweep-20261115/paired-/65dd1ecf6e/counter-b1-w32-delta/trace.json",
+    "bytes": 161457137,
+    "sha256": "c26cd9ee6a1a660e418b7855ebc48b04698909ec067deb51ee5375a5df6940c3"
+  },
+  {
+    "host": "10.132.20.114",
+    "path": "/data/granatum-snapshot-log-sweep-20261115/paired-/65dd1ecf6e/counter-b1-w32-delta/compute-trace.json",
+    "bytes": 153208313,
+    "sha256": "2bc5d7dcffc80cf94073e2eba6f1b6571f3c66ee03073c26f6a9a3b3ff4ab0ef"
+  },
+  {
+    "host": "10.132.20.114",
+    "path": "/data/granatum-snapshot-log-sweep-20261115/paired-/65dd1ecf6e/counter-b1-w32-delta/stdout.json",
+    "bytes": 133019556,
+    "sha256": "6aa81bf4eb5308ea28bb57692f8861a40788452257b324030a069cf874424062"
+  },
+  {
+    "host": "10.132.20.114",
+    "path": "/data/granatum-snapshot-log-sweep-20261115/paired-/65dd1ecf6e/counter-b1-w32-main/trace.json",
+    "bytes": 154253751,
+    "sha256": "120c9ceec1562282b827046e19c976a74525f938015974609e2320e889c18f73"
+  },
+  {
+    "host": "10.132.20.114",
+    "path": "/data/granatum-snapshot-log-sweep-20261115/paired-/65dd1ecf6e/counter-b1-w32-main/compute-trace.json",
+    "bytes": 146330012,
+    "sha256": "102ac775024d7de1b0099413802f8824219b841c824af2f8b4c56b4b713361c0"
+  },
+  {
+    "host": "10.132.20.114",
+    "path": "/data/granatum-snapshot-log-sweep-20261115/paired-/65dd1ecf6e/counter-b1-w32-main/stdout.json",
+    "bytes": 127011670,
+    "sha256": "968b742ae710b214fdfbc779fddaf42392195b07ec897f9569966ab02f9295f5"
+  },
+  {
+    "host": "10.132.32.4",
+    "path": "/data/granatum-snapshot-log-sweep-20261115/paired-/d6e5d3ad0c/counter-b1-w1-delta/trace.json",
+    "bytes": 78261648,
+    "sha256": "b0f32f732ec166ab7dae3771d44305a6e3c3193422e562106428468d7ba86bfc"
+  },
+  {
+    "host": "10.132.32.4",
+    "path": "/data/granatum-snapshot-log-sweep-20261115/paired-/d6e5d3ad0c/counter-b1-w1-delta/compute-trace.json",
+    "bytes": 40313310,
+    "sha256": "d65190b22610f8c33ba69da00b47211d21c0a72e197a1e55b89c0bf382b6c1b7"
+  },
+  {
+    "host": "10.132.32.4",
+    "path": "/data/granatum-snapshot-log-sweep-20261115/paired-/d6e5d3ad0c/counter-b1-w1-delta/stdout.json",
+    "bytes": 34963409,
+    "sha256": "3e085d31396349be2be003fddcd1250ce39301edd54967a655d49bb1b54c1bce"
+  },
+  {
+    "host": "10.132.32.4",
+    "path": "/data/granatum-snapshot-log-sweep-20261115/paired-/d6e5d3ad0c/counter-b1-w1-main/trace.json",
+    "bytes": 65198427,
+    "sha256": "39826573e135c1fa2850f7f946a61c9be379e1dcbca4ef91e69c9cb8f5a06c12"
+  },
+  {
+    "host": "10.132.32.4",
+    "path": "/data/granatum-snapshot-log-sweep-20261115/paired-/d6e5d3ad0c/counter-b1-w1-main/compute-trace.json",
+    "bytes": 33609095,
+    "sha256": "0a88a0c951d07f794d2166bedeaf618e135c717375fb65bb293c1751348ede00"
+  },
+  {
+    "host": "10.132.32.4",
+    "path": "/data/granatum-snapshot-log-sweep-20261115/paired-/d6e5d3ad0c/counter-b1-w1-main/stdout.json",
+    "bytes": 29154477,
+    "sha256": "ab9b056344f85698dff4c8df181c81b265f7ec6e15b4b78e785a079f7c199b81"
+  },
+  {
+    "host": "10.132.32.4",
+    "path": "/data/granatum-snapshot-log-sweep-20261115/paired-/d6e5d3ad0c/counter-b1-w32-delta/trace.json",
+    "bytes": 165058059,
+    "sha256": "224c4111bd7a16e61d1e8c7b3019107a23714640fad18e381c056ddd13395f53"
+  },
+  {
+    "host": "10.132.32.4",
+    "path": "/data/granatum-snapshot-log-sweep-20261115/paired-/d6e5d3ad0c/counter-b1-w32-delta/compute-trace.json",
+    "bytes": 156618552,
+    "sha256": "3780e549514b2bb461ab84980df380a8f4ef2263aa5b8c209eb6314eb71b69c5"
+  },
+  {
+    "host": "10.132.32.4",
+    "path": "/data/granatum-snapshot-log-sweep-20261115/paired-/d6e5d3ad0c/counter-b1-w32-delta/stdout.json",
+    "bytes": 135920962,
+    "sha256": "904c9a5172b8fee90805f8c1fafba1f349ba15c2caf1db91deed1348dffd3237"
+  },
+  {
+    "host": "10.132.32.4",
+    "path": "/data/granatum-snapshot-log-sweep-20261115/paired-/d6e5d3ad0c/counter-b1-w32-main/trace.json",
+    "bytes": 169613393,
+    "sha256": "b04f26703aa6cd3dd2d377e6a059f70e3508a35a44116b73965036e3e882e2a4"
+  },
+  {
+    "host": "10.132.32.4",
+    "path": "/data/granatum-snapshot-log-sweep-20261115/paired-/d6e5d3ad0c/counter-b1-w32-main/compute-trace.json",
+    "bytes": 160951589,
+    "sha256": "4f792f35a8389345bde8121a34d703823b907653109abaafd584859c9a3ec9a8"
+  },
+  {
+    "host": "10.132.32.4",
+    "path": "/data/granatum-snapshot-log-sweep-20261115/paired-/d6e5d3ad0c/counter-b1-w32-main/stdout.json",
+    "bytes": 139701897,
+    "sha256": "b81e82bbccb24f33640364f622b20ceb45f3f32cae139dbe0f566ebcff88a887"
+  }
+]
