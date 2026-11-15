@@ -20,6 +20,7 @@ p.add_argument('--root',type=Path,required=True)
 p.add_argument('--host',required=True)
 p.add_argument('--slot',type=int,required=True)
 p.add_argument('--variant',action='append',choices=['main','delta','sqlite'])
+p.add_argument('--only-base-range',action='store_true',help='Separate diagnostic; excluded from the formal read matrix')
 a=p.parse_args()
 secret=json.load(sys.stdin)
 def module(name,file):
@@ -96,11 +97,12 @@ for variant in variants:
         call('init','load')
         call('writes','updates',BENCH_SAMPLES=4096,BENCH_BATCH=1)
         call('archive','archive')
-        layouts=['local'] if variant=='sqlite' else ['journal','base']
+        layouts=['local'] if variant=='sqlite' else (['base'] if a.only_base_range else ['journal','base'])
         for layout in layouts:
             if layout=='base':
                 call('compact','compact');call('archive','after-compact-archive')
             for action,samples in [('random',1000),('range',50)]:
+                if a.only_base_range and action!='range':continue
                 stage=layout+'-'+action
                 if nodes:
                     nodes.stop();nodes.clear_object_cache();clear_compute(out,case);nodes.start(False)
@@ -108,7 +110,7 @@ for variant in variants:
                 else:
                     (directory/(stage+'-eviction.json')).write_text(json.dumps(cold_files(case)))
                 call(action,stage+'-cold',BENCH_SAMPLES=samples,BENCH_WARM_SCAN='false')
-                call(action,stage+'-warm',BENCH_SAMPLES=10000 if action=='random' else 1000,BENCH_WARM_SCAN='true')
+                call(action,stage+'-warm',BENCH_SAMPLES=1000000 if action=='random' else 20000,BENCH_WARM_SCAN='true')
     finally:
         if nodes:nodes.close()
         memory={k:(group/k).read_text() for k in ('memory.limit_in_bytes','memory.max_usage_in_bytes','memory.failcnt','memory.oom_control','cgroup.procs')}
@@ -116,4 +118,4 @@ for variant in variants:
         if memory['cgroup.procs'].strip():raise RuntimeError('read group has live processes')
         group.rmdir()
         if int(memory['memory.failcnt']):raise RuntimeError('read memory limit reached')
-(out/'complete.json').write_text(json.dumps(dict(host=a.host,rows=65536,cache_bytes=128*1024**2,keeper_cache_bytes=1024**3,aggregate_memory_bytes=8*1024**3)))
+(out/'complete.json').write_text(json.dumps(dict(host=a.host,rows=65536,cache_bytes=128*1024**2,keeper_cache_bytes=1024**3,aggregate_memory_bytes=8*1024**3,diagnostic=a.only_base_range,variants=variants)))

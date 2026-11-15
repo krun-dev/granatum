@@ -20,9 +20,14 @@ p.add_argument('--host', required=True)
 p.add_argument('--slot', type=int, required=True)
 p.add_argument('--seconds', type=int, default=60)
 p.add_argument('--smoke', action='store_true')
+p.add_argument('--commit-trace', action='store_true', help='capture bounded per-commit diagnostic spans')
+p.add_argument('--cache-mib', type=int, default=128, help='Compute shared cache; nondefault runs are diagnostic')
+p.add_argument('--memory-gib', type=int, default=8, help='Aggregate cgroup limit; nondefault runs are diagnostic')
 p.add_argument('--case', action='append')
 p.add_argument('--variant', action='append', choices=['main','delta','sqlite'])
 a = p.parse_args()
+if a.cache_mib <= 0: p.error('--cache-mib must be positive')
+if a.memory_gib <= 0: p.error('--memory-gib must be positive')
 secret = json.load(sys.stdin)
 spec = importlib.util.spec_from_file_location('keeper_nodes', str(a.root/'keeper-test-cluster.py'))
 nodes_module = importlib.util.module_from_spec(spec)
@@ -38,10 +43,11 @@ env.update(S3_ACCESS_KEY_ID=secret['ak'], S3_SECRET_ACCESS_KEY=secret['sk'],
            GRANATUM_JOURNAL_BACKLOG_BYTES=str(128*1024**2),
            GRANATUM_ARCHIVE_BATCH_BYTES=str(64*1024**2),
            GRANATUM_KEEPER_RPC_MAX_CONNECTIONS='512',
-           BENCH_CACHE_BYTES=str(128*1024**2), BENCH_REGIONS='1',
+           BENCH_CACHE_BYTES=str(a.cache_mib*1024**2), BENCH_REGIONS='1',
            BENCH_BACKGROUND='true', BENCH_ARCHIVE_INTERVAL_MS='10000',
            BENCH_WARM_SECONDS='1' if a.smoke else '5',
            BENCH_SECONDS='2' if a.smoke else str(a.seconds))
+if a.commit_trace: env['GRANATUM_BENCH_COMMIT_TRACE']='1'
 cases = [('counter-b%d-w%d'%(b,w), dict(rows=1024, batch=b, writers=w, blob_bytes=1024, mutation='counter'))
          for b in (1,10,100,1000) for w in (1,32)]
 cases += [('%s-%dk-w%d'%(m,size//1024,w), dict(rows=32, batch=1, writers=w, blob_bytes=size, mutation=m))
@@ -50,10 +56,10 @@ if a.case:
     cases = [(n,c) for n,c in cases if n in a.case]
 if not cases: raise RuntimeError('no selected cases')
 builds = {n: hashlib.sha256((a.root/n).read_bytes()).hexdigest() for n in ('main','delta')}
-metadata = dict(host=a.host, slot=a.slot, builds=builds, cases=cases, cache_bytes=128*1024**2,
+metadata = dict(host=a.host, slot=a.slot, builds=builds, cases=cases, cache_bytes=a.cache_mib*1024**2,
                 keeper_cache_bytes=1024**3, sqlite_synchronous='FULL', replicas=1,
-                aggregate_memory_bytes=8*1024**3,
-                variants=a.variant or ['main','delta','sqlite'],
+                aggregate_memory_bytes=a.memory_gib*1024**3,
+                variants=a.variant or ['main','delta','sqlite'], commit_trace=a.commit_trace,
                 endpoint='internal TOS', seconds=env['BENCH_SECONDS'], status='running')
 (out/'run.json').write_text(json.dumps(metadata,indent=2))
 launcher = out/'launch'
@@ -68,11 +74,12 @@ os.execv(binary,[binary]+sys.argv[1:])
 launcher.chmod(0o755)
 print(str(out), flush=True)
 
-def monitor(stop, path, nodes, process):
+def monitor(stop, path, nodes, process, group):
     with path.open('w') as stream:
         while not stop.wait(1):
             sample = dict(time=time.monotonic())
             try:
+                sample['cgroup'] = {k:int((group/k).read_text()) for k in ('memory.usage_in_bytes','memory.max_usage_in_bytes','memory.failcnt')}
                 for name,pid in [('compute',process.pid)]+([('keeper',nodes.children[0].pid)] if nodes else []):
                     d = Path('/proc')/str(pid)
                     sample[name] = dict(status=(d/'status').read_text(), io=(d/'io').read_text(), stat=(d/'stat').read_text())
@@ -106,10 +113,12 @@ def run(name, workload, variant):
             settings['BENCH_KEEPER_SEEDS']=json.dumps(nodes.endpoints)
         with (directory/'stdout.json').open('w') as stdout, (directory/'stderr.log').open('w') as stderr:
             process = subprocess.Popen([str(launcher),'benchmark',backend,'multidb',str(directory/'compute')], env=settings,stdout=stdout,stderr=stderr)
-            thread = threading.Thread(target=monitor,args=(stop,directory/'series.jsonl',nodes,process),daemon=True)
+            thread = threading.Thread(target=monitor,args=(stop,directory/'series.jsonl',nodes,process,group),daemon=True)
             thread.start()
             if process.wait(timeout=1800):
                 raise RuntimeError('benchmark failed: '+str(directory/'stderr.log'))
+        if nodes and a.commit_trace:
+            (directory/'trace.json').write_text(json.dumps(nodes.diagnostic(0,'commit-trace')))
         result = json.loads((directory/'stdout.json').read_text())
         assert result['validation'] and result['batch']==workload['batch']
         assert result['blob_bytes']==workload['blob_bytes'] and result['mutation']==workload['mutation']
