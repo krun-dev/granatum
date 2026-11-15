@@ -203,6 +203,7 @@ pub struct Runtime {
     pub(crate) wal_write_owner: Mutex<Option<std::thread::ThreadId>>,
     state: Mutex<RuntimeState>,
     commit_guard: Mutex<()>,
+    delta_bases: Mutex<crate::model::page_codec::Encoder>,
     pub(crate) request_gate: Mutex<()>,
     pub(crate) request_context:
         Mutex<Option<(std::thread::ThreadId, crate::model::request::RequestToken)>>,
@@ -666,6 +667,7 @@ impl Runtime {
             wal_write_owner: Mutex::default(),
             state: Mutex::new(state),
             commit_guard: Mutex::new(()),
+            delta_bases: Mutex::default(),
             request_gate: Mutex::new(()),
             request_context: Mutex::new(None),
             keeper,

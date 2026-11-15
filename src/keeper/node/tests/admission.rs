@@ -94,7 +94,11 @@ fn archive_admission_timeout_and_cancellation_do_not_submit_a_commit() {
     host.service.handle.block_on(async {
         region
             .region_state
-            .set_journal_backlog_for_test(crate::formats::journal::MAX_UNARCHIVED_JOURNAL_BYTES)
+            .set_journal_backlog_for_test(
+                crate::formats::journal::MAX_UNARCHIVED_JOURNAL_BYTES
+                    - request.command.len() as u64
+                    - 1024,
+            )
             .await;
         let error = region
             .write_region_until(
@@ -498,13 +502,14 @@ fn missing_handoff_batches_replay_from_s3_and_small_batches_keep_whole_events() 
 }
 
 #[test]
-fn successor_upload_survives_predecessor_publication_retry() {
+fn compressed_successor_upload_survives_predecessor_publication_retry() {
     use crate::storage::objects::{ObjectStore, TestStore};
     use std::sync::mpsc::{channel, Sender};
 
     struct GateStore {
         store: TestStore,
         uploads: Sender<String>,
+        entered: Sender<()>,
         gate: (Mutex<bool>, Condvar),
         fail_publication: AtomicBool,
     }
@@ -518,6 +523,7 @@ fn successor_upload_survives_predecessor_publication_retry() {
                     .unwrap()
                     .starts_with("00000000000000000001-");
                 if first {
+                    self.entered.send(()).unwrap();
                     let (lock, changed) = &self.gate;
                     let _ = changed
                         .wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(15), |open| {
@@ -565,6 +571,8 @@ fn successor_upload_survives_predecessor_publication_retry() {
     .unwrap();
     for id in [&id, &second] {
         initialize_indexed_stream(&host, id);
+    }
+    let append = |id: &WalIdentityV1| {
         let record = crate::model::protocol::tests::page_batch_record(id.clone(), 8704);
         let request = AppendCommitRequest::new(
             id.storage_shard_id,
@@ -580,12 +588,15 @@ fn successor_upload_survives_predecessor_publication_retry() {
         TcpKeeperTransport::default()
             .append_commit(host.endpoint(), &request)
             .unwrap();
-    }
+    };
+    append(&id);
     let namespace = indexed_namespace(&id);
     let (uploads, started) = channel();
+    let (entered, blocked) = channel();
     let store = GateStore {
         store: TestStore::default(),
         uploads,
+        entered,
         gate: (Mutex::new(false), Condvar::new()),
         fail_publication: AtomicBool::new(true),
     };
@@ -599,6 +610,10 @@ fn successor_upload_survives_predecessor_publication_retry() {
                 archive::ArchiveMode::Pipeline,
             )
         });
+        blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+        // The compressed first batch is much smaller than the upload target.
+        // New decoded work must still upload while that first PUT is blocked.
+        append(&second);
         let successor = started.recv_timeout(Duration::from_secs(5));
         let during = host.journal_state(id.storage_shard_id).unwrap();
         let unpublished = store

@@ -32,6 +32,7 @@ impl RpcHandler for LoopbackHandler {
             }
             RpcRequest::AppendCommit { request, .. } => {
                 Ok(RpcResponse::CommitReceipt(CommitReceipt {
+                    region_seq: 1,
                     region_id: request.region_id,
                     commit_lsn: request.commit_lsn,
                     request_id: request.request_id,
@@ -42,6 +43,7 @@ impl RpcHandler for LoopbackHandler {
             }
             RpcRequest::GetCommitStatus { request, .. } => Ok(RpcResponse::CommitStatus(
                 CommitStatus::Committed(CommitReceipt {
+                    region_seq: 1,
                     region_id: request.region_id,
                     commit_lsn: request.commit_lsn,
                     request_id: request.request_id,
@@ -369,11 +371,8 @@ fn routing_reads_only_prefix_but_commit_validation_rejects_corrupt_wal() {
     let identity = request_identity(&request).unwrap();
     *request.command.last_mut().unwrap() ^= 1;
     // Even a caller that recomputes the transport digest cannot bypass WAL validation.
-    request.command_digest =
-        crate::model::protocol::WalTxnRecordV1::encoded_position(&request.command)
-            .unwrap()
-            .1;
-    request.inspect_command().unwrap();
+    assert!(crate::model::protocol::WalTxnRecordV1::encoded_position(&request.command).is_err());
+    assert!(request.inspect_command().is_err());
     assert!(request.validate().is_err());
     assert_eq!(request_identity(&request).unwrap(), identity);
     assert!(request.validated_command().is_err());

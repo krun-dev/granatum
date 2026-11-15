@@ -1,3 +1,4 @@
+mod deltas;
 use super::*;
 use crate::keeper::client::AppendCommitRequest;
 use crate::keeper::log::CommittedLeaderId;
@@ -929,6 +930,7 @@ fn dropping_last_state_machine_joins_gc_before_immediate_reopen() {
             for lsn in 1..=4096_u64 {
                 let key = stream_record_key(&stream, lsn).unwrap();
                 let receipt = CommitReceipt {
+                    region_seq: 1,
                     region_id: 7,
                     term: 1,
                     leader_id: 1,
@@ -1235,7 +1237,13 @@ fn journal_archive_command(batch: &JournalBatch) -> Vec<u8> {
         region_id: id.storage_shard_id,
         incarnation: id.shard_incarnation,
     };
-    let segment = journal::build_segment(&ns, batch.state.segment_digest, &batch.events).unwrap();
+    let segment = journal::build_segment_with_anchors(
+        &ns,
+        batch.state.segment_digest,
+        &batch.events,
+        &batch.anchors,
+    )
+    .unwrap();
     let hash = crate::model::objects::digest(&segment);
     let first = batch.state.archived_seq + 1;
     let last = first + batch.events.len() as u64 - 1;
@@ -1328,13 +1336,13 @@ fn confirmed_journal_pruning_preserves_live_tail_and_replays_an_older_snapshot()
     assert_eq!(pending.state.archived_seq, 2);
     assert_eq!(
         pending.state.unarchived_bytes,
-        pending.events[0].len() as u64
+        journal::memory_charge(&pending.events[0]).unwrap()
     );
     let before = state.journal_local_bytes().unwrap();
-    assert!(before > pending.state.unarchived_bytes);
+    assert!(before > pending.events[0].len() as u64);
     assert!(PersistentStateMachine::prune_journal_batch_on(&state.database, 1, 1).unwrap());
     let partial = state.journal_local_bytes().unwrap();
-    assert!(partial < before && partial > pending.state.unarchived_bytes);
+    assert!(partial < before && partial > pending.events[0].len() as u64);
     // Snapshot omits the adopted prefix even while its physical deletion is incomplete.
     let compact = runtime.block_on(state.build_snapshot()).unwrap();
     let payload = decode_snapshot_payload(compact.snapshot.get_ref()).unwrap();
@@ -1352,7 +1360,7 @@ fn confirmed_journal_pruning_preserves_live_tail_and_replays_an_older_snapshot()
     runtime.block_on(wait_for_gc(&state));
     assert_eq!(
         state.journal_local_bytes().unwrap(),
-        pending.state.unarchived_bytes
+        pending.events[0].len() as u64
     );
     assert_eq!(
         runtime.block_on(state.journal_batch()).unwrap().events,
@@ -1385,7 +1393,7 @@ fn confirmed_journal_pruning_preserves_live_tail_and_replays_an_older_snapshot()
     );
     assert_eq!(
         target.journal_local_bytes().unwrap(),
-        pending.state.unarchived_bytes
+        pending.events[0].len() as u64
     );
     let next = journal_archive_command(&pending);
     let hash = crate::model::objects::digest(&next);

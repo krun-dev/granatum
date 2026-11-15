@@ -1,4 +1,5 @@
 //! Opt-in performance runner. Both backends use the same linked SQLite and SQL trace.
+mod multidb;
 mod remote;
 use super::manager::{ManagedDatabase, RuntimeLease, RuntimeManager, RuntimeManagerConfig};
 use crate::model::protocol::WalIdentityV1;
@@ -444,6 +445,9 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     let (backend, action, root) = (&args[0], args[1].as_str(), Path::new(&args[2]));
     let rows = number("BENCH_ROWS", 65536)?;
     let samples = number("BENCH_SAMPLES", 500)?;
+    if action == "multidb" {
+        return multidb::run(backend, root);
+    }
     let batch = number("BENCH_BATCH", 1)?;
     let write_pct = number("BENCH_WRITE_PCT", 10)?;
     let minimum_seconds = number("BENCH_SECONDS", 0)?;

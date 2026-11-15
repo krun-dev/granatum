@@ -1,7 +1,10 @@
 use super::*;
 use crate::formats::journal::{ArchiveCommit, EventPayload, Namespace, RegionEvent};
 use crate::model::objects::ObjectRef;
-use crate::model::protocol::{tests::page_record, StreamKeyV1};
+use crate::model::protocol::{
+    tests::{noise_page, page_record, randomize_record},
+    StreamKeyV1,
+};
 use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
 
@@ -220,7 +223,7 @@ fn compaction_windows_preserve_snapshot_truncation_and_shared_physical_metrics()
     drop(compact);
     foreground.resolve(plan(identity, extent, 1, 2)).unwrap();
     assert_eq!(foreground.stats().range_requests, 3);
-    assert_eq!(store.reads.lock().unwrap().last().unwrap().2, 4096);
+    assert!(store.reads.lock().unwrap().last().unwrap().2 < 4096);
 }
 
 #[test]
@@ -375,9 +378,8 @@ fn selected_pages_across_transactions_share_one_range_and_keep_their_lsn() {
 #[test]
 fn disjoint_foreground_ranges_keep_order_and_reuse_across_read_plans() {
     let identity = crate::model::protocol::tests::record(0, 1, 1).identity;
-    let (store, extents) = fixture_records(vec![crate::model::protocol::tests::page_batch_record(
-        identity.clone(),
-        128,
+    let (store, extents) = fixture_records(vec![randomize_record(
+        crate::model::protocol::tests::page_batch_record(identity.clone(), 128),
     )]);
     let extent = extents[&StreamKeyV1::from(&identity)].clone();
     let reader = ArchiveReader::new(store);
@@ -390,7 +392,7 @@ fn disjoint_foreground_ranges_keep_order_and_reuse_across_read_plans() {
     for _ in 0..2 {
         for (page_no, found) in read().page_nos.iter().zip(reader.resolve(read()).unwrap()) {
             assert!(
-                matches!(found, PageLookup::Found { page, source_lsn: 1 } if page == vec![*page_no as u8;4096])
+                matches!(found, PageLookup::Found { page, source_lsn: 1 } if page == noise_page(*page_no as u8,4096))
             );
         }
         assert_eq!(
@@ -418,7 +420,7 @@ fn logical_scan_with_scattered_physical_frames_does_not_widen_every_get() {
         ));
         records.push(page_record(other.clone(), i, i + 1, 1, 1, 99));
     }
-    let (store, extents) = fixture_records(records);
+    let (store, extents) = fixture_records(records.into_iter().map(randomize_record).collect());
     let extent = extents[&StreamKeyV1::from(&identity)].clone();
     let index_offset = extent.index.offset;
     let reader = ArchiveReader::new(store.clone());
@@ -426,22 +428,23 @@ fn logical_scan_with_scattered_physical_frames_does_not_widen_every_get() {
     p.page_nos = (1..=16).collect();
     p.local = vec![None; 16];
     for (i, found) in reader.resolve(p).unwrap().into_iter().enumerate() {
-        assert!(matches!(found, PageLookup::Found { page, .. } if page == vec![i as u8 + 1;4096]));
+        assert!(
+            matches!(found, PageLookup::Found { page, .. } if page == noise_page(i as u8 + 1,4096))
+        );
     }
     let reads = store.reads.lock().unwrap();
     assert_eq!(reads.len(), 17);
     assert!(reads
         .iter()
         .filter(|(_, offset, _)| *offset != index_offset)
-        .all(|(_, _, length)| *length == 4096));
+        .all(|(_, _, length)| *length == 4096 + crate::model::page_codec::HEADER_BYTES as u64));
 }
 
 #[test]
 fn sequential_foreground_batches_reuse_one_physical_scan_window() {
     let identity = crate::model::protocol::tests::record(0, 1, 1).identity;
-    let (store, extents) = fixture_records(vec![crate::model::protocol::tests::page_batch_record(
-        identity.clone(),
-        128,
+    let (store, extents) = fixture_records(vec![randomize_record(
+        crate::model::protocol::tests::page_batch_record(identity.clone(), 128),
     )]);
     let extent = extents[&StreamKeyV1::from(&identity)].clone();
     let reader = ArchiveReader::new(store.clone());
@@ -451,7 +454,7 @@ fn sequential_foreground_batches_reuse_one_physical_scan_window() {
         p.local = vec![None; 16];
         for (i, found) in reader.resolve(p).unwrap().into_iter().enumerate() {
             assert!(
-                matches!(found, PageLookup::Found { page, source_lsn: 1 } if page == vec![(start as usize + i) as u8;4096])
+                matches!(found, PageLookup::Found { page, source_lsn: 1 } if page == noise_page((start as usize + i) as u8,4096))
             );
         }
         assert_eq!(

@@ -55,6 +55,7 @@ impl PersistentStateMachine {
         }
         if after.is_none() && journal_state.pending.is_some() {
             return Ok(JournalBatch {
+                anchors: BTreeMap::new(),
                 state: journal_state,
                 events: Vec::new(),
             });
@@ -74,6 +75,8 @@ impl PersistentStateMachine {
             .checked_add(1)
             .ok_or_else(|| RpcError::Protocol("journal sequence overflow".into()))?;
         let mut events = Vec::new();
+        let mut anchors = journal::AnchorMap::new();
+        let mut anchor_bytes = 0;
         let mut bytes = 0usize;
         if first <= journal_state.region_seq {
             let lower = first.to_be_bytes();
@@ -101,15 +104,34 @@ impl PersistentStateMachine {
                 bytes = bytes
                     .checked_add(length)
                     .ok_or_else(|| RpcError::Protocol("journal byte count overflow".into()))?;
-                events.push(
-                    self.database
-                        .files
-                        .read(value.value())
-                        .map_err(RpcError::Protocol)?,
-                );
+                let event = self
+                    .database
+                    .files
+                    .read(value.value())
+                    .map_err(RpcError::Protocol)?;
+                let extra = self
+                    .archive_anchors_on(&tx, std::slice::from_ref(&event))
+                    .map_err(RpcError::Protocol)?;
+                let added: usize = extra
+                    .iter()
+                    .filter(|(k, _)| !anchors.contains_key(k))
+                    .map(|(_, (_, b))| b.len())
+                    .sum();
+                if !events.is_empty() && anchor_bytes + added > journal::MAX_ARCHIVE_ANCHOR_BYTES {
+                    break;
+                }
+                if anchor_bytes + added > journal::MAX_ARCHIVE_ANCHOR_BYTES {
+                    return Err(RpcError::Protocol(
+                        "one transaction has too many archive bases".into(),
+                    ));
+                }
+                anchor_bytes += added;
+                anchors.extend(extra);
+                events.push(event);
             }
         }
         Ok(JournalBatch {
+            anchors,
             state: journal_state,
             events,
         })
@@ -230,8 +252,14 @@ impl PersistentStateMachine {
                 let events = (commit.first_seq..=commit.last_seq)
                     .map(read_event)
                     .collect::<ApplyResult<Vec<_>>>()?;
-                let (extents, (range, last, watermarks)) =
-                    journal::analyze_segment(&commit, &events).map_err(RpcError::Protocol)?;
+                let (extents, (range, last, watermarks)) = journal::analyze_segment_with_anchors(
+                    &commit,
+                    &events,
+                    &self
+                        .archive_anchors_on(&tx, &events)
+                        .map_err(RpcError::Protocol)?,
+                )
+                .map_err(RpcError::Protocol)?;
                 if range != commit.event_range_digest
                     || last != commit.last_event_digest
                     || journal::summary_digest(&watermarks) != commit.stream_summary_digest
@@ -241,7 +269,10 @@ impl PersistentStateMachine {
                     )
                     .into());
                 }
-                let bytes = events.iter().map(|event| event.len() as u64).sum();
+                let bytes = events
+                    .iter()
+                    .try_fold(0u64, |n, e| journal::memory_charge(e).map(|size| n + size))
+                    .map_err(RpcError::Protocol)?;
                 (
                     journal::ArchiveProjection {
                         watermarks,

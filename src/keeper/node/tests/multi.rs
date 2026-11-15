@@ -486,7 +486,7 @@ fn snapshot_learner_promotion_and_removal_replicate_both_groups() {
         s.voters.iter().copied().collect::<BTreeSet<_>>() == voters && s.joint.len() == 1
     });
     assert!(
-        matches!(read_retained_page(&RpcClient::default(), hosts[next].as_ref().unwrap().endpoint(),&identity(),512,0,40).unwrap(),ReadPageResult::Found {page,source_lsn:1} if page==vec![0;4096])
+        matches!(read_retained_page(&RpcClient::default(), hosts[next].as_ref().unwrap().endpoint(),&identity(),512,0,40).unwrap(),ReadPageResult::Found {page,source_lsn:1} if page==crate::model::protocol::tests::noise_page(0,4096))
     );
     append_indexed(hosts[next].as_ref().unwrap(), &identity(), 40, 1, 65536, 42);
     let meta = leader(&hosts, RaftGroup::Meta);
@@ -806,14 +806,16 @@ fn large_transaction_replicates_across_heartbeat_deadlines() {
         1
     );
     assert!(
-        matches!(read_retained_page(&RpcClient::default(), host.endpoint(),&identity(),2047,0,1).unwrap(),ReadPageResult::Found {page,source_lsn:1} if page==vec![255;4096])
+        matches!(read_retained_page(&RpcClient::default(), host.endpoint(),&identity(),2047,0,1).unwrap(),ReadPageResult::Found {page,source_lsn:1} if page==crate::model::protocol::tests::noise_page(255,4096))
     );
     drop(hosts);
     fs::remove_dir_all(root).unwrap();
 }
 
 fn batch_request(pages: u32) -> AppendCommitRequest {
-    let record = crate::model::protocol::tests::page_batch_record(identity(), pages);
+    let record = crate::model::protocol::tests::randomize_record(
+        crate::model::protocol::tests::page_batch_record(identity(), pages),
+    );
     AppendCommitRequest::new(
         41,
         3,

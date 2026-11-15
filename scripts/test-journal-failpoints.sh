@@ -46,7 +46,8 @@ import json, sys
 state=json.loads(open(sys.argv[2]).readlines()[-1])
 if sys.argv[1] in ('journal-after-segment','journal-after-decide','journal-after-commit'):
     assert state['archived_region_seq']==0 and state['journal_unarchived_bytes']>0, state
-    assert state['journal_local_bytes']>=state['journal_unarchived_bytes'], state
+    # Backlog charges decoded pages; local bytes count the encoded representation.
+    assert state['journal_local_bytes']>0, state
 PY_CHECK
   "$bin" journal-archive "$root" > "$base/$point-retry.out"
   "$bin" status "$root" > "$base/$point-status.out"
@@ -67,7 +68,7 @@ PY
 import json, subprocess, sys, time
 deadline=time.monotonic()+10
 while True:
-    state=json.loads(subprocess.check_output([sys.argv[1],'status',sys.argv[2]],text=True).splitlines()[-1])
+    state=json.loads(subprocess.check_output([sys.argv[1],'status',sys.argv[2]],universal_newlines=True).splitlines()[-1])
     # New session/retention events remain local; all archived bytes must be
     # pruned. Requiring an entirely empty journal would reject those events.
     if state['journal_local_bytes']==state['journal_unarchived_bytes']: break

@@ -11,7 +11,7 @@ pub const MAX_CHECKPOINT_GENERATION_BYTES: u64 = 128 * 1024 * 1024;
 pub const MAX_LOGICAL_DATABASE_BYTES: u64 = 100 * 1024 * 1024 * 1024;
 const WAL_RECORD_MAGIC: [u8; 8] = *b"WALTXN1\0";
 const SNAPSHOT_MAGIC: [u8; 8] = *b"SHARDSN3";
-const FORMAT_VERSION: u32 = 4;
+const FORMAT_VERSION: u32 = 5;
 
 pub fn validate_logical_database_size(page_size: u32, page_count: u32) -> Result<(), String> {
     if !(512..=65_536).contains(&page_size) || !page_size.is_power_of_two() {
@@ -153,8 +153,8 @@ pub struct WalTxnRecordV1<P = Vec<u8>> {
     pub client_request: Option<crate::model::request::RequestToken>,
 }
 
-/// Immutable proof tying a fully checked record to its exact wire bytes.
-/// Constructed independently at each trust boundary; never serialized.
+/// Wire-checked record tied to immutable bytes and reconstructed page digests.
+/// Admission additionally calls `validate_pages` with durable full images.
 pub(crate) struct ValidatedWalTxn<'a> {
     record: WalTxnRecordV1<&'a [u8]>,
     encoded: &'a [u8],
@@ -163,8 +163,11 @@ pub(crate) struct ValidatedWalTxn<'a> {
 
 impl<'a> ValidatedWalTxn<'a> {
     pub(crate) fn decode(encoded: &'a [u8], expected_digest: [u8; 32]) -> Result<Self, String> {
-        let record = WalTxnRecordV1::decode_with(encoded, |page| page)?;
-        let digest = record.content_digest()?;
+        let record = WalTxnRecordV1::inspect(encoded)?;
+        let digest = record.wire_digest()?;
+        if record.request_digest != [0; 32] && record.request_digest != digest {
+            return Err("invalid WAL request digest".into());
+        }
         if digest != expected_digest {
             return Err("commit command digest mismatch".into());
         }
@@ -177,19 +180,55 @@ impl<'a> ValidatedWalTxn<'a> {
     /// For bytes already bound by a journal/segment digest chain. Validate the
     /// WAL itself and cache its content digest for head/receipt reuse.
     pub(crate) fn from_bytes(encoded: &'a [u8]) -> Result<Self, String> {
-        let record = WalTxnRecordV1::decode_with(encoded, |page| page)?;
-        let digest = record.content_digest()?;
+        let record = WalTxnRecordV1::inspect(encoded)?;
+        let digest = record.wire_digest()?;
+        if record.request_digest != [0; 32] && record.request_digest != digest {
+            return Err("invalid WAL request digest".into());
+        }
         Ok(Self {
             record,
             encoded,
             digest,
         })
     }
+    /// Validate page contents exactly once on admission/apply. All other
+    /// consumers use the bound page checksums and immutable encoded blocks.
+    pub(crate) fn validate_pages(
+        &self,
+        mut base: impl FnMut(u64, u32) -> Result<Vec<u8>, String>,
+    ) -> Result<(), String> {
+        let mut rolling = (self.record.checksum_start[0], self.record.checksum_start[1]);
+        let big_endian = self.record.wal_magic & 1 != 0;
+        for frame in &self.record.frames {
+            let block = crate::model::page_codec::PageBlock::parse(frame.page_bytes)?;
+            let image = if block.base_seq == 0 {
+                None
+            } else {
+                Some(base(block.base_seq, frame.page_no)?)
+            };
+            let page = block.decode(image.as_deref())?;
+            wal_checksum_update(&frame.frame_header[..8], big_endian, &mut rolling)?;
+            wal_checksum_update(&page, big_endian, &mut rolling)?;
+            let expected = (
+                u32::from_be_bytes(frame.frame_header[16..20].try_into().unwrap()),
+                u32::from_be_bytes(frame.frame_header[20..24].try_into().unwrap()),
+            );
+            if rolling != expected {
+                return Err("invalid SQLite WAL frame checksum chain".into());
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn digest(&self) -> [u8; 32] {
         self.digest
     }
+    #[cfg(test)]
     pub(crate) fn page_offsets(&self) -> Result<Vec<u64>, String> {
-        self.record.page_offsets()
+        Ok(encoded_pages(self.encoded)?
+            .into_iter()
+            .map(|p| p.offset)
+            .collect())
     }
     pub(crate) fn record(&self) -> &WalTxnRecordV1<&'a [u8]> {
         &self.record
@@ -248,7 +287,7 @@ impl WalTxnRecordV1 {
     /// Build and validate once, then freeze the record before assigning its
     /// canonical identity and encoding. No unchecked operation is public.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn prepare_capture(
+    pub(crate) fn prepare_capture<'a>(
         identity: WalIdentityV1,
         writer_epoch: u64,
         wal_generation: u64,
@@ -260,9 +299,10 @@ impl WalTxnRecordV1 {
         page_size: u32,
         db_size_after_commit: u32,
         checksum_start: [u32; 2],
-        payload: &[u8],
+        payload: &'a [u8],
         client_request: Option<crate::model::request::RequestToken>,
-    ) -> Result<PreparedWalTxn<'_>, String> {
+        bases: &std::collections::BTreeMap<u32, (u64, Vec<u8>)>,
+    ) -> Result<PreparedWalTxn<'a>, String> {
         let mut record = WalTxnRecordV1::capture_with(
             identity,
             writer_epoch,
@@ -283,12 +323,14 @@ impl WalTxnRecordV1 {
         record.validate_with_pages(false)?;
         record.request_id = record.expected_request_id();
         record.request_digest = record.content_digest()?;
-        let encoded = record.encode_validated()?;
+        let encoded = record.encode_with_bases(bases)?;
         Ok(PreparedWalTxn { record, encoded })
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        Self::decode_with(bytes, |page| page.to_vec())
+        Self::decode_with(bytes, |block| {
+            crate::model::page_codec::PageBlock::parse(block)?.decode_image()
+        })
     }
     /// Read metadata without allocating/copying frame bodies. The caller validates
     /// a record at its trust boundary; metadata access must not revalidate all pages.
@@ -306,7 +348,7 @@ impl WalTxnRecordV1 {
 
     pub fn encoded_position(bytes: &[u8]) -> Result<(u64, [u8; 32]), String> {
         let record = WalTxnRecordV1::inspect(bytes)?;
-        Ok((record.commit_lsn, record.content_digest()?))
+        Ok((record.commit_lsn, record.wire_digest()?))
     }
 }
 
@@ -459,7 +501,7 @@ impl<P: AsRef<[u8]>> WalTxnRecordV1<P> {
         for (index, frame) in self.frames.iter().enumerate() {
             if frame.frame_no != self.start_frame + index as u32
                 || frame.page_no == 0
-                || frame.page_bytes.as_ref().len() != self.page_size as usize
+                || (verify_pages && frame.page_bytes.as_ref().len() != self.page_size as usize)
                 || frame.frame_header[8..16] != self.wal_salt
             {
                 return Err("invalid WAL frame metadata".to_string());
@@ -561,7 +603,14 @@ impl<P: AsRef<[u8]>> WalTxnRecordV1<P> {
     }
 
     fn content_digest(&self) -> Result<[u8; 32], String> {
-        // Hash the canonical layout directly, without a transaction-sized buffer.
+        self.digest_pages(false)
+    }
+
+    pub(crate) fn wire_digest(&self) -> Result<[u8; 32], String> {
+        self.digest_pages(true)
+    }
+
+    fn digest_pages(&self, encoded: bool) -> Result<[u8; 32], String> {
         let prefix = self.encoded_prefix(true)?;
         let body_len = self.encoded_body_len(prefix.len())?;
         let mut hasher = Fingerprint::new();
@@ -570,7 +619,12 @@ impl<P: AsRef<[u8]>> WalTxnRecordV1<P> {
         for frame in &self.frames {
             hasher.update(frame.frame_no.to_le_bytes());
             hasher.update(frame.frame_header);
-            hasher.update(frame.page_bytes.as_ref());
+            let hash = if encoded {
+                crate::model::page_codec::PageBlock::parse(frame.page_bytes.as_ref())?.digest
+            } else {
+                crate::model::objects::checksum(frame.page_bytes.as_ref())
+            };
+            hasher.update(hash);
         }
         Ok(hasher.finalize())
     }
@@ -629,17 +683,10 @@ impl<P: AsRef<[u8]>> WalTxnRecordV1<P> {
         Ok(body)
     }
 
-    /// Offsets point directly into encode() output; the prefix has one source of truth.
     pub fn encoded_page_offsets(&self) -> Result<Vec<u64>, String> {
-        self.validate()?;
-        self.page_offsets()
-    }
-
-    fn page_offsets(&self) -> Result<Vec<u64>, String> {
-        let prefix = ENVELOPE_SIZE + self.encoded_prefix(false)?.len();
-        let stride = 4 + WAL_FRAME_HEADER_SIZE + self.page_size as usize;
-        Ok((0..self.frames.len())
-            .map(|index| (prefix + index * stride + 4 + WAL_FRAME_HEADER_SIZE) as u64)
+        Ok(encoded_pages(&self.encode()?)?
+            .into_iter()
+            .map(|p| p.offset)
             .collect())
     }
 
@@ -649,38 +696,70 @@ impl<P: AsRef<[u8]>> WalTxnRecordV1<P> {
     }
 
     fn encode_validated(&self) -> Result<Vec<u8>, String> {
-        let prefix = self.encoded_prefix(false)?;
-        let body_len = self.encoded_body_len(prefix.len())?;
-        let header = envelope_header_for_len(WAL_RECORD_MAGIC, body_len)?;
-        let mut bytes = Vec::with_capacity(ENVELOPE_SIZE + body_len);
-        bytes.extend_from_slice(&header);
-        bytes.extend_from_slice(&prefix);
+        self.encode_with_bases(&std::collections::BTreeMap::new())
+    }
+
+    pub(crate) fn encode_with_bases(
+        &self,
+        bases: &std::collections::BTreeMap<u32, (u64, Vec<u8>)>,
+    ) -> Result<Vec<u8>, String> {
+        let mut body = self.encoded_prefix(false)?;
         for frame in &self.frames {
-            put_u32(&mut bytes, frame.frame_no);
-            bytes.extend_from_slice(&frame.frame_header);
-            bytes.extend_from_slice(frame.page_bytes.as_ref());
+            put_u32(&mut body, frame.frame_no);
+            body.extend_from_slice(&frame.frame_header);
+            let block = crate::model::page_codec::encode(
+                frame.page_bytes.as_ref(),
+                bases
+                    .get(&frame.page_no)
+                    .map(|(seq, page)| (*seq, page.as_slice())),
+            )?;
+            put_blob(&mut body, &block)?;
         }
+        let header = envelope_header_for_len(WAL_RECORD_MAGIC, body.len())?;
+        let mut bytes = Vec::with_capacity(ENVELOPE_SIZE + body.len());
+        bytes.extend_from_slice(&header);
+        bytes.extend_from_slice(&body);
         Ok(bytes)
     }
 
     fn encoded_body_len(&self, prefix_len: usize) -> Result<usize, String> {
-        self.frames.iter().try_fold(prefix_len, |len, frame| {
+        self.frames.iter().try_fold(prefix_len, |len, _frame| {
             len.checked_add(4 + WAL_FRAME_HEADER_SIZE)
-                .and_then(|n| n.checked_add(frame.page_bytes.as_ref().len()))
+                .and_then(|n| n.checked_add(self.page_size as usize))
                 .ok_or_else(|| "persistent record length overflow".into())
         })
+    }
+
+    pub(crate) fn logical_bytes(&self) -> Result<usize, String> {
+        let frames = self
+            .frames
+            .len()
+            .checked_mul(
+                4 + WAL_FRAME_HEADER_SIZE
+                    + 4
+                    + crate::model::page_codec::HEADER_BYTES
+                    + self.page_size as usize,
+            )
+            .ok_or("logical WAL size overflow")?;
+        ENVELOPE_SIZE
+            .checked_add(self.encoded_prefix(false)?.len())
+            .and_then(|n| n.checked_add(frames))
+            .ok_or_else(|| "logical WAL size overflow".into())
     }
 
     pub fn digest(&self) -> Result<[u8; 32], String> {
         self.validate()?;
         self.content_digest()
     }
-    fn decode_with<'a>(bytes: &'a [u8], page: impl Fn(&'a [u8]) -> P) -> Result<Self, String> {
+    fn decode_with<'a>(
+        bytes: &'a [u8],
+        page: impl Fn(&'a [u8]) -> Result<P, String>,
+    ) -> Result<Self, String> {
         Self::decode_with_checks(bytes, page, true)
     }
     fn decode_with_checks<'a>(
         bytes: &'a [u8],
-        page: impl Fn(&'a [u8]) -> P,
+        page: impl Fn(&'a [u8]) -> Result<P, String>,
         verify_pages: bool,
     ) -> Result<Self, String> {
         let body = decode_envelope(bytes, WAL_RECORD_MAGIC)?;
@@ -709,7 +788,9 @@ impl<P: AsRef<[u8]>> WalTxnRecordV1<P> {
             _ => return Err("invalid request token flag".into()),
         };
         let frame_count = cursor.u32()? as usize;
-        if frame_count > MAX_RECORD_BYTES / 512 {
+        if frame_count > MAX_RECORD_BYTES / 512
+            || (frame_count as u64) * u64::from(page_size) > MAX_RECORD_BYTES as u64
+        {
             return Err("WAL record declares too many frames".to_string());
         }
         let mut frames = Vec::with_capacity(frame_count);
@@ -717,7 +798,12 @@ impl<P: AsRef<[u8]>> WalTxnRecordV1<P> {
             let frame_no = cursor.u32()?;
             let frame_header: [u8; 24] = cursor.array()?;
             let page_no = u32::from_be_bytes(frame_header[0..4].try_into().unwrap());
-            let page_bytes = page(cursor.bytes(page_size as usize)?);
+            let encoded = cursor.blob()?;
+            let block = crate::model::page_codec::PageBlock::parse(encoded)?;
+            if block.page_size != page_size as usize {
+                return Err("page block size/base disagrees with transaction".into());
+            }
+            let page_bytes = page(encoded)?;
             frames.push(WalFrameV1 {
                 frame_no,
                 page_no,
@@ -755,9 +841,37 @@ impl<P: AsRef<[u8]>> WalTxnRecordV1<P> {
 
 impl<'a> WalTxnRecordV1<&'a [u8]> {
     /// Routing/admission view only, never a proof that page contents are valid.
+    /// Frame slices contain encoded PageBlocks, not decoded SQLite pages.
     pub(crate) fn inspect(bytes: &'a [u8]) -> Result<Self, String> {
-        Self::decode_with_checks(bytes, |page| page, false)
+        Self::decode_with_checks(bytes, Ok, false)
     }
+}
+
+/// A directly readable page block in the canonical transaction bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncodedPage {
+    pub page_no: u32,
+    pub offset: u64,
+    pub length: u32,
+    pub digest: [u8; 16],
+}
+
+pub(crate) fn encoded_pages(bytes: &[u8]) -> Result<Vec<EncodedPage>, String> {
+    let record = WalTxnRecordV1::inspect(bytes)?;
+    let mut offset = ENVELOPE_SIZE + record.encoded_prefix(false)?.len();
+    let mut pages = Vec::with_capacity(record.frames.len());
+    for frame in &record.frames {
+        offset += 4 + WAL_FRAME_HEADER_SIZE + 4;
+        let block = crate::model::page_codec::PageBlock::parse(frame.page_bytes)?;
+        pages.push(EncodedPage {
+            page_no: frame.page_no,
+            offset: offset as u64,
+            length: frame.page_bytes.len() as u32,
+            digest: block.digest,
+        });
+        offset += frame.page_bytes.len();
+    }
+    Ok(pages)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -971,7 +1085,7 @@ impl ShardStateV1 {
     ) -> Result<(), String> {
         let next_session_bytes = self
             .wal_session_command_bytes
-            .checked_add(command_bytes as u64)
+            .checked_add(record.logical_bytes()? as u64)
             .ok_or_else(|| "WAL session byte budget overflow".to_string())?;
         if command_bytes == 0 || next_session_bytes > MAX_CHECKPOINT_GENERATION_BYTES {
             return Err(format!(

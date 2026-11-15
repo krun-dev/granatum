@@ -8,12 +8,14 @@ fn page_summaries_never_exclude_written_pages_or_truncation_fences() {
     for count in [2, 64, 4096, 32768] {
         let frames = (0..count)
             .map(|i| IndexedFrame {
+                length: 4096,
                 page_no: 1 + i * 31,
                 offset: 0,
                 digest: [1; 16],
             })
             .collect::<Vec<_>>();
         let mut index = StreamPageIndex {
+            anchors: BTreeMap::new(),
             identity: identity.clone(),
             page_size: 4096,
             transactions: vec![IndexedTxn {
@@ -35,6 +37,7 @@ fn page_summaries_never_exclude_written_pages_or_truncation_fences() {
             lsn: 2,
             db_size: 3,
             frames: vec![IndexedFrame {
+                length: 4096,
                 page_no: 1,
                 offset: 0,
                 digest: [2; 16],
@@ -44,6 +47,7 @@ fn page_summaries_never_exclude_written_pages_or_truncation_fences() {
             lsn: 3,
             db_size: 2_000_000,
             frames: vec![IndexedFrame {
+                length: 4096,
                 page_no: 1,
                 offset: 0,
                 digest: [3; 16],
@@ -115,7 +119,7 @@ fn immutable_formats_round_trip_and_reject_invalid_extents_and_versions() {
     let (events, commit, segment) = fixture();
     assert_eq!(
         hex::encode(digest(&events[0])),
-        "7b063e4ec5181d8261cc0e31db36ff5b47522d585848332d3132382d56310000"
+        "af07b65e315b87fbcb0b4d21f6e95f3d47522d585848332d3132382d56310000"
     );
     assert_eq!(decode_segment(&segment, &commit).unwrap(), events);
     assert_eq!(
@@ -200,7 +204,10 @@ fn prepared_archive_reuses_summary_and_preserves_chain_boundaries() {
     assert_eq!(prepared.projection.watermarks, checked.2);
     assert_eq!(
         prepared.event_bytes,
-        events.iter().map(|event| event.len() as u64).sum::<u64>()
+        events
+            .iter()
+            .map(|event| memory_charge(event).unwrap())
+            .sum::<u64>()
     );
     let unrelated = JournalState {
         archived_event_digest: [1; 32],

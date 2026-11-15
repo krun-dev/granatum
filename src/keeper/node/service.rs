@@ -119,23 +119,17 @@ impl RegionService {
         deadline: tokio::time::Instant,
     ) -> Result<RaftAppResponse, RpcError> {
         let required = match &request {
-            RaftAppRequest::Commit { request } => request.command.len() as u64 + 1024,
-            RaftAppRequest::CommitBatch { requests } => {
-                requests.iter().map(|r| r.command.len() as u64 + 1024).sum()
+            RaftAppRequest::Commit { request } => {
+                request.admission_bytes().map_err(RpcError::Protocol)?
             }
+            RaftAppRequest::CommitBatch { requests } => requests
+                .iter()
+                .try_fold(0u64, |total, request| {
+                    request.admission_bytes().map(|n| total + n)
+                })
+                .map_err(RpcError::Protocol)?,
             _ => 0,
         };
-        self.write_region_with_required(request, required, deadline)
-            .await
-    }
-    /// Batch variant: `required` is the batch's total envelope so the
-    /// admission precheck judges the whole batch before replication.
-    pub(super) async fn write_batch_until(
-        &self,
-        request: RaftAppRequest,
-        required: u64,
-        deadline: tokio::time::Instant,
-    ) -> Result<RaftAppResponse, RpcError> {
         self.write_region_with_required(request, required, deadline)
             .await
     }
@@ -285,7 +279,7 @@ impl RegionService {
                 // Concurrent proposals can consume capacity after our precheck.
                 // Only this typed, atomically rejected outcome is safe to retry;
                 // keep the original command bytes, LSN and request identity.
-                required = attempted;
+                required = required.max(attempted);
                 continue;
             }
             if let RaftAppResponse::Commit(Ok(receipt)) = &mut result {
@@ -692,9 +686,8 @@ impl RegionService {
             Box::pin(async move {
                 let deadline =
                     tokio::time::Instant::now() + region.journal_maintenance.admission_wait;
-                let total: u64 = requests.iter().map(|r| r.command.len() as u64 + 1024).sum();
                 match region
-                    .write_batch_until(RaftAppRequest::CommitBatch { requests }, total, deadline)
+                    .write_region_until(RaftAppRequest::CommitBatch { requests }, deadline)
                     .await
                 {
                     Ok(RaftAppResponse::CommitBatch(results)) => results,

@@ -1,5 +1,4 @@
 use crate::formats::page_base::*;
-use crate::model::compaction::PAGE_BYTES;
 use crate::model::objects::{digest, ObjectRef};
 use crate::storage::objects::ObjectStore;
 use moka::{policy::EvictionPolicy, sync::Cache, Equivalent};
@@ -224,18 +223,10 @@ impl BaseReader {
         if page == 0 || page > base.logical_page_count {
             return Err("base page outside database".into());
         }
-        let chunk = self.chunk(base, page)?;
-        // Data blocks are served through the object cache's disk residency
-        // (and the OS page cache beneath it); a second in-memory block copy
-        // only duplicated that path.
-        let length = chunk.count as u64 * PAGE_BYTES as u64;
-        let bytes = self.read(&chunk.bundle, chunk.offset, length, Some(chunk.checksum))?;
-        if bytes.len() as u64 != length || crate::model::objects::checksum(&bytes) != chunk.checksum
-        {
-            return Err("Page Bundle chunk size/digest mismatch".into());
-        }
-        let offset = (page - chunk.first) as usize * PAGE_BYTES;
-        Ok(bytes[offset..offset + PAGE_BYTES].to_vec())
+        self.read_pages(base, &[page])?
+            .pop()
+            .flatten()
+            .ok_or_else(|| "base page missing".into())
     }
 
     /// Read a batch of pages, reading each distinct chunk once. Callers that
@@ -275,21 +266,16 @@ impl BaseReader {
         }
         let mut out: Vec<Option<Vec<u8>>> = vec![None; pages.len()];
         for batch in batches {
-            let length = batch.chunk.count as u64 * PAGE_BYTES as u64;
+            let length = u64::from(batch.chunk.length);
             let bytes = self.read(
                 &batch.chunk.bundle,
                 batch.chunk.offset,
                 length,
                 Some(batch.chunk.checksum),
             )?;
-            if bytes.len() as u64 != length
-                || crate::model::objects::checksum(&bytes) != batch.chunk.checksum
-            {
-                return Err("Page Bundle chunk size/digest mismatch".into());
-            }
+            let blocks = batch.chunk.blocks(&bytes)?;
             for (i, page) in batch.pages {
-                let offset = (page - batch.chunk.first) as usize * PAGE_BYTES;
-                out[i] = Some(bytes[offset..offset + PAGE_BYTES].to_vec());
+                out[i] = Some(blocks[(page - batch.chunk.first) as usize].decode_image()?);
             }
         }
         Ok(out)

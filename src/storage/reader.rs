@@ -95,6 +95,11 @@ impl IndexKey<ArchiveExtent, WalIdentityV1> {
             + identity_bytes(&self.1)
             + std::mem::size_of::<StreamPageIndex>()
             + identity_bytes(&index.identity)
+            + index
+                .anchors
+                .values()
+                .map(|b| b.capacity() + 48)
+                .sum::<usize>()
             + index.transactions.capacity() * std::mem::size_of::<journal::IndexedTxn>()
             + index
                 .transactions
@@ -359,18 +364,19 @@ impl ArchiveReader {
                         return Err("page reconstruction cancelled".into());
                     }
                     let start = frames[first].1.offset;
-                    let mut end = start + index.page_size as u64;
+                    let mut end = start + frames[first].1.length as u64;
                     let mut last = first + 1;
                     // Read adjacent WAL frames together, including their small
                     // record headers. This keeps bulk compaction from issuing
                     // one object-store request per 4 KiB page.
                     while last < frames.len() {
                         let next = frames[last].1.offset;
-                        if next > end + 4096 || next + index.page_size as u64 - start > 1024 * 1024
+                        if next > end + 4096
+                            || next + frames[last].1.length as u64 - start > 1024 * 1024
                         {
                             break;
                         }
-                        end = next + index.page_size as u64;
+                        end = next + frames[last].1.length as u64;
                         last += 1;
                     }
                     // Logical continuity alone is insufficient: interleaved
@@ -415,12 +421,27 @@ impl ArchiveReader {
                         let bytes = response?;
                         for (position, frame, source_lsn) in &frames[first..last] {
                             let offset = (frame.offset - start) as usize;
-                            let page = &bytes[offset..offset + index.page_size as usize];
-                            if crate::model::objects::checksum(page) != frame.digest {
+                            let block = crate::model::page_codec::PageBlock::parse(
+                                &bytes[offset..offset + frame.length as usize],
+                            )?;
+                            let base = if block.base_seq == 0 {
+                                None
+                            } else {
+                                let encoded = index
+                                    .anchors
+                                    .get(&(block.base_seq, frame.page_no))
+                                    .ok_or("indexed page delta base missing")?;
+                                Some(
+                                    crate::model::page_codec::PageBlock::parse(encoded)?
+                                        .decode_image()?,
+                                )
+                            };
+                            let page = block.decode(base.as_deref())?;
+                            if crate::model::objects::checksum(&page) != frame.digest {
                                 return Err("indexed page digest disagrees with range bytes".into());
                             }
                             plan.local[*position] = Some(PageLookup::Found {
-                                page: page.to_vec(),
+                                page,
                                 source_lsn: *source_lsn,
                             });
                         }

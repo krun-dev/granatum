@@ -67,6 +67,10 @@ impl Runtime {
         state.checksum_end = [0; 2];
         state.generation_command_bytes = 0;
         drop(state);
+        self.delta_bases
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         self.frames
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -127,6 +131,8 @@ impl Runtime {
             .as_ref()
             .filter(|(owner, _)| *owner == std::thread::current().id())
             .map(|(_, token)| token.clone());
+        let mut bases = self.delta_bases.lock().unwrap_or_else(|e| e.into_inner());
+        bases.advance(lsn);
         let prepared = WalTxnRecordV1::prepare_capture(
             self.identity.clone(),
             state.writer_epoch,
@@ -141,10 +147,11 @@ impl Runtime {
             checksum_start,
             payload,
             client_request,
+            bases.pages(),
         )?;
         let (record, encoded) = prepared.into_parts();
         let request_id = record.request_id;
-        let attempted_bytes = u64::try_from(encoded.len())
+        let attempted_bytes = u64::try_from(record.logical_bytes()?)
             .map_err(|_| AppendRecordError::from("encoded WAL command size overflow"))?;
         let next_generation_bytes = state
             .generation_command_bytes
@@ -157,7 +164,7 @@ impl Runtime {
                 limit_bytes: MAX_CHECKPOINT_GENERATION_BYTES,
             });
         }
-        let request = AppendCommitRequest::new(
+        let mut request = AppendCommitRequest::new(
             record.identity.storage_shard_id,
             record.identity.placement_epoch,
             record.writer_epoch,
@@ -169,13 +176,36 @@ impl Runtime {
         )?;
         drop(state);
         drop(prepare_timer);
-        let receipt = self
-            .keeper
-            .append_commit(&request)
-            .map_err(|error| AppendRecordError::Fatal(error.to_string()))?;
+        let receipt = match self.keeper.append_commit(&request) {
+            Err(crate::keeper::client::ClientError::Rejected(message))
+                if message == crate::model::page_codec::BASE_EXPIRED =>
+            {
+                bases.clear();
+                request = AppendCommitRequest::new(
+                    record.identity.storage_shard_id,
+                    record.identity.placement_epoch,
+                    record.writer_epoch,
+                    record.previous_lsn,
+                    record.commit_lsn,
+                    request_id,
+                    record.request_digest,
+                    record.encode_with_bases(bases.pages())?,
+                )?;
+                self.keeper.append_commit(&request)
+            }
+            result => result,
+        }
+        .map_err(|error| AppendRecordError::Fatal(error.to_string()))?;
         if receipt.commit_lsn != lsn {
             return Err("Keeper acknowledged an unexpected commit LSN".into());
         }
+        if bases
+            .admit(&record, &request.command, receipt.region_seq)
+            .is_err()
+        {
+            bases.clear();
+        }
+        drop(bases);
         let mut state = self.lock_state();
         if state.commit_lsn != record.previous_lsn
             || state.generation != record.wal_generation

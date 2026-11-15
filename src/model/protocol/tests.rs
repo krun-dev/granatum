@@ -172,7 +172,7 @@ fn wal_record_and_command_round_trip_are_stable() {
     let encoded = record.encode().unwrap();
     assert_eq!(
         hex::encode(Fingerprint::digest(&encoded)),
-        "b8773a474533a07cb6f01c24eac0f72f47522d585848332d3132382d56310000"
+        "1b53cd99109a49c7243edeb085aca55a47522d585848332d3132382d56310000"
     );
     assert_eq!(WalTxnRecordV1::decode(&encoded).unwrap(), record);
     assert_eq!(
@@ -205,15 +205,15 @@ fn wal_envelope_rejects_corruption_and_preserves_page_offsets() {
         assert!(WalTxnRecordV1::decode(&invalid).is_err());
     }
 
-    // Offsets must still address the original page bytes after wrapper removal.
-    for (offset, frame) in record
-        .encoded_page_offsets()
-        .unwrap()
-        .into_iter()
-        .zip(&record.frames)
-    {
+    // Each offset identifies an independently checked encoded page block.
+    for (location, frame) in encoded_pages(&encoded).unwrap().iter().zip(&record.frames) {
+        let block =
+            &encoded[location.offset as usize..location.offset as usize + location.length as usize];
         assert_eq!(
-            &encoded[offset as usize..offset as usize + 4096],
+            crate::model::page_codec::PageBlock::parse(block)
+                .unwrap()
+                .decode_image()
+                .unwrap(),
             frame.page_bytes
         );
     }
@@ -236,8 +236,13 @@ fn canonical_digest_matches_encoding_with_and_without_client_request() {
             canonical.commit_timestamp_micros = 0;
             canonical.request_id = [0; 16];
             canonical.request_digest = [0; 32];
-            let expected: [u8; 32] = Fingerprint::digest(canonical.encode().unwrap());
-            assert_eq!(record.request_digest, expected);
+            assert_eq!(record.request_digest, canonical.digest().unwrap());
+            assert_eq!(
+                record.request_digest,
+                WalTxnRecordV1::encoded_position(&record.encode().unwrap())
+                    .unwrap()
+                    .1
+            );
             assert_eq!(
                 WalTxnRecordV1::decode(&record.encode().unwrap()).unwrap(),
                 record
@@ -340,7 +345,7 @@ fn shard_state_rejects_commit_before_checkpoint_budget_can_be_exceeded() {
     state.apply_commit(&record(0, 1, 1)).unwrap();
 
     let next = record(1, 1, 2);
-    let encoded_len = next.encode().unwrap().len() as u64;
+    let encoded_len = next.logical_bytes().unwrap() as u64;
     state.wal_session_command_bytes = MAX_CHECKPOINT_GENERATION_BYTES - encoded_len + 1;
     let before = state.clone();
     let error = state.apply_commit(&next).unwrap_err();
@@ -421,18 +426,14 @@ fn validated_wal_reuses_exact_wire_bytes_and_rejects_corruption() {
                 });
             }
             record.assign_request_identity().unwrap();
-            // Reference the previous encoder's body-then-envelope layout.
-            let mut body = record.encoded_prefix(false).unwrap();
-            for frame in &record.frames {
-                put_u32(&mut body, frame.frame_no);
-                body.extend_from_slice(&frame.frame_header);
-                body.extend_from_slice(&frame.page_bytes);
-            }
             let bytes = record.encode().unwrap();
-            assert_eq!(bytes, encode_envelope(WAL_RECORD_MAGIC, &body).unwrap());
+            assert_eq!(WalTxnRecordV1::decode(&bytes).unwrap(), record);
             let digest = WalTxnRecordV1::encoded_position(&bytes).unwrap().1;
             let checked = ValidatedWalTxn::decode(&bytes, digest).unwrap();
-            assert_eq!(checked.record().encode().unwrap(), record.encode().unwrap());
+            checked
+                .validate_pages(|_, _| Err("unexpected delta".into()))
+                .unwrap();
+            assert_eq!(checked.record().commit_lsn, record.commit_lsn);
             assert_eq!(checked.encoded().as_ptr(), bytes.as_ptr());
             let event = RegionEvent {
                 region_seq: 7,
@@ -489,6 +490,7 @@ fn prepare_record<'a>(
         record.checksum_start,
         capture,
         record.client_request.clone(),
+        &std::collections::BTreeMap::new(),
     )
 }
 
@@ -561,7 +563,9 @@ fn prepared_and_borrowed_paths_reject_corruption_without_trusting_outer_digest()
         if let Ok(prepared) = prepare_record(&expected, &corrupt) {
             let (_, bytes) = prepared.into_parts();
             assert!(
-                ValidatedWalTxn::from_bytes(&bytes).is_err(),
+                ValidatedWalTxn::from_bytes(&bytes)
+                    .and_then(|wal| wal.validate_pages(|_, _| Err("unexpected delta".into())))
+                    .is_err(),
                 "offset {offset}"
             );
         }
@@ -599,4 +603,33 @@ fn prepared_and_borrowed_paths_reject_corruption_without_trusting_outer_digest()
     let mut mutated = WalTxnRecordV1::decode(&encoded).unwrap();
     mutated.frames[0].page_bytes[0] ^= 1;
     assert!(mutated.encode().is_err());
+}
+
+// Physical I/O tests must use incompressible pages to retain their range and
+// snapshot chunk geometry after introducing encoded page blocks.
+pub(crate) fn noise_page(seed: u8, size: usize) -> Vec<u8> {
+    let mut state = u64::from(seed) + 1;
+    (0..size)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as u8
+        })
+        .collect()
+}
+pub(crate) fn randomize_record(mut record: WalTxnRecordV1) -> WalTxnRecordV1 {
+    let mut rolling = (record.checksum_start[0], record.checksum_start[1]);
+    for frame in &mut record.frames {
+        frame.page_bytes = noise_page(frame.page_bytes[0], record.page_size as usize);
+        wal_checksum_update(&frame.frame_header[..8], false, &mut rolling).unwrap();
+        wal_checksum_update(&frame.page_bytes, false, &mut rolling).unwrap();
+        frame.frame_header[16..20].copy_from_slice(&rolling.0.to_be_bytes());
+        frame.frame_header[20..24].copy_from_slice(&rolling.1.to_be_bytes());
+    }
+    record.checksum_end = [rolling.0, rolling.1];
+    record.request_id = [0; 16];
+    record.request_digest = [0; 32];
+    record.assign_request_identity().unwrap();
+    record
 }

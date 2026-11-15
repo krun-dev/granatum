@@ -93,6 +93,16 @@ pub enum RaftAppResponse {
 
 impl RaftAppResponse {
     pub(crate) fn archive_backpressure(&self) -> Option<(u64, u64, u64)> {
+        if let Self::CommitBatch(results) = self {
+            return results.iter().find_map(|result| match result {
+                Err(RpcError::ArchiveBackpressure {
+                    unarchived_bytes,
+                    attempted_bytes,
+                    limit_bytes,
+                }) => Some((*unarchived_bytes, *attempted_bytes, *limit_bytes)),
+                _ => None,
+            });
+        }
         let error = match self {
             Self::ReadView(Err(e))
             | Self::WriterChanged(Err(e))

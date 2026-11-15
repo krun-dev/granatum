@@ -218,6 +218,11 @@ impl PersistentStateMachine {
         {
             return Ok(true);
         }
+        if Self::prune_anchors_on(database, max_records)
+            .map_err(|e| storage_error(ErrorSubject::StateMachine, ErrorVerb::Delete, e))?
+        {
+            return Ok(true);
+        }
         if let Some(marker) = Self::next_gc_marker_on(database, DB_HISTORY_GC_TABLE)? {
             return Self::gc_history_batch_on(database, marker, max_records, max_bytes);
         }

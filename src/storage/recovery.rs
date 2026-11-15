@@ -83,7 +83,7 @@ pub fn publish_root(
     crate::support::failpoint::crash("recovery-after-root-cas");
     Ok(())
 }
-type ArchivedBatch = (ArchiveCommit, Vec<Vec<u8>>);
+type ArchivedBatch = (ArchiveCommit, Vec<Vec<u8>>, journal::AnchorMap);
 fn read_next(
     store: &dyn ObjectStore,
     state: &RecoveryState,
@@ -103,7 +103,8 @@ fn read_next(
     state.check_next(&commit)?;
     let segment = read_reference(store, &commit.segment, journal::MAX_SEGMENT_BYTES)?;
     let events = journal::decode_segment(&segment, &commit)?;
-    Ok(Some((commit, events)))
+    let anchors = journal::segment_anchors(&segment, &commit)?;
+    Ok(Some((commit, events, anchors)))
 }
 pub fn advance_to(
     store: &dyn ObjectStore,
@@ -126,13 +127,13 @@ pub fn advance_to_bounded(
     }
     let mut batches = 0;
     while batches < max_batches && revision.is_none_or(|r| state.cursor.revision < r) {
-        let Some((commit, events)) = read_next(store, state)? else {
+        let Some((commit, events, anchors)) = read_next(store, state)? else {
             if revision.is_some() {
                 return Err("confirmed archive revision is missing".into());
             }
             break;
         };
-        state.apply_archive(&commit, &events)?;
+        state.apply_archive_with_anchors(&commit, &events, &anchors)?;
         batches += 1;
     }
     Ok(batches)
@@ -233,7 +234,7 @@ pub fn prepare_restore(
             None => break RecoveryState::empty(root.namespace.clone()),
         }
     };
-    while let Some((commit, events)) = read_next(store, &state)? {
+    while let Some((commit, events, anchors)) = read_next(store, &state)? {
         let take = events
             .iter()
             .take_while(|bytes| {
@@ -243,12 +244,17 @@ pub fn prepare_restore(
             })
             .count();
         if take == events.len() {
-            state.apply_archive(&commit, &events)?;
+            state.apply_archive_with_anchors(&commit, &events, &anchors)?;
             continue;
         }
         if take > 0 {
             let events = &events[..take];
-            let segment = journal::build_segment(&target, state.cursor.segment_digest, events)?;
+            let segment = journal::build_segment_with_anchors(
+                &target,
+                state.cursor.segment_digest,
+                events,
+                &anchors,
+            )?;
             let (event_range_digest, last_event_digest, watermarks) =
                 journal::summarize(events, state.cursor.seq + 1, state.cursor.event_digest)?;
             let partial = ArchiveCommit {
@@ -276,7 +282,7 @@ pub fn prepare_restore(
             journal::decode_segment(&segment, &partial)?;
             store.put_immutable(&partial.segment.key, &segment)?;
             state.namespace = target.clone();
-            state.apply_archive(&partial, events)?;
+            state.apply_archive_with_anchors(&partial, events, &anchors)?;
         }
         break;
     }
