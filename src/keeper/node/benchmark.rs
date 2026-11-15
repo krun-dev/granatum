@@ -32,6 +32,19 @@ impl KeeperService {
             placement_epoch: 1,
         };
         let payload = match operation {
+            "commit-trace-file" => {
+                // Local benchmark runner owns this path; never accept a path from RPC.
+                let path = std::env::var("GRANATUM_BENCH_COMMIT_TRACE_FILE")
+                    .map_err(|e| RpcError::Protocol(e.to_string()))?;
+                let file =
+                    std::fs::File::create(&path).map_err(|e| RpcError::Protocol(e.to_string()))?;
+                serde_json::to_writer(
+                    std::io::BufWriter::new(file),
+                    &crate::support::commit_trace::snapshot((region_id, incarnation)),
+                )
+                .map_err(|e| RpcError::Protocol(e.to_string()))?;
+                json!({"path":path})
+            }
             "journal" => serde_json::to_value(
                 self.handle
                     .block_on(region.region_state.journal_state())

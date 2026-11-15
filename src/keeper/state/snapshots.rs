@@ -901,6 +901,8 @@ impl openraft_legacy::network_v1::SnapshotReceiverFactory<RaftTypeConfig>
 
 impl PersistentStateMachine {
     async fn apply_entry(&self, entry: Entry) -> Result<Vec<u8>, StorageError<RaftTypeConfig>> {
+        #[cfg(feature = "benchmarks")]
+        let lock_start = crate::support::commit_trace::now();
         let mut current = self.state.write().await;
         #[cfg(feature = "benchmarks")]
         let trace = match &current.group {
@@ -908,6 +910,16 @@ impl PersistentStateMachine {
                 .map(|start| ((region.region_id, region.shard_incarnation), start)),
             GroupState::Meta { .. } => None,
         };
+        #[cfg(feature = "benchmarks")]
+        if let (Some(start), Some((region, end))) = (lock_start, trace) {
+            crate::support::commit_trace::record(
+                region,
+                crate::support::commit_trace::Phase::ApplyLock,
+                (entry.log_id.index, entry.log_id.index),
+                start,
+                end,
+            );
+        }
         // Each Raft entry is an atomic application transaction. Later
         // entries must observe all earlier table updates during replay.
         // Memory commits need no fsync, so there is no durability cost to

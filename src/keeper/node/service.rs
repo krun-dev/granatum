@@ -237,6 +237,20 @@ impl RegionService {
             #[cfg(feature = "benchmarks")]
             if let (Some(entered), Some(start)) = (trace_entry, trace_start) {
                 let end = crate::support::commit_trace::now().unwrap_or(start);
+                let requests: &[AppendCommitRequest] = match &request {
+                    RaftAppRequest::Commit { request } => std::slice::from_ref(request),
+                    RaftAppRequest::CommitBatch { requests } => requests,
+                    _ => &[],
+                };
+                for request in requests {
+                    crate::support::commit_trace::request(
+                        (self.region_id, request.request_id),
+                        crate::support::commit_trace::RequestPhase::Proposal,
+                        Some(entered),
+                        Some(end),
+                        Some(response.log_id.index),
+                    );
+                }
                 let lsns = match &result {
                     RaftAppResponse::Commit(Ok(receipt)) => {
                         Some((receipt.commit_lsn, receipt.commit_lsn))

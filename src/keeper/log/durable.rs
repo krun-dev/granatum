@@ -44,7 +44,7 @@ pub(super) struct DurableLog {
 pub(super) struct PendingFlush {
     file: File,
     #[cfg(feature = "benchmarks")]
-    trace: Option<(crate::support::commit_trace::Region, (u64, u64))>,
+    pub(super) trace: Option<(crate::support::commit_trace::Region, (u64, u64))>,
 }
 
 impl PendingFlush {
