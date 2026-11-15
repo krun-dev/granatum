@@ -26,7 +26,7 @@ pub(crate) const MAX_RAFT_APPEND_BYTES: u64 = MAX_RAFT_PEER_BYTES - 64 * 1024;
 pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 // Build features never change normal request/response layouts. Optional
 // diagnostics have their own payload and are rejected by non-benchmark nodes.
-const RPC_PROTOCOL_VERSION: u16 = 33;
+const RPC_PROTOCOL_VERSION: u16 = 34;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RpcRequest<C = AppendCommitRequest> {

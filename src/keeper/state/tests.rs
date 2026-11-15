@@ -458,7 +458,7 @@ fn snapshot_round_trip_preserves_retained_tail_and_idempotency() {
         ]))
         .unwrap();
     let snapshot = runtime.block_on(source.build_snapshot()).unwrap();
-    let stored_meta = SnapshotMeta::new(snapshot.meta.clone(), String::new());
+    let stored_meta = snapshot.meta.clone();
     validate_snapshot_data_for_meta(snapshot.snapshot.get_ref(), &stored_meta).unwrap();
     let mut corrupted_data = snapshot.snapshot.get_ref().clone();
     *corrupted_data.last_mut().unwrap() ^= 1;
@@ -981,7 +981,7 @@ fn checkpoint_metadata_mismatch_is_rejected_on_restart() {
     .unwrap();
     let bytes = database.read_checkpoint().unwrap().unwrap();
     let mut stored: StoredSnapshot = bincode::deserialize(&bytes).unwrap();
-    stored.meta.snapshot_id = "incorrect metadata".into();
+    stored.meta.last_log_id = Some(LogId::new(CommittedLeaderId::new(1, 1), 1));
     database
         .publish_checkpoint(None, &bincode::serialize(&stored).unwrap())
         .unwrap();
