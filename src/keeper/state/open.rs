@@ -128,6 +128,7 @@ impl PersistentStateMachine {
             state: Arc::new(RwLock::new(state)),
             current_snapshot: Arc::new(RwLock::new(snapshot.as_ref().map(|s| s.meta.clone()))),
             snapshot_index: Arc::new(AtomicU64::new(0)),
+            staged_archive: Arc::default(),
             page_indexes: Arc::default(),
             gc: Arc::new(GcController::new()),
             node_id,

@@ -6,6 +6,7 @@ struct Segment {
     commit: ArchiveCommit,
     bytes: Vec<u8>,
     events: Vec<Vec<u8>>,
+    prepared: Option<journal::PreparedArchive>,
 }
 
 impl Segment {
@@ -16,44 +17,22 @@ impl Segment {
     ) -> Result<Self, String> {
         let _build =
             crate::support::timing::Timer::start(crate::support::timing::Phase::ArchiveBuild);
-        if events.is_empty() {
-            return Err("cannot build an empty archive Segment".into());
-        }
-        let first_seq = previous
-            .archived_seq
-            .checked_add(1)
-            .ok_or("archive sequence overflow")?;
-        let last_seq = first_seq
-            .checked_add(events.len() as u64 - 1)
-            .ok_or("archive sequence overflow")?;
-        let (bytes, (event_range_digest, last_event_digest, watermarks)) =
-            journal::build_segment_with_summary(namespace, previous.segment_digest, &events)?;
-        let digest = crate::model::objects::digest(&bytes);
-        let commit = ArchiveCommit {
-            namespace: namespace.clone(),
-            revision: previous
-                .archive_revision
-                .checked_add(1)
-                .ok_or("archive revision overflow")?,
-            previous_commit_digest: previous.archive_commit_digest,
-            previous_segment_digest: previous.segment_digest,
-            first_seq,
-            last_seq,
-            first_previous_event_digest: previous.archived_event_digest,
-            last_event_digest,
-            event_range_digest,
-            stream_summary_digest: journal::summary_digest(&watermarks),
-            segment: crate::model::objects::ObjectRef {
-                key: namespace.segment_key(first_seq, last_seq, digest)?,
-                size: bytes.len() as u64,
-                digest,
-            },
-        };
+        let (bytes, prepared) = journal::prepare_archive(namespace, previous, &events)?;
         Ok(Self {
-            commit,
+            commit: prepared.commit.clone(),
             bytes,
             events,
+            prepared: Some(prepared),
         })
+    }
+
+    fn successor_cursor(&self, mut cursor: JournalState) -> Result<JournalState, String> {
+        cursor.archived_seq = self.commit.last_seq;
+        cursor.archived_event_digest = self.commit.last_event_digest;
+        cursor.archive_revision = self.commit.revision;
+        cursor.archive_commit_digest = crate::model::objects::digest(&self.commit.encode()?);
+        cursor.segment_digest = self.commit.segment.digest;
+        Ok(cursor)
     }
 
     fn upload(self, store: &dyn crate::storage::objects::ObjectStore) -> Result<Self, String> {
@@ -116,6 +95,7 @@ pub(super) fn archive_region(
             commit,
             bytes: segment,
             events,
+            prepared: None,
         };
         return publish(
             service,
@@ -147,58 +127,67 @@ pub(super) fn archive_region(
         .map(Some);
     }
 
-    // A Segment includes its predecessor's digest. Assemble the next one
-    // against the immutable predecessor while its upload is in flight.
-    let mut cursor = batch.state;
-    cursor.archived_seq = first.commit.last_seq;
-    cursor.archived_event_digest = first.commit.last_event_digest;
-    cursor.archive_revision = first.commit.revision;
-    cursor.archive_commit_digest = crate::model::objects::digest(&first.commit.encode()?);
-    cursor.segment_digest = first.commit.segment.digest;
+    // Keep one successor in flight. Once the current segment is confirmed,
+    // its successor can overlap its own upload with preparation of another.
+    // Yield periodically so one busy Region cannot monopolize the node.
+    const SEGMENTS_PER_TURN: usize = 8;
     std::thread::scope(|scope| {
-        let (publishing, first_finished) = std::sync::mpsc::channel::<()>();
-        let region = region.as_ref();
-        let namespace = &namespace;
-        let next = scope.spawn(move || -> Result<Option<Segment>, String> {
-            loop {
-                let state = handle.block_on(region.region_state.journal_state())?;
-                if state.archived_seq >= cursor.archived_seq {
-                    break;
-                }
-                if state.unarchived_bytes.saturating_sub(batch_bytes as u64) >= minimum as u64 {
-                    let input = handle
-                        .block_on(region.region_state.journal_batch_after(
-                            region.journal_maintenance.batch_bytes,
-                            Some(cursor.archived_seq),
-                        ))
-                        .map_err(|error| error.to_string())?;
-                    if !input.events.is_empty() {
-                        return Segment::build(namespace, &cursor, input.events)?
-                            .upload(store)
-                            .map(Some);
+        let start_upload = |segment: Segment, previous: JournalState| {
+            let bytes = segment.prepared.as_ref().expect("new segment").event_bytes;
+            let cursor = segment.successor_cursor(previous)?;
+            let upload = scope.spawn(move || segment.upload(store));
+            Ok::<_, String>((bytes, cursor, upload))
+        };
+        let mut current = start_upload(first, batch.state)?;
+        for _ in 1..SEGMENTS_PER_TURN {
+            let (current_bytes, cursor, upload) = current;
+            let (publishing, finished) = std::sync::mpsc::channel::<()>();
+            let region = region.as_ref();
+            let namespace = &namespace;
+            let successor = scope.spawn(move || {
+                loop {
+                    let state = handle.block_on(region.region_state.journal_state())?;
+                    if state.archived_seq >= cursor.archived_seq {
+                        break;
+                    }
+                    if state.unarchived_bytes.saturating_sub(current_bytes) >= minimum as u64 {
+                        let input = handle
+                            .block_on(region.region_state.journal_batch_after(
+                                region.journal_maintenance.batch_bytes,
+                                Some(cursor.archived_seq),
+                            ))
+                            .map_err(|e| e.to_string())?;
+                        if !input.events.is_empty() {
+                            let segment = Segment::build(namespace, &cursor, input.events)?;
+                            return start_upload(segment, cursor.clone()).map(Some);
+                        }
+                    }
+                    if !matches!(
+                        finished.recv_timeout(region.journal_maintenance.admission_poll),
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                    ) {
+                        break;
                     }
                 }
-                if !matches!(
-                    first_finished.recv_timeout(region.journal_maintenance.admission_poll),
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-                ) {
-                    break;
-                }
-            }
-            Ok(None)
-        });
-        let published = first
-            .upload(store)
-            .and_then(|first| publish(service, region, handle, store, first, None, mode));
-        drop(publishing);
-        // A failed first publication cannot authorize a successor. Joining also
-        // bounds the lifetime of any immutable upload already in flight.
-        let staged = next.join().map_err(|_| "archive upload panicked");
-        let published = published?;
-        match staged?? {
-            Some(next) => publish(service, region, handle, store, next, None, mode).map(Some),
-            None => Ok(Some(published)),
+                Ok(None)
+            });
+            let published = upload
+                .join()
+                .map_err(|_| "archive upload panicked".to_string())
+                .and_then(|result| result)
+                .and_then(|segment| publish(service, region, handle, store, segment, None, mode));
+            drop(publishing);
+            let next = successor
+                .join()
+                .map_err(|_| "archive preparation panicked")?;
+            let published = published?;
+            let Some(next) = next? else {
+                return Ok(Some(published));
+            };
+            current = next;
         }
+        let segment = current.2.join().map_err(|_| "archive upload panicked")??;
+        publish(service, &region, handle, store, segment, None, mode).map(Some)
     })
 }
 
@@ -215,11 +204,15 @@ fn publish(
         commit,
         bytes: segment,
         events: archived_events,
+        prepared,
     } = segment;
     let commit_bytes = if let Some(bytes) = pending {
         bytes
     } else {
         let bytes = commit.encode()?;
+        if let Some(prepared) = prepared {
+            region.region_state.stage_archive(prepared);
+        }
         let _decide =
             crate::support::timing::Timer::start(crate::support::timing::Phase::ArchiveDecide);
         let response = runtime

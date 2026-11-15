@@ -102,6 +102,15 @@ impl PersistentStateMachine {
         })
     }
 
+    /// A leader can reuse the projection computed while building the immutable
+    /// segment. Other replicas and restart replay derive it from the journal.
+    pub(crate) fn stage_archive(&self, archive: journal::PreparedArchive) {
+        *self
+            .staged_archive
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(archive);
+    }
+
     pub(super) fn decide_archive_for_apply(
         &self,
         region: &mut RegionState,
@@ -160,49 +169,76 @@ impl PersistentStateMachine {
         let table = tx
             .open_table(JOURNAL_TABLE)
             .map_err(|e| storage_error(ErrorSubject::Apply(log_id), ErrorVerb::Read, e))?;
-        let mut events = Vec::new();
-        for seq in commit.first_seq..=commit.last_seq {
+        let read_event = |seq: u64| -> ApplyResult<Vec<u8>> {
             if let Some(event) = changes.events.get(&seq) {
-                events.push(event.to_vec());
-            } else {
-                let key = seq.to_be_bytes();
-                let row = table
-                    .get(key.as_slice())
-                    .map_err(|e| storage_error(ErrorSubject::Apply(log_id), ErrorVerb::Read, e))?
-                    .ok_or_else(|| {
-                        storage_error(
-                            ErrorSubject::Apply(log_id),
-                            ErrorVerb::Read,
-                            "journal event missing",
-                        )
-                    })?;
-                events.push(
-                    self.database.files.read(row.value()).map_err(|e| {
-                        storage_error(ErrorSubject::Apply(log_id), ErrorVerb::Read, e)
-                    })?,
-                );
+                return Ok(event.bytes.to_vec());
             }
-        }
-        let (extents, (range, last, watermarks)) =
-            journal::analyze_segment(&commit, &events).map_err(RpcError::Protocol)?;
-        if range != commit.event_range_digest
-            || last != commit.last_event_digest
-            || journal::summary_digest(&watermarks) != commit.stream_summary_digest
-        {
-            return Err(RpcError::Rejected(
-                "archive event range or stream summary mismatch".into(),
-            )
-            .into());
-        }
-        changes.archive_projection = Some(journal::ArchiveProjection {
-            watermarks,
-            extents,
-        });
-        let event_bytes = events.iter().try_fold(0u64, |total, event| {
-            total
-                .checked_add(event.len() as u64)
-                .ok_or_else(|| RpcError::Protocol("archive event byte count overflow".into()))
-        })?;
+            let key = seq.to_be_bytes();
+            let row = table
+                .get(key.as_slice())
+                .map_err(|e| storage_error(ErrorSubject::Apply(log_id), ErrorVerb::Read, e))?
+                .ok_or_else(|| {
+                    storage_error(
+                        ErrorSubject::Apply(log_id),
+                        ErrorVerb::Read,
+                        "journal event missing",
+                    )
+                })?;
+            self.database
+                .files
+                .read(row.value())
+                .map_err(|e| storage_error(ErrorSubject::Apply(log_id), ErrorVerb::Read, e).into())
+        };
+        let staged = {
+            let mut archive = self
+                .staged_archive
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if archive
+                .as_ref()
+                .is_some_and(|archive| archive.commit == commit)
+            {
+                archive.take()
+            } else {
+                None
+            }
+        };
+        let (projection, event_bytes) = match staged {
+            // The last event digest binds the preceding immutable event chain.
+            // Check the actual local prefix in case a snapshot replaced it
+            // between preparation and application.
+            Some(archive)
+                if crate::model::objects::digest(&read_event(commit.last_seq)?)
+                    == commit.last_event_digest =>
+            {
+                (archive.projection, archive.event_bytes)
+            }
+            _ => {
+                let events = (commit.first_seq..=commit.last_seq)
+                    .map(read_event)
+                    .collect::<ApplyResult<Vec<_>>>()?;
+                let (extents, (range, last, watermarks)) =
+                    journal::analyze_segment(&commit, &events).map_err(RpcError::Protocol)?;
+                if range != commit.event_range_digest
+                    || last != commit.last_event_digest
+                    || journal::summary_digest(&watermarks) != commit.stream_summary_digest
+                {
+                    return Err(RpcError::Rejected(
+                        "archive event range or stream summary mismatch".into(),
+                    )
+                    .into());
+                }
+                let bytes = events.iter().map(|event| event.len() as u64).sum();
+                (
+                    journal::ArchiveProjection {
+                        watermarks,
+                        extents,
+                    },
+                    bytes,
+                )
+            }
+        };
+        changes.archive_projection = Some(projection);
         region.journal.pending = Some(PendingArchive { bytes, event_bytes });
         Ok(hash)
     }

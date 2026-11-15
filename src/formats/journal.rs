@@ -1090,25 +1090,103 @@ pub fn analyze_segment(
     {
         return Err("archive Segment layout size mismatch".into());
     }
-    Ok((
-        layout
-            .indexes
-            .into_iter()
+    let extents = layout.extents(&commit.segment);
+    Ok((extents, layout.summary))
+}
+
+impl SegmentLayout {
+    fn extents(&self, segment: &ObjectRef) -> BTreeMap<StreamKeyV1, ArchiveExtent> {
+        self.indexes
+            .iter()
             .map(|(key, layout)| {
                 (
-                    key,
+                    key.clone(),
                     ArchiveExtent {
                         first_lsn: layout.first,
                         last_lsn: layout.last,
-                        segment: commit.segment.clone(),
-                        index: layout.range,
-                        pages: layout.pages,
+                        segment: segment.clone(),
+                        index: layout.range.clone(),
+                        pages: layout.pages.clone(),
                         logical_page_count: layout.logical_page_count,
                     },
                 )
             })
-            .collect(),
-        layout.summary,
+            .collect()
+    }
+
+    fn encode(&mut self, events: &[Vec<u8>]) -> Vec<u8> {
+        let mut w = Writer(std::mem::take(&mut self.header));
+        w.0.reserve(self.total as usize - w.0.len());
+        for bytes in events {
+            w.raw(bytes);
+        }
+        for index in self.indexes.values() {
+            w.raw(&index.bytes);
+        }
+        w.raw(&self.footer);
+        w.u64(self.footer_offset);
+        w.u64(self.footer.len() as u64);
+        w.raw(b"GRENDS02");
+        w.0
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct PreparedArchive {
+    pub(crate) commit: ArchiveCommit,
+    pub(crate) projection: ArchiveProjection,
+    pub(crate) event_bytes: u64,
+}
+
+pub(crate) fn prepare_archive(
+    namespace: &Namespace,
+    previous: &JournalState,
+    events: &[Vec<u8>],
+) -> Result<(Vec<u8>, PreparedArchive), String> {
+    let mut layout = segment_layout(namespace, previous.segment_digest, events)?;
+    if previous.archived_seq.checked_add(1) != Some(layout.first_seq)
+        || previous.archived_event_digest != layout.previous_event_digest
+    {
+        return Err("archive does not start after the previous cursor".into());
+    }
+    let bytes = layout.encode(events);
+    let digest = digest(&bytes);
+    let first_seq = layout.first_seq;
+    let last_seq = first_seq + (events.len() as u64 - 1);
+    let segment = ObjectRef {
+        key: namespace.segment_key(first_seq, last_seq, digest)?,
+        size: bytes.len() as u64,
+        digest,
+    };
+    let extents = layout.extents(&segment);
+    let (event_range_digest, last_event_digest, watermarks) = layout.summary;
+    let commit = ArchiveCommit {
+        namespace: namespace.clone(),
+        revision: previous
+            .archive_revision
+            .checked_add(1)
+            .ok_or("archive revision overflow")?,
+        previous_commit_digest: previous.archive_commit_digest,
+        previous_segment_digest: previous.segment_digest,
+        first_seq,
+        last_seq,
+        first_previous_event_digest: previous.archived_event_digest,
+        last_event_digest,
+        event_range_digest,
+        stream_summary_digest: summary_digest(&watermarks),
+        segment,
+    };
+    let event_bytes = events.iter().map(|event| event.len() as u64).sum();
+    Ok((
+        bytes,
+        PreparedArchive {
+            commit,
+            projection: ArchiveProjection {
+                watermarks,
+                extents,
+            },
+            event_bytes,
+        },
     ))
 }
 
@@ -1126,19 +1204,8 @@ pub fn build_segment_with_summary(
     previous_segment: [u8; 32],
     events: &[Vec<u8>],
 ) -> Result<(Vec<u8>, BatchSummary), String> {
-    let layout = segment_layout(namespace, previous_segment, events)?;
-    let mut w = Writer(layout.header);
-    for bytes in events {
-        w.raw(bytes);
-    }
-    for index in layout.indexes.values() {
-        w.raw(&index.bytes);
-    }
-    w.raw(&layout.footer);
-    w.u64(layout.footer_offset);
-    w.u64(layout.footer.len() as u64);
-    w.raw(b"GRENDS02");
-    Ok((w.0, layout.summary))
+    let mut layout = segment_layout(namespace, previous_segment, events)?;
+    Ok((layout.encode(events), layout.summary))
 }
 
 pub fn decode_segment(bytes: &[u8], commit: &ArchiveCommit) -> Result<Vec<Vec<u8>>, String> {
