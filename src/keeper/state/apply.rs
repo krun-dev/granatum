@@ -18,6 +18,19 @@ impl PersistentStateMachine {
             };
         }
         let _timing = crate::support::timing::Timer::start(crate::support::timing::Phase::Apply);
+        #[cfg(feature = "benchmarks")]
+        let trace = match (
+            &state.group,
+            state.last_applied_log,
+            crate::support::commit_trace::now(),
+        ) {
+            (GroupState::Region(region), Some(id), Some(start)) => Some((
+                (region.region_id, region.shard_incarnation),
+                (id.index, id.index),
+                start,
+            )),
+            _ => None,
+        };
         let _pin = self.database.files.pin();
         let mut transaction = w!(self.database.begin_write());
         // Raft has already flushed this entry. The redb image lives only in
@@ -30,6 +43,8 @@ impl PersistentStateMachine {
             w!(transaction.set_durability(Durability::None));
         }
         let mut files = self.database.files.batch();
+        #[cfg(feature = "benchmarks")]
+        let ready_at = crate::support::commit_trace::now();
         if !changes.client_receipts.is_empty() {
             let mut table = w!(transaction.open_table(CLIENT_RECEIPT_TABLE));
             for (key, value) in &changes.client_receipts {
@@ -193,10 +208,24 @@ impl PersistentStateMachine {
         if !changes.commits.is_empty() {
             crate::support::failpoint::crash("state-before-commit");
         }
+        #[cfg(feature = "benchmarks")]
+        let commit_at = crate::support::commit_trace::now();
         {
             let _metadata =
                 crate::support::timing::Timer::start(crate::support::timing::Phase::ApplyMetadata);
             w!(transaction.commit());
+        }
+        #[cfg(feature = "benchmarks")]
+        if let (Some((region, indexes, start)), Some(ready), Some(commit), Some(end)) = (
+            trace,
+            ready_at,
+            commit_at,
+            crate::support::commit_trace::now(),
+        ) {
+            use crate::support::commit_trace::{self, Phase};
+            commit_trace::record(region, Phase::MetadataWait, indexes, start, ready);
+            commit_trace::record(region, Phase::MetadataUpdate, indexes, ready, commit);
+            commit_trace::record(region, Phase::MetadataCommit, indexes, commit, end);
         }
         if !changes.commits.is_empty() {
             crate::support::failpoint::crash("state-after-commit");

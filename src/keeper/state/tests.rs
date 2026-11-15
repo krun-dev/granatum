@@ -1,3 +1,4 @@
+mod checkpoint;
 mod commits;
 use super::*;
 use crate::keeper::client::AppendCommitRequest;
@@ -981,17 +982,18 @@ fn checkpoint_metadata_mismatch_is_rejected_on_restart() {
     )
     .unwrap();
     let bytes = database.read_checkpoint().unwrap().unwrap();
-    let mut stored: StoredSnapshot = bincode::deserialize(&bytes).unwrap();
-    stored.meta.last_log_id = Some(LogId::new(CommittedLeaderId::new(1, 1), 1));
+    let (mut meta, payload): (SnapshotMeta, StateMachineSnapshot) =
+        bincode::deserialize(&bytes).unwrap();
+    meta.last_log_id = Some(LogId::new(CommittedLeaderId::new(1, 1), 1));
     database
-        .publish_checkpoint(None, &bincode::serialize(&stored).unwrap())
+        .publish_checkpoint(None, &bincode::serialize(&(meta, payload)).unwrap())
         .unwrap();
     drop(state);
     drop(database);
     let error =
         PersistentStateMachine::open_existing(Arc::new(LocalStore::open(&path).unwrap()), 1)
             .unwrap_err();
-    assert!(error.contains("meta digest mismatch"), "{error}");
+    assert!(error.contains("checkpoint metadata differs"), "{error}");
     std::fs::remove_file(path).unwrap();
 }
 

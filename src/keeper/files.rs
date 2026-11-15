@@ -277,18 +277,22 @@ impl LocalStore {
             gc: Mutex::new(std::sync::Weak::new()),
         })
     }
-    pub(crate) fn note_checkpoint(&self, index: Option<u64>) {
-        self.checkpoint.note(index);
-    }
-    pub(crate) fn read_checkpoint(&self) -> Result<Option<Vec<u8>>, String> {
+    pub(crate) fn read_checkpoint_parts(
+        &self,
+    ) -> Result<Option<checkpoint::CheckpointParts>, String> {
         self.checkpoint.read()
     }
-    pub(crate) fn publish_checkpoint_value(
+    pub(crate) fn publish_checkpoint_parts(
         &self,
         index: Option<u64>,
-        value: &impl serde::Serialize,
+        metadata: &[u8],
+        parts: &[Vec<u8>],
     ) -> Result<bool, String> {
-        self.checkpoint.publish_value(index, value)
+        self.checkpoint.publish(index, metadata, parts)
+    }
+    #[cfg(test)]
+    pub(crate) fn read_checkpoint(&self) -> Result<Option<Vec<u8>>, String> {
+        Ok(self.checkpoint.read()?.map(|(metadata, _)| metadata))
     }
     #[cfg(test)]
     pub(crate) fn publish_checkpoint(
@@ -296,7 +300,7 @@ impl LocalStore {
         index: Option<u64>,
         bytes: &[u8],
     ) -> Result<bool, String> {
-        self.checkpoint.publish(index, bytes)
+        self.checkpoint.publish(index, bytes, &[])
     }
     /// Backend image plus live payload capacities; excludes redb cache, BTree
     /// allocations, state structs, Raft, and snapshot construction buffers.
@@ -376,24 +380,29 @@ impl LocalStore {
             .range(..=cut)
             .filter(|(id, _)| !live.contains(id) && !writer.retired.contains_key(id))
             .map(|(&id, _)| id)
-            .take(1025)
             .collect();
-        let unmarked = candidates.len() > 1024;
-        for id in candidates.into_iter().take(1024) {
+        for id in candidates {
             writer.retired.insert(id, epoch);
         }
         let reclaim: Vec<_> = writer
             .retired
             .iter()
             .filter(|(_, retired_at)| oldest.is_none_or(|first| **retired_at < first))
-            .take(1024)
             .map(|(&id, _)| id)
             .collect();
+        // The mark already visits the complete live set. Finish its reclaimable
+        // cut instead of repeating that scan for each 1024 obsolete objects.
+        let mut garbage = Vec::with_capacity(reclaim.len());
         for id in reclaim {
-            writer.blobs.remove(&id);
+            if let Some(bytes) = writer.blobs.remove(&id) {
+                garbage.push(bytes);
+            }
             writer.retired.remove(&id);
         }
-        let more = unmarked || !writer.retired.is_empty();
+        let more = !writer.retired.is_empty();
+        drop(writer);
+        // Deallocating large event buffers must not hold up append/read access.
+        drop(garbage);
         self.files.dirty.fetch_or(more, Ordering::AcqRel);
         Ok(self.files.dirty.load(Ordering::Acquire))
     }

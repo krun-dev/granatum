@@ -1,0 +1,3 @@
+bash: warning: setlocale: LC_ALL: cannot change locale (C.UTF-8)
+   Compiling granatum v0.1.0 (/mnt/vdb/granatum-tail-20261113/snapshot-log)
+    Finished `release` profile [optimized] target(s) in 2m 22s

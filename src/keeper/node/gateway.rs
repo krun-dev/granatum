@@ -25,6 +25,8 @@ pub(super) type FlushFn = Arc<dyn Fn(Vec<AppendCommitRequest>) -> FlushFuture + 
 struct Waiter {
     request: AppendCommitRequest,
     response: oneshot::Sender<Result<CommitReceipt, RpcError>>,
+    #[cfg(feature = "benchmarks")]
+    enqueued_at: Option<u64>,
 }
 
 #[derive(Default)]
@@ -55,6 +57,8 @@ impl CommitGateway {
         request: AppendCommitRequest,
         flush: FlushFn,
     ) -> Result<CommitReceipt, RpcError> {
+        #[cfg(feature = "benchmarks")]
+        let enqueued_at = crate::support::commit_trace::now();
         let (tx, rx) = oneshot::channel();
         let mut launch = false;
         {
@@ -62,6 +66,8 @@ impl CommitGateway {
             state.queue.push_back(Waiter {
                 request,
                 response: tx,
+                #[cfg(feature = "benchmarks")]
+                enqueued_at,
             });
             if !state.flushing {
                 state.flushing = true;
@@ -91,7 +97,23 @@ impl CommitGateway {
             };
             let requests: Vec<_> = waiters.iter().map(|w| w.request.clone()).collect();
             let count = requests.len();
+            #[cfg(feature = "benchmarks")]
+            {
+                use crate::support::commit_trace::{self, RequestPhase};
+                let now = commit_trace::now();
+                for waiter in &waiters {
+                    commit_trace::request(
+                        (waiter.request.region_id, waiter.request.request_id),
+                        RequestPhase::GatewayQueue,
+                        waiter.enqueued_at,
+                        now,
+                        None,
+                    );
+                }
+            }
             let receipts = flush(requests).await;
+            #[cfg(feature = "benchmarks")]
+            let ready_at = crate::support::commit_trace::now();
             for (waiter, receipt) in waiters
                 .into_iter()
                 .zip(receipts.into_iter().chain(std::iter::repeat_with(|| {
@@ -99,6 +121,14 @@ impl CommitGateway {
                 })))
                 .take(count)
             {
+                #[cfg(feature = "benchmarks")]
+                crate::support::commit_trace::request(
+                    (waiter.request.region_id, waiter.request.request_id),
+                    crate::support::commit_trace::RequestPhase::GatewayReply,
+                    ready_at,
+                    crate::support::commit_trace::now(),
+                    None,
+                );
                 let _ = waiter.response.send(receipt);
             }
         }

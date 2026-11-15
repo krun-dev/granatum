@@ -349,13 +349,29 @@ impl RpcClient {
             }
         }
         let _timing = crate::support::timing::Timer::start(crate::support::timing::Phase::Rpc);
+        #[cfg(feature = "benchmarks")]
+        let trace = match request {
+            RpcRequest::AppendCommit { request, .. } => {
+                crate::support::commit_trace::now().map(|time| {
+                    (
+                        (request.borrow().region_id, request.borrow().request_id),
+                        time,
+                    )
+                })
+            }
+            _ => None,
+        };
         let mutation = request.may_have_mutated_remote_state();
         let payload = encode(&RequestEnvelope {
             version: RPC_PROTOCOL_VERSION,
             request,
         })
         .map_err(RpcError::Protocol)?;
+        #[cfg(feature = "benchmarks")]
+        let encoded_at = crate::support::commit_trace::now();
         let (stream, response) = transport::exchange(self, endpoint, &payload, mutation)?;
+        #[cfg(feature = "benchmarks")]
+        let exchanged_at = crate::support::commit_trace::now();
         let envelope: ResponseEnvelope = decode(&response).map_err(|error| {
             if mutation {
                 RpcError::OutcomeUnknown(format!("decode response from {endpoint}: {error}"))
@@ -377,6 +393,20 @@ impl RpcClient {
             });
         }
         self.pool.put(endpoint, stream);
+        #[cfg(feature = "benchmarks")]
+        if let Some((key, start)) = trace {
+            use crate::support::commit_trace::{self, RequestPhase};
+            let end = commit_trace::now();
+            commit_trace::request(key, RequestPhase::RpcEncode, Some(start), encoded_at, None);
+            commit_trace::request(
+                key,
+                RequestPhase::RpcExchange,
+                encoded_at,
+                exchanged_at,
+                None,
+            );
+            commit_trace::request(key, RequestPhase::RpcDecode, exchanged_at, end, None);
+        }
         envelope.response
     }
 

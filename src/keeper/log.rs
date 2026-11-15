@@ -188,12 +188,16 @@ impl RaftLogStorage<RaftTypeConfig> for FileLogStore {
         I: IntoIterator<Item = Entry> + openraft::OptionalSend,
         I::IntoIter: openraft::OptionalSend,
     {
+        #[cfg(feature = "benchmarks")]
+        let trace_start = crate::support::commit_trace::now();
         let slot = self
             .write_slot
             .clone()
             .acquire_owned()
             .await
             .map_err(io::Error::other)?;
+        #[cfg(feature = "benchmarks")]
+        let slot_at = crate::support::commit_trace::now();
         let timing =
             crate::support::timing::Timer::start(crate::support::timing::Phase::RaftAppend);
         let flush = self
@@ -202,6 +206,17 @@ impl RaftLogStorage<RaftTypeConfig> for FileLogStore {
             .unwrap_or_else(|e| e.into_inner())
             .prepare_entries(entries.into_iter().collect())
             .map_err(io::Error::other)?;
+        #[cfg(feature = "benchmarks")]
+        if let (Some((region, indexes)), Some(start), Some(slot), Some(end)) = (
+            flush.trace,
+            trace_start,
+            slot_at,
+            crate::support::commit_trace::now(),
+        ) {
+            use crate::support::commit_trace::{self, Phase};
+            commit_trace::record(region, Phase::AppendQueue, indexes, start, slot);
+            commit_trace::record(region, Phase::Append, indexes, slot, end);
+        }
         let log = self.log.clone();
         let worker = tokio::task::spawn_blocking(move || {
             let result = flush.sync();

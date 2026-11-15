@@ -19,6 +19,7 @@ flowchart LR
 
 正常 SQL 成功返回前等待 Keeper 多数派日志持久化与状态应用；不直接等待 S3。未归档积压达到上限时，Keeper 会等待后台释放容量。单 voter 部署永久丢盘，或多 voter 部署的整个 Region 副本全部丢失，只能恢复已归档的完整事务前缀。
 
+- [写入链路与持久化边界](docs/write-path.md)覆盖 SQL 提交、容量准入、TOS 归档、本地快照、日志回收和崩溃恢复。
 - [当前架构与存储协议](docs/sqlite-remote-storage-production-design.md)：提交、读取、WAL 轮转、归档、恢复与能力边界。
 - [SQL HTTP 接入](docs/sql-http.md)：Turso/libSQL 和 Cloudflare D1 REST 兼容接口。
 - [运行与配置](docs/operations.md)：CLI、环境变量、资源上限与验证入口。

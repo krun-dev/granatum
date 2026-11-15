@@ -227,6 +227,8 @@ fn handle_connection(mut stream: TcpStream, handler: Arc<dyn RpcHandler>) {
                 return;
             }
         };
+        #[cfg(feature = "benchmarks")]
+        let received_at = crate::support::commit_trace::now();
         let request = match decode::<RequestEnvelope>(&bytes) {
             Ok(e) if e.version == RPC_PROTOCOL_VERSION => e.request,
             Ok(e) => {
@@ -244,7 +246,40 @@ fn handle_connection(mut stream: TcpStream, handler: Arc<dyn RpcHandler>) {
                 return;
             }
         };
-        if write_response(&mut stream, handler.handle(request)).is_err() {
+        #[cfg(feature = "benchmarks")]
+        let trace = match &request {
+            RpcRequest::AppendCommit { request, .. } => {
+                Some((request.region_id, request.request_id))
+            }
+            _ => None,
+        };
+        #[cfg(feature = "benchmarks")]
+        let decoded_at = crate::support::commit_trace::now();
+        let response = handler.handle(request);
+        #[cfg(feature = "benchmarks")]
+        let handled_at = crate::support::commit_trace::now();
+        let written = write_response(&mut stream, response);
+        #[cfg(feature = "benchmarks")]
+        if let Some(key) = trace {
+            use crate::support::commit_trace::{self, RequestPhase};
+            let end = commit_trace::now();
+            commit_trace::request(
+                key,
+                RequestPhase::ServerDecode,
+                received_at,
+                decoded_at,
+                None,
+            );
+            commit_trace::request(
+                key,
+                RequestPhase::ServerHandle,
+                decoded_at,
+                handled_at,
+                None,
+            );
+            commit_trace::request(key, RequestPhase::ServerWrite, handled_at, end, None);
+        }
+        if written.is_err() {
             return;
         }
     }

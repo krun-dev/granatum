@@ -14,10 +14,13 @@ use schema::*;
 
 mod apply;
 mod archive;
+mod checkpoint;
 mod compaction;
 mod gc;
 mod reads;
+mod snapshot_rows;
 mod snapshots;
+use checkpoint::read_snapshot;
 use snapshots::*;
 
 use crate::formats::page_base::InstalledBase;
@@ -437,6 +440,7 @@ struct PersistentState {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredSnapshot {
     meta: SnapshotMeta,
+    #[serde(with = "serde_bytes")]
     data: Vec<u8>,
 }
 
@@ -445,13 +449,20 @@ struct StateMachineSnapshot {
     magic: [u8; 8],
     format_version: u32,
     state: PersistentState,
+    #[serde(with = "snapshot_rows")]
     heads: Vec<(Vec<u8>, Vec<u8>)>,
     receipt_floors: Vec<(Vec<u8>, u64)>,
+    #[serde(with = "snapshot_rows")]
     receipts: Vec<(Vec<u8>, Vec<u8>)>,
+    #[serde(with = "snapshot_rows")]
     journal: Vec<(Vec<u8>, Vec<u8>)>,
+    #[serde(with = "snapshot_rows")]
     archive_extents: Vec<(Vec<u8>, Vec<u8>)>,
+    #[serde(with = "snapshot_rows")]
     page_bases: Vec<(Vec<u8>, Vec<u8>)>,
+    #[serde(with = "snapshot_rows")]
     compaction_plans: Vec<(Vec<u8>, Vec<u8>)>,
+    #[serde(with = "snapshot_rows")]
     client_receipts: Vec<(Vec<u8>, Vec<u8>)>,
     archive_projection: Option<journal::ArchiveProjection>,
 }

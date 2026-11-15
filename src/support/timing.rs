@@ -28,9 +28,12 @@ pub enum Phase {
     RecoveryReplay,
     RecoveryPublish,
     ComputePublish,
+    CheckpointPublish,
+    CheckpointReuse,
+    RaftReclaim,
 }
 #[cfg(feature = "benchmarks")]
-const PHASES: [&str; 26] = [
+const PHASES: [&str; 29] = [
     "rpc",
     "raft_wait",
     "raft_append",
@@ -57,6 +60,9 @@ const PHASES: [&str; 26] = [
     "recovery_replay",
     "recovery_publish",
     "compute_publish",
+    "checkpoint_publish",
+    "checkpoint_reuse",
+    "raft_reclaim",
 ];
 #[cfg(feature = "benchmarks")]
 struct Counter {
@@ -65,13 +71,13 @@ struct Counter {
     bytes: std::sync::atomic::AtomicU64,
 }
 #[cfg(feature = "benchmarks")]
-static COUNTERS: [Counter; 26] = [const {
+static COUNTERS: [Counter; 29] = [const {
     Counter {
         calls: std::sync::atomic::AtomicU64::new(0),
         ns: std::sync::atomic::AtomicU64::new(0),
         bytes: std::sync::atomic::AtomicU64::new(0),
     }
-}; 26];
+}; 29];
 pub struct Timer {
     #[cfg(feature = "benchmarks")]
     phase: Phase,

@@ -21,7 +21,7 @@ impl PersistentStateMachine {
     ) -> Result<Self, String> {
         // The KV and payload arena always start empty. The checkpoint is the
         // only durable state-machine image; Raft replays its committed suffix.
-        let stored = database.read_checkpoint()?;
+        let stored = read_snapshot(&database)?;
         let (mut state, snapshot, restored) = match (stored, initial_group) {
             (Some(_), Some(_)) => return Err("Raft state machine is already initialized".into()),
             (None, None) => return Err("required Raft state checkpoint is missing".into()),
@@ -36,9 +36,7 @@ impl PersistentStateMachine {
                 None,
                 None,
             ),
-            (Some(bytes), None) => {
-                let snapshot: StoredSnapshot = bincode::deserialize(&bytes)
-                    .map_err(|e| format!("decode state checkpoint: {e}"))?;
+            (Some(snapshot), None) => {
                 let payload = decode_snapshot_payload(&snapshot.data)?;
                 validate_stored_snapshot_against_state(&snapshot, &payload.state)?;
                 if snapshot.meta.last_log_id != payload.state.last_applied_log
@@ -127,28 +125,23 @@ impl PersistentStateMachine {
         };
         if let (Some(payload), Some(stored)) = (&restored, &snapshot) {
             machine
-                .database
-                .note_checkpoint(stored.meta.last_log_id.map(|id| id.index));
-            machine
                 .install_snapshot_payload(payload, stored)
                 .map_err(|e| e.to_string())?;
         } else {
             // Publish a complete bootstrap baseline before Raft can accept any
             // entries. This also covers S3 recovery imports with no Raft prefix.
             let tx = machine.database.begin_read().map_err(|e| e.to_string())?;
-            let payload = machine
+            let mut payload = machine
                 .snapshot_payload(&validation_state, &tx)
                 .map_err(|e| e.to_string())?;
             let meta = SnapshotMeta {
                 last_log_id: validation_state.last_applied_log,
                 last_membership: validation_state.last_membership.clone(),
             };
-            let data = encode_snapshot_data(&meta, &payload)?;
-            let stored = StoredSnapshot { meta, data };
             machine
-                .persist_snapshot(&stored)
+                .persist_snapshot(&meta, &mut payload)
                 .map_err(|e| e.to_string())?;
-            machine.current_snapshot = Arc::new(RwLock::new(Some(stored.meta)));
+            machine.current_snapshot = Arc::new(RwLock::new(Some(meta)));
         }
         machine.database.register_gc(&machine.gc);
         machine.validate_opened_state(&validation_state)?;

@@ -220,6 +220,8 @@ impl RegionService {
                     .await;
                 }
             }
+            #[cfg(feature = "benchmarks")]
+            let admitted_at = crate::support::commit_trace::now();
             let bytes = encode_request(&request).map_err(RpcError::Protocol)?;
             #[cfg(feature = "benchmarks")]
             let trace_start = crate::support::commit_trace::now();
@@ -237,6 +239,36 @@ impl RegionService {
             #[cfg(feature = "benchmarks")]
             if let (Some(entered), Some(start)) = (trace_entry, trace_start) {
                 let end = crate::support::commit_trace::now().unwrap_or(start);
+                let requests: &[AppendCommitRequest] = match &request {
+                    RaftAppRequest::Commit { request } => std::slice::from_ref(request),
+                    RaftAppRequest::CommitBatch { requests } => requests,
+                    _ => &[],
+                };
+                for request in requests {
+                    use crate::support::commit_trace::{self, RequestPhase};
+                    let key = (self.region_id, request.request_id);
+                    commit_trace::request(
+                        key,
+                        RequestPhase::Admission,
+                        Some(entered),
+                        admitted_at,
+                        Some(response.log_id.index),
+                    );
+                    commit_trace::request(
+                        key,
+                        RequestPhase::RaftEncode,
+                        admitted_at,
+                        Some(start),
+                        Some(response.log_id.index),
+                    );
+                    crate::support::commit_trace::request(
+                        (self.region_id, request.request_id),
+                        crate::support::commit_trace::RequestPhase::Proposal,
+                        Some(entered),
+                        Some(end),
+                        Some(response.log_id.index),
+                    );
+                }
                 let lsns = match &result {
                     RaftAppResponse::Commit(Ok(receipt)) => {
                         Some((receipt.commit_lsn, receipt.commit_lsn))
