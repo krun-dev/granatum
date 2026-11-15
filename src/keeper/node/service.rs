@@ -296,6 +296,12 @@ impl RegionService {
                 }
             }
             if let Some((pending, attempted, limit)) = result.archive_backpressure() {
+                if matches!(&result, RaftAppResponse::CommitBatch(results) if results.iter().any(|r| !matches!(r, Err(RpcError::ArchiveBackpressure { .. }))))
+                {
+                    // A concurrent batch can consume the remaining capacity. Preserve
+                    // resolved receipts and retry only the entries rejected for space.
+                    return Ok(result);
+                }
                 if tokio::time::Instant::now() >= deadline {
                     return Err(RpcError::ArchiveBackpressure {
                         unarchived_bytes: pending,
@@ -689,10 +695,49 @@ where
 }
 
 impl RegionService {
-    /// Group-commit entry: concurrent AppendCommit RPCs share one Raft
-    /// append/fsync/replication through the CommitBatch command. Falls back
-    /// to identical semantics; the admission precheck inside the flush loop
-    /// covers the whole batch's bytes.
+    async fn flush_commit_batch(
+        &self,
+        requests: Vec<AppendCommitRequest>,
+    ) -> Vec<Result<crate::keeper::client::CommitReceipt, RpcError>> {
+        let deadline = tokio::time::Instant::now() + self.journal_maintenance.admission_wait;
+        let mut pending: Vec<_> = requests.into_iter().enumerate().collect();
+        let mut results = vec![None; pending.len()];
+        loop {
+            let batch = RaftAppRequest::CommitBatch {
+                requests: pending.iter().map(|(_, request)| request.clone()).collect(),
+            };
+            let response = self.write_region_until(batch, deadline).await;
+            let retry_partial = response.is_ok() && tokio::time::Instant::now() < deadline;
+            let replies = match response {
+                Ok(RaftAppResponse::CommitBatch(replies)) if replies.len() == pending.len() => {
+                    replies
+                }
+                Ok(_) => {
+                    let error = RpcError::OutcomeUnknown("invalid CommitBatch response".into());
+                    vec![Err(error); pending.len()]
+                }
+                Err(error) => vec![Err(error); pending.len()],
+            };
+            let mut retry = Vec::new();
+            for ((index, request), reply) in pending.into_iter().zip(replies) {
+                if retry_partial && matches!(reply, Err(RpcError::ArchiveBackpressure { .. })) {
+                    retry.push((index, request));
+                } else {
+                    results[index] = Some(reply);
+                }
+            }
+            if retry.is_empty() {
+                return results
+                    .into_iter()
+                    .map(|r| r.expect("resolved commit"))
+                    .collect();
+            }
+            pending = retry;
+        }
+    }
+
+    /// Validate the request envelope and share one Raft proposal with other
+    /// requests in the batch. The gateway awaits this request's apply result.
     pub(super) async fn commit_through_gateway(
         self: &Arc<Self>,
         request: AppendCommitRequest,
@@ -706,26 +751,13 @@ impl RegionService {
                 return Err(RpcError::Rejected("commit clock skew".into()));
             }
         }
-        drop(record);
+        let stream = crate::model::protocol::StreamKeyV1::from(&record.identity);
         let region = self.clone();
         let flush: crate::keeper::node::gateway::FlushFn = Arc::new(move |requests| {
             let region = region.clone();
-            Box::pin(async move {
-                let deadline =
-                    tokio::time::Instant::now() + region.journal_maintenance.admission_wait;
-                match region
-                    .write_region_until(RaftAppRequest::CommitBatch { requests }, deadline)
-                    .await
-                {
-                    Ok(RaftAppResponse::CommitBatch(results)) => results,
-                    Ok(_) => vec![Err(RpcError::Protocol(
-                        "unexpected CommitBatch response".into(),
-                    ))],
-                    Err(error) => vec![Err(error)],
-                }
-            })
+            Box::pin(async move { region.flush_commit_batch(requests).await })
         });
-        let receipt = self.commit_gateway.submit(request, flush).await?;
+        let receipt = self.commit_gateway.submit(stream, request, flush).await?;
         Ok(RpcResponse::CommitReceipt(receipt))
     }
 }
