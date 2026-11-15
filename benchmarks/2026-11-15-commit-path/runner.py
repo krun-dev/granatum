@@ -7,6 +7,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import signal
 from pathlib import Path
 import subprocess
 import sys
@@ -20,6 +21,7 @@ p.add_argument('--host', required=True)
 p.add_argument('--slot', type=int, required=True)
 p.add_argument('--seconds', type=int, default=60)
 p.add_argument('--smoke', action='store_true')
+p.add_argument('--perf', action='store_true', help='record CPU stacks; diagnostic only')
 p.add_argument('--commit-trace', action='store_true', help='capture bounded per-commit diagnostic spans')
 p.add_argument('--cache-mib', type=int, default=128, help='Compute shared cache; nondefault runs are diagnostic')
 p.add_argument('--memory-gib', type=int, default=8, help='Aggregate cgroup limit; nondefault runs are diagnostic')
@@ -62,7 +64,7 @@ metadata = dict(host=a.host, slot=a.slot, builds=builds, cases=cases, cache_byte
                 keeper_cache_bytes=1024**3, sqlite_synchronous='FULL', replicas=1,
                 aggregate_memory_bytes=a.memory_gib*1024**3,
                 variants=a.variant or ['main','delta','sqlite'], commit_trace=a.commit_trace,
-                endpoint='internal TOS', seconds=env['BENCH_SECONDS'], status='running')
+                perf=a.perf, endpoint='internal TOS', seconds=env['BENCH_SECONDS'], status='running')
 (out/'run.json').write_text(json.dumps(metadata,indent=2))
 launcher = out/'launch'
 launcher.write_text('''#!/usr/bin/python3
@@ -110,12 +112,18 @@ def run(name, workload, variant):
     settings.update({'BENCH_'+k.upper():str(v) for k,v in workload.items()})
     nodes, process, thread = None, None, None
     stop = threading.Event()
+    profiles = []
+    profile_logs = []
     try:
         if variant != 'sqlite':
             nodes = nodes_module.Nodes(str(launcher),directory/'keepers',1,settings['BENCH_CLUSTER_ID'],settings)
             settings['BENCH_KEEPER_SEEDS']=json.dumps(nodes.endpoints)
         with (directory/'stdout.json').open('w') as stdout, (directory/'stderr.log').open('w') as stderr:
             process = subprocess.Popen([str(launcher),'benchmark',backend,'multidb',str(directory/'compute')], env=settings,stdout=stdout,stderr=stderr)
+            if a.perf:
+                for label,pid in [('compute',process.pid)]+([('keeper',nodes.children[0].pid)] if nodes else []):
+                    log=(directory/(label+'-perf.log')).open('w'); profile_logs.append(log)
+                    profiles.append(subprocess.Popen(['perf','record','-F','199','-e','cpu-clock:u','--call-graph','dwarf,16384','-p',str(pid),'-o',str(directory/(label+'.perf'))],stdout=log,stderr=log))
             thread = threading.Thread(target=monitor,args=(stop,directory/'series.jsonl',nodes,process,group),daemon=True)
             thread.start()
             if process.wait(timeout=1800):
@@ -135,6 +143,10 @@ def run(name, workload, variant):
         print('{} {} {:.1f} TPS p99 {:.3f} p999 {:.3f}'.format(name,variant,result['tps'],result['latency_ms']['p99'],result['latency_ms']['p999']),flush=True)
     finally:
         stop.set()
+        for profile in profiles:
+            if profile.poll() is None: profile.send_signal(signal.SIGINT)
+            profile.wait(timeout=30)
+        for log in profile_logs: log.close()
         if thread: thread.join(timeout=6)
         if process and process.poll() is None:
             process.terminate()

@@ -77,7 +77,7 @@ for key,phases in requests.items():
     spans={left[0]:(right[1]-left[1])/1000 for left,right in zip(boundaries,boundaries[1:])}
     total=(sql['end_ns']-sql['start_ns'])/1000
     assert abs(sum(spans.values())-total)<0.001
-    rows.append(dict(request_id=bytes(key[1]).hex(),index=index,batch_size=batch_counts[index],start_ns=sql['start_ns'],total_us=total,phases_us=spans))
+    rows.append(dict(request_id=bytes(key[1]).hex(),index=index,batch_size=batch_counts[index],start_ns=sql['start_ns'],total_us=total,phases_us=spans,nested_request_us={name:(phases[name][0]['end_ns']-phases[name][0]['start_ns'])/1000 for name in ['Admission','RaftEncode'] if len(phases.get(name,[]))==1}))
 rows.sort(key=lambda r:r['total_us'])
 def stats(values):
     v=sorted(values)
@@ -87,10 +87,21 @@ def summarize(selected):
     if not selected:return None
     totals=sum(r['total_us'] for r in selected)
     return dict(count=len(selected),latency_us=stats(r['total_us'] for r in selected),phases={k:dict(mean_us=sum(r['phases_us'][k] for r in selected)/len(selected),share=sum(r['phases_us'][k] for r in selected)/totals) for k in selected[0]['phases_us']})
-result=dict(directory=str(a.directory),scope='Diagnostic SQL COMMIT only, same host/boot. RPC gaps include OS scheduling, transport framing and instrumentation, not pure network latency. Shared batch work is experienced latency, not amortized CPU cost.',measured_sql_txns=meta['txns'],retained_sql_commits=retained,matched=len(rows),missing=missing,dropped={s:dict(events=t['dropped'],requests=t['dropped_requests']) for s,t in [('compute',compute),('keeper',keeper)]},all=summarize(rows),slowest_1pct=summarize(rows[-max(1,math.ceil(len(rows)*.01)):]),slowest_01pct=summarize(rows[-max(1,math.ceil(len(rows)*.001)):]),worst20=list(reversed(rows[-20:])),batch_sizes=stats(r['batch_size'] for r in rows))
+nested={}
+for phase in ['ApplyCommand','MetadataWait','MetadataUpdate','MetadataCommit','ApplyComplete']:
+    for cohort,selected in [('all',rows),('slowest_01pct',rows[-max(1,math.ceil(len(rows)*.001)):])]:
+        values=[(entries[r['index']][phase]['end_ns']-entries[r['index']][phase]['start_ns'])/1000 for r in selected if phase in entries[r['index']]]
+        if values:nested.setdefault(cohort,{})[phase]=stats(values)
+for phase in ['Admission','RaftEncode']:
+    for cohort,selected in [('all',rows),('slowest_01pct',rows[-max(1,math.ceil(len(rows)*.001)):])]:
+        values=[r['nested_request_us'][phase] for r in selected if phase in r['nested_request_us']]
+        if values:nested.setdefault(cohort,{})[phase]=stats(values)
+result=dict(nested_apply_us=nested,directory=str(a.directory),scope='Diagnostic SQL COMMIT only, same host/boot. RPC gaps include OS scheduling, transport framing and instrumentation, not pure network latency. Shared batch work is experienced latency, not amortized CPU cost.',measured_sql_txns=meta['txns'],retained_sql_commits=retained,matched=len(rows),missing=missing,dropped={s:dict(events=t['dropped'],requests=t['dropped_requests']) for s,t in [('compute',compute),('keeper',keeper)]},all=summarize(rows),slowest_1pct=summarize(rows[-max(1,math.ceil(len(rows)*.01)):]),slowest_01pct=summarize(rows[-max(1,math.ceil(len(rows)*.001)):]),worst20=list(reversed(rows[-20:])),batch_sizes=stats(r['batch_size'] for r in rows))
 a.output.parent.mkdir(parents=True,exist_ok=True)
 a.output.write_text(json.dumps(result,indent=2)+'\n')
 print(json.dumps({k:result[k] for k in ['measured_sql_txns','retained_sql_commits','matched','missing','dropped','batch_sizes']}))
 for name in ['all','slowest_01pct']:
     x=result[name]
     if x: print(name,x['latency_us'],sorted(x['phases'].items(),key=lambda x:x[1]['mean_us'],reverse=True)[:8])
+
+if nested: print('nested_apply_us',json.dumps(nested))

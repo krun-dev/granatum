@@ -945,10 +945,22 @@ impl PersistentStateMachine {
         let encoded = encode_response(&response).map_err(|error| {
             storage_error(ErrorSubject::Apply(entry.log_id), ErrorVerb::Write, error)
         })?;
+        #[cfg(feature = "benchmarks")]
+        if let (Some((region, start)), Some(end)) = (trace, crate::support::commit_trace::now()) {
+            crate::support::commit_trace::record(
+                region,
+                crate::support::commit_trace::Phase::ApplyCommand,
+                (entry.log_id.index, entry.log_id.index),
+                start,
+                end,
+            );
+        }
         let gc_needed = !changes.gc_history_through.is_empty()
             || changes.gc_journal_through.is_some()
             || !changes.gc_receipts_through.is_empty();
         self.persist_state_and_changes(&state, &changes)?;
+        #[cfg(feature = "benchmarks")]
+        let persisted_at = crate::support::commit_trace::now();
         *current = state;
         if changes.gc_journal_through.is_some() {
             crate::support::failpoint::crash("journal-confirm-before-local-prune");
@@ -960,6 +972,15 @@ impl PersistentStateMachine {
         if let Some((region, start)) = trace {
             use crate::support::commit_trace::{self, Phase};
             let end = commit_trace::now().unwrap_or(start);
+            if let Some(persisted) = persisted_at {
+                commit_trace::record(
+                    region,
+                    Phase::ApplyComplete,
+                    (entry.log_id.index, entry.log_id.index),
+                    persisted,
+                    end,
+                );
+            }
             let phase = match response {
                 RaftAppResponse::ArchiveDecision(_) => Phase::ArchiveDecision,
                 RaftAppResponse::ArchiveConfirmed(_) => Phase::ArchiveConfirm,

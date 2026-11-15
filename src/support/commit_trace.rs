@@ -17,6 +17,11 @@ pub(crate) enum Phase {
     AppendQueue,
     Append,
     ApplyLock,
+    ApplyCommand,
+    MetadataWait,
+    MetadataUpdate,
+    MetadataCommit,
+    ApplyComplete,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -34,6 +39,8 @@ pub(crate) enum RequestPhase {
     GatewayQueue,
     GatewayReply,
     Proposal,
+    Admission,
+    RaftEncode,
 }
 
 #[derive(Clone, Copy, Serialize)]
