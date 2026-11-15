@@ -1,6 +1,6 @@
-# Independent page encoding experiment
+# Unified independent page encoding
 
-Base: `e763bea24294c8edafa36d83fb078a5cb5805f4c` (`origin/main`). Experimental branch: `codex/page-delta-codec`.
+Base: `e763bea24294c8edafa36d83fb078a5cb5805f4c` (`origin/main`). Implementation branch: `codex/unified-page-lz4`. The rejected dictionary prototype is preserved at `bd03bbe` on `codex/page-delta-codec`.
 
 This is a format-breaking experiment, not a deployed format migration. No old-format decoder is retained. Performance acceptance depends on the paired measurements, not the compression ratio.
 
@@ -13,24 +13,24 @@ flowchart LR
     RPC --> R[Raft durable log]
     R --> A[Apply: reconstruct and verify WAL checksums]
     A --> J[Immutable local Journal bytes]
-    A --> I[Derived metadata and full-image references]
+    A --> I[Derived metadata / page offsets]
     J --> S[Independent archive Segment]
     I --> S
     S --> T[TOS]
     T --> P[Batch page reader]
     P --> D[PageBlock decoder]
     D --> C[Compute page cache / SQLite]
-    P --> B[Compaction: full-image PageBlocks]
+    P --> B[Compaction: same PageBlock codec]
     B --> T
 ```
 
-`PageBlock` is shared by commit transport, Raft payloads, Journal objects and compacted Page Base chunks. A block holds its decoded size, stored size, optional complete-image Region sequence, decoded-page checksum, representation checksum, and raw/LZ4 bytes. A decoder reconstructs one page from at most one complete image; it cannot follow a chain of deltas. Incompressible full images are stored raw.
+`PageBlock` is shared by commit transport, Raft payloads, Journal objects and compacted Page Base chunks. Each block contains a 40-byte header (decoded size, stored size, decoded-page checksum and representation checksum), followed by either raw or `lz4_flex` bytes. A page is always a complete image. Incompressible pages stay raw. The decoder has a page-sized output bound and checks both representation and decoded identity.
 
-Writer dictionaries are optional and bounded to 64 KiB per active writer; they reset on WAL rotation and every 32 commits. Only transactions at most 64 KiB seed complete-image dictionaries. This deliberately bounds the whole immutable Journal event pinned by a reference. Large transactions still use independent LZ4 full-page compression, but may not benefit from dictionary deltas. This restriction must be included when interpreting large-update results.
+There are no dictionaries, base-page references, delta chains, new persistent tables or additional cache layers. Commit bytes pass unchanged through Raft and Journal; compaction encodes complete pages with the same codec. Page indexes store variable encoded offsets and lengths. Single-page Page Base reads use the batch reader rather than a second decoding path. Apply validates the reconstructed SQLite WAL checksum chain; immutable metadata/index consumers can inspect encoded blocks without expanding transactions.
 
-Keeper records dictionary references as derived state, recoverable from Raft. A base is usable for at most 1024 Region events; references survive until the entire possible reference interval is archived and local Journal rows are pruned. This gives an ordered reclamation prefix and eliminates per-commit last-use writes. Snapshots include complete images and validate their stream, sequence and retention boundaries. Each archive Segment carries all complete images needed by its own deltas, so cold reconstruction never requests an earlier archive object. Archive dictionaries have a 1 MiB per-Segment bound and split only at transaction boundaries.
+Archive admission charges the encoded immutable bytes actually retained by Keeper. SQLite WAL session capacity continues to charge the uncompressed upper bound; compression cannot extend a Compute WAL session past its capacity. Existing bounded page/object caches remain enabled. This distinction is safe because there are no retained decoded dictionaries. The normal archive pipeline remains unchanged.
 
-Admission and WAL session limits charge decoded bytes; physical byte counters report encoded storage separately. This prevents compression from bypassing memory/retention limits. Archive pipeline scheduling follows admitted work and whether the selected batch exhausted the backlog, rather than interpreting a small compressed object as a small amount of work.
+The first experiment also used bounded one-level dictionary deltas. Despite much smaller output, its extra state, reclamation and archive fragmentation regressed some sustained workloads, especially the 8-database / 1 MiB partial-update working set. The final implementation removes that machinery rather than keeping an alternative runtime path. Prototype results are diagnostic evidence, not final acceptance results. No old-format decoder is retained; existing test data must be recreated.
 
 ## Reproduction and comparison
 

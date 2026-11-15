@@ -9,19 +9,6 @@ pub const MAX_SEGMENT_BYTES: usize = 128 * 1024 * 1024;
 pub const TARGET_SEGMENT_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_FOOTER_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_EVENTS: usize = 32_768;
-/// Charge reconstructed bytes so compressed deltas cannot hide unbounded
-/// memory retention of full dictionaries or decoded commit buffers.
-pub(crate) fn memory_charge(event: &[u8]) -> Result<u64, String> {
-    if let Some(range) = RegionEvent::encoded_wal_range(event)? {
-        let record = WalTxnRecordV1::inspect(&event[range.clone()])?;
-        Ok((event.len() - range.len() + record.logical_bytes()?) as u64)
-    } else {
-        Ok(event.len() as u64)
-    }
-}
-
-pub type AnchorMap = BTreeMap<(u64, u32), ([u8; 32], Vec<u8>)>;
-pub const MAX_ARCHIVE_ANCHOR_BYTES: usize = 1024 * 1024;
 pub const MAX_COMMIT_BYTES: usize = 1024 * 1024;
 /// Durable, not-yet-archived backlog budget; confirmation releases this admission capacity.
 pub const MAX_UNARCHIVED_JOURNAL_BYTES: u64 = 128 * 1024 * 1024;
@@ -288,7 +275,7 @@ impl RegionEvent {
                 w.u64(*created_at_micros as u64);
             }
             EventPayload::CommitWal { command } => {
-                ValidatedWalTxn::from_bytes(command)?;
+                WalTxnRecordV1::decode(command)?;
                 w.u32(2);
                 w.blob(command)?;
             }
@@ -611,7 +598,6 @@ pub struct ArchiveProjection {
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct JournalState {
     pub committed_at_micros: i64,
-    /// Admission charge in decoded bytes; physical local/remote bytes are measured separately.
     pub unarchived_bytes: u64,
     pub region_seq: u64,
     pub event_digest: [u8; 32],
@@ -631,7 +617,6 @@ pub struct PendingArchive {
 
 #[derive(Debug, Clone)]
 pub struct JournalBatch {
-    pub anchors: AnchorMap,
     pub state: JournalState,
     pub events: Vec<Vec<u8>>,
 }
@@ -767,7 +752,6 @@ pub struct IndexedTxn {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamPageIndex {
-    pub anchors: BTreeMap<(u64, u32), Vec<u8>>,
     pub identity: WalIdentityV1,
     pub page_size: u32,
     pub transactions: Vec<IndexedTxn>,
@@ -798,12 +782,6 @@ impl StreamPageIndex {
         let mut w = Writer::versioned(b"GRPIDX02", VERSION);
         w.identity(&self.identity)?;
         w.u32(self.page_size);
-        w.u32(self.anchors.len() as u32);
-        for ((seq, page), block) in &self.anchors {
-            w.u64(*seq);
-            w.u32(*page);
-            w.blob(block)?;
-        }
         w.u32(self.transactions.len() as u32);
         for tx in &self.transactions {
             w.u64(tx.lsn);
@@ -839,7 +817,6 @@ impl StreamPageIndex {
         {
             return Err("stream page index identity/page size mismatch".into());
         }
-        let anchors = read_index_anchors(&mut r, page_size)?;
         let count = r.u32()? as usize;
         if count == 0
             || count > MAX_EVENTS
@@ -897,7 +874,6 @@ impl StreamPageIndex {
         }
         r.finish()?;
         let result = Self {
-            anchors,
             identity: actual,
             page_size,
             transactions,
@@ -940,7 +916,6 @@ fn segment_layout(
     namespace: &Namespace,
     previous_segment: [u8; 32],
     events: &[Vec<u8>],
-    anchors: &AnchorMap,
 ) -> Result<SegmentLayout, String> {
     namespace.prefix()?;
     if events.is_empty() || events.len() > MAX_EVENTS {
@@ -1014,7 +989,6 @@ fn segment_layout(
             let entry = streams
                 .entry(StreamKeyV1::from(&identity))
                 .or_insert_with(|| StreamPageIndex {
-                    anchors: BTreeMap::new(),
                     identity: identity.clone(),
                     page_size: record.page_size,
                     transactions: Vec::new(),
@@ -1030,23 +1004,6 @@ fn segment_layout(
             }
             let mut pages = BTreeMap::new();
             for page in crate::model::protocol::encoded_pages(command)? {
-                let block = crate::model::page_codec::PageBlock::parse(
-                    &command[page.offset as usize..page.offset as usize + page.length as usize],
-                )?;
-                if block.base_seq != 0 {
-                    let key = (block.base_seq, page.page_no);
-                    let (owner, image) =
-                        anchors.get(&key).ok_or("archive page delta base missing")?;
-                    if *owner != StreamKeyV1::from(&identity).digest() {
-                        return Err("archive delta base belongs to another stream".into());
-                    }
-                    let full = crate::model::page_codec::PageBlock::parse(image)?;
-                    if full.base_seq != 0 || full.page_size != record.page_size as usize {
-                        return Err("archive delta base is not a full image".into());
-                    }
-                    entry.anchors.entry(key).or_insert_with(|| image.clone());
-                }
-
                 pages.insert(
                     page.page_no,
                     IndexedFrame {
@@ -1128,20 +1085,7 @@ pub fn analyze_segment(
     commit: &ArchiveCommit,
     events: &[Vec<u8>],
 ) -> Result<(BTreeMap<StreamKeyV1, ArchiveExtent>, BatchSummary), String> {
-    analyze_segment_with_anchors(commit, events, &AnchorMap::new())
-}
-
-pub fn analyze_segment_with_anchors(
-    commit: &ArchiveCommit,
-    events: &[Vec<u8>],
-    anchors: &AnchorMap,
-) -> Result<(BTreeMap<StreamKeyV1, ArchiveExtent>, BatchSummary), String> {
-    let layout = segment_layout(
-        &commit.namespace,
-        commit.previous_segment_digest,
-        events,
-        anchors,
-    )?;
+    let layout = segment_layout(&commit.namespace, commit.previous_segment_digest, events)?;
     if layout.total != commit.segment.size
         || layout.first_seq != commit.first_seq
         || layout.previous_event_digest != commit.first_previous_event_digest
@@ -1201,22 +1145,12 @@ pub(crate) struct PreparedArchive {
     pub(crate) event_bytes: u64,
 }
 
-#[cfg(test)]
 pub(crate) fn prepare_archive(
     namespace: &Namespace,
     previous: &JournalState,
     events: &[Vec<u8>],
 ) -> Result<(Vec<u8>, PreparedArchive), String> {
-    prepare_archive_with_anchors(namespace, previous, events, &AnchorMap::new())
-}
-
-pub(crate) fn prepare_archive_with_anchors(
-    namespace: &Namespace,
-    previous: &JournalState,
-    events: &[Vec<u8>],
-    anchors: &AnchorMap,
-) -> Result<(Vec<u8>, PreparedArchive), String> {
-    let mut layout = segment_layout(namespace, previous.segment_digest, events, anchors)?;
+    let mut layout = segment_layout(namespace, previous.segment_digest, events)?;
     if previous.archived_seq.checked_add(1) != Some(layout.first_seq)
         || previous.archived_event_digest != layout.previous_event_digest
     {
@@ -1249,9 +1183,7 @@ pub(crate) fn prepare_archive_with_anchors(
         stream_summary_digest: summary_digest(&watermarks),
         segment,
     };
-    let event_bytes = events
-        .iter()
-        .try_fold(0u64, |n, event| memory_charge(event).map(|size| n + size))?;
+    let event_bytes = events.iter().map(|event| event.len() as u64).sum();
     Ok((
         bytes,
         PreparedArchive {
@@ -1279,108 +1211,8 @@ pub fn build_segment_with_summary(
     previous_segment: [u8; 32],
     events: &[Vec<u8>],
 ) -> Result<(Vec<u8>, BatchSummary), String> {
-    let mut layout = segment_layout(namespace, previous_segment, events, &AnchorMap::new())?;
+    let mut layout = segment_layout(namespace, previous_segment, events)?;
     Ok((layout.encode(events), layout.summary))
-}
-
-fn read_index_anchors(
-    r: &mut Reader<'_>,
-    page_size: u32,
-) -> Result<BTreeMap<(u64, u32), Vec<u8>>, String> {
-    let count = r.u32()? as usize;
-    if count > MAX_ARCHIVE_ANCHOR_BYTES / 512 {
-        return Err("too many index page anchors".into());
-    }
-    let mut anchors = BTreeMap::new();
-    let mut total = 0;
-    for _ in 0..count {
-        let seq = r.u64()?;
-        let page = r.u32()?;
-        let bytes = r.blob(
-            crate::model::page_codec::MAX_PAGE_BYTES + crate::model::page_codec::HEADER_BYTES,
-        )?;
-        let block = crate::model::page_codec::PageBlock::parse(bytes)?;
-        if seq == 0 || page == 0 || block.base_seq != 0 || block.page_size != page_size as usize {
-            return Err("invalid index page anchor".into());
-        }
-        block.decode_image()?;
-        total += bytes.len();
-        if total > MAX_ARCHIVE_ANCHOR_BYTES || anchors.insert((seq, page), bytes.to_vec()).is_some()
-        {
-            return Err("duplicate or oversized page anchor set".into());
-        }
-    }
-    Ok(anchors)
-}
-
-/// Extract dictionaries from the independently bounded, checksummed stream indexes.
-/// Callers still validate the complete Segment against its published digest.
-pub fn segment_anchors(bytes: &[u8], commit: &ArchiveCommit) -> Result<AnchorMap, String> {
-    if bytes.len() < TRAILER_BYTES
-        || bytes.len() as u64 != commit.segment.size
-        || digest(bytes) != commit.segment.digest
-    {
-        return Err("Segment size/digest mismatch".into());
-    }
-    let trailer = &bytes[bytes.len() - TRAILER_BYTES..];
-    let offset = u64::from_be_bytes(trailer[..8].try_into().unwrap()) as usize;
-    let length = u64::from_be_bytes(trailer[8..16].try_into().unwrap()) as usize;
-    if length > MAX_FOOTER_BYTES || offset.checked_add(length) != Some(bytes.len() - TRAILER_BYTES)
-    {
-        return Err("invalid Segment footer bounds".into());
-    }
-    let mut footer = Reader::versioned(
-        &bytes[offset..offset + length],
-        b"GRFOOT02",
-        MAX_FOOTER_BYTES,
-        VERSION,
-    )?;
-    let events = footer.u32()? as usize;
-    if events > MAX_EVENTS {
-        return Err("too many Segment events".into());
-    }
-    footer.take(events.checked_mul(96).ok_or("footer size overflow")?)?;
-    let count = footer.u32()? as usize;
-    if count > MAX_EVENTS {
-        return Err("too many Segment indexes".into());
-    }
-    let mut result = AnchorMap::new();
-    for _ in 0..count {
-        let stream = footer.array::<32>()?;
-        let start = footer.u64()? as usize;
-        let len = footer.u64()? as usize;
-        let hash = footer.array::<32>()?;
-        if len > MAX_FOOTER_BYTES || start.checked_add(len).is_none_or(|end| end > offset) {
-            return Err("invalid stream index bounds".into());
-        }
-        let encoded = &bytes[start..start + len];
-        if digest(encoded) != hash {
-            return Err("stream index checksum mismatch".into());
-        }
-        let mut index = Reader::versioned(encoded, b"GRPIDX02", MAX_FOOTER_BYTES, VERSION)?;
-        let identity = index.identity()?;
-        if StreamKeyV1::from(&identity).digest() != stream {
-            return Err("foreign stream index".into());
-        }
-        let size = index.u32()?;
-        for (key, block) in read_index_anchors(&mut index, size)? {
-            if result.insert(key, (stream, block)).is_some() {
-                return Err("duplicate Segment page anchor".into());
-            }
-        }
-    }
-    footer.finish()?;
-    Ok(result)
-}
-
-pub fn build_segment_with_anchors(
-    namespace: &Namespace,
-    previous_segment: [u8; 32],
-    events: &[Vec<u8>],
-    anchors: &AnchorMap,
-) -> Result<Vec<u8>, String> {
-    let mut layout = segment_layout(namespace, previous_segment, events, anchors)?;
-    Ok(layout.encode(events))
 }
 
 pub fn decode_segment(bytes: &[u8], commit: &ArchiveCommit) -> Result<Vec<Vec<u8>>, String> {
@@ -1450,13 +1282,7 @@ pub fn decode_segment(bytes: &[u8], commit: &ArchiveCommit) -> Result<Vec<Vec<u8
         }
         events.push(event_bytes);
     }
-    let anchors = segment_anchors(bytes, commit)?;
-    let layout = segment_layout(
-        &commit.namespace,
-        commit.previous_segment_digest,
-        &events,
-        &anchors,
-    )?;
+    let layout = segment_layout(&commit.namespace, commit.previous_segment_digest, &events)?;
     if layout.event_end != r.position() as u64
         || layout.total != bytes.len() as u64
         || layout.footer_offset != footer_offset as u64

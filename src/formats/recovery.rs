@@ -298,25 +298,16 @@ impl RecoveryState {
         }
         Ok(())
     }
-    #[cfg(test)]
     pub fn apply_archive(
         &mut self,
         commit: &ArchiveCommit,
         events: &[Vec<u8>],
     ) -> Result<(), String> {
-        self.apply_archive_with_anchors(commit, events, &journal::AnchorMap::new())
-    }
-    pub fn apply_archive_with_anchors(
-        &mut self,
-        commit: &ArchiveCommit,
-        events: &[Vec<u8>],
-        anchors: &journal::AnchorMap,
-    ) -> Result<(), String> {
         let _timing =
             crate::support::timing::Timer::start(crate::support::timing::Phase::RecoveryReplay);
         self.check_next(commit)?;
         // Derive the directory from exactly the same event prefix as heads/receipts.
-        let (extents, _) = journal::analyze_segment_with_anchors(commit, events, anchors)?;
+        let extents = journal::segment_extents(commit, events)?;
         for bytes in events {
             self.apply_validated_event(&ValidatedRegionEvent::decode(bytes)?)?;
         }

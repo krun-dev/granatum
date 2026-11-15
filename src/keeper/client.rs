@@ -229,13 +229,6 @@ impl AppendCommitRequest {
         Ok(())
     }
 
-    pub(crate) fn admission_bytes(&self) -> Result<u64, String> {
-        Ok(
-            crate::model::protocol::WalTxnRecordV1::inspect(&self.command)?.logical_bytes()? as u64
-                + 1024,
-        )
-    }
-
     pub fn validate(&self) -> Result<(), String> {
         self.validated_command().map(|_| ())
     }
@@ -255,9 +248,9 @@ impl AppendCommitRequest {
         self.check_command_envelope(&record)?;
         Ok(record)
     }
-    fn check_command_envelope<P: AsRef<[u8]>>(
+    fn check_command_envelope(
         &self,
-        record: &crate::model::protocol::WalTxnRecordV1<P>,
+        record: &crate::model::protocol::WalTxnRecordV1<&[u8]>,
     ) -> Result<(), String> {
         if record.identity.storage_shard_id != self.region_id
             || record.identity.placement_epoch != self.placement_epoch
@@ -275,7 +268,6 @@ impl AppendCommitRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CommitReceipt {
-    pub region_seq: u64,
     pub region_id: RegionId,
     pub commit_lsn: u64,
     pub request_id: RequestId,
@@ -286,8 +278,7 @@ pub struct CommitReceipt {
 
 impl CommitReceipt {
     pub(crate) fn validate_for(&self, request: &AppendCommitRequest) -> Result<(), ClientError> {
-        if self.region_seq == 0
-            || self.region_id != request.region_id
+        if self.region_id != request.region_id
             || self.commit_lsn != request.commit_lsn
             || self.request_id != request.request_id
             || self.request_digest != request.request_digest
@@ -1076,7 +1067,6 @@ impl KeeperTransport for EmbeddedKeeperTransport {
         }
         (self.handler)(request)?;
         let receipt = CommitReceipt {
-            region_seq: 1,
             region_id: request.region_id,
             commit_lsn: request.commit_lsn,
             request_id: request.request_id,

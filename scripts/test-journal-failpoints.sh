@@ -46,8 +46,7 @@ import json, sys
 state=json.loads(open(sys.argv[2]).readlines()[-1])
 if sys.argv[1] in ('journal-after-segment','journal-after-decide','journal-after-commit'):
     assert state['archived_region_seq']==0 and state['journal_unarchived_bytes']>0, state
-    # Backlog charges decoded pages; local bytes count the encoded representation.
-    assert state['journal_local_bytes']>0, state
+    assert state['journal_local_bytes']>=state['journal_unarchived_bytes'], state
 PY_CHECK
   "$bin" journal-archive "$root" > "$base/$point-retry.out"
   "$bin" status "$root" > "$base/$point-status.out"

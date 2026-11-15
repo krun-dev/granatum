@@ -15,7 +15,6 @@ fn page_summaries_never_exclude_written_pages_or_truncation_fences() {
             })
             .collect::<Vec<_>>();
         let mut index = StreamPageIndex {
-            anchors: BTreeMap::new(),
             identity: identity.clone(),
             page_size: 4096,
             transactions: vec![IndexedTxn {
@@ -204,10 +203,7 @@ fn prepared_archive_reuses_summary_and_preserves_chain_boundaries() {
     assert_eq!(prepared.projection.watermarks, checked.2);
     assert_eq!(
         prepared.event_bytes,
-        events
-            .iter()
-            .map(|event| memory_charge(event).unwrap())
-            .sum::<u64>()
+        events.iter().map(|event| event.len() as u64).sum::<u64>()
     );
     let unrelated = JournalState {
         archived_event_digest: [1; 32],

@@ -1,6 +1,5 @@
 #![allow(clippy::result_large_err)]
 use crate::keeper::files::{FileRef, LocalStore};
-mod anchors;
 mod commands;
 mod page_index;
 mod recovery;
@@ -142,7 +141,7 @@ fn append_journal_bytes(
     committed_at_micros: i64,
     event: JournalWrite,
 ) -> Result<(), RpcError> {
-    let length = journal::memory_charge(&event.bytes).map_err(RpcError::Protocol)?;
+    let length = event.bytes.len() as u64;
     let unarchived_bytes = region
         .journal
         .unarchived_bytes
@@ -175,7 +174,6 @@ fn validate_journal_rows(
     region_id: u64,
     incarnation: u64,
     projection: Option<&journal::ArchiveProjection>,
-    anchors: &journal::AnchorMap,
 ) -> Result<(), String> {
     if state.archived_seq > state.region_seq
         || rows.len() as u64 != state.region_seq - state.archived_seq
@@ -194,7 +192,7 @@ fn validate_journal_rows(
     let mut unarchived_bytes = 0u64;
     for (index, (key, bytes)) in rows.iter().enumerate() {
         unarchived_bytes = unarchived_bytes
-            .checked_add(journal::memory_charge(bytes)?)
+            .checked_add(bytes.len() as u64)
             .ok_or("journal byte count overflow")?;
         let seq = state
             .archived_seq
@@ -252,8 +250,8 @@ fn validate_journal_rows(
             .collect();
         let bytes = events.iter().try_fold(0u64, |total, event| {
             total
-                .checked_add(journal::memory_charge(event)?)
-                .ok_or_else(|| "archive byte count overflow".to_string())
+                .checked_add(event.len() as u64)
+                .ok_or("archive byte count overflow")
         })?;
         let (range, last, watermarks) = journal::summarize(
             &events,
@@ -264,8 +262,7 @@ fn validate_journal_rows(
             || range != commit.event_range_digest
             || last != commit.last_event_digest
             || projection.map(|p| &p.watermarks) != Some(&watermarks)
-            || projection.map(|p| &p.extents)
-                != Some(&journal::analyze_segment_with_anchors(&commit, &events, anchors)?.0)
+            || projection.map(|p| &p.extents) != Some(&journal::segment_extents(&commit, &events)?)
             || journal::summary_digest(&watermarks) != commit.stream_summary_digest
         {
             return Err("snapshot pending archive projection mismatch".into());
@@ -325,7 +322,6 @@ struct JournalWrite {
 
 #[derive(Debug, Default)]
 struct StateChanges {
-    anchors: BTreeMap<[u8; 12], anchors::Change>,
     client_receipts: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
     events: BTreeMap<u64, JournalWrite>,
     archive_projection: Option<journal::ArchiveProjection>,
@@ -446,7 +442,6 @@ struct StoredSnapshot {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StateMachineSnapshot {
-    anchors: Vec<anchors::SnapshotAnchor>,
     magic: [u8; 8],
     format_version: u32,
     state: PersistentState,
@@ -526,15 +521,6 @@ pub(crate) fn retained_file_ids(
             let (_, value) = row.map_err(|e| e.to_string())?;
             ids.insert(FileRef::decode(value.value())?.id);
         }
-    }
-    let anchors = tx
-        .open_table(PAGE_ANCHOR_TABLE)
-        .map_err(|e| e.to_string())?;
-    for row in anchors.iter().map_err(|e| e.to_string())? {
-        let (_, value) = row.map_err(|e| e.to_string())?;
-        let anchor: anchors::Anchor =
-            bincode::deserialize(value.value()).map_err(|e| e.to_string())?;
-        ids.insert(FileRef::decode(&anchor.reference)?.id);
     }
     let table = tx.open_table(STATE_TABLE).map_err(|e| e.to_string())?;
     if let Some(value) = table

@@ -154,7 +154,7 @@ pub struct WalTxnRecordV1<P = Vec<u8>> {
 }
 
 /// Wire-checked record tied to immutable bytes and reconstructed page digests.
-/// Admission additionally calls `validate_pages` with durable full images.
+/// Admission additionally calls `validate_pages` to reconstruct full images.
 pub(crate) struct ValidatedWalTxn<'a> {
     record: WalTxnRecordV1<&'a [u8]>,
     encoded: &'a [u8],
@@ -191,22 +191,14 @@ impl<'a> ValidatedWalTxn<'a> {
             digest,
         })
     }
-    /// Validate page contents exactly once on admission/apply. All other
-    /// consumers use the bound page checksums and immutable encoded blocks.
-    pub(crate) fn validate_pages(
-        &self,
-        mut base: impl FnMut(u64, u32) -> Result<Vec<u8>, String>,
-    ) -> Result<(), String> {
+    /// Validate page contents on apply. Metadata and index consumers use the
+    /// bound page checksums and immutable encoded blocks.
+    pub(crate) fn validate_pages(&self) -> Result<(), String> {
         let mut rolling = (self.record.checksum_start[0], self.record.checksum_start[1]);
         let big_endian = self.record.wal_magic & 1 != 0;
         for frame in &self.record.frames {
             let block = crate::model::page_codec::PageBlock::parse(frame.page_bytes)?;
-            let image = if block.base_seq == 0 {
-                None
-            } else {
-                Some(base(block.base_seq, frame.page_no)?)
-            };
-            let page = block.decode(image.as_deref())?;
+            let page = block.decode()?;
             wal_checksum_update(&frame.frame_header[..8], big_endian, &mut rolling)?;
             wal_checksum_update(&page, big_endian, &mut rolling)?;
             let expected = (
@@ -301,7 +293,6 @@ impl WalTxnRecordV1 {
         checksum_start: [u32; 2],
         payload: &'a [u8],
         client_request: Option<crate::model::request::RequestToken>,
-        bases: &std::collections::BTreeMap<u32, (u64, Vec<u8>)>,
     ) -> Result<PreparedWalTxn<'a>, String> {
         let mut record = WalTxnRecordV1::capture_with(
             identity,
@@ -323,13 +314,13 @@ impl WalTxnRecordV1 {
         record.validate_with_pages(false)?;
         record.request_id = record.expected_request_id();
         record.request_digest = record.content_digest()?;
-        let encoded = record.encode_with_bases(bases)?;
+        let encoded = record.encode_validated()?;
         Ok(PreparedWalTxn { record, encoded })
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
         Self::decode_with(bytes, |block| {
-            crate::model::page_codec::PageBlock::parse(block)?.decode_image()
+            crate::model::page_codec::PageBlock::parse(block)?.decode()
         })
     }
     /// Read metadata without allocating/copying frame bodies. The caller validates
@@ -696,23 +687,11 @@ impl<P: AsRef<[u8]>> WalTxnRecordV1<P> {
     }
 
     fn encode_validated(&self) -> Result<Vec<u8>, String> {
-        self.encode_with_bases(&std::collections::BTreeMap::new())
-    }
-
-    pub(crate) fn encode_with_bases(
-        &self,
-        bases: &std::collections::BTreeMap<u32, (u64, Vec<u8>)>,
-    ) -> Result<Vec<u8>, String> {
         let mut body = self.encoded_prefix(false)?;
         for frame in &self.frames {
             put_u32(&mut body, frame.frame_no);
             body.extend_from_slice(&frame.frame_header);
-            let block = crate::model::page_codec::encode(
-                frame.page_bytes.as_ref(),
-                bases
-                    .get(&frame.page_no)
-                    .map(|(seq, page)| (*seq, page.as_slice())),
-            )?;
+            let block = crate::model::page_codec::encode(frame.page_bytes.as_ref())?;
             put_blob(&mut body, &block)?;
         }
         let header = envelope_header_for_len(WAL_RECORD_MAGIC, body.len())?;
@@ -801,7 +780,7 @@ impl<P: AsRef<[u8]>> WalTxnRecordV1<P> {
             let encoded = cursor.blob()?;
             let block = crate::model::page_codec::PageBlock::parse(encoded)?;
             if block.page_size != page_size as usize {
-                return Err("page block size/base disagrees with transaction".into());
+                return Err("page block size disagrees with transaction".into());
             }
             let page_bytes = page(encoded)?;
             frames.push(WalFrameV1 {

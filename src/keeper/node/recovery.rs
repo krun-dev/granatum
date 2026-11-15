@@ -7,11 +7,7 @@ use crate::storage::recovery as remote;
 /// The worker owns at most one additional batch outside this byte budget.
 #[derive(Default)]
 pub(super) struct RecoveryQueue {
-    batches: std::collections::VecDeque<(
-        crate::formats::journal::ArchiveCommit,
-        Vec<Vec<u8>>,
-        crate::formats::journal::AnchorMap,
-    )>,
+    batches: std::collections::VecDeque<(crate::formats::journal::ArchiveCommit, Vec<Vec<u8>>)>,
     bytes: usize,
 }
 impl RecoveryQueue {
@@ -19,42 +15,34 @@ impl RecoveryQueue {
         &mut self,
         commit: crate::formats::journal::ArchiveCommit,
         events: Vec<Vec<u8>>,
-        anchors: crate::formats::journal::AnchorMap,
         limit: usize,
     ) {
-        let bytes: usize = events.iter().map(Vec::len).sum::<usize>()
-            + anchors.values().map(|(_, b)| b.len()).sum::<usize>();
+        let bytes: usize = events.iter().map(Vec::len).sum();
         if bytes > limit || self.bytes.saturating_add(bytes) > limit {
             return;
         }
         self.bytes += bytes;
-        self.batches.push_back((commit, events, anchors));
+        self.batches.push_back((commit, events));
     }
     fn take(
         &mut self,
         revision: u64,
-    ) -> Option<(
-        crate::formats::journal::ArchiveCommit,
-        Vec<Vec<u8>>,
-        crate::formats::journal::AnchorMap,
-    )> {
+    ) -> Option<(crate::formats::journal::ArchiveCommit, Vec<Vec<u8>>)> {
         while self
             .batches
             .front()
-            .is_some_and(|(c, _, _)| c.revision < revision)
+            .is_some_and(|(c, _)| c.revision < revision)
         {
-            let (_, events, anchors) = self.batches.pop_front().unwrap();
-            self.bytes -= events.iter().map(Vec::len).sum::<usize>()
-                + anchors.values().map(|(_, b)| b.len()).sum::<usize>();
+            let (_, events) = self.batches.pop_front().unwrap();
+            self.bytes -= events.iter().map(Vec::len).sum::<usize>();
         }
         if self
             .batches
             .front()
-            .is_some_and(|(c, _, _)| c.revision == revision)
+            .is_some_and(|(c, _)| c.revision == revision)
         {
             let batch = self.batches.pop_front().unwrap();
-            self.bytes -= batch.1.iter().map(Vec::len).sum::<usize>()
-                + batch.2.values().map(|(_, b)| b.len()).sum::<usize>();
+            self.bytes -= batch.1.iter().map(Vec::len).sum::<usize>();
             Some(batch)
         } else {
             None
@@ -126,8 +114,8 @@ pub(super) fn update_recovery_root(
             .take(next);
         // Only confirmed archive batches enter the queue. A dropped/missing batch
         // is reconstructed through immutable S3 history, including after restart.
-        if let Some((commit, events, anchors)) = batch {
-            state.apply_archive_with_anchors(&commit, &events, &anchors)?;
+        if let Some((commit, events)) = batch {
+            state.apply_archive(&commit, &events)?;
         } else {
             remote::advance_to_bounded(store, &mut state, Some(next), 1)?;
         }

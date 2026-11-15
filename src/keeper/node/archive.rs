@@ -7,7 +7,6 @@ struct Segment {
     bytes: Vec<u8>,
     events: Vec<Vec<u8>>,
     prepared: Option<journal::PreparedArchive>,
-    anchors: journal::AnchorMap,
 }
 
 impl Segment {
@@ -15,18 +14,15 @@ impl Segment {
         namespace: &journal::Namespace,
         previous: &JournalState,
         events: Vec<Vec<u8>>,
-        anchors: journal::AnchorMap,
     ) -> Result<Self, String> {
         let _build =
             crate::support::timing::Timer::start(crate::support::timing::Phase::ArchiveBuild);
-        let (bytes, prepared) =
-            journal::prepare_archive_with_anchors(namespace, previous, &events, &anchors)?;
+        let (bytes, prepared) = journal::prepare_archive(namespace, previous, &events)?;
         Ok(Self {
             commit: prepared.commit.clone(),
             bytes,
             events,
             prepared: Some(prepared),
-            anchors,
         })
     }
 
@@ -95,9 +91,7 @@ pub(super) fn archive_region(
             .read_optional(&commit.segment.key, journal::MAX_SEGMENT_BYTES)?
             .ok_or("pending archive Segment is missing")?;
         let events = journal::decode_segment(&segment, &commit)?;
-        let anchors = journal::segment_anchors(&segment, &commit)?;
         let segment = Segment {
-            anchors,
             commit,
             bytes: segment,
             events,
@@ -117,14 +111,10 @@ pub(super) fn archive_region(
     if batch.events.is_empty() {
         return Ok(None);
     }
-    let first = Segment::build(&namespace, &batch.state, batch.events, batch.anchors)?;
+    let batch_bytes = batch.events.iter().map(Vec::len).sum::<usize>();
+    let first = Segment::build(&namespace, &batch.state, batch.events)?;
     let minimum = region.journal_maintenance.batch_bytes / 2;
-    // Admission charges decoded work. A small encoded segment can release a
-    // large backlog, or end early because its independent dictionaries are full.
-    // Neither case may disable overlap with the next segment.
-    let work = first.prepared.as_ref().expect("new segment").event_bytes;
-    let exhausted = first.commit.last_seq == batch.state.region_seq;
-    if matches!(mode, ArchiveMode::One) || (exhausted && work < minimum as u64) {
+    if matches!(mode, ArchiveMode::One) || batch_bytes < minimum {
         return publish(
             service,
             &region,
@@ -175,8 +165,7 @@ pub(super) fn archive_region(
                             ))
                             .map_err(|e| e.to_string())?;
                         if !input.events.is_empty() {
-                            let segment =
-                                Segment::build(namespace, &cursor, input.events, input.anchors)?;
+                            let segment = Segment::build(namespace, &cursor, input.events)?;
                             return start_upload(segment, cursor.clone()).map(Some);
                         }
                     }
@@ -227,7 +216,6 @@ fn publish(
         bytes: segment,
         events: archived_events,
         prepared,
-        anchors,
     } = segment;
     let commit_bytes = if let Some(bytes) = pending {
         bytes
@@ -317,7 +305,6 @@ fn publish(
         .offer(
             commit.clone(),
             archived_events,
-            anchors,
             region.journal_maintenance.recovery_queue_bytes,
         );
     Ok(ArchiveResult {

@@ -119,15 +119,10 @@ impl RegionService {
         deadline: tokio::time::Instant,
     ) -> Result<RaftAppResponse, RpcError> {
         let required = match &request {
-            RaftAppRequest::Commit { request } => {
-                request.admission_bytes().map_err(RpcError::Protocol)?
+            RaftAppRequest::Commit { request } => request.command.len() as u64 + 1024,
+            RaftAppRequest::CommitBatch { requests } => {
+                requests.iter().map(|r| r.command.len() as u64 + 1024).sum()
             }
-            RaftAppRequest::CommitBatch { requests } => requests
-                .iter()
-                .try_fold(0u64, |total, request| {
-                    request.admission_bytes().map(|n| total + n)
-                })
-                .map_err(RpcError::Protocol)?,
             _ => 0,
         };
         self.write_region_with_required(request, required, deadline)
