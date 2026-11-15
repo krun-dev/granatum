@@ -312,7 +312,9 @@ fn records_and_receipts_survive_snapshot_and_restart() {
         assert_eq!(alternate.commit_lsn, first.commit_lsn);
         assert_ne!(alternate.request_id, first.request_id);
         assert!(matches!(
-            runtime.block_on(state.commit_status(&alternate, &identity, 1)).unwrap(),
+            runtime
+                .block_on(state.commit_status(&alternate, &identity, 1))
+                .unwrap(),
             CommitStatus::Absent { .. }
         ));
         let mut wrong_stream = request_identity_for_test(&first);
@@ -927,8 +929,12 @@ fn dropping_last_state_machine_joins_gc_before_immediate_reopen() {
             for lsn in 1..=4096_u64 {
                 let key = stream_record_key(&stream, lsn).unwrap();
                 let receipt = CommitReceipt {
-                    region_id: 7, term: 1, leader_id: 1, commit_lsn: lsn,
-                    request_id: [1; 16], request_digest: [2; 32],
+                    region_id: 7,
+                    term: 1,
+                    leader_id: 1,
+                    commit_lsn: lsn,
+                    request_id: [1; 16],
+                    request_digest: [2; 32],
                 };
                 let value = bincode::serialize(&receipt).unwrap();
                 receipts.insert(key.as_slice(), value.as_slice()).unwrap();
@@ -1484,9 +1490,10 @@ fn journal_gc_rechecks_its_cut_after_snapshot_installation() {
     runtime
         .block_on(state.install_snapshot(&old.meta, old.snapshot))
         .unwrap();
-    assert!(PersistentStateMachine::prune_journal_batch_on(
-        &state.database, 256, 4 * 1024 * 1024
-    ).unwrap());
+    assert!(
+        PersistentStateMachine::prune_journal_batch_on(&state.database, 256, 4 * 1024 * 1024)
+            .unwrap()
+    );
     assert_eq!(
         runtime
             .block_on(state.storage_stats(&identity))
