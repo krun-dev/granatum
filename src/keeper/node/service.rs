@@ -139,6 +139,7 @@ impl RegionService {
         loop {
             if required > 0 {
                 let mut waiting = None;
+                let mut waiting_at = None;
                 let mut checked_status = false;
                 loop {
                     let journal = self
@@ -148,9 +149,18 @@ impl RegionService {
                         .map_err(RpcError::Protocol)?;
                     let limit = self.journal_maintenance.backlog_bytes;
                     if journal.unarchived_bytes.saturating_add(required) <= limit {
+                        crate::support::archive_trace::record(
+                            "admitted",
+                            self.region_id,
+                            journal.archive_revision,
+                            waiting_at,
+                            journal.unarchived_bytes,
+                            journal.archived_seq,
+                        );
                         break;
                     }
                     waiting.get_or_insert_with(|| {
+                        waiting_at = crate::support::archive_trace::now();
                         crate::support::timing::Timer::start(
                             crate::support::timing::Phase::AdmissionWait,
                         )

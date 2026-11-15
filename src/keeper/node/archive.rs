@@ -1,6 +1,7 @@
 //! Immutable Segment upload and Decide/Confirm publication.
 use super::*;
 use crate::formats::journal::{self, ArchiveCommit, ArchiveResult, JournalState};
+use crate::support::archive_trace as trace;
 
 struct Segment {
     commit: ArchiveCommit,
@@ -15,9 +16,18 @@ impl Segment {
         previous: &JournalState,
         events: Vec<Vec<u8>>,
     ) -> Result<Self, String> {
+        let start = trace::now();
         let _build =
             crate::support::timing::Timer::start(crate::support::timing::Phase::ArchiveBuild);
         let (bytes, prepared) = journal::prepare_archive(namespace, previous, &events)?;
+        trace::record(
+            "build",
+            namespace.region_id,
+            prepared.commit.revision,
+            start,
+            prepared.event_bytes,
+            prepared.commit.last_seq,
+        );
         Ok(Self {
             commit: prepared.commit.clone(),
             bytes,
@@ -36,12 +46,21 @@ impl Segment {
     }
 
     fn upload(self, store: &dyn crate::storage::objects::ObjectStore) -> Result<Self, String> {
+        let start = trace::now();
         let _upload =
             crate::support::timing::Timer::start(crate::support::timing::Phase::ArchiveUpload);
         store.put_immutable(&self.commit.segment.key, &self.bytes)?;
         crate::support::timing::bytes(
             crate::support::timing::Phase::ArchiveUpload,
             self.bytes.len(),
+        );
+        trace::record(
+            "segment_put",
+            self.commit.namespace.region_id,
+            self.commit.revision,
+            start,
+            self.bytes.len() as u64,
+            self.commit.last_seq,
         );
         crate::support::failpoint::crash("journal-after-segment");
         Ok(self)
@@ -73,15 +92,29 @@ pub(super) fn archive_region(
         .archive_lock
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    let batch_bytes = region.journal_maintenance.batch_bytes;
+    // A background turn stages two uploads. Divide the batch budget
+    // between them so a restart does not consume a full batch in its head.
+    // Manual one-shot archival continues selecting one full batch.
+    let target = match mode {
+        ArchiveMode::One => batch_bytes,
+        ArchiveMode::Pipeline => batch_bytes.div_ceil(2),
+    };
+    let start = trace::now();
     let batch = handle
         .block_on(async {
             region.linearizable_region().await?;
-            region
-                .region_state
-                .journal_batch_with_target(region.journal_maintenance.batch_bytes)
-                .await
+            region.region_state.journal_batch_with_target(target).await
         })
         .map_err(|error| error.to_string())?;
+    trace::record(
+        "head_scan",
+        namespace.region_id,
+        batch.state.archive_revision + 1,
+        start,
+        batch.state.unarchived_bytes,
+        batch.state.region_seq,
+    );
     if let Some(pending) = batch.state.pending {
         let commit = ArchiveCommit::decode(&pending.bytes)?;
         if commit.namespace != namespace {
@@ -113,8 +146,7 @@ pub(super) fn archive_region(
     }
     let batch_bytes = batch.events.iter().map(Vec::len).sum::<usize>();
     let first = Segment::build(&namespace, &batch.state, batch.events)?;
-    let minimum = region.journal_maintenance.batch_bytes / 2;
-    if matches!(mode, ArchiveMode::One) || (batch_bytes < minimum && batch.exhausted) {
+    if matches!(mode, ArchiveMode::One) || (batch_bytes < target && batch.exhausted) {
         return publish(
             service,
             &region,
@@ -157,15 +189,28 @@ pub(super) fn archive_region(
                     } else {
                         state.unarchived_bytes.saturating_sub(current_bytes)
                     };
-                    if available > 0 {
+                    // Wait on the replicated byte counters before copying
+                    // and inspecting a successor. Each selected event remains
+                    // whole even if it alone exceeds the target.
+                    if available >= target as u64 {
+                        let start = trace::now();
                         let input = handle
-                            .block_on(region.region_state.journal_batch_after(
-                                region.journal_maintenance.batch_bytes,
-                                Some(cursor.archived_seq),
-                            ))
+                            .block_on(
+                                region
+                                    .region_state
+                                    .journal_batch_after(target, Some(cursor.archived_seq)),
+                            )
                             .map_err(|e| e.to_string())?;
                         let bytes: usize = input.events.iter().map(Vec::len).sum();
-                        if !input.events.is_empty() && (!input.exhausted || bytes >= minimum) {
+                        trace::record(
+                            "successor_scan",
+                            namespace.region_id,
+                            cursor.archive_revision + 1,
+                            start,
+                            bytes as u64,
+                            input.state.region_seq,
+                        );
+                        if !input.events.is_empty() {
                             let segment = Segment::build(namespace, &cursor, input.events)?;
                             return start_upload(segment, cursor.clone()).map(Some);
                         }
@@ -218,6 +263,9 @@ fn publish(
         events: archived_events,
         prepared,
     } = segment;
+    let region_id = commit.namespace.region_id;
+    let revision = commit.revision;
+    let seq = commit.last_seq;
     let commit_bytes = if let Some(bytes) = pending {
         bytes
     } else {
@@ -225,6 +273,7 @@ fn publish(
         if let Some(prepared) = prepared {
             region.region_state.stage_archive(prepared);
         }
+        let start = trace::now();
         let _decide =
             crate::support::timing::Timer::start(crate::support::timing::Phase::ArchiveDecide);
         let response = runtime
@@ -238,12 +287,21 @@ fn publish(
             RaftAppResponse::ArchiveDecision(Err(error)) => return Err(error.to_string()),
             _ => return Err("unexpected Region archive decision response".into()),
         }
+        trace::record(
+            "decide",
+            region_id,
+            revision,
+            start,
+            bytes.len() as u64,
+            seq,
+        );
         crate::support::failpoint::crash("journal-after-decide");
         bytes
     };
     let namespace = &commit.namespace;
     // Make the local copy available before ConfirmArchiveCommit switches
     // reads to this segment. The archive directory remains authoritative.
+    let start = trace::now();
     let reader = service
         .archive_reader
         .read()
@@ -252,9 +310,27 @@ fn publish(
     if let Some(reader) = reader {
         reader.retain_journal_segment(store, &commit.segment, &segment);
     }
+    trace::record(
+        "cache_retain",
+        region_id,
+        revision,
+        start,
+        segment.len() as u64,
+        seq,
+    );
     drop(segment);
     let key = namespace.commit_key(commit.revision)?;
+    let start = trace::now();
     store.put_immutable(&key, &commit_bytes)?;
+    trace::record(
+        "commit_put",
+        region_id,
+        revision,
+        start,
+        commit_bytes.len() as u64,
+        seq,
+    );
+    let start = trace::now();
     if store
         .read_optional(&key, journal::MAX_COMMIT_BYTES)?
         .as_deref()
@@ -262,14 +338,25 @@ fn publish(
     {
         return Err("published ArchiveCommit bytes disagree with Raft decision".into());
     }
+    trace::record(
+        "commit_readback",
+        region_id,
+        revision,
+        start,
+        commit_bytes.len() as u64,
+        seq,
+    );
     crate::support::failpoint::crash("journal-after-commit");
     let hash = crate::model::objects::digest(&commit_bytes);
+    let start = trace::now();
     let confirm_timer =
         crate::support::timing::Timer::start(crate::support::timing::Phase::ArchiveConfirm);
     let guard = region
         .archive_publish_lock
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    trace::record("confirm_lock", region_id, revision, start, 0, seq);
+    let start = trace::now();
     let response = runtime
         .block_on(region.write_region(RaftAppRequest::ConfirmArchiveCommit {
             decision_digest: hash,
@@ -280,6 +367,7 @@ fn publish(
         RaftAppResponse::ArchiveConfirmed(Err(error)) => return Err(error.to_string()),
         _ => return Err("unexpected Region archive confirmation response".into()),
     }
+    trace::record("confirm_raft", region_id, revision, start, 0, seq);
     drop(confirm_timer);
     drop(guard);
     if matches!(mode, ArchiveMode::Pipeline) {

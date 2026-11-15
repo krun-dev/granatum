@@ -1,6 +1,6 @@
 # 从 SQL 提交到 Raft、归档和恢复
 
-本文按 `codex/local-snapshot-log` 的实现整理，产品代码基线为 `fc65eb9`。适用于独立 Compute + Keeper，也适用于嵌入式单 voter。前台成功返回的持久边界是 Region Raft 多数派落盘且 leader 有序 apply。对象归档、Raft 快照和灾备恢复点各有自己的进度。
+本文按 `codex/archive-admission` 的实现整理，快照与日志的产品代码基线为 `fc65eb9`，后台归档槽的调整见 `4c302a1`。适用于独立 Compute + Keeper，也适用于嵌入式单 voter。前台成功返回的持久边界是 Region Raft 多数派落盘且 leader 有序 apply。对象归档、Raft 快照和灾备恢复点各有自己的进度。
 
 ## 组件和数据归属
 
@@ -100,7 +100,7 @@ sequenceDiagram
     P->>O: 推进已确认历史的恢复投影与 RecoveryRoot
 ```
 
-- **触发和流水线。** 节点调度器在 Region leader 上运行。默认积压达到 64 MiB 或等待 10 秒触发，批次目标也是 64 MiB。节点同时处理最多两个活跃 Region。单 Region 可预备一个后继 Segment，其构建和上传可以重叠当前段的上传与发布。后继数据不足半批且已读尽时等待条件或结束本轮。手动单批归档沿用同样的发布协议。 [调度](../src/keeper/node/workers.rs) · [归档实现](../src/keeper/node/archive.rs)
+- **触发和流水线。** 节点调度器在 Region leader 上运行。默认积压达到 64 MiB 或等待 10 秒触发，手动单批默认目标 64 MiB，后台两个槽各用 32 MiB 目标。节点同时处理最多两个活跃 Region。单 Region 可预备一个后继 Segment，其构建和上传可以重叠当前段的上传与发布。后继数据达到槽的目标字节数才读取。容量不足时等待条件或结束本轮。手动单批归档沿用同样的发布协议。 [调度](../src/keeper/node/workers.rs) · [归档实现](../src/keeper/node/archive.rs)
 - **发布协议。** `DecideArchive` 把精确的 ArchiveCommit 和待确认投影写入 Region 状态。确认匹配摘要后，`ConfirmArchiveCommit` 原子推进全 Region 的 `archived_seq`、各库 `archived_lsn`、extent 目录和待回收位置，同时扣减未归档字节。等待写入由下一次准入检查观察到新容量。换主时优先继续 pending 决定，沿用原 Segment 与 commit 内容。 [归档 apply](../src/keeper/state/archive.rs)
 - **本地内存 GC。** 确认时先发布可清理水位。现有 GC worker 将已归档 Journal 行与对应记录索引分批移除，一轮最多八个有界逻辑批次，再完整标记并回收无引用 payload。活动 MVCC reader 保留旧值，回收大 buffer 的释放在 arena 写锁外执行。**逻辑容量释放早于实际内存释放**，128 MiB 未归档预算不能作为 RSS 预算。 [GC worker](../src/keeper/state/gc.rs) · [arena](../src/keeper/files.rs)
 - **远端恢复与 Base。** 已确认事件尝试进入有界交接缓存。缓存满时恢复线程可从已发布归档补读。恢复 checkpoint 加载并追赶归档链，再按已确认切点发布 root 及 CAS 指针。独立 compactor 按已归档 LSN 计划 Base，上传 Page Base 对象后通过 Raft 安装。安装 Base 与删除旧对象分别受读视图、恢复锚点和历史保留约束。 [恢复维护](../src/keeper/node/recovery.rs) · [Compaction](../src/keeper/node/compaction.rs) · [历史回收](../src/keeper/node/history_gc.rs)

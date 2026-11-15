@@ -9,3 +9,5 @@ pub mod lease_clock;
 
 #[cfg(feature = "benchmarks")]
 pub(crate) mod commit_trace;
+
+pub(crate) mod archive_trace;

@@ -1,0 +1,48 @@
+{
+  "branch": "codex/archive-admission",
+  "base": "a2d48397f76b9b52bfc51ee1cee02d6fb41f1d61",
+  "reference_source": "fc65eb9",
+  "reference_sha256": "de4099236d0ae432ef21d8ea2d93c7c81590abf270eaeae6b523782d8079d7b7",
+  "reference_trace_source": "752cb59",
+  "reference_trace_sha256": "22d4c7e97aa4c97673ba7314665c48ddc9c6fe703c5248fb3be3d37dbf2c0eb7",
+  "candidate_source": "4c302a1",
+  "candidate_sha256": "98738a7f8bbc8ef5e406c916cf5913aa3bec598cdb131d0b01caf75c323a8bb1",
+  "regression_test_source": "b09454b",
+  "hosts": [
+    "10.132.16.74",
+    "10.132.20.114",
+    "10.132.32.4"
+  ],
+  "correctness_host": "10.132.0.5",
+  "remote_path": "/data/granatum-archive-admission-20261115",
+  "replicas_per_region": 1,
+  "regions_per_host": 1,
+  "resident_writers": 32,
+  "archive_threshold_bytes": 67108864,
+  "archive_batch_bytes": 67108864,
+  "backlog_bytes": 134217728,
+  "archive_interval_ms": 10000,
+  "admission_poll_ms": 25,
+  "snapshot_logs": 1024,
+  "cache_bytes": {
+    "compute": 134217728,
+    "keeper_base": 1073741824,
+    "keeper_journal": 268435456
+  },
+  "aggregate_memory_limit_bytes": 8589934592,
+  "engine": "rustc 1.99.1; SQLite source ID recorded in each write result",
+  "diagnostics": {
+    "warm_seconds": 5,
+    "seconds": 40,
+    "runs": 12
+  },
+  "sqlite_sourceid": "2026-10-07 23:07:55 eaec2f7f3744d4cdf0cdafce22e1909208f93734bf55263a042938919bd81310",
+  "formal": {
+    "warm_seconds": 5,
+    "seconds": 60,
+    "runs": 18,
+    "trace": false,
+    "compaction": false,
+    "recovery_publication": true
+  }
+}

@@ -937,6 +937,17 @@ impl PersistentStateMachine {
         let persisted_at = crate::support::commit_trace::now();
         *current = state;
         if changes.gc_journal_through.is_some() {
+            if let GroupState::Region(region) = &current.group {
+                use crate::support::archive_trace as archive;
+                archive::record(
+                    "release",
+                    region.region_id,
+                    region.journal.archive_revision,
+                    archive::now(),
+                    region.journal.unarchived_bytes,
+                    region.journal.archived_seq,
+                );
+            }
             crate::support::failpoint::crash("journal-confirm-before-local-prune");
         }
         if gc_needed {
