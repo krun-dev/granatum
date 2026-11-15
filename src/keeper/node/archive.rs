@@ -92,14 +92,19 @@ pub(super) fn archive_region(
         .archive_lock
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    let batch_bytes = region.journal_maintenance.batch_bytes;
+    // A background turn stages two uploads. Divide the batch budget
+    // between them so a restart does not consume a full batch in its head.
+    // Manual one-shot archival continues selecting one full batch.
+    let target = match mode {
+        ArchiveMode::One => batch_bytes,
+        ArchiveMode::Pipeline => batch_bytes.div_ceil(2),
+    };
     let start = trace::now();
     let batch = handle
         .block_on(async {
             region.linearizable_region().await?;
-            region
-                .region_state
-                .journal_batch_with_target(region.journal_maintenance.batch_bytes)
-                .await
+            region.region_state.journal_batch_with_target(target).await
         })
         .map_err(|error| error.to_string())?;
     trace::record(
@@ -141,8 +146,7 @@ pub(super) fn archive_region(
     }
     let batch_bytes = batch.events.iter().map(Vec::len).sum::<usize>();
     let first = Segment::build(&namespace, &batch.state, batch.events)?;
-    let minimum = region.journal_maintenance.batch_bytes / 2;
-    if matches!(mode, ArchiveMode::One) || (batch_bytes < minimum && batch.exhausted) {
+    if matches!(mode, ArchiveMode::One) || (batch_bytes < target && batch.exhausted) {
         return publish(
             service,
             &region,
@@ -185,30 +189,28 @@ pub(super) fn archive_region(
                     } else {
                         state.unarchived_bytes.saturating_sub(current_bytes)
                     };
-                    if available > 0 {
+                    // Wait on the replicated byte counters before copying
+                    // and inspecting a successor. Each selected event remains
+                    // whole even if it alone exceeds the target.
+                    if available >= target as u64 {
                         let start = trace::now();
                         let input = handle
-                            .block_on(region.region_state.journal_batch_after(
-                                region.journal_maintenance.batch_bytes,
-                                Some(cursor.archived_seq),
-                            ))
+                            .block_on(
+                                region
+                                    .region_state
+                                    .journal_batch_after(target, Some(cursor.archived_seq)),
+                            )
                             .map_err(|e| e.to_string())?;
                         let bytes: usize = input.events.iter().map(Vec::len).sum();
-                        let eligible =
-                            !input.events.is_empty() && (!input.exhausted || bytes >= minimum);
                         trace::record(
-                            if eligible {
-                                "successor_scan"
-                            } else {
-                                "successor_short"
-                            },
+                            "successor_scan",
                             namespace.region_id,
                             cursor.archive_revision + 1,
                             start,
                             bytes as u64,
                             input.state.region_seq,
                         );
-                        if eligible {
+                        if !input.events.is_empty() {
                             let segment = Segment::build(namespace, &cursor, input.events)?;
                             return start_upload(segment, cursor.clone()).map(Some);
                         }
