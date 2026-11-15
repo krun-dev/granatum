@@ -47,6 +47,24 @@ fn metadata_and_payloads_are_volatile_and_do_not_write_the_checkpoint() {
     assert_eq!(reopened.memory_bytes().1, 0);
     assert!(reopened.read_checkpoint().unwrap().is_none());
 }
+
+#[test]
+fn one_mark_reclaims_the_complete_unpinned_cut() {
+    let root = Root::new();
+    let store = LocalStore::open(root.db()).unwrap();
+    let mut files = store.files.batch();
+    for _ in 0..4096 {
+        files.append(&[7; 32]).unwrap();
+    }
+    drop(files);
+    let pinned = store.begin_read().unwrap();
+    store.files.request_gc();
+    assert!(store.gc_files().unwrap());
+    assert_eq!(store.files.memory_bytes(), 4096 * 32);
+    drop(pinned);
+    assert!(!store.gc_files().unwrap());
+    assert_eq!(store.files.memory_bytes(), 0);
+}
 #[test]
 fn mvcc_reader_pins_payload_until_its_view_is_released() {
     let root = Root::new();

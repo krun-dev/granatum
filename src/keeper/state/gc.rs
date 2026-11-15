@@ -213,16 +213,25 @@ impl PersistentStateMachine {
                 "GC batch limits must be positive",
             ));
         }
-        // One bounded pass services every ownership layer. A continuous Journal
-        // backlog must not postpone reclaiming payloads whose rows are gone.
+        // Coalesce bounded logical deletes before one ownership mark/sweep.
+        // Neither a continuous Journal backlog nor receipt work can starve the
+        // payload pass, and each row batch need not rescan all live payloads.
         let mut work = false;
-        if Self::journal_gc_pending_on(database)? {
-            work |= Self::prune_journal_batch_on(database, max_records, max_bytes)?;
+        for _ in 0..8 {
+            let mut metadata = false;
+            if Self::journal_gc_pending_on(database)? {
+                metadata |= Self::prune_journal_batch_on(database, max_records, max_bytes)?;
+            }
+            if let Some(marker) = Self::next_gc_marker_on(database, DB_HISTORY_GC_TABLE)? {
+                metadata |= Self::gc_history_batch_on(database, marker, max_records, max_bytes)?;
+            }
+            metadata |= Self::gc_receipts_batch_on(database, max_records, max_bytes)?;
+            if !metadata {
+                break;
+            }
+            work = true;
+            std::thread::yield_now();
         }
-        if let Some(marker) = Self::next_gc_marker_on(database, DB_HISTORY_GC_TABLE)? {
-            work |= Self::gc_history_batch_on(database, marker, max_records, max_bytes)?;
-        }
-        work |= Self::gc_receipts_batch_on(database, max_records, max_bytes)?;
         work |= database
             .gc_files()
             .map_err(|e| storage_error(ErrorSubject::StateMachine, ErrorVerb::Delete, e))?;
@@ -395,27 +404,25 @@ impl GcController {
             };
             'drain: loop {
                 signals.requested.store(false, Ordering::Release);
-                for _ in 0..8 {
-                    if signals.cancelled.load(Ordering::Acquire) {
+                if signals.cancelled.load(Ordering::Acquire) {
+                    return;
+                }
+                match PersistentStateMachine::gc_pass_on(&database, 256, 4 * 1024 * 1024) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        // Publish idle before checking requests so an enqueue racing
+                        // with the final empty scan either keeps this worker alive
+                        // or joins it and starts its successor.
+                        signals.running.store(false, Ordering::Release);
+                        if signals.requested.swap(false, Ordering::AcqRel) {
+                            signals.running.store(true, Ordering::Release);
+                            continue 'drain;
+                        }
                         return;
                     }
-                    match PersistentStateMachine::gc_pass_on(&database, 256, 4 * 1024 * 1024) {
-                        Ok(true) => std::thread::yield_now(),
-                        Ok(false) => {
-                            // Publish idle before checking requests so an enqueue racing
-                            // with the final empty scan either keeps this worker alive
-                            // or joins it and starts its successor.
-                            signals.running.store(false, Ordering::Release);
-                            if signals.requested.swap(false, Ordering::AcqRel) {
-                                signals.running.store(true, Ordering::Release);
-                                continue 'drain;
-                            }
-                            return;
-                        }
-                        // A local I/O/corruption error stops this run instead
-                        // of turning a durable marker into a hot retry loop.
-                        Err(_) => return,
-                    }
+                    // A local I/O/corruption error stops this run instead
+                    // of turning a durable marker into a hot retry loop.
+                    Err(_) => return,
                 }
                 // Bound redb single-writer pressure while keeping one owned,
                 // joinable worker for the whole durable marker backlog.

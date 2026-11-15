@@ -18,7 +18,7 @@ fn payload_reclamation_progresses_while_journal_pruning_remains_pending() {
         1,
         initialize_base_request(identity.clone(), 512),
     );
-    for i in 1..=20 {
+    for i in 1..=100 {
         apply_response(
             &runtime,
             &mut state,
@@ -34,7 +34,7 @@ fn payload_reclamation_progresses_while_journal_pruning_remains_pending() {
     apply_response(
         &runtime,
         &mut state,
-        22,
+        102,
         RaftAppRequest::DecideArchive {
             commit_bytes: command,
         },
@@ -42,7 +42,7 @@ fn payload_reclamation_progresses_while_journal_pruning_remains_pending() {
     apply_response(
         &runtime,
         &mut state,
-        23,
+        103,
         RaftAppRequest::ConfirmArchiveCommit {
             decision_digest: decision,
         },
@@ -66,7 +66,7 @@ fn payload_reclamation_progresses_while_journal_pruning_remains_pending() {
             .block_on(state.region_view(&identity))
             .unwrap()
             .commit_lsn,
-        20
+        100
     );
     drop(state);
     let _ = std::fs::remove_file(path);

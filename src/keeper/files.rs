@@ -380,24 +380,29 @@ impl LocalStore {
             .range(..=cut)
             .filter(|(id, _)| !live.contains(id) && !writer.retired.contains_key(id))
             .map(|(&id, _)| id)
-            .take(1025)
             .collect();
-        let unmarked = candidates.len() > 1024;
-        for id in candidates.into_iter().take(1024) {
+        for id in candidates {
             writer.retired.insert(id, epoch);
         }
         let reclaim: Vec<_> = writer
             .retired
             .iter()
             .filter(|(_, retired_at)| oldest.is_none_or(|first| **retired_at < first))
-            .take(1024)
             .map(|(&id, _)| id)
             .collect();
+        // The mark already visits the complete live set. Finish its reclaimable
+        // cut instead of repeating that scan for each 1024 obsolete objects.
+        let mut garbage = Vec::with_capacity(reclaim.len());
         for id in reclaim {
-            writer.blobs.remove(&id);
+            if let Some(bytes) = writer.blobs.remove(&id) {
+                garbage.push(bytes);
+            }
             writer.retired.remove(&id);
         }
-        let more = unmarked || !writer.retired.is_empty();
+        let more = !writer.retired.is_empty();
+        drop(writer);
+        // Deallocating large event buffers must not hold up append/read access.
+        drop(garbage);
         self.files.dirty.fetch_or(more, Ordering::AcqRel);
         Ok(self.files.dirty.load(Ordering::Acquire))
     }
