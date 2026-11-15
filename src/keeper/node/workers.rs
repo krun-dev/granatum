@@ -187,6 +187,15 @@ pub(super) fn start_archiver(
                     region.clone(),
                     handle.clone(),
                 );
+                use crate::support::archive_trace as trace;
+                trace::record(
+                    "schedule",
+                    region_id,
+                    state.archive_revision + 1,
+                    trace::now(),
+                    state.unarchived_bytes,
+                    state.region_seq,
+                );
                 let job = handle.spawn_blocking(move || {
                     region
                         .archive_status

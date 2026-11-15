@@ -368,6 +368,7 @@ pub(super) fn run(backend: &str, root: &Path) -> Result<(), String> {
     let before_cpu = crate::support::timing::process_usage();
     let timing_before = crate::support::timing::snapshot();
     let trace_window_start = crate::support::commit_trace::now();
+    let archive_window_start = crate::support::archive_trace::now().map(|ns| ns + 200_000_000);
     measure.schedule(seconds);
     for _ in 0..writers {
         arrived
@@ -425,6 +426,7 @@ pub(super) fn run(backend: &str, root: &Path) -> Result<(), String> {
         "keeper_before":before,"keeper_after":after,
         "compute_timing_before":timing_before,"compute_timing_after":timing_after,"validation":true,
         "commit_trace":crate::support::commit_trace::snapshot((1,1)),
+        "archive_window_ns":archive_window_start.map(|ns| [ns,ns+seconds*1_000_000_000]),
         "trace_window_ns":[trace_window_start,trace_window_end]})
     );
     Ok(())
