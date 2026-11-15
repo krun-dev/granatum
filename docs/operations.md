@@ -63,7 +63,7 @@
 | `GRANATUM_ARCHIVE_ADMISSION_WAIT_MS` | 20000 | 1–25000；容量不足等待上限，保留原事务身份 |
 | `GRANATUM_ARCHIVE_ADMISSION_POLL_MS` | 25 | 1–1000，且不大于等待上限 |
 | `GRANATUM_JOURNAL_BACKLOG_BYTES` | 128 MiB | 64 KiB–128 MiB；Region 写入准入预算，不改变 Raft 128 MiB 安全上限 |
-| `GRANATUM_ARCHIVE_BATCH_BYTES` | 64 MiB | 1 字节至 64 MiB，且不超过准入预算；实际分批目标，单个完整事件可超过目标 |
+| `GRANATUM_ARCHIVE_BATCH_BYTES` | 64 MiB | 1 字节至 64 MiB，且不超过准入预算。手动单批使用全额目标，后台每个上传槽使用一半（向上取整），单个完整事件可超过目标 |
 | `GRANATUM_RECOVERY_INTERVAL_MS` | 250 | 10–3600000；独立恢复线程每 Region 的调度间隔 |
 | `GRANATUM_RECOVERY_CHECKPOINT_INTERVAL_MS` | 60000 | 1–3600000；按已归档提交时间判断发布间隔 |
 | `GRANATUM_RECOVERY_QUEUE_BYTES` | 64 MiB | 0–256 MiB/Region；交接缓存预算，0 禁用缓存；不含正在处理的一批 |
@@ -76,7 +76,7 @@
 
 代码来源：[Runtime 配额](../src/runtime/engine/config.rs)、[Manager 字段](../src/app/manager.rs)、[Keeper worker 配置](../src/keeper/node/config.rs)。
 
-后台归档每个活跃 Region 最多预备两个连续 Segment。当前批上传时可以构建并上传下一批。Segment 保留前一批摘要，单 Region 的 Raft Decide、元数据发布和 Confirm 仍按连续前缀推进。只有已确认的批次释放写入准入额度。Keeper 最多并行处理两个活跃 Region，未归档容量及单批大小配置沿用原值。
+后台归档每个活跃 Region 最多预备两个连续 Segment。每个槽使用批次配置的一半作为选批目标，按 Journal 剩余字节判断后继是否够量。当前批上传时可以构建并上传下一批。Segment 保留前一批摘要，单 Region 的 Raft Decide、元数据发布和 Confirm 仍按连续前缀推进。只有已确认的批次释放写入准入额度。Keeper 最多并行处理两个活跃 Region，未归档容量及单批大小配置沿用原值。
 
 ## 缓存、TEMP 与固定限制
 
