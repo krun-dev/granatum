@@ -1,0 +1,87 @@
+use super::*;
+
+#[test]
+fn checkpoint_parts_cross_cuts_restart_and_install_without_changing_page_versions() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let source_path = test_path("checkpoint-parts-source");
+    let target_path = test_path("checkpoint-parts-target");
+    let identity = record(0, 1, 1).identity;
+    let mut source = PersistentStateMachine::create(
+        Arc::new(LocalStore::open(&source_path).unwrap()),
+        1,
+        GroupState::region(identity.clone(), &[]).unwrap(),
+    )
+    .unwrap();
+    apply_response(
+        &runtime,
+        &mut source,
+        1,
+        initialize_base_request(identity.clone(), 512),
+    );
+    let mut before = std::collections::BTreeMap::new();
+    for i in 1..=600 {
+        let response = apply_response(
+            &runtime,
+            &mut source,
+            i + 1,
+            RaftAppRequest::Commit {
+                request: request(record(i - 1, 1, i as u32)),
+            },
+        );
+        assert!(matches!(response, RaftAppResponse::Commit(Ok(_))));
+        if i == 300 {
+            runtime.block_on(wait_for_gc(&source));
+            runtime.block_on(source.build_snapshot()).unwrap();
+            for entry in std::fs::read_dir(source_path.with_extension("checkpoint.d")).unwrap() {
+                let p = entry.unwrap().path();
+                before.insert(p.clone(), std::fs::metadata(p).unwrap().modified().unwrap());
+            }
+        }
+    }
+    runtime.block_on(wait_for_gc(&source));
+    let snapshot = runtime.block_on(source.build_snapshot()).unwrap();
+    let reused = before
+        .iter()
+        .filter(|(p, _)| p.exists())
+        .collect::<Vec<_>>();
+    assert!(
+        !reused.is_empty(),
+        "an unchanged complete Journal part should be shared across cuts"
+    );
+    for (p, time) in reused {
+        assert_eq!(std::fs::metadata(p).unwrap().modified().unwrap(), *time);
+    }
+    let wire = decode_snapshot_payload(snapshot.snapshot.get_ref()).unwrap();
+    assert!(wire.journal.len() > 512);
+    drop(source);
+    let source =
+        PersistentStateMachine::open_existing(Arc::new(LocalStore::open(&source_path).unwrap()), 1)
+            .unwrap();
+    let mut target = PersistentStateMachine::create(
+        Arc::new(LocalStore::open(&target_path).unwrap()),
+        2,
+        GroupState::region(identity.clone(), &[]).unwrap(),
+    )
+    .unwrap();
+    runtime
+        .block_on(target.install_snapshot(&snapshot.meta, snapshot.snapshot))
+        .unwrap();
+    drop(target);
+    let target =
+        PersistentStateMachine::open_existing(Arc::new(LocalStore::open(&target_path).unwrap()), 2)
+            .unwrap();
+    for machine in [&source, &target] {
+        assert_eq!(
+            runtime
+                .block_on(machine.region_view(&identity))
+                .unwrap()
+                .commit_lsn,
+            600
+        );
+        for lsn in [1, 255, 256, 300, 511, 512, 600] {
+            assert!(
+                matches!(runtime.block_on(machine.read_page(&identity,1,0,lsn)).unwrap(),PageLookup::Found {page,source_lsn} if source_lsn==lsn && page==vec![lsn as u8;512])
+            );
+        }
+    }
+}

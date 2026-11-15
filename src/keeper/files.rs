@@ -277,18 +277,22 @@ impl LocalStore {
             gc: Mutex::new(std::sync::Weak::new()),
         })
     }
-    pub(crate) fn note_checkpoint(&self, index: Option<u64>) {
-        self.checkpoint.note(index);
-    }
-    pub(crate) fn read_checkpoint(&self) -> Result<Option<Vec<u8>>, String> {
+    pub(crate) fn read_checkpoint_parts(
+        &self,
+    ) -> Result<Option<checkpoint::CheckpointParts>, String> {
         self.checkpoint.read()
     }
-    pub(crate) fn publish_checkpoint_value(
+    pub(crate) fn publish_checkpoint_parts(
         &self,
         index: Option<u64>,
-        value: &impl serde::Serialize,
+        metadata: &[u8],
+        parts: &[Vec<u8>],
     ) -> Result<bool, String> {
-        self.checkpoint.publish_value(index, value)
+        self.checkpoint.publish(index, metadata, parts)
+    }
+    #[cfg(test)]
+    pub(crate) fn read_checkpoint(&self) -> Result<Option<Vec<u8>>, String> {
+        Ok(self.checkpoint.read()?.map(|(metadata, _)| metadata))
     }
     #[cfg(test)]
     pub(crate) fn publish_checkpoint(
@@ -296,7 +300,7 @@ impl LocalStore {
         index: Option<u64>,
         bytes: &[u8],
     ) -> Result<bool, String> {
-        self.checkpoint.publish(index, bytes)
+        self.checkpoint.publish(index, bytes, &[])
     }
     /// Backend image plus live payload capacities; excludes redb cache, BTree
     /// allocations, state structs, Raft, and snapshot construction buffers.

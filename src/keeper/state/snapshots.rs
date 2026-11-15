@@ -519,24 +519,6 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
 }
 
 impl PersistentStateMachine {
-    pub(super) fn persist_snapshot(
-        &self,
-        snapshot: &StoredSnapshot,
-    ) -> Result<bool, StorageError<RaftTypeConfig>> {
-        let subject = ErrorSubject::Snapshot(Some(snapshot.meta.signature()));
-        validate_snapshot_data_for_meta(&snapshot.data, &snapshot.meta)
-            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
-        let measured = bincode::serialized_size(snapshot)
-            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
-        let measured = usize::try_from(measured)
-            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
-        ensure_snapshot_budget(measured)
-            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
-        self.database
-            .publish_checkpoint_value(snapshot.meta.last_log_id.map(|id| id.index), snapshot)
-            .map_err(|e| storage_error(subject, ErrorVerb::Write, e))
-    }
-
     pub(super) fn snapshot_payload(
         &self,
         state: &PersistentState,
@@ -794,21 +776,16 @@ impl RaftSnapshotBuilder<RaftTypeConfig> for PersistentStateMachine {
         self.snapshot_index.fetch_add(1, Ordering::Relaxed);
         let this = self.clone();
         let (meta, data) = tokio::task::spawn_blocking(move || {
-            let payload = this.snapshot_payload(&state, &transaction)?;
+            let mut payload = this.snapshot_payload(&state, &transaction)?;
             drop(transaction);
             let meta = SnapshotMeta {
                 last_log_id: state.last_applied_log,
                 last_membership: state.last_membership,
             };
+            this.persist_snapshot(&meta, &mut payload)?;
             let data = encode_snapshot_data(&meta, &payload)
                 .map_err(|e| storage_error(ErrorSubject::StateMachine, ErrorVerb::Read, e))?;
-            drop(payload);
-            let stored = StoredSnapshot {
-                meta: meta.clone(),
-                data,
-            };
-            this.persist_snapshot(&stored)?;
-            Ok::<_, StorageError<RaftTypeConfig>>((meta, stored.data))
+            Ok::<_, StorageError<RaftTypeConfig>>((meta, data))
         })
         .await
         .map_err(|e| storage_error(ErrorSubject::StateMachine, ErrorVerb::Read, e))??;
@@ -870,12 +847,9 @@ impl RaftStateMachine<RaftTypeConfig> for PersistentStateMachine {
     async fn get_current_snapshot(&mut self) -> Result<Option<Snapshot>, io::Error> {
         let database = self.database.clone();
         tokio::task::spawn_blocking(move || {
-            let Some(bytes) = database.read_checkpoint().map_err(io::Error::other)? else {
+            let Some(stored) = read_snapshot(&database).map_err(io::Error::other)? else {
                 return Ok(None);
             };
-            let stored: StoredSnapshot = bincode::deserialize(&bytes).map_err(io::Error::other)?;
-            validate_snapshot_data_for_meta(&stored.data, &stored.meta)
-                .map_err(io::Error::other)?;
             if stored.meta.last_log_id.is_none() {
                 return Ok(None);
             }
@@ -1031,7 +1005,7 @@ impl PersistentStateMachine {
                 "Raft snapshot meta digest mismatch",
             ));
         }
-        let payload = decode_checked_snapshot_payload(payload_bytes)
+        let mut payload = decode_checked_snapshot_payload(payload_bytes)
             .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?;
         if payload.state.last_applied_log != meta.last_log_id
             || payload.state.last_membership != meta.last_membership
@@ -1047,7 +1021,7 @@ impl PersistentStateMachine {
             data,
         };
         // Publish the self-contained image before acknowledging installation.
-        if !self.persist_snapshot(&stored)? {
+        if !self.persist_snapshot(&stored.meta, &mut payload)? {
             return Err(storage_error(
                 subject,
                 ErrorVerb::Write,

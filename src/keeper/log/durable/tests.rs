@@ -1,3 +1,4 @@
+use super::segments::MAGIC;
 use super::*;
 use openraft::EntryPayload;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,6 +13,11 @@ impl Root {
         ));
         std::fs::create_dir(&p).unwrap();
         Self(p)
+    }
+    fn segment(&self, id: u64) -> PathBuf {
+        self.path()
+            .with_extension("raft.d")
+            .join(format!("{id:016x}.segment"))
     }
     fn path(&self) -> PathBuf {
         self.0.join("store.raft")
@@ -37,7 +43,7 @@ fn interrupted_initial_header_can_be_completed_only_before_metadata_exists() {
         assert!(DurableLog::open(root.path(), true).is_err());
         let mut log = DurableLog::open(root.path(), false).unwrap();
         assert!(log.read(..).unwrap().is_empty());
-        assert_eq!(std::fs::read(root.path()).unwrap(), MAGIC);
+        assert!(std::fs::read(root.path()).unwrap().starts_with(MAGIC));
     }
     let root = Root::new();
     std::fs::write(root.path(), b"wrong").unwrap();
@@ -49,23 +55,33 @@ fn incomplete_unacknowledged_frames_are_discarded_without_losing_the_durable_pre
     let root = Root::new();
     let mut log = DurableLog::open(root.path(), false).unwrap();
     log.append_entries(&[entry(1)]).unwrap();
-    let valid_end = log.file.metadata().unwrap().len();
+    let active = log.segments.active();
+    let valid_end = log.segments.file(active).metadata().unwrap().len();
     let next = root.0.join("frame");
     let mut frame = File::create(&next).unwrap();
     DurableLog::write_frame(&mut frame, &Mutation::Entry(entry(2))).unwrap();
     let bytes = std::fs::read(next).unwrap();
     drop(log);
     for cut in [1, 7, 15, 47, 48, 49, bytes.len() - 1] {
-        let mut file = OpenOptions::new().append(true).open(root.path()).unwrap();
+        let mut file = OpenOptions::new()
+            .append(true)
+            .open(root.segment(active))
+            .unwrap();
         file.write_all(&bytes[..cut]).unwrap();
         drop(file);
         let mut reopened = DurableLog::open(root.path(), true).unwrap();
         assert_eq!(reopened.read(..).unwrap(), vec![entry(1)]);
-        assert_eq!(reopened.file.metadata().unwrap().len(), valid_end);
+        assert_eq!(
+            reopened.segments.file(active).metadata().unwrap().len(),
+            valid_end
+        );
     }
     let mut torn = bytes.clone();
     *torn.last_mut().unwrap() ^= 1;
-    let mut file = OpenOptions::new().append(true).open(root.path()).unwrap();
+    let mut file = OpenOptions::new()
+        .append(true)
+        .open(root.segment(active))
+        .unwrap();
     file.write_all(&torn).unwrap();
     drop(file);
     let mut reopened = DurableLog::open(root.path(), true).unwrap();
@@ -102,7 +118,7 @@ fn truncation_and_replacement_do_not_resurrect_the_old_suffix() {
     assert_eq!(log.state().last_purged_log_id, Some(entry(1).log_id));
 }
 #[test]
-fn purge_rewrites_a_bounded_log_and_preserves_vote_and_tail() {
+fn purge_deletes_segments_without_rewriting_retained_records() {
     let root = Root::new();
     let mut log = DurableLog::open(root.path(), false).unwrap();
     let vote = Vote::new_committed(7, 2);
@@ -114,8 +130,20 @@ fn purge_rewrites_a_bounded_log_and_preserves_vote_and_tail() {
         })
         .collect::<Vec<_>>();
     log.append_entries(&entries).unwrap();
+    let retained_segment = log.entries[&39].segment;
+    let before = std::fs::read(root.segment(retained_segment)).unwrap();
     log.purge(entry(38).log_id).unwrap();
-    assert!(log.file.metadata().unwrap().len() < 256 * 1024);
+    assert_eq!(
+        std::fs::read(root.segment(retained_segment)).unwrap(),
+        before
+    );
+    let bytes: u64 = log
+        .segments
+        .ids()
+        .into_iter()
+        .map(|id| log.segments.file(id).metadata().unwrap().len())
+        .sum();
+    assert!(bytes < 512 * 1024);
     drop(log);
     // A leftover replacement is never authoritative before its atomic rename.
     std::fs::write(
@@ -175,6 +203,9 @@ fn process_crashes_at_append_and_replacement_boundaries_preserve_durable_state()
         "raft-log-after-sync",
         "raft-log-before-replace",
         "raft-log-after-replace",
+        "raft-segment-before-publish",
+        "raft-manifest-before-publish",
+        "raft-manifest-after-publish",
     ] {
         let root = Root::new();
         let mut log = DurableLog::open(root.path(), false).unwrap();
@@ -221,8 +252,12 @@ fn process_crashes_at_append_and_replacement_boundaries_preserve_durable_state()
 #[test]
 fn bulk_entries_preserve_payload_bytes_in_checked_frames() {
     let root = Root::new();
-    let mut file = File::create(root.path()).unwrap();
-    file.write_all(MAGIC).unwrap();
+    let log = DurableLog::open(root.path(), false).unwrap();
+    drop(log);
+    let mut file = OpenOptions::new()
+        .append(true)
+        .open(root.segment(0))
+        .unwrap();
     let mut expected = Vec::new();
     for (i, size) in [0, 1, 20 * 1024, 143 * 1024, 1024 * 1024]
         .into_iter()
@@ -279,10 +314,79 @@ fn closing_owner_releases_lock_even_while_a_duplicate_descriptor_exists() {
     log.append_entries(&[entry(1)]).unwrap();
     assert!(DurableLog::open(root.path(), true).is_err());
     // Model the temporary inherited descriptor of another thread's child.
-    let duplicate = log.file.try_clone().unwrap();
+    let duplicate = log.segments.owner_clone();
     drop(log);
     let mut reopened = DurableLog::open(root.path(), true).unwrap();
     assert_eq!(reopened.read(..).unwrap(), vec![entry(1)]);
     drop(duplicate);
     assert!(DurableLog::open(root.path(), true).is_err());
+}
+
+#[test]
+fn missing_or_corrupt_sealed_segment_fails_closed() {
+    for corrupt in [false, true] {
+        let root = Root::new();
+        let mut log = DurableLog::open(root.path(), false).unwrap();
+        let entries = (1..=8)
+            .map(|i| Entry {
+                payload: EntryPayload::Normal(vec![1; 64 * 1024].into()),
+                ..entry(i)
+            })
+            .collect::<Vec<_>>();
+        log.append_entries(&entries).unwrap();
+        drop(log);
+        let part = root.segment(0);
+        if corrupt {
+            let mut bytes = std::fs::read(&part).unwrap();
+            bytes[SEGMENT_HEADER as usize + HEADER_BYTES + 100] ^= 1;
+            std::fs::write(part, bytes).unwrap();
+        } else {
+            std::fs::remove_file(part).unwrap();
+        }
+        assert!(DurableLog::open(root.path(), true).is_err());
+    }
+}
+
+#[test]
+fn repeated_rotation_truncation_and_prefix_reclamation_preserve_exact_state() {
+    let root = Root::new();
+    let mut expected = Vec::<Entry>::new();
+    let mut floor = None;
+    let mut vote = None;
+    let mut log = DurableLog::open(root.path(), false).unwrap();
+    for round in 0..24 {
+        let next = expected
+            .last()
+            .map(|e| e.log_id.index + 1)
+            .unwrap_or_else(|| floor.map_or(1, |id: LogId| id.index + 1));
+        let added = (next..next + 6)
+            .map(|i| Entry {
+                payload: EntryPayload::Normal(vec![round as u8; 64 * 1024].into()),
+                ..entry(i)
+            })
+            .collect::<Vec<_>>();
+        log.append_entries(&added).unwrap();
+        expected.extend(added);
+        if round % 3 == 0 {
+            let index = expected[expected.len() - 2].log_id.index;
+            log.truncate(index).unwrap();
+            expected.retain(|e| e.log_id.index < index);
+        }
+        if expected.len() > 10 {
+            let id = expected[expected.len() - 5].log_id;
+            log.purge(id).unwrap();
+            expected.retain(|e| e.log_id.index > id.index);
+            floor = Some(id);
+        }
+        if round % 4 == 0 {
+            let v = Vote::new_committed(round + 10, 2);
+            log.save_vote(v).unwrap();
+            vote = Some(v);
+        }
+        drop(log);
+        log = DurableLog::open(root.path(), true).unwrap();
+        assert_eq!(log.read(..).unwrap(), expected);
+        assert_eq!(log.vote(), vote);
+        assert_eq!(log.state().last_purged_log_id, floor);
+    }
 }
