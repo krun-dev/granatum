@@ -26,6 +26,16 @@ impl PersistentStateMachine {
         &self,
         target: usize,
     ) -> Result<JournalBatch, RpcError> {
+        self.journal_batch_after(target, None).await
+    }
+
+    /// Read the next contiguous batch after a staged or confirmed sequence.
+    /// Publication always checks the actual Raft cursor before advancing it.
+    pub(crate) async fn journal_batch_after(
+        &self,
+        target: usize,
+        after: Option<u64>,
+    ) -> Result<JournalBatch, RpcError> {
         if target == 0 || target > journal::TARGET_SEGMENT_BYTES {
             return Err(RpcError::Protocol("invalid archive batch target".into()));
         }
@@ -36,7 +46,14 @@ impl PersistentStateMachine {
             ));
         };
         let journal_state = region.journal.clone();
-        if journal_state.pending.is_some() {
+        if after
+            .is_some_and(|seq| seq < journal_state.archived_seq || seq > journal_state.region_seq)
+        {
+            return Err(RpcError::Protocol(
+                "archive batch starts outside the live journal".into(),
+            ));
+        }
+        if after.is_none() && journal_state.pending.is_some() {
             return Ok(JournalBatch {
                 state: journal_state,
                 events: Vec::new(),
@@ -46,43 +63,65 @@ impl PersistentStateMachine {
             .database
             .begin_read()
             .map_err(|e| RpcError::Protocol(e.to_string()))?;
+        // The read transaction pins both the table roots and their payloads.
+        // Let apply proceed while we scan and copy the immutable prefix.
+        drop(state);
         let table = tx
             .open_table(JOURNAL_TABLE)
             .map_err(|e| RpcError::Protocol(e.to_string()))?;
-        let first = journal_state
-            .archived_seq
+        let first = after
+            .unwrap_or(journal_state.archived_seq)
             .checked_add(1)
             .ok_or_else(|| RpcError::Protocol("journal sequence overflow".into()))?;
         let mut events = Vec::new();
         let mut bytes = 0usize;
-        for seq in first..=journal_state.region_seq {
-            let key = seq.to_be_bytes();
-            let row = table
-                .get(key.as_slice())
-                .map_err(|e| RpcError::Protocol(e.to_string()))?
-                .ok_or_else(|| RpcError::Protocol("Region journal has a hole".into()))?;
-            let length = FileRef::decode(row.value())
-                .map_err(RpcError::Protocol)?
-                .length as usize;
-            if !events.is_empty()
-                && (events.len() >= journal::MAX_EVENTS || bytes.saturating_add(length) > target)
-            {
-                break;
+        if first <= journal_state.region_seq {
+            let lower = first.to_be_bytes();
+            let upper = journal_state.region_seq.to_be_bytes();
+            let mut rows = table
+                .range(lower.as_slice()..=upper.as_slice())
+                .map_err(|e| RpcError::Protocol(e.to_string()))?;
+            for seq in first..=journal_state.region_seq {
+                let (key, value) = rows
+                    .next()
+                    .ok_or_else(|| RpcError::Protocol("Region journal has a hole".into()))?
+                    .map_err(|e| RpcError::Protocol(e.to_string()))?;
+                if key.value() != seq.to_be_bytes() {
+                    return Err(RpcError::Protocol("Region journal has a hole".into()));
+                }
+                let length = FileRef::decode(value.value())
+                    .map_err(RpcError::Protocol)?
+                    .length as usize;
+                if !events.is_empty()
+                    && (events.len() >= journal::MAX_EVENTS
+                        || bytes.saturating_add(length) > target)
+                {
+                    break;
+                }
+                bytes = bytes
+                    .checked_add(length)
+                    .ok_or_else(|| RpcError::Protocol("journal byte count overflow".into()))?;
+                events.push(
+                    self.database
+                        .files
+                        .read(value.value())
+                        .map_err(RpcError::Protocol)?,
+                );
             }
-            bytes = bytes
-                .checked_add(length)
-                .ok_or_else(|| RpcError::Protocol("journal byte count overflow".into()))?;
-            events.push(
-                self.database
-                    .files
-                    .read(row.value())
-                    .map_err(RpcError::Protocol)?,
-            );
         }
         Ok(JournalBatch {
             state: journal_state,
             events,
         })
+    }
+
+    /// A leader can reuse the projection computed while building the immutable
+    /// segment. Other replicas and restart replay derive it from the journal.
+    pub(crate) fn stage_archive(&self, archive: journal::PreparedArchive) {
+        *self
+            .staged_archive
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(archive);
     }
 
     pub(super) fn decide_archive_for_apply(
@@ -143,49 +182,76 @@ impl PersistentStateMachine {
         let table = tx
             .open_table(JOURNAL_TABLE)
             .map_err(|e| storage_error(ErrorSubject::Apply(log_id), ErrorVerb::Read, e))?;
-        let mut events = Vec::new();
-        for seq in commit.first_seq..=commit.last_seq {
+        let read_event = |seq: u64| -> ApplyResult<Vec<u8>> {
             if let Some(event) = changes.events.get(&seq) {
-                events.push(event.to_vec());
-            } else {
-                let key = seq.to_be_bytes();
-                let row = table
-                    .get(key.as_slice())
-                    .map_err(|e| storage_error(ErrorSubject::Apply(log_id), ErrorVerb::Read, e))?
-                    .ok_or_else(|| {
-                        storage_error(
-                            ErrorSubject::Apply(log_id),
-                            ErrorVerb::Read,
-                            "journal event missing",
-                        )
-                    })?;
-                events.push(
-                    self.database.files.read(row.value()).map_err(|e| {
-                        storage_error(ErrorSubject::Apply(log_id), ErrorVerb::Read, e)
-                    })?,
-                );
+                return Ok(event.bytes.to_vec());
             }
-        }
-        let (extents, (range, last, watermarks)) =
-            journal::analyze_segment(&commit, &events).map_err(RpcError::Protocol)?;
-        if range != commit.event_range_digest
-            || last != commit.last_event_digest
-            || journal::summary_digest(&watermarks) != commit.stream_summary_digest
-        {
-            return Err(RpcError::Rejected(
-                "archive event range or stream summary mismatch".into(),
-            )
-            .into());
-        }
-        changes.archive_projection = Some(journal::ArchiveProjection {
-            watermarks,
-            extents,
-        });
-        let event_bytes = events.iter().try_fold(0u64, |total, event| {
-            total
-                .checked_add(event.len() as u64)
-                .ok_or_else(|| RpcError::Protocol("archive event byte count overflow".into()))
-        })?;
+            let key = seq.to_be_bytes();
+            let row = table
+                .get(key.as_slice())
+                .map_err(|e| storage_error(ErrorSubject::Apply(log_id), ErrorVerb::Read, e))?
+                .ok_or_else(|| {
+                    storage_error(
+                        ErrorSubject::Apply(log_id),
+                        ErrorVerb::Read,
+                        "journal event missing",
+                    )
+                })?;
+            self.database
+                .files
+                .read(row.value())
+                .map_err(|e| storage_error(ErrorSubject::Apply(log_id), ErrorVerb::Read, e).into())
+        };
+        let staged = {
+            let mut archive = self
+                .staged_archive
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if archive
+                .as_ref()
+                .is_some_and(|archive| archive.commit == commit)
+            {
+                archive.take()
+            } else {
+                None
+            }
+        };
+        let (projection, event_bytes) = match staged {
+            // The last event digest binds the preceding immutable event chain.
+            // Check the actual local prefix in case a snapshot replaced it
+            // between preparation and application.
+            Some(archive)
+                if crate::model::objects::digest(&read_event(commit.last_seq)?)
+                    == commit.last_event_digest =>
+            {
+                (archive.projection, archive.event_bytes)
+            }
+            _ => {
+                let events = (commit.first_seq..=commit.last_seq)
+                    .map(read_event)
+                    .collect::<ApplyResult<Vec<_>>>()?;
+                let (extents, (range, last, watermarks)) =
+                    journal::analyze_segment(&commit, &events).map_err(RpcError::Protocol)?;
+                if range != commit.event_range_digest
+                    || last != commit.last_event_digest
+                    || journal::summary_digest(&watermarks) != commit.stream_summary_digest
+                {
+                    return Err(RpcError::Rejected(
+                        "archive event range or stream summary mismatch".into(),
+                    )
+                    .into());
+                }
+                let bytes = events.iter().map(|event| event.len() as u64).sum();
+                (
+                    journal::ArchiveProjection {
+                        watermarks,
+                        extents,
+                    },
+                    bytes,
+                )
+            }
+        };
+        changes.archive_projection = Some(projection);
         region.journal.pending = Some(PendingArchive { bytes, event_bytes });
         Ok(hash)
     }

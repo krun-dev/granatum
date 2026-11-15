@@ -75,10 +75,10 @@ fn append_journal_event(
         EventPayload::StreamCreated {
             created_at_micros, ..
         } => *created_at_micros,
-        EventPayload::CommitWal { command } => {
-            WalTxnRecordV1::decode(command)
-                .map_err(RpcError::Protocol)?
-                .commit_timestamp_micros
+        EventPayload::CommitWal { .. } => {
+            return Err(RpcError::Protocol(
+                "WAL events require a validated command".into(),
+            ));
         }
         EventPayload::RequestCompleted { now, .. } => *now,
         EventPayload::ReceiptExpiryAdvanced { cutoff, .. } => *cutoff,
@@ -92,13 +92,23 @@ fn append_journal_event(
         payload,
     };
     let bytes = event.encode().map_err(RpcError::Protocol)?;
-    append_journal_bytes(region, changes, seq, committed_at_micros, bytes)
+    append_journal_bytes(
+        region,
+        changes,
+        seq,
+        committed_at_micros,
+        JournalWrite {
+            bytes: Arc::new(bytes),
+            record: None,
+        },
+    )
 }
 
 fn append_journal_commit(
     region: &mut RegionState,
     changes: &mut StateChanges,
     wal: &crate::model::protocol::ValidatedWalTxn<'_>,
+    stream: &StreamKeyV1,
 ) -> Result<(), RpcError> {
     let seq = region
         .journal
@@ -111,7 +121,18 @@ fn append_journal_commit(
         .max(region.journal.committed_at_micros);
     let bytes = RegionEvent::encode_validated_wal(seq, region.journal.event_digest, time, wal)
         .map_err(RpcError::Protocol)?;
-    append_journal_bytes(region, changes, seq, time, bytes)
+    let offset = bytes.len() - wal.encoded().len();
+    let key = stream_record_key(stream, wal.record().commit_lsn).map_err(RpcError::Protocol)?;
+    append_journal_bytes(
+        region,
+        changes,
+        seq,
+        time,
+        JournalWrite {
+            bytes: Arc::new(bytes),
+            record: Some((key, offset)),
+        },
+    )
 }
 
 fn append_journal_bytes(
@@ -119,23 +140,24 @@ fn append_journal_bytes(
     changes: &mut StateChanges,
     seq: u64,
     committed_at_micros: i64,
-    bytes: Vec<u8>,
+    event: JournalWrite,
 ) -> Result<(), RpcError> {
+    let length = event.bytes.len() as u64;
     let unarchived_bytes = region
         .journal
         .unarchived_bytes
-        .checked_add(bytes.len() as u64)
+        .checked_add(length)
         .filter(|bytes| *bytes <= journal::MAX_UNARCHIVED_JOURNAL_BYTES)
         .ok_or(RpcError::ArchiveBackpressure {
             unarchived_bytes: region.journal.unarchived_bytes,
-            attempted_bytes: bytes.len() as u64,
+            attempted_bytes: length,
             limit_bytes: journal::MAX_UNARCHIVED_JOURNAL_BYTES,
         })?;
     region.journal.unarchived_bytes = unarchived_bytes;
     region.journal.region_seq = seq;
     region.journal.committed_at_micros = committed_at_micros;
-    region.journal.event_digest = crate::model::objects::digest(&bytes);
-    changes.events.insert(seq, Arc::new(bytes));
+    region.journal.event_digest = crate::model::objects::digest(&event.bytes);
+    changes.events.insert(seq, event);
     Ok(())
 }
 
@@ -292,10 +314,17 @@ fn finish_apply_result<T>(
     }
 }
 
+#[derive(Debug)]
+struct JournalWrite {
+    bytes: Arc<Vec<u8>>,
+    // Stream/Lsn key and WAL offset derived from the validated command.
+    record: Option<(Vec<u8>, usize)>,
+}
+
 #[derive(Debug, Default)]
 struct StateChanges {
     client_receipts: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
-    events: BTreeMap<u64, Arc<Vec<u8>>>,
+    events: BTreeMap<u64, JournalWrite>,
     archive_projection: Option<journal::ArchiveProjection>,
     clear_archive_projection: bool,
     gc_journal_through: Option<u64>,
@@ -304,7 +333,7 @@ struct StateChanges {
     compaction_plans: BTreeMap<StreamKeyV1, Option<CompactionPlan>>,
     heads: BTreeMap<StreamKeyV1, ShardStateV1>,
     receipt_floors: BTreeMap<StreamKeyV1, u64>,
-    commits: BTreeMap<(StreamKeyV1, RequestId), CommitReceipt>,
+    commits: BTreeMap<(StreamKeyV1, u64), CommitReceipt>,
     gc_history_through: BTreeMap<StreamKeyV1, u64>,
     gc_receipts_through: BTreeMap<StreamKeyV1, u64>,
 }
@@ -428,18 +457,6 @@ struct StateMachineSnapshot {
     archive_projection: Option<journal::ArchiveProjection>,
 }
 
-fn decode_persistent_state(bytes: &[u8]) -> Result<PersistentState, String> {
-    let state: PersistentState = bincode::deserialize(bytes).map_err(|error| {
-        format!("incompatible Raft state format; clear the pre-release store: {error}")
-    })?;
-    if state.magic != PERSISTENT_STATE_MAGIC
-        || state.format_version != STATE_MACHINE_SNAPSHOT_VERSION
-    {
-        return Err("incompatible Raft state format; clear the pre-release store".to_string());
-    }
-    Ok(state)
-}
-
 pub struct CompactionContext {
     pub expected_base: BaseVersion,
     pub target: Position,
@@ -481,6 +498,7 @@ pub struct PersistentStateMachine {
     database: Arc<LocalStore>,
     state: Arc<RwLock<PersistentState>>,
     current_snapshot: Arc<RwLock<Option<SnapshotMeta>>>,
+    staged_archive: Arc<Mutex<Option<journal::PreparedArchive>>>,
     snapshot_index: Arc<AtomicU64>,
     page_indexes: Arc<Mutex<page_index::PageIndexes>>,
     gc: Arc<GcController>,
@@ -573,6 +591,7 @@ impl Clone for PersistentStateMachine {
             database: self.database.clone(),
             state: self.state.clone(),
             current_snapshot: self.current_snapshot.clone(),
+            staged_archive: self.staged_archive.clone(),
             snapshot_index: self.snapshot_index.clone(),
             page_indexes: self.page_indexes.clone(),
             gc: self.gc.clone(),

@@ -153,10 +153,9 @@ pub(super) fn update_recovery_root(
         previous: previous.as_ref().map(RecoveryRoot::reference).transpose()?,
     };
     let bytes = root.encode()?;
-    // Checkpoint encoding/upload is outside the archive lock. Only serialize the
-    // exact-cut recheck and Raft prepare with archive confirmation; never S3 I/O.
+    // Protect the exact-cut recheck and Raft prepare against archive confirmation.
     let archive_guard = region
-        .archive_lock
+        .archive_publish_lock
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let current = handle.block_on(region.region_state.journal_state())?;

@@ -72,9 +72,6 @@ impl PersistentStateMachine {
         transaction
             .open_table(REGION_RECEIPT_TABLE)
             .map_err(|error| format!("open Region receipt table: {error}"))?;
-        transaction
-            .open_table(REGION_REQUEST_TABLE)
-            .map_err(|error| format!("open Region request table: {error}"))?;
         {
             let mut heads = transaction
                 .open_table(DB_HEAD_TABLE)
@@ -106,8 +103,6 @@ impl PersistentStateMachine {
         if let Some(recovered) = recovered {
             Self::seed_recovery_tables(&transaction, recovered)?;
         }
-        let encoded = bincode::serialize(&state)
-            .map_err(|error| format!("encode initialized Raft state: {error}"))?;
         {
             let mut table = transaction
                 .open_table(STATE_TABLE)
@@ -115,9 +110,6 @@ impl PersistentStateMachine {
             table
                 .insert(JOURNAL_LOCAL_BYTES_KEY, 0u64.to_be_bytes().as_slice())
                 .map_err(|e| e.to_string())?;
-            table
-                .insert(STATE_KEY, encoded.as_slice())
-                .map_err(|error| format!("write initialized Raft state: {error}"))?;
         }
         transaction
             .commit()
@@ -128,6 +120,7 @@ impl PersistentStateMachine {
             state: Arc::new(RwLock::new(state)),
             current_snapshot: Arc::new(RwLock::new(snapshot.as_ref().map(|s| s.meta.clone()))),
             snapshot_index: Arc::new(AtomicU64::new(0)),
+            staged_archive: Arc::default(),
             page_indexes: Arc::default(),
             gc: Arc::new(GcController::new()),
             node_id,

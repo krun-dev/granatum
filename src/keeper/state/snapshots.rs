@@ -675,7 +675,6 @@ impl PersistentStateMachine {
                     .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?
             };
         }
-        let state_bytes = w!(bincode::serialize(&payload.state));
         let _pin = self.database.files.pin();
         let mut transaction = w!(self.database.begin_write());
         w!(transaction.set_durability(Durability::Immediate));
@@ -742,25 +741,7 @@ impl PersistentStateMachine {
             }
         }
         {
-            w!(transaction.delete_table(REGION_REQUEST_TABLE));
-            let mut table = w!(transaction.open_table(REGION_REQUEST_TABLE));
-            for (receipt_key, bytes) in &payload.receipts {
-                let receipt: CommitReceipt = w!(bincode::deserialize(bytes));
-                if receipt_key.len() < 8 {
-                    return Err(storage_error(
-                        subject.clone(),
-                        ErrorVerb::Write,
-                        "invalid snapshot receipt key",
-                    ));
-                }
-                let mut request_key = receipt_key[..receipt_key.len() - 8].to_vec();
-                request_key.extend_from_slice(&receipt.request_id);
-                w!(table.insert(request_key.as_slice(), receipt.commit_lsn));
-            }
-        }
-        {
             let mut table = w!(transaction.open_table(STATE_TABLE));
-            w!(table.insert(STATE_KEY, state_bytes.as_slice()));
             w!(table.remove(JOURNAL_GC_KEY));
             let local_bytes = payload.journal.iter().try_fold(0u64, |total, (_, bytes)| {
                 total.checked_add(bytes.len() as u64).ok_or_else(|| {

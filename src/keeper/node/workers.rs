@@ -101,8 +101,7 @@ pub(super) fn start_archiver(
     let stop = Arc::new((Mutex::new(false), Condvar::new()));
     let signal = stop.clone();
     let worker = std::thread::spawn(move || {
-        // Each active Region holds at most one segment build and upload.
-        // Keep the number of concurrent segment buffers bounded per Keeper.
+        // Each active Region stages at most two segments.
         const MAX_ACTIVE_ARCHIVES: usize = 2;
         let mut pending: BTreeMap<u64, (Instant, Instant, u32)> = BTreeMap::new();
         let mut active: BTreeMap<_, tokio::task::JoinHandle<_>> = BTreeMap::new();
@@ -194,14 +193,19 @@ pub(super) fn start_archiver(
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .attempts += 1;
-                    let result = archive_region(&service, &runtime, namespace, store.as_ref());
+                    let result = archive_region(
+                        &service,
+                        &runtime,
+                        namespace,
+                        store.as_ref(),
+                        archive::ArchiveMode::Pipeline,
+                    );
                     let mut stats = region
                         .archive_status
                         .lock()
                         .unwrap_or_else(|e| e.into_inner());
                     let (archived_seq, success) = match result {
                         Ok(done) => {
-                            stats.completed_batches += u64::from(done.is_some());
                             stats.last_error = None;
                             (done.map_or(0, |done| done.archived_region_seq), true)
                         }
