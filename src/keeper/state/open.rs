@@ -142,7 +142,6 @@ impl PersistentStateMachine {
             let meta = SnapshotMeta {
                 last_log_id: validation_state.last_applied_log,
                 last_membership: validation_state.last_membership.clone(),
-                snapshot_id: "bootstrap".into(),
             };
             let data = encode_snapshot_data(&meta, &payload)?;
             let stored = StoredSnapshot { meta, data };

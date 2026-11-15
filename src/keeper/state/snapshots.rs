@@ -790,7 +790,6 @@ impl RaftSnapshotBuilder<RaftTypeConfig> for PersistentStateMachine {
             let meta = SnapshotMeta {
                 last_log_id: state.last_applied_log,
                 last_membership: state.last_membership,
-                snapshot_id: String::new(),
             };
             let data = encode_snapshot_data(&meta, &payload)
                 .map_err(|e| storage_error(ErrorSubject::StateMachine, ErrorVerb::Read, e))?;
@@ -813,7 +812,7 @@ impl RaftSnapshotBuilder<RaftTypeConfig> for PersistentStateMachine {
             *latest = Some(meta.clone());
         }
         Ok(Snapshot {
-            meta: meta.into_meta(),
+            meta,
             snapshot: Cursor::new(data),
         })
     }
@@ -852,11 +851,10 @@ impl RaftStateMachine<RaftTypeConfig> for PersistentStateMachine {
 
     async fn install_snapshot(
         &mut self,
-        meta: &RaftSnapshotMeta,
+        meta: &SnapshotMeta,
         snapshot: Cursor<Vec<u8>>,
     ) -> Result<(), io::Error> {
-        self.install_snapshot_data(&SnapshotMeta::new(meta.clone(), String::new()), snapshot)
-            .await?;
+        self.install_snapshot_data(meta, snapshot).await?;
         Ok(())
     }
 
@@ -866,22 +864,14 @@ impl RaftStateMachine<RaftTypeConfig> for PersistentStateMachine {
             let Some(bytes) = database.read_checkpoint().map_err(io::Error::other)? else {
                 return Ok(None);
             };
-            let mut stored: StoredSnapshot =
-                bincode::deserialize(&bytes).map_err(io::Error::other)?;
+            let stored: StoredSnapshot = bincode::deserialize(&bytes).map_err(io::Error::other)?;
             validate_snapshot_data_for_meta(&stored.data, &stored.meta)
                 .map_err(io::Error::other)?;
             if stored.meta.last_log_id.is_none() {
                 return Ok(None);
             }
-            // Older checkpoints bind their transfer id into the envelope.
-            // Keep validating that on disk, and use the canonical empty id on the wire.
-            if !stored.meta.snapshot_id.is_empty() {
-                stored.meta.snapshot_id.clear();
-                let digest = snapshot_meta_digest(&stored.meta).map_err(io::Error::other)?;
-                stored.data[20..52].copy_from_slice(&digest);
-            }
             Ok(Some(Snapshot {
-                meta: stored.meta.into_meta(),
+                meta: stored.meta,
                 snapshot: Cursor::new(stored.data),
             }))
         })

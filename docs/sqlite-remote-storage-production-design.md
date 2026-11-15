@@ -135,7 +135,7 @@ Compute 的 `PreparedWalTxn` 从捕获缓冲借用页内容，检查结构并生
 
 持久格式中的内容指纹使用 32 字节：16 字节 XXH3-128 与 16 字节算法标识。独立块校验使用不同的输入域，保存 16 字节 XXH3-128。这些校验用于发现意外损坏。对象 PUT 冲突已经取得双方字节时直接比较。
 
-旧 catalog 格式已移除。Journal/Segment 为 v6，Keeper 状态快照为 v20，Raft append log 为 v3；恢复对象和 RPC 也更换了版本标识。新部署使用新的本地目录和 S3 namespace。
+旧 catalog 格式已移除。Journal/Segment 为 v6，Keeper 状态快照为 v21，Raft append log 为 v3；恢复对象和 RPC 也更换了版本标识。新部署使用新的本地目录和 S3 namespace。
 
 Raft 状态机原子检查 identity、epoch、连续 LSN、请求冲突和容量，再发布 head、幂等回执及 `CommitWal` 事件。正常 apply 不访问 S3。已确认回执丢失时，客户端保留原请求身份查询结果；提交后超时不能当作“肯定没写入”来换 key 重做。
 
