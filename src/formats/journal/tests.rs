@@ -190,8 +190,23 @@ fn prepared_archive_reuses_summary_and_preserves_chain_boundaries() {
         .unwrap()
     );
     assert_eq!(decode_segment(&bytes, &commit).unwrap(), events);
-    let (_, checked) = analyze_segment(&commit, &events).unwrap();
+    let (extents, checked) = analyze_segment(&commit, &events).unwrap();
     assert_eq!(checked, summary);
+    let previous = JournalState::default();
+    let (built, prepared) = prepare_archive(&commit.namespace, &previous, &events).unwrap();
+    assert_eq!(built, original);
+    assert_eq!(prepared.commit, commit);
+    assert_eq!(prepared.projection.extents, extents);
+    assert_eq!(prepared.projection.watermarks, checked.2);
+    assert_eq!(
+        prepared.event_bytes,
+        events.iter().map(|event| event.len() as u64).sum::<u64>()
+    );
+    let unrelated = JournalState {
+        archived_event_digest: [1; 32],
+        ..previous
+    };
+    assert!(prepare_archive(&commit.namespace, &unrelated, &events).is_err());
     let mut wrong = commit.clone();
     wrong.first_previous_event_digest = [99; 32];
     assert!(analyze_segment(&wrong, &events).is_err());
