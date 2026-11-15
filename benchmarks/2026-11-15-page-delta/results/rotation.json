@@ -1,0 +1,339 @@
+{
+  "scope": "Diagnostic only; entire process history including load/warmup, not just the measured SQL window. Stage sums span concurrent writers, not wall time. Read counters cover instrumented foreground calls, not all background traffic.",
+  "harness_change": "Only serializes the already-existing bounded trace; see rotation-probe.patch.",
+  "run": {
+    "host": "10.132.32.4",
+    "slot": 0,
+    "builds": {
+      "main": "6c20cbb8a2773729c1a42f61e6c934226cb24a0eff630e4350e64e641deb058b",
+      "delta": "2b1af5dbbdf96e3f38778a652a9a799b48fadd14411dfe189a7a2be5c2a02ae3"
+    },
+    "cases": [
+      [
+        "compressible-1024k-w8",
+        {
+          "rows": 32,
+          "batch": 1,
+          "writers": 8,
+          "blob_bytes": 1048576,
+          "mutation": "compressible"
+        }
+      ]
+    ],
+    "cache_bytes": 134217728,
+    "keeper_cache_bytes": 1073741824,
+    "sqlite_synchronous": "FULL",
+    "replicas": 1,
+    "aggregate_memory_bytes": 8589934592,
+    "variants": [
+      "main",
+      "delta"
+    ],
+    "commit_trace": false,
+    "endpoint": "internal TOS",
+    "seconds": "30",
+    "status": "complete"
+  },
+  "results": [
+    {
+      "variant": "delta",
+      "binary_sha256": "2b1af5dbbdf96e3f38778a652a9a799b48fadd14411dfe189a7a2be5c2a02ae3",
+      "artifact": "rotation-raw/paired-/d998973be9/compressible-1024k-w8-delta/stdout.json",
+      "tps": 362.27699731757866,
+      "latency_ms": {
+        "count": 10874,
+        "max": 643.787516,
+        "mean": 20.759585061155118,
+        "p50": 14.462769,
+        "p95": 31.945381,
+        "p99": 314.404321,
+        "p999": 448.11396199999996
+      },
+      "measured_rotations": 168,
+      "retained_samples": 200,
+      "dropped_samples": 0,
+      "completed_rotations": 200,
+      "forced_rotations": 200,
+      "total_ms": {
+        "mean": 323.202664905,
+        "p50": 319.352264,
+        "p99": 485.693808,
+        "max": 508.611221
+      },
+      "unaccounted_ms": {
+        "mean": 8.378505230000004,
+        "p50": 8.21770950000004,
+        "p99": 10.521297000000004,
+        "max": 10.85740800000002
+      },
+      "stages": {
+        "checkpoint": {
+          "ms": {
+            "mean": 314.48233144,
+            "p50": 310.74685999999997,
+            "p99": 476.842867,
+            "max": 499.776098
+          },
+          "share_of_summed_rotation_ms": 0.9730189926881847,
+          "reads": {
+            "keeper_pages": {
+              "calls": 0,
+              "bytes": 0,
+              "errors": 0,
+              "ms": 0.0
+            },
+            "s3_range": {
+              "calls": 0,
+              "bytes": 0,
+              "errors": 0,
+              "ms": 0.0
+            },
+            "s3_object": {
+              "calls": 0,
+              "bytes": 0,
+              "errors": 0,
+              "ms": 0.0
+            }
+          }
+        },
+        "get_view": {
+          "ms": {
+            "mean": 0.0,
+            "p50": 0.0,
+            "p99": 0.0,
+            "max": 0.0
+          },
+          "share_of_summed_rotation_ms": 0.0,
+          "reads": {
+            "keeper_pages": {
+              "calls": 0,
+              "bytes": 0,
+              "errors": 0,
+              "ms": 0.0
+            },
+            "s3_range": {
+              "calls": 0,
+              "bytes": 0,
+              "errors": 0,
+              "ms": 0.0
+            },
+            "s3_object": {
+              "calls": 0,
+              "bytes": 0,
+              "errors": 0,
+              "ms": 0.0
+            }
+          }
+        },
+        "switch_rpc": {
+          "ms": {
+            "mean": 0.341828235,
+            "p50": 0.2495205,
+            "p99": 1.570208,
+            "max": 2.38705
+          },
+          "share_of_summed_rotation_ms": 0.0010576281451778087,
+          "reads": {
+            "keeper_pages": {
+              "calls": 0,
+              "bytes": 0,
+              "errors": 0,
+              "ms": 0.0
+            },
+            "s3_range": {
+              "calls": 0,
+              "bytes": 0,
+              "errors": 0,
+              "ms": 0.0
+            },
+            "s3_object": {
+              "calls": 0,
+              "bytes": 0,
+              "errors": 0,
+              "ms": 0.0
+            }
+          }
+        },
+        "install_view": {
+          "ms": {
+            "mean": 0.0,
+            "p50": 0.0,
+            "p99": 0.0,
+            "max": 0.0
+          },
+          "share_of_summed_rotation_ms": 0.0,
+          "reads": {
+            "keeper_pages": {
+              "calls": 0,
+              "bytes": 0,
+              "errors": 0,
+              "ms": 0.0
+            },
+            "s3_range": {
+              "calls": 0,
+              "bytes": 0,
+              "errors": 0,
+              "ms": 0.0
+            },
+            "s3_object": {
+              "calls": 0,
+              "bytes": 0,
+              "errors": 0,
+              "ms": 0.0
+            }
+          }
+        }
+      }
+    },
+    {
+      "variant": "main",
+      "binary_sha256": "6c20cbb8a2773729c1a42f61e6c934226cb24a0eff630e4350e64e641deb058b",
+      "artifact": "rotation-raw/paired-/d998973be9/compressible-1024k-w8-main/stdout.json",
+      "tps": 100.3967990642627,
+      "latency_ms": {
+        "count": 3017,
+        "max": 1417.8710649999998,
+        "mean": 77.90628541498178,
+        "p50": 20.463456,
+        "p95": 494.464178,
+        "p99": 888.967924,
+        "p999": 1140.48549
+      },
+      "measured_rotations": 48,
+      "retained_samples": 56,
+      "dropped_samples": 0,
+      "completed_rotations": 56,
+      "forced_rotations": 56,
+      "total_ms": {
+        "mean": 142.99348010714286,
+        "p50": 83.8390665,
+        "p99": 626.301936,
+        "max": 626.301936
+      },
+      "unaccounted_ms": {
+        "mean": 9.669547089285713,
+        "p50": 9.67639550000004,
+        "p99": 15.467685000000017,
+        "max": 15.467685000000017
+      },
+      "stages": {
+        "checkpoint": {
+          "ms": {
+            "mean": 130.94536080357142,
+            "p50": 72.4625975,
+            "p99": 580.264192,
+            "max": 580.264192
+          },
+          "share_of_summed_rotation_ms": 0.9157435758990973,
+          "reads": {
+            "keeper_pages": {
+              "calls": 0,
+              "bytes": 0,
+              "errors": 0,
+              "ms": 0.0
+            },
+            "s3_range": {
+              "calls": 0,
+              "bytes": 0,
+              "errors": 0,
+              "ms": 0.0
+            },
+            "s3_object": {
+              "calls": 0,
+              "bytes": 0,
+              "errors": 0,
+              "ms": 0.0
+            }
+          }
+        },
+        "get_view": {
+          "ms": {
+            "mean": 0.0,
+            "p50": 0.0,
+            "p99": 0.0,
+            "max": 0.0
+          },
+          "share_of_summed_rotation_ms": 0.0,
+          "reads": {
+            "keeper_pages": {
+              "calls": 0,
+              "bytes": 0,
+              "errors": 0,
+              "ms": 0.0
+            },
+            "s3_range": {
+              "calls": 0,
+              "bytes": 0,
+              "errors": 0,
+              "ms": 0.0
+            },
+            "s3_object": {
+              "calls": 0,
+              "bytes": 0,
+              "errors": 0,
+              "ms": 0.0
+            }
+          }
+        },
+        "switch_rpc": {
+          "ms": {
+            "mean": 2.378572214285714,
+            "p50": 0.3016225,
+            "p99": 37.520289,
+            "max": 37.520289
+          },
+          "share_of_summed_rotation_ms": 0.016634130538703485,
+          "reads": {
+            "keeper_pages": {
+              "calls": 0,
+              "bytes": 0,
+              "errors": 0,
+              "ms": 0.0
+            },
+            "s3_range": {
+              "calls": 0,
+              "bytes": 0,
+              "errors": 0,
+              "ms": 0.0
+            },
+            "s3_object": {
+              "calls": 0,
+              "bytes": 0,
+              "errors": 0,
+              "ms": 0.0
+            }
+          }
+        },
+        "install_view": {
+          "ms": {
+            "mean": 0.0,
+            "p50": 0.0,
+            "p99": 0.0,
+            "max": 0.0
+          },
+          "share_of_summed_rotation_ms": 0.0,
+          "reads": {
+            "keeper_pages": {
+              "calls": 0,
+              "bytes": 0,
+              "errors": 0,
+              "ms": 0.0
+            },
+            "s3_range": {
+              "calls": 0,
+              "bytes": 0,
+              "errors": 0,
+              "ms": 0.0
+            },
+            "s3_object": {
+              "calls": 0,
+              "bytes": 0,
+              "errors": 0,
+              "ms": 0.0
+            }
+          }
+        }
+      }
+    }
+  ]
+}

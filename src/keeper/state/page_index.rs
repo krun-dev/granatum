@@ -7,17 +7,17 @@ const MAX_ENTRIES: usize = 4096;
 #[derive(Debug)]
 pub(super) struct RecordIndex {
     pub db_size: u32,
-    pages: Vec<(u32, u64)>,
+    pages: Vec<crate::model::protocol::EncodedPage>,
 }
 impl RecordIndex {
-    pub fn offset(&self, page: u32) -> Option<u64> {
+    pub fn offset(&self, page: u32) -> Option<&crate::model::protocol::EncodedPage> {
         self.pages
-            .binary_search_by_key(&page, |(p, _)| *p)
+            .binary_search_by_key(&page, |p| p.page_no)
             .ok()
-            .map(|i| self.pages[i].1)
+            .map(|i| &self.pages[i])
     }
     fn bytes(&self) -> usize {
-        self.pages.capacity() * std::mem::size_of::<(u32, u64)>() + 128
+        self.pages.capacity() * std::mem::size_of::<crate::model::protocol::EncodedPage>() + 128
     }
 }
 #[derive(Debug, Default)]
@@ -50,15 +50,16 @@ impl PersistentStateMachine {
             .files
             .read(reference)
             .map_err(RpcError::Protocol)?;
-        let record = WalTxnRecordV1::decode(&bytes).map_err(RpcError::Protocol)?;
-        let offsets = record.encoded_page_offsets().map_err(RpcError::Protocol)?;
+        let record = WalTxnRecordV1::inspect(&bytes).map_err(RpcError::Protocol)?;
+        let locations =
+            crate::model::protocol::encoded_pages(&bytes).map_err(RpcError::Protocol)?;
         let mut pages = BTreeMap::new();
-        for (frame, offset) in record.frames.iter().zip(offsets) {
-            pages.insert(frame.page_no, offset);
+        for page in locations {
+            pages.insert(page.page_no, page);
         }
         let index = Arc::new(RecordIndex {
             db_size: record.db_size_after_commit,
-            pages: pages.into_iter().collect(),
+            pages: pages.into_values().collect(),
         });
         let used = index.bytes();
         if used <= MAX_BYTES {

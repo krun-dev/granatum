@@ -26,7 +26,7 @@ impl RemoteControl {
             rpc: RpcClient::new(Duration::from_secs(600)),
         }))
     }
-    fn call(&self, index: usize, operation: &str) -> Result<Value, String> {
+    fn call(&self, index: usize, region_id: u64, operation: &str) -> Result<Value, String> {
         match self
             .rpc
             .call(
@@ -34,7 +34,7 @@ impl RemoteControl {
                 RpcRequest::Diagnostic {
                     cluster_id: self.cluster.clone(),
                     group: RaftGroup::Region {
-                        region_id: 1,
+                        region_id,
                         incarnation: 1,
                     },
                     operation: operation.into(),
@@ -51,7 +51,7 @@ impl RemoteControl {
     pub fn nodes(&self) -> Result<Vec<Value>, String> {
         (0..self.endpoints.len())
             .map(|index| {
-                let stats = self.call(index, "stats")?;
+                let stats = self.call(index, 1, "stats")?;
                 if stats["leader"]
                     .as_u64()
                     .is_some_and(|leader| Some(leader) == stats["node_id"].as_u64())
@@ -63,11 +63,15 @@ impl RemoteControl {
             .collect()
     }
     pub fn op(&self, operation: &str) -> Result<Value, String> {
+        self.op_region(1, operation)
+    }
+    pub fn op_region(&self, region_id: u64, operation: &str) -> Result<Value, String> {
         if self.leader.get().is_none() {
             self.nodes()?;
         }
         self.call(
             self.leader.get().ok_or("no Region leader for benchmark")?,
+            region_id,
             operation,
         )
     }

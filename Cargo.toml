@@ -27,6 +27,7 @@ http = "1.5"
 libsqlite3-sys = { version = "=0.39.0", features = ["in_gecko"] }
 libc = "0.2.191"
 moka = { version = "0.12", default-features = false, features = ["sync"] }
+lz4_flex = { version = "=0.14.0", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
 mimalloc = "=0.1.47"
 openraft = { version = "=0.10.0", features = ["serde"] }
 openraft-legacy = { version = "=0.10.0", features = ["serde"] }

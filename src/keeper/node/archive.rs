@@ -114,7 +114,7 @@ pub(super) fn archive_region(
     let batch_bytes = batch.events.iter().map(Vec::len).sum::<usize>();
     let first = Segment::build(&namespace, &batch.state, batch.events)?;
     let minimum = region.journal_maintenance.batch_bytes / 2;
-    if matches!(mode, ArchiveMode::One) || batch_bytes < minimum {
+    if matches!(mode, ArchiveMode::One) || (batch_bytes < minimum && batch.exhausted) {
         return publish(
             service,
             &region,
@@ -157,14 +157,15 @@ pub(super) fn archive_region(
                     } else {
                         state.unarchived_bytes.saturating_sub(current_bytes)
                     };
-                    if available >= minimum as u64 {
+                    if available > 0 {
                         let input = handle
                             .block_on(region.region_state.journal_batch_after(
                                 region.journal_maintenance.batch_bytes,
                                 Some(cursor.archived_seq),
                             ))
                             .map_err(|e| e.to_string())?;
-                        if !input.events.is_empty() {
+                        let bytes: usize = input.events.iter().map(Vec::len).sum();
+                        if !input.events.is_empty() && (!input.exhausted || bytes >= minimum) {
                             let segment = Segment::build(namespace, &cursor, input.events)?;
                             return start_upload(segment, cursor.clone()).map(Some);
                         }

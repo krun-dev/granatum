@@ -1,0 +1,268 @@
+{
+  "source": "raw/10.132.16.74/paired-/921eb9d7fa/counter-b1000-w32-main/trace.json",
+  "dropped_events": 0,
+  "retained_events": 2396,
+  "retained_commits": 584,
+  "matched_commits": 584,
+  "phases": {
+    "total_ms": {
+      "count": 584,
+      "mean": 59.76416629280821,
+      "p50": 0.426973,
+      "p99": 1017.467074,
+      "p999": 2142.177797,
+      "max": 2142.177797
+    },
+    "pre_proposal_ms": {
+      "count": 584,
+      "mean": 45.72168039554795,
+      "p50": 0.006092,
+      "p99": 967.929331,
+      "p999": 2088.033446,
+      "max": 2088.033446
+    },
+    "before_sync_ms": {
+      "count": 584,
+      "mean": 4.570788273972603,
+      "p50": 0.112872,
+      "p99": 22.895215,
+      "p999": 25.984396,
+      "max": 25.984396
+    },
+    "sync_ms": {
+      "count": 584,
+      "mean": 3.0637857722602737,
+      "p50": 0.127652,
+      "p99": 12.657855,
+      "p999": 13.338645,
+      "max": 13.338645
+    },
+    "sync_to_apply_ms": {
+      "count": 584,
+      "mean": 2.3645377825342466,
+      "p50": 0.043707,
+      "p99": 13.463079,
+      "p999": 22.104066,
+      "max": 22.104066
+    },
+    "apply_ms": {
+      "count": 584,
+      "mean": 4.0229231061643835,
+      "p50": 0.119659,
+      "p99": 18.843893,
+      "p999": 20.823208,
+      "max": 20.823208
+    },
+    "response_ms": {
+      "count": 584,
+      "mean": 0.020450962328767124,
+      "p50": 0.012634,
+      "p99": 0.056799,
+      "p999": 0.335201,
+      "max": 0.335201
+    }
+  },
+  "worst20": [
+    {
+      "index": 799,
+      "total_ms": 2142.177797,
+      "pre_proposal_ms": 2088.033446,
+      "before_sync_ms": 18.777174,
+      "sync_ms": 11.076923,
+      "sync_to_apply_ms": 6.243491,
+      "apply_ms": 18.005259,
+      "response_ms": 0.041504
+    },
+    {
+      "index": 794,
+      "total_ms": 1166.393311,
+      "pre_proposal_ms": 1122.500759,
+      "before_sync_ms": 13.865235,
+      "sync_ms": 10.59348,
+      "sync_to_apply_ms": 7.74406,
+      "apply_ms": 11.65342,
+      "response_ms": 0.036357
+    },
+    {
+      "index": 766,
+      "total_ms": 1125.852275,
+      "pre_proposal_ms": 1071.765934,
+      "before_sync_ms": 18.775575,
+      "sync_ms": 10.85585,
+      "sync_to_apply_ms": 7.253185,
+      "apply_ms": 17.159474,
+      "response_ms": 0.042257
+    },
+    {
+      "index": 635,
+      "total_ms": 1094.828561,
+      "pre_proposal_ms": 1046.032137,
+      "before_sync_ms": 18.682123,
+      "sync_ms": 10.201569,
+      "sync_to_apply_ms": 7.511653,
+      "apply_ms": 12.365412,
+      "response_ms": 0.035667
+    },
+    {
+      "index": 581,
+      "total_ms": 1026.975462,
+      "pre_proposal_ms": 967.929331,
+      "before_sync_ms": 19.838947,
+      "sync_ms": 9.67887,
+      "sync_to_apply_ms": 10.719501,
+      "apply_ms": 18.761418,
+      "response_ms": 0.047395
+    },
+    {
+      "index": 599,
+      "total_ms": 1017.467074,
+      "pre_proposal_ms": 968.604326,
+      "before_sync_ms": 19.007698,
+      "sync_ms": 9.757372,
+      "sync_to_apply_ms": 7.330386,
+      "apply_ms": 12.722948,
+      "response_ms": 0.044344
+    },
+    {
+      "index": 572,
+      "total_ms": 1016.506823,
+      "pre_proposal_ms": 966.247239,
+      "before_sync_ms": 16.937237,
+      "sync_ms": 9.501438,
+      "sync_to_apply_ms": 6.837476,
+      "apply_ms": 16.940498,
+      "response_ms": 0.042935
+    },
+    {
+      "index": 608,
+      "total_ms": 992.120788,
+      "pre_proposal_ms": 942.164071,
+      "before_sync_ms": 19.512412,
+      "sync_ms": 11.391318,
+      "sync_to_apply_ms": 6.613953,
+      "apply_ms": 12.410155,
+      "response_ms": 0.028879
+    },
+    {
+      "index": 590,
+      "total_ms": 968.544891,
+      "pre_proposal_ms": 916.494911,
+      "before_sync_ms": 18.025056,
+      "sync_ms": 12.257412,
+      "sync_to_apply_ms": 7.256472,
+      "apply_ms": 14.470441,
+      "response_ms": 0.040599
+    },
+    {
+      "index": 538,
+      "total_ms": 966.176568,
+      "pre_proposal_ms": 916.411186,
+      "before_sync_ms": 21.215169,
+      "sync_ms": 9.723617,
+      "sync_to_apply_ms": 6.834609,
+      "apply_ms": 11.955545,
+      "response_ms": 0.036442
+    },
+    {
+      "index": 865,
+      "total_ms": 914.84805,
+      "pre_proposal_ms": 865.046228,
+      "before_sync_ms": 16.952604,
+      "sync_ms": 12.653511,
+      "sync_to_apply_ms": 8.052912,
+      "apply_ms": 12.110783,
+      "response_ms": 0.032012
+    },
+    {
+      "index": 563,
+      "total_ms": 865.528993,
+      "pre_proposal_ms": 812.69813,
+      "before_sync_ms": 18.165439,
+      "sync_ms": 9.762825,
+      "sync_to_apply_ms": 6.80822,
+      "apply_ms": 18.063043,
+      "response_ms": 0.031336
+    },
+    {
+      "index": 832,
+      "total_ms": 858.634482,
+      "pre_proposal_ms": 808.765661,
+      "before_sync_ms": 18.118423,
+      "sync_ms": 10.511513,
+      "sync_to_apply_ms": 7.319732,
+      "apply_ms": 13.878883,
+      "response_ms": 0.04027
+    },
+    {
+      "index": 496,
+      "total_ms": 834.056433,
+      "pre_proposal_ms": 786.876666,
+      "before_sync_ms": 15.790647,
+      "sync_ms": 9.417599,
+      "sync_to_apply_ms": 7.169485,
+      "apply_ms": 14.466835,
+      "response_ms": 0.335201
+    },
+    {
+      "index": 874,
+      "total_ms": 831.266067,
+      "pre_proposal_ms": 785.678021,
+      "before_sync_ms": 15.189438,
+      "sync_ms": 9.31314,
+      "sync_to_apply_ms": 8.007362,
+      "apply_ms": 13.030183,
+      "response_ms": 0.047923
+    },
+    {
+      "index": 721,
+      "total_ms": 822.047077,
+      "pre_proposal_ms": 809.311112,
+      "before_sync_ms": 5.790528,
+      "sync_ms": 1.632634,
+      "sync_to_apply_ms": 1.728273,
+      "apply_ms": 3.554598,
+      "response_ms": 0.029932
+    },
+    {
+      "index": 626,
+      "total_ms": 810.774096,
+      "pre_proposal_ms": 762.003942,
+      "before_sync_ms": 17.453907,
+      "sync_ms": 10.988139,
+      "sync_to_apply_ms": 6.986131,
+      "apply_ms": 13.309352,
+      "response_ms": 0.032625
+    },
+    {
+      "index": 529,
+      "total_ms": 775.467903,
+      "pre_proposal_ms": 731.822292,
+      "before_sync_ms": 15.185177,
+      "sync_ms": 9.524105,
+      "sync_to_apply_ms": 7.638721,
+      "apply_ms": 11.256027,
+      "response_ms": 0.041581
+    },
+    {
+      "index": 617,
+      "total_ms": 761.279744,
+      "pre_proposal_ms": 710.352375,
+      "before_sync_ms": 17.587463,
+      "sync_ms": 12.585946,
+      "sync_to_apply_ms": 7.439635,
+      "apply_ms": 13.274785,
+      "response_ms": 0.03954
+    },
+    {
+      "index": 816,
+      "total_ms": 597.314628,
+      "pre_proposal_ms": 549.298589,
+      "before_sync_ms": 15.41736,
+      "sync_ms": 11.096431,
+      "sync_to_apply_ms": 6.95611,
+      "apply_ms": 14.509596,
+      "response_ms": 0.036542
+    }
+  ],
+  "scope": "Bounded Keeper proposal spans; pre_proposal includes admission and encoding, before_sync includes Raft scheduling/append, sync_to_apply includes waiting for the state lock; gateway queue and Compute are outside this trace."
+}

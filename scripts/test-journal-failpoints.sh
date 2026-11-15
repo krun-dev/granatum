@@ -67,7 +67,7 @@ PY
 import json, subprocess, sys, time
 deadline=time.monotonic()+10
 while True:
-    state=json.loads(subprocess.check_output([sys.argv[1],'status',sys.argv[2]],text=True).splitlines()[-1])
+    state=json.loads(subprocess.check_output([sys.argv[1],'status',sys.argv[2]],universal_newlines=True).splitlines()[-1])
     # New session/retention events remain local; all archived bytes must be
     # pruned. Requiring an entirely empty journal would reject those events.
     if state['journal_local_bytes']==state['journal_unarchived_bytes']: break

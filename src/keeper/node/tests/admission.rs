@@ -565,7 +565,9 @@ fn successor_upload_survives_predecessor_publication_retry() {
     .unwrap();
     for id in [&id, &second] {
         initialize_indexed_stream(&host, id);
-        let record = crate::model::protocol::tests::page_batch_record(id.clone(), 8704);
+        let record = crate::model::protocol::tests::randomize_record(
+            crate::model::protocol::tests::page_batch_record(id.clone(), 8704),
+        );
         let request = AppendCommitRequest::new(
             id.storage_shard_id,
             id.placement_epoch,

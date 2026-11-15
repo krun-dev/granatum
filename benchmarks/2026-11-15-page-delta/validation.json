@@ -1,0 +1,96 @@
+{
+  "host": "10.132.0.5",
+  "source_commit": "f70e054",
+  "candidate_sha256": "3df5129398de69ee066c6c6c1ad8c80b198675706be426c9ce5dd5012374d61a",
+  "keeper_base_disk_cache_bytes": 1073741824,
+  "checks": [
+    {
+      "name": "cargo test --lib --all-features --locked",
+      "passed": 288,
+      "ignored": 11,
+      "failed": 0
+    },
+    {
+      "name": "cargo clippy --all-targets --all-features -- -D warnings",
+      "result": "passed"
+    },
+    {
+      "name": "CLI tests",
+      "passed": 1,
+      "failed": 0
+    },
+    {
+      "name": "Sparse VFS integration, savepoints, large values, cache loss and limits",
+      "result": "passed"
+    },
+    {
+      "name": "RecoveryRoot + permanent first-root loss + Raft suffix replay",
+      "crash_boundaries": 10,
+      "result": "passed"
+    },
+    {
+      "name": "Three-process Raft SQL, SIGKILL failover, full restart, minority read gate",
+      "backends": [
+        "local",
+        "internal TOS"
+      ],
+      "result": "passed"
+    },
+    {
+      "name": "Journal publication / pruning",
+      "crash_boundaries": 6,
+      "result": "passed"
+    },
+    {
+      "name": "EmptyBase / WAL rebuild / Compute commit",
+      "crash_boundaries": 10,
+      "result": "passed"
+    },
+    {
+      "name": "Page Base compaction",
+      "crash_boundaries": 4,
+      "result": "passed"
+    },
+    {
+      "name": "SQL HTTP isolation, rollback, foreign keys",
+      "result": "passed"
+    },
+    {
+      "name": "Deterministic chaos with BLOBs, cache loss, torn Compute WAL",
+      "batches": 30,
+      "rows": 137,
+      "blobs": 70,
+      "result": "passed"
+    },
+    {
+      "name": "Default and benchmark build client/server combinations",
+      "result": "passed"
+    },
+    {
+      "name": "SQL conformance",
+      "files": 74,
+      "total": 2051,
+      "passed": 2024,
+      "skipped": 27,
+      "failed": 0,
+      "errors": 0,
+      "explicit_product_boundary_exclusions": 18
+    },
+    {
+      "name": "cargo fmt + git diff --check + module boundaries",
+      "result": "passed",
+      "production_modules": 98
+    },
+    {
+      "name": "1 MiB random + compressible replacements, both apply crash boundaries, empty Compute Raft replay and TOS restore",
+      "result": "passed",
+      "apply_boundaries": 2
+    }
+  ],
+  "notes": [
+    "No SQLite C source changes. Existing SQL conformance exclusions were not changed.",
+    "Integration and local fault tests explicitly isolate unsafe local mode from TOS credentials. All object-store recovery tests use internal TOS.",
+    "Initial test-fixture failures were corrected for the new format; validation uses the final source.",
+    "Final-binary integration, recovery, cross-feature wire, SQL conformance, Clippy and CLI gates passed. Library tests cover the final production source (bdf421f); f70e054 only changes the identical benchmark harness in both builds."
+  ]
+}

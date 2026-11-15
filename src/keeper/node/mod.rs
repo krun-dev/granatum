@@ -312,8 +312,8 @@ impl KeeperHost {
                 return Ok(());
             }
             EventPayload::CommitWal { command } => {
-                let record = crate::model::protocol::WalTxnRecordV1::decode(&command)?;
-                let bytes = command;
+                let record = crate::model::protocol::WalTxnRecordV1::inspect(&command)?;
+                let bytes = command.clone();
                 let request = crate::keeper::client::AppendCommitRequest::new(
                     record.identity.storage_shard_id,
                     record.identity.placement_epoch,

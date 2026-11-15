@@ -233,14 +233,21 @@ impl PersistentStateMachine {
                     Some(PageLookup::PageAbsent)
                 } else {
                     match index.offset(page_no) {
-                        Some(offset) => Some(PageLookup::Found {
-                            page: self
+                        Some(location) => {
+                            let bytes = self
                                 .database
                                 .files
-                                .read_range(command.value(), offset, head.page_size as usize)
-                                .map_err(RpcError::Protocol)?,
-                            source_lsn,
-                        }),
+                                .read_range(
+                                    command.value(),
+                                    location.offset,
+                                    location.length as usize,
+                                )
+                                .map_err(RpcError::Protocol)?;
+                            let block = crate::model::page_codec::PageBlock::parse(&bytes)
+                                .map_err(RpcError::Protocol)?;
+                            let page = block.decode().map_err(RpcError::Protocol)?;
+                            Some(PageLookup::Found { page, source_lsn })
+                        }
                         None => None,
                     }
                 };

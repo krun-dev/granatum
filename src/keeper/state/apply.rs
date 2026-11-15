@@ -356,6 +356,7 @@ impl PersistentStateMachine {
             )
             .map_err(RpcError::Rejected)?;
         }
+        validated.validate_pages().map_err(RpcError::Protocol)?;
         head.apply_validated_commit(&validated)
             .map_err(RpcError::Rejected)?;
         let receipt = CommitReceipt {

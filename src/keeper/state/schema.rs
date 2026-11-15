@@ -23,15 +23,15 @@ pub(super) const COMPACTION_PLAN_TABLE: TableDefinition<&[u8], &[u8]> =
 pub(super) const ARCHIVE_PROJECTION_KEY: &str = "pending_archive_projection";
 pub(super) const JOURNAL_GC_KEY: &str = "journal_gc_through";
 pub(super) const JOURNAL_LOCAL_BYTES_KEY: &str = "journal_local_bytes";
-pub(super) const STATE_MACHINE_SNAPSHOT_MAGIC: [u8; 8] = *b"GRSM0021";
-pub(super) const SNAPSHOT_DATA_MAGIC: [u8; 8] = *b"GRSD0021";
+pub(super) const STATE_MACHINE_SNAPSHOT_MAGIC: [u8; 8] = *b"GRSM0022";
+pub(super) const SNAPSHOT_DATA_MAGIC: [u8; 8] = *b"GRSD0022";
 pub(super) const SNAPSHOT_DATA_HEADER_BYTES: usize = 8 + 4 + 8 + 32 + 16;
-pub(super) const STATE_MACHINE_SNAPSHOT_VERSION: u32 = 21;
+pub(super) const STATE_MACHINE_SNAPSHOT_VERSION: u32 = 22;
 #[cfg(not(test))]
 pub(super) const RECEIPT_RETENTION_LSNS: u64 = 4096;
 #[cfg(test)]
 pub(super) const RECEIPT_RETENTION_LSNS: u64 = 3;
-pub(super) const PERSISTENT_STATE_MAGIC: [u8; 8] = *b"GRST0021";
+pub(super) const PERSISTENT_STATE_MAGIC: [u8; 8] = *b"GRST0022";
 pub(super) const MAX_SNAPSHOT_ROWS: usize = 2_000_000;
 pub(super) const MAX_SNAPSHOT_BYTES: usize = 512 * 1024 * 1024;
 

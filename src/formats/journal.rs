@@ -12,7 +12,7 @@ pub const MAX_EVENTS: usize = 32_768;
 pub const MAX_COMMIT_BYTES: usize = 1024 * 1024;
 /// Durable, not-yet-archived backlog budget; confirmation releases this admission capacity.
 pub const MAX_UNARCHIVED_JOURNAL_BYTES: u64 = 128 * 1024 * 1024;
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 const TRAILER_BYTES: usize = 8 + 8 + 8;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -619,6 +619,54 @@ pub struct PendingArchive {
 pub struct JournalBatch {
     pub state: JournalState,
     pub events: Vec<Vec<u8>>,
+    /// True when this selection reached the captured journal head. A batch
+    /// limited by index space is full even if its compressed payload is small.
+    pub exhausted: bool,
+}
+
+/// A conservative format budget, independent of the compression ratio. Charge
+/// each WAL its own stream header (even when streams repeat), and every frame
+/// an index entry (even when a transaction overwrites a page more than once).
+/// This bounds the footer without retaining another per-stream index builder.
+pub(crate) struct SegmentBudget {
+    pub event_bytes: usize,
+    footer_bytes: usize,
+    events: usize,
+}
+
+impl SegmentBudget {
+    pub fn new() -> Self {
+        Self {
+            event_bytes: 0,
+            footer_bytes: 12 + 4 + 4 + TRAILER_BYTES,
+            events: 0,
+        }
+    }
+
+    pub fn push(&mut self, bytes: &[u8]) -> Result<bool, String> {
+        // Footer event: sequence, stream digest, LSN, offset, length, digest.
+        let mut added = 8 + 32 + 8 + 8 + 8 + 32;
+        if let Some(range) = RegionEvent::encoded_wal_range(bytes)? {
+            let wal = WalTxnRecordV1::inspect(&bytes[range])?;
+            let header = StreamPageIndex::header(&wal.identity, wal.page_size, 0)?;
+            // Footer stream range, index header, transaction header, frames.
+            added +=
+                32 + 8 + 8 + 32 + header.0.len() + 8 + 4 + 4 + wal.frames.len() * (4 + 8 + 4 + 16);
+        }
+        let footer = self.footer_bytes + added;
+        let events = self.event_bytes + bytes.len();
+        let header = 12 + 8 + 8 + 32 + 8 + 8 + 4;
+        if self.events == MAX_EVENTS
+            || footer > MAX_FOOTER_BYTES
+            || header + events + footer > MAX_SEGMENT_BYTES
+        {
+            return Ok(false);
+        }
+        self.events += 1;
+        self.event_bytes = events;
+        self.footer_bytes = footer;
+        Ok(true)
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -739,6 +787,7 @@ impl PageSummary {
 pub struct IndexedFrame {
     pub page_no: u32,
     pub offset: u64,
+    pub length: u32,
     pub digest: [u8; 16],
 }
 
@@ -777,11 +826,20 @@ impl StreamPageIndex {
         result
     }
 
-    fn encode(&self) -> Result<Vec<u8>, String> {
+    fn header(
+        identity: &WalIdentityV1,
+        page_size: u32,
+        transactions: usize,
+    ) -> Result<Writer, String> {
         let mut w = Writer::versioned(b"GRPIDX02", VERSION);
-        w.identity(&self.identity)?;
-        w.u32(self.page_size);
-        w.u32(self.transactions.len() as u32);
+        w.identity(identity)?;
+        w.u32(page_size);
+        w.u32(transactions as u32);
+        Ok(w)
+    }
+
+    fn encode(&self) -> Result<Vec<u8>, String> {
+        let mut w = Self::header(&self.identity, self.page_size, self.transactions.len())?;
         for tx in &self.transactions {
             w.u64(tx.lsn);
             w.u32(tx.db_size);
@@ -789,6 +847,7 @@ impl StreamPageIndex {
             for frame in &tx.frames {
                 w.u32(frame.page_no);
                 w.u64(frame.offset);
+                w.u32(frame.length);
                 w.raw(&frame.digest);
             }
         }
@@ -844,10 +903,13 @@ impl StreamPageIndex {
             for _ in 0..frames {
                 let page_no = r.u32()?;
                 let offset = r.u64()?;
+                let length = r.u32()?;
                 let hash = r.array()?;
                 if page_no <= previous
+                    || length as usize <= crate::model::page_codec::HEADER_BYTES
+                    || length as usize > crate::model::page_codec::HEADER_BYTES + page_size as usize
                     || offset
-                        .checked_add(page_size as u64)
+                        .checked_add(length as u64)
                         .is_none_or(|end| end > extent.index.offset)
                     || hash == [0; 16]
                 {
@@ -857,6 +919,7 @@ impl StreamPageIndex {
                 indexed.push(IndexedFrame {
                     page_no,
                     offset,
+                    length,
                     digest: hash,
                 });
             }
@@ -997,13 +1060,14 @@ fn segment_layout(
                 return Err("Segment stream transaction continuity conflict".into());
             }
             let mut pages = BTreeMap::new();
-            for (frame, page_offset) in record.frames.iter().zip(wal.unwrap().page_offsets()?) {
+            for page in crate::model::protocol::encoded_pages(command)? {
                 pages.insert(
-                    frame.page_no,
+                    page.page_no,
                     IndexedFrame {
-                        page_no: frame.page_no,
-                        offset: command_offset + page_offset,
-                        digest: crate::model::objects::checksum(frame.page_bytes),
+                        page_no: page.page_no,
+                        offset: command_offset + page.offset,
+                        length: page.length,
+                        digest: page.digest,
                     },
                 );
             }

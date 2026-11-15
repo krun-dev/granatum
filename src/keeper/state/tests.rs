@@ -1,3 +1,4 @@
+mod commits;
 use super::*;
 use crate::keeper::client::AppendCommitRequest;
 use crate::keeper::log::CommittedLeaderId;

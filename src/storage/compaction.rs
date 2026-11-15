@@ -5,7 +5,7 @@ use crate::model::protocol::WalIdentityV1;
 use crate::storage::base_reader::BaseReader;
 use crate::storage::objects::ObjectStore;
 use std::sync::Arc;
-type PendingChunk = (u32, u32, u64, [u8; 16], Vec<u64>);
+type PendingChunk = (u32, u32, u64, u32, [u8; 16], Vec<u64>);
 type PendingUpload<'a> = (
     std::thread::ScopedJoinHandle<'a, Result<ObjectRef, String>>,
     Vec<PendingChunk>,
@@ -18,11 +18,12 @@ fn finish_upload(
         let object = worker
             .join()
             .map_err(|_| "compaction upload worker panicked")??;
-        for (first, count, offset, checksum, source_lsns) in entries {
+        for (first, count, offset, length, checksum, source_lsns) in entries {
             chunks.push(ChunkRef {
                 first,
                 count,
                 offset,
+                length,
                 checksum,
                 bundle: object.clone(),
                 source_lsns,
@@ -86,9 +87,6 @@ impl LocalExecutor<'_> {
                 if let Some(chunk) = reusable {
                     chunks.push(chunk);
                 } else {
-                    if bundle.len() + count as usize * PAGE_BYTES > BUNDLE_TARGET + HEADER_BYTES {
-                        flush(&mut bundle, &mut pending, &mut chunks)?;
-                    }
                     if !input.as_ref().is_some_and(|(start, bytes, _)| {
                         first >= *start
                             && (first - start + count) as usize * PAGE_BYTES <= bytes.len()
@@ -124,10 +122,19 @@ impl LocalExecutor<'_> {
                     if bytes.len() != count as usize * PAGE_BYTES {
                         return Err("compactor PageSource returned a short chunk".into());
                     }
+                    let mut encoded = crate::model::codec::Writer(Vec::new());
+                    for page in bytes.as_chunks::<PAGE_BYTES>().0 {
+                        encoded.blob(&crate::model::page_codec::encode(page)?)?;
+                    }
+                    let bytes = encoded.0.as_slice();
+                    if bundle.len() + bytes.len() > BUNDLE_TARGET + HEADER_BYTES {
+                        flush(&mut bundle, &mut pending, &mut chunks)?;
+                    }
                     pending.push((
                         first,
                         count,
                         bundle.len() as u64,
+                        bytes.len() as u32,
                         crate::model::objects::checksum(bytes),
                         versions[(first - start) as usize..(first - start + count) as usize]
                             .to_vec(),

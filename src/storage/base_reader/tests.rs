@@ -1,4 +1,5 @@
 use super::*;
+use crate::model::compaction::PAGE_BYTES;
 use crate::model::compaction::{PageRange, Position};
 use crate::storage::objects::TestStore;
 
@@ -16,6 +17,7 @@ fn cached_base_index_hits_require_the_same_validation_context() {
         db_id: identity.db_id.clone(),
         pages,
         chunks: vec![ChunkRef {
+            length: 4096,
             first: 1,
             count: 1,
             bundle: ObjectRef {

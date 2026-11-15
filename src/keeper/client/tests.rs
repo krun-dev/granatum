@@ -193,10 +193,10 @@ fn decoded_commit_checks_transport_digest_and_all_wal_identity_fields() {
             6 => wrong.command_digest[0] ^= 1,
             _ => {
                 *wrong.command.last_mut().unwrap() ^= 1;
-                wrong.command_digest =
+                assert!(
                     crate::model::protocol::WalTxnRecordV1::encoded_position(&wrong.command)
-                        .unwrap()
-                        .1;
+                        .is_err()
+                );
             }
         }
         assert!(

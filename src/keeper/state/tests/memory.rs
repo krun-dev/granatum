@@ -159,7 +159,13 @@ fn archive_confirmation_releases_active_session_payloads_and_preserves_old_views
     ));
     // Upload/prepare alone must never authorize local payload reclamation.
     let pending = runtime.block_on(state.build_snapshot()).unwrap();
-    assert!(pending.snapshot.get_ref().len() >= 65536);
+    assert_eq!(
+        decode_snapshot_payload(pending.snapshot.get_ref())
+            .unwrap()
+            .journal
+            .len(),
+        3
+    );
     assert!(matches!(
         apply_response(
             &runtime,
@@ -173,7 +179,12 @@ fn archive_confirmation_releases_active_session_payloads_and_preserves_old_views
     ));
     runtime.block_on(wait_for_gc(&state));
     let compact = runtime.block_on(state.build_snapshot()).unwrap();
-    assert!(compact.snapshot.get_ref().len() * 8 < unarchived.snapshot.get_ref().len());
+    let compact_payload = decode_snapshot_payload(compact.snapshot.get_ref()).unwrap();
+    assert!(compact_payload.journal.is_empty());
+    assert!(!decode_snapshot_payload(unarchived.snapshot.get_ref())
+        .unwrap()
+        .journal
+        .is_empty());
     assert_eq!(
         runtime
             .block_on(state.storage_stats(&identity))
@@ -186,7 +197,13 @@ fn archive_confirmation_releases_active_session_payloads_and_preserves_old_views
         head.generation_start_lsn, 0,
         "no SQLite WAL rotation was required"
     );
-    assert_eq!(head.wal_session_command_bytes, first.command.len() as u64);
+    assert_eq!(
+        head.wal_session_command_bytes,
+        WalTxnRecordV1::inspect(&first.command)
+            .unwrap()
+            .logical_bytes()
+            .unwrap() as u64
+    );
     drop(state);
     let mut state =
         PersistentStateMachine::open_existing(Arc::new(LocalStore::open(&path).unwrap()), 1)

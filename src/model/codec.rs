@@ -40,6 +40,10 @@ pub(crate) struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
+    pub(crate) fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, offset: 0 }
+    }
+
     pub(crate) fn position(&self) -> usize {
         self.offset
     }
@@ -53,7 +57,7 @@ impl<'a> Reader<'a> {
         if bytes.len() > limit {
             return Err("journal object exceeds limit".into());
         }
-        let mut r = Self { bytes, offset: 0 };
+        let mut r = Self::new(bytes);
         if r.take(8)? != magic || r.u32()? != version {
             return Err("unsupported journal object format".into());
         }

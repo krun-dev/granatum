@@ -144,7 +144,7 @@ impl Runtime {
         )?;
         let (record, encoded) = prepared.into_parts();
         let request_id = record.request_id;
-        let attempted_bytes = u64::try_from(encoded.len())
+        let attempted_bytes = u64::try_from(record.logical_bytes()?)
             .map_err(|_| AppendRecordError::from("encoded WAL command size overflow"))?;
         let next_generation_bytes = state
             .generation_command_bytes

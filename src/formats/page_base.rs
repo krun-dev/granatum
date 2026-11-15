@@ -21,6 +21,7 @@ pub struct ChunkRef {
     pub count: u32,
     pub bundle: ObjectRef,
     pub offset: u64,
+    pub length: u32,
     /// Transport-error detection over the chunk bytes (16-byte XXH3).
     pub checksum: [u8; 16],
     /// Last committed modification of each page, preserved through compaction.
@@ -90,9 +91,35 @@ fn read_range(r: &mut Reader<'_>) -> Result<PageRange, String> {
     Ok(result)
 }
 
+impl ChunkRef {
+    pub fn blocks<'a>(
+        &self,
+        bytes: &'a [u8],
+    ) -> Result<Vec<crate::model::page_codec::PageBlock<'a>>, String> {
+        if bytes.len() != self.length as usize
+            || crate::model::objects::checksum(bytes) != self.checksum
+        {
+            return Err("Page Bundle chunk size/digest mismatch".into());
+        }
+        let mut cursor = Reader::new(bytes);
+        let mut blocks = Vec::with_capacity(self.count as usize);
+        for _ in 0..self.count {
+            let block = crate::model::page_codec::PageBlock::parse(
+                cursor.blob(PAGE_BYTES + crate::model::page_codec::HEADER_BYTES)?,
+            )?;
+            if block.page_size != PAGE_BYTES {
+                return Err("Page Base requires complete page images".into());
+            }
+            blocks.push(block);
+        }
+        cursor.finish()?;
+        Ok(blocks)
+    }
+}
+
 impl PageIndex {
     pub fn encode(&self) -> Result<Vec<u8>, String> {
-        let mut w = Writer::versioned(b"GRINDEX1", 4);
+        let mut w = Writer::versioned(b"GRINDEX1", 5);
         w.text(&self.tenant_id)?;
         w.text(&self.db_id)?;
         range(&mut w, self.pages);
@@ -102,7 +129,7 @@ impl PageIndex {
             w.u32(chunk.count);
             reference(&mut w, &chunk.bundle)?;
             w.u64(chunk.offset);
-            w.u32(0); // codec 0: independently checksummed raw chunk.
+            w.u32(chunk.length);
             w.raw(&chunk.checksum);
             if chunk.source_lsns.len() != chunk.count as usize {
                 return Err("page version table length mismatch".into());
@@ -121,7 +148,7 @@ impl PageIndex {
         identity: &WalIdentityV1,
         pages: PageRange,
     ) -> Result<Self, String> {
-        let mut r = Reader::versioned(bytes, b"GRINDEX1", MAX_INDEX_BYTES as usize, 4)?;
+        let mut r = Reader::versioned(bytes, b"GRINDEX1", MAX_INDEX_BYTES as usize, 5)?;
         let tenant_id = r.text(128)?;
         let db_id = r.text(128)?;
         let actual = read_range(&mut r)?;
@@ -141,7 +168,7 @@ impl PageIndex {
             let count = r.u32()?;
             let bundle = read_reference(&mut r, (BUNDLE_TARGET + HEADER_BYTES) as u64)?;
             let offset = r.u64()?;
-            let codec = r.u32()?;
+            let length = r.u32()?;
             let checksum = r.array()?;
             let end = first.checked_add(count).ok_or("chunk page overflow")?;
             if first != next
@@ -150,11 +177,13 @@ impl PageIndex {
                 || count > CHUNK_PAGES
                 || end > pages.end_exclusive
                 || (count < CHUNK_PAGES && end != pages.end_exclusive)
-                || codec != 0
+                || length == 0
+                || length as usize
+                    > count as usize * (PAGE_BYTES + crate::model::page_codec::HEADER_BYTES + 4)
                 || checksum == [0; 16]
                 || offset < HEADER_BYTES as u64
                 || offset
-                    .checked_add(count as u64 * PAGE_BYTES as u64)
+                    .checked_add(u64::from(length))
                     .is_none_or(|end| end > bundle.size)
             {
                 return Err("invalid Page Index chunk geometry".into());
@@ -166,6 +195,7 @@ impl PageIndex {
                 count,
                 bundle,
                 offset,
+                length,
                 checksum,
                 source_lsns,
             });
@@ -185,7 +215,7 @@ impl PageIndex {
 
 impl BaseManifest {
     pub fn encode(&self) -> Result<Vec<u8>, String> {
-        let mut w = Writer::versioned(b"GRBASE01", 3);
+        let mut w = Writer::versioned(b"GRBASE01", 4);
         w.identity(&self.identity)?;
         w.u64(self.timeline_epoch);
         w.raw(&self.plan_id);
@@ -204,7 +234,7 @@ impl BaseManifest {
         Ok(w.0)
     }
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        let mut r = Reader::versioned(bytes, b"GRBASE01", MAX_MANIFEST_BYTES as usize, 3)?;
+        let mut r = Reader::versioned(bytes, b"GRBASE01", MAX_MANIFEST_BYTES as usize, 4)?;
         let identity = r.identity()?;
         let timeline_epoch = r.u64()?;
         let plan_id = r.array()?;
@@ -278,7 +308,7 @@ pub fn output_prefix(identity: &WalIdentityV1, output_id: [u8; 16]) -> String {
     )
 }
 pub(crate) fn bundle_header(identity: &WalIdentityV1, output_id: [u8; 16]) -> Vec<u8> {
-    let mut w = Writer::versioned(b"GRBUND01", 3);
+    let mut w = Writer::versioned(b"GRBUND01", 4);
     w.raw(&output_id);
     let mut db = Writer(Vec::new());
     db.text(&identity.tenant_id).unwrap();
