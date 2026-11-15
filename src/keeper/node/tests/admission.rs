@@ -556,6 +556,10 @@ fn successor_upload_survives_predecessor_publication_retry() {
         db_id: "second".into(),
         ..id.clone()
     };
+    let third = WalIdentityV1 {
+        db_id: "third".into(),
+        ..id.clone()
+    };
     let host = KeeperHost::start(
         &root,
         "keeper-node-test".into(),
@@ -563,10 +567,12 @@ fn successor_upload_survives_predecessor_publication_retry() {
         KeeperInitialization::New,
     )
     .unwrap();
-    for id in [&id, &second] {
+    // The full backlog fits in one configured batch, but must be divided
+    // across the background slots so the blocked first PUT has a successor.
+    for id in [&id, &second, &third] {
         initialize_indexed_stream(&host, id);
         let record = crate::model::protocol::tests::randomize_record(
-            crate::model::protocol::tests::page_batch_record(id.clone(), 8704),
+            crate::model::protocol::tests::page_batch_record(id.clone(), 4352),
         );
         let request = AppendCommitRequest::new(
             id.storage_shard_id,
@@ -636,12 +642,22 @@ fn successor_upload_survives_predecessor_publication_retry() {
             .unwrap()
             .unwrap();
         assert_eq!(first.revision, 1);
+        let retried = archive::archive_region(
+            &host.service,
+            &host.service.handle,
+            namespace.clone(),
+            &store,
+            archive::ArchiveMode::Pipeline,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(retried.revision, 2);
+        assert_eq!(retried.segment.key, successor);
         let final_result = host
             .archive_journal(namespace.clone(), &store)
             .unwrap()
             .unwrap();
-        assert_eq!(final_result.revision, 2);
-        assert_eq!(final_result.segment.key, successor);
+        assert_eq!(final_result.revision, 3);
         let mut previous = [0; 32];
         let mut sequence = 0;
         for revision in 1..=final_result.revision {
