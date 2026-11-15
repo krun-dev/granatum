@@ -65,7 +65,7 @@ for path in sorted(args.run.glob("*/stdout.json")):
         },
     })
 output = {
-    "scope": "Diagnostic only; entire process history including load/warmup, not just the measured SQL window. Stage sums span concurrent writers, not wall time. Read counters cover instrumented foreground calls, not all background traffic.",
+    "scope": "Diagnostic only; entire process history including load/warmup, not just the measured SQL window. Stage sums span concurrent writers, not wall time. Checkpoint includes SQLite/VFS and checkpoint_progress, which can synchronously call RetainView through Keeper/Raft. Read counters exclude this metadata RPC and background traffic; zero reads do not prove local-only execution.",
     "harness_change": "Only serializes the already-existing bounded trace; see rotation-probe.patch.",
     "run": metadata,
     "results": rows,
