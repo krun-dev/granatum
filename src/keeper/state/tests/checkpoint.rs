@@ -1,6 +1,78 @@
 use super::*;
 
 #[test]
+fn payload_reclamation_progresses_while_journal_pruning_remains_pending() {
+    let path = test_path("gc-fair-pass");
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let identity = record(0, 1, 1).identity;
+    let mut state = PersistentStateMachine::create(
+        Arc::new(LocalStore::open(&path).unwrap()),
+        1,
+        GroupState::region(identity.clone(), &[]).unwrap(),
+    )
+    .unwrap();
+    state.gc.signals.cancelled.store(true, Ordering::Release);
+    apply_response(
+        &runtime,
+        &mut state,
+        1,
+        initialize_base_request(identity.clone(), 512),
+    );
+    for i in 1..=20 {
+        apply_response(
+            &runtime,
+            &mut state,
+            i + 1,
+            RaftAppRequest::Commit {
+                request: request(record(i - 1, 1, i as u32)),
+            },
+        );
+    }
+    let batch = runtime.block_on(state.journal_batch()).unwrap();
+    let command = journal_archive_command(&batch);
+    let decision = crate::model::objects::digest(&command);
+    apply_response(
+        &runtime,
+        &mut state,
+        22,
+        RaftAppRequest::DecideArchive {
+            commit_bytes: command,
+        },
+    );
+    apply_response(
+        &runtime,
+        &mut state,
+        23,
+        RaftAppRequest::ConfirmArchiveCommit {
+            decision_digest: decision,
+        },
+    );
+    // Retain an old MVCC reader: a fair pass must still respect its payload pin.
+    let old = state.database.begin_read().unwrap();
+    let before = state.database.files.memory_bytes();
+    for _ in 0..3 {
+        assert!(PersistentStateMachine::gc_pass_on(&state.database, 1, 1).unwrap());
+        assert!(PersistentStateMachine::journal_gc_pending_on(&state.database).unwrap());
+        assert_eq!(state.database.files.memory_bytes(), before);
+    }
+    drop(old);
+    assert!(PersistentStateMachine::gc_pass_on(&state.database, 1, 1).unwrap());
+    assert!(PersistentStateMachine::journal_gc_pending_on(&state.database).unwrap());
+    assert!(state.database.files.memory_bytes() < before);
+    while PersistentStateMachine::gc_pass_on(&state.database, 1, 1).unwrap() {}
+    assert!(!PersistentStateMachine::journal_gc_pending_on(&state.database).unwrap());
+    assert_eq!(
+        runtime
+            .block_on(state.region_view(&identity))
+            .unwrap()
+            .commit_lsn,
+        20
+    );
+    drop(state);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
 fn checkpoint_parts_cross_cuts_restart_and_install_without_changing_page_versions() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let source_path = test_path("checkpoint-parts-source");
