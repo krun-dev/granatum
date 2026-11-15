@@ -1,8 +1,8 @@
 # Granatum 当前架构与存储协议
 
-核对日期：2026-11-11，重构基线 `main@83c36af`；本轮实现为 `0835925`，已完成六项架构收敛。本文是当前架构事实入口，描述节点共享缓存、分页 MAIN、WriterSession、持久 ReadView 与远端历史 GC。测试结论以对应报告的版本和覆盖范围为准；本轮设计决策见[架构收敛方案](superpowers/specs/2026-11-11-architecture-consolidation-design.md)。
+Granatum 使用未修改的 upstream SQLite，通过 VFS 把完整 WAL 事务交给 Keeper。Keeper 用 Raft 日志提供提交持久性，异步把 Region Journal 归档到 S3 兼容对象存储。Compute 按页读取 MAIN。当前入口包括 Rust API、CLI 和 SQL HTTP。
 
-Granatum 使用未修改的 upstream SQLite，通过 VFS 把完整 WAL 事务交给 Keeper；Keeper 用 Raft 日志提供提交持久性，异步把 Region Journal 归档到 S3 兼容对象存储。Compute 不保存完整本地 MAIN 数据库。当前入口是 Rust API 和 CLI，没有 HTTP SQL 服务。
+提交、快照、回收和灾备的完整时序以[写入链路与持久化边界](write-path.md)为准。本文补充部署、固定 LSN 读取、缓存与历史保留。2026-11-11 的重构背景见[架构收敛方案](superpowers/specs/2026-11-11-architecture-consolidation-design.md)。
 
 部署配置见[运行与配置](operations.md)、[多节点 Keeper](multi-node-raft.md)；性能现状见[性能与剩余瓶颈](performance.md)。
 
@@ -25,15 +25,15 @@ Granatum 使用未修改的 upstream SQLite，通过 VFS 把完整 WAL 事务交
 
 ```mermaid
 flowchart TB
-    Caller["Rust API / CLI"] --> Manager["RuntimeManager：数据库句柄与资源配额"]
+    Caller["Rust API / CLI / SQL HTTP"] --> Manager["RuntimeManager：数据库句柄与资源配额"]
     Manager --> SQLite["Compute：SQLite + remote VFS"]
     SQLite --> Scratch["本地 WAL / SHM / TEMP / 有界页缓存"]
     SQLite --> RPC["KeeperClient：路由、请求回执、TCP 连接复用"]
     RPC --> Meta["Meta Raft：Region 注册表与路由"]
     RPC --> Region["Region Raft：多个完整数据库 stream"]
-    Region --> Log["每个副本：state.raft 持久日志"]
+    Region --> Log["每个副本：Raft manifest + 持久日志段"]
     Region --> State["内存状态机：head / receipt / Journal / 页目录"]
-    State --> LocalSnapshot["state.checkpoint：完整本地恢复快照"]
+    State --> LocalSnapshot["本地 checkpoint manifest + Journal 分块"]
     State --> Archiver["节点共享 Archiver"]
     State --> Compactor["独立 Compactor"]
     Archiver --> Queue["有界恢复交接队列：不阻塞归档"]
@@ -59,7 +59,7 @@ flowchart TB
 | 位置 | 数据 | 作用与丢失后行为 |
 | --- | --- | --- |
 | Compute 本地 | anchor、当前会话 WAL/SHM、分页 MAIN 目录、共享页缓存、TEMP | 可重建暂存；启动取得权威 head，开启新的本地 WAL session，页面按 ReadView 懒加载 |
-| 每个 Keeper 副本磁盘 | `state.raft`、`state.checkpoint` | Raft 日志与完整状态快照；未归档 ACK 的持久性依赖这些副本 |
+| 每个 Keeper 副本磁盘 | `state.raft` 与日志段、`state.checkpoint` 与 Journal 分块 | 持久 Raft 日志与本地恢复基线。未归档 ACK 的持久性依赖这些副本 |
 | Keeper 内存 | redb InMemoryBackend、共享 payload arena、索引/目录/回执、缓存 | 正常 apply 的原子多表状态；通过快照与已确认 Raft 日志恢复 |
 | 对象存储 | 不可变 Segment、ArchiveCommit、Page Base、恢复 checkpoint/root；CAS 指针 | 已归档历史与跨集群恢复；不包含尚未归档的事务尾部 |
 
@@ -67,7 +67,7 @@ Keeper 不为每次提交再写一份磁盘 KV 或内容文件。Journal 与 WAL
 
 `DurableLog` 顺序写入 entry/vote/truncate/purge，追加 batch 完成 `sync_all()` 后才通知 Raft 日志已落盘。内存 offset 索引可从文件重建。正常确认顺序是**多数派日志持久化 → Raft commit → 有序状态机 apply → 返回回执**。
 
-本地完整快照通过 staging、同步文件、原子 rename、同步父目录发布；包含未归档 Journal、权威 head、回执和不可变归档目录，不保存进程内引用。未归档 WAL 只有 Journal 一份，页面记录索引由它派生，快照安装时重建。归档确认后，Journal 及其页面索引在同一个有界 GC 事务中回收；已归档页通过归档目录和有界对象缓存读取，不等待 Compute WAL 会话轮转。快照传输按块发送，但构建/安装尚未做到流式处理整个大型 Region。
+本地 checkpoint 先同步新的不可变 Journal 分块，再原子发布带校验的 manifest。它覆盖已应用切点、未归档 Journal、head、回执和归档目录。页面记录索引从 Journal 派生。Raft 传输快照仍是自包含的完整镜像。归档确认后，已归档页可以通过归档目录和对象缓存读取，后台 GC 再回收本地 Journal 和派生索引。详见[本地快照与 Raft 回收](write-path.md#3-本地快照与-raft-回收)。
 
 实现：[日志](../src/keeper/log/durable.rs)、[内存存储](../src/keeper/files.rs)、[状态机应用](../src/keeper/state/apply.rs)、[本地快照](../src/keeper/state/snapshots.rs)。
 
@@ -90,62 +90,13 @@ Keeper 不为每次提交再写一份磁盘 KV 或内容文件。Journal 与 WAL
 
 ## 4. SQLite 与前台提交
 
-连接固定为 4096 字节页、WAL、`synchronous=FULL`、`wal_autocheckpoint=0`、`mmap_size=0`、`temp_store=FILE`。禁用关闭连接时的 SQLite checkpoint，保留 WAL；authorizer 拒绝修改存储关键 PRAGMA 和主动 `wal_checkpoint`，不支持 ATTACH。
+正常写入从 SQLite 的 WAL `xSync` 进入。Compute 编码事务并提交到 Region leader。Region gateway 合批并检查归档容量。Raft 多数派持久化后按顺序 apply，更新 head、Journal 与回执。Compute 校验回执并发布本地帧索引后完成 SQLite 提交。详细时序、编码和错误处理见[前台提交](write-path.md#1-前台提交)。
 
-```mermaid
-sequenceDiagram
-    participant SQL as SQLite
-    participant VFS as VFS / Runtime
-    participant K as Keeper leader
-    participant R as Region Raft
-    participant SM as 内存状态机
-    SQL->>VFS: WAL xWrite 与 xSync
-    VFS->>VFS: 识别完整 commit，校验 WAL，构造请求
-    VFS->>K: AppendCommit
-    K->>K: 检查信封、结构与路由
-    opt 未归档容量不足
-        K->>K: 保留原请求，等待后台归档释放容量
-    end
-    K->>R: 提交 Raft application command
-    R->>R: 多数派日志持久化与 commit
-    R->>SM: 有序 apply
-    SM->>SM: 校验 WAL checksum、内容身份与状态约束
-    SM->>SM: 原子更新 head、receipt、Journal
-    SM-->>K: CommitReceipt
-    K-->>VFS: 已确认的位置与请求身份
-    VFS-->>SQL: xSync 成功
-```
-
-VFS 捕获 WAL header、salt、frame checksum 链、提交帧及完整事务边界，处理 FULL 模式下末尾提交帧重复/对齐。WAL 的 `xSync` 保留为远端提交屏障，**不再调用父 VFS 刷 Compute 本地 WAL**；TEMP 的同步仍委托父 VFS。`wal_syncs` 是提交回调次数，不是 Compute fsync 次数。
-
-RPC 路由只读取 WAL 前缀 identity；编码及路由重试借用请求，避免整笔深拷贝。已编码的 WAL command 和 Raft peer payload 使用 Serde 整块字节接口；Raft 应用数据使用共享不可变的 `bytes::Bytes`，entry 克隆共享 payload，日志与 peer 编码也走整块字节路径。各层仍有外层编码及缓冲复制，不是端到端零复制。
-
-Compute 的 `PreparedWalTxn` 从捕获缓冲借用页内容，检查结构并生成请求身份与编码；协议准备层不再重复扫描页面；更早的 VFS 捕获层仍会读回本地 WAL 新增尾部，校验 checksum、识别提交边界并处理 FULL 模式的重复帧/部分填充。该捕获成本不在 `compute_prepare` 打点内。Keeper 入口检查结构、路由、时效，完整的 WAL checksum 和请求内容指纹验证集中到每个副本的 Raft apply。公开可变记录的 `encode()` 仍完整验证；轻量 inspect 结果不能作为已验证数据使用。
-
-`ValidatedWalTxn` 的页面直接引用原始编码，不为每页分配、复制缓冲；apply/Journal 复用已算出的提交指纹和偏移。请求内容指纹使用 XXH3-128；提交指纹由请求指纹、精确元数据和帧头生成，不再扫描全部页面。仅取 LSN 的路径不计算内容摘要。Journal 事件共享不可变缓冲给 arena，内存统计仍计入实际预留容量。
-
-校验针对意外损坏与一致性错误，不以对抗性篡改为目标：
-
-| 用途 | 算法与边界 |
-| --- | --- |
-| 原始 WAL 页与帧 | SQLite 原生累积 checksum，在 apply/恢复解码边界验证 |
-| Raft 磁盘记录 | 独立 XXH3-128 校验，覆盖记录长度和 payload；重启恢复时检查 |
-| 独立 Range GET 页、Base chunk、磁盘缓存页、快照 payload | 独立 XXH3-128 校验；独立读取没有原始 WAL 链上下文 |
-| 请求幂等、提交链、归档/恢复对象、内容寻址 | XXH3-128 非密码学指纹，仍保留身份、epoch、LSN、顺序和冲突检查 |
-
-持久格式中的内容指纹使用 32 字节：16 字节 XXH3-128 与 16 字节算法标识。独立块校验使用不同的输入域，保存 16 字节 XXH3-128。这些校验用于发现意外损坏。对象 PUT 冲突已经取得双方字节时直接比较。
-
-旧 catalog 格式已移除。Journal/Segment 为 v6，Keeper 状态快照为 v21，Raft append log 为 v3；恢复对象和 RPC 也更换了版本标识。新部署使用新的本地目录和 S3 namespace。
-
-Raft 状态机原子检查 identity、epoch、连续 LSN、请求冲突和容量，再发布 head、幂等回执及 `CommitWal` 事件。正常 apply 不访问 S3。已确认回执丢失时，客户端保留原请求身份查询结果；提交后超时不能当作“肯定没写入”来换 key 重做。
+SQLite 连接使用 4096 字节页、WAL、`synchronous=FULL`、`wal_autocheckpoint=0`、`mmap_size=0`、`temp_store=FILE`。连接关闭时禁用 SQLite 自动 checkpoint。业务 SQL 的 PRAGMA 和 ATTACH 边界见[支持矩阵](sqlite-pragma-support.md)。
 
 ### 背压
 
-未归档 Journal 的 Raft 安全上限仍为 128 MiB；前台准入预算通过 `GRANATUM_JOURNAL_BACKLOG_BYTES` 在此范围内配置，默认 128 MiB。该预算按 Region 计，不是每个 Segment 的大小。Keeper 提交 Raft 前预检容量，不足时以原 request ID/LSN 等待后台归档，等待期间不持有 apply/archive 锁；apply 仍进行精确容量检查，处理预检后的竞争。默认最长等待 20 秒、轮询间隔 25 ms。超时或未知结果按实际提交状态返回，不能盲目重放。
-
-这会阻塞等待该事务的客户端，但不会在客户端线程中主动执行 S3 归档。128 MiB 只约束未归档 Journal，不是 Keeper RSS 或所有历史数据的上限。
-
-实现：[SQLite 配置](../src/sqlite/connection.rs)、[VFS 提交边界](../src/sqlite/vfs.rs)、[Compute 提交](../src/runtime/engine/wal.rs)、[RPC](../src/keeper/rpc.rs)、[容量准入](../src/keeper/node/service.rs)。
+Keeper 按 Region 管理未归档 Journal，Raft 安全上限是 128 MiB。前台准入预算默认也是 128 MiB，可以配置得更低。归档 Confirm apply 扣减未归档字节后，等待中的批次会在准入检查时看到容量。配置入口见[运行与配置](operations.md#wal归档与背压配置)。
 
 ## 5. 读取与缓存
 
@@ -198,7 +149,7 @@ flowchart TD
 
 默认强制阈值 64 MiB，空闲阈值 16 MiB 且空闲至少 1 秒。阈值按已提交 WAL 检查，不在事务中途截断；单命令 64 MiB、会话与本地 WAL 容量仍独立限制写入。
 
-`RuntimeLease::maintain_wal` 由调用方在事务边界调用；当前没有 HTTP 调度器或每库常驻 checkpoint 定时器。原生读锁允许长读事务阻止部分页回写或 reset；BUSY 时保留 WAL，不关闭其他连接、不强行截断。长读持续阻塞 reset 时仍可能达到 WAL 容量上限。
+嵌入式调用方可在事务边界调用 `RuntimeLease::maintain_wal`。SQL HTTP 服务由自己的维护线程调用同一入口。原生读锁允许长读事务阻止部分页回写或 reset；BUSY 时保留 WAL，不关闭其他连接、不强行截断。长读持续阻塞 reset 时仍可能达到 WAL 容量上限。
 
 WAL 帧目录只记录 Keeper 已确认事务中每页的最终帧。VFS 通过公开的 `SQLITE_FCNTL_CKPT_START/DONE` 标记 checkpoint，逐次核对 WAL xRead 与 MAIN xWrite 的帧号、salt、页号和内容校验值；成功的 MAIN 写入立即可见，后续写入失败不会撤销它。WAL reset 前同步 Keeper 的会话边界，崩溃后仍从 Keeper 与 S3 重建 Compute 状态。
 
@@ -234,7 +185,7 @@ sequenceDiagram
     end
 ```
 
-默认积压达到 64 MiB 或等待 10 秒即触发归档；实际批次目标另由 `GRANATUM_ARCHIVE_BATCH_BYTES` 配置，默认 64 MiB，单个事件不拆分。每个节点由一个调度线程轮转选择就绪 Region，最多同时构建和发布两批 Segment，每个 Region 最多有一批在途。只有相应 Region leader 可以发布。手动与后台归档共用协议和发布锁。崩溃后优先接续已决定的 pending 内容，不另造不同决定覆盖它。
+默认积压达到 64 MiB 或等待 10 秒即触发归档；实际批次目标另由 `GRANATUM_ARCHIVE_BATCH_BYTES` 配置，默认 64 MiB，单个事件不拆分。节点调度器最多同时处理两个 leader Region。在同一 Region 内，下一段的构建和上传可以与当前段交叠，Decide、发布和 Confirm 保持顺序。详见[归档与容量释放](write-path.md#2-异步归档容量释放与内存回收)。手动与后台归档共用协议和发布锁。崩溃后优先接续已决定的 pending 内容，不另造不同决定覆盖它。
 
 `ConfirmArchiveCommit` 已释放这批 Journal 的额度；**归档线程不再执行恢复下载、回放或快照上传**。确认后把现有事件缓冲移交到每 Region 有界队列，无需整批复制。队列默认 64 MiB，可设为 0；满时丢弃交接缓存，由恢复线程稍后从不可变归档读取，不能反向阻塞归档。队列预算不包含恢复线程正在处理的一批或状态投影，不能当作整个进程 RSS 上限。
 
@@ -260,7 +211,7 @@ flowchart LR
     D --> E["原子安装新基线，追加 BaseInstalled 事件"]
 ```
 
-Page Base 按 stream/timeline 隔离，使用规范二进制 Manifest、Page Index、Bundle。未变化且未被截断影响的 chunk 可复用旧引用；按有界任务生成，不物化整个数据库。当前 chunk 至多 64 KiB，codec 为不压缩。
+Page Base 按 stream/timeline 隔离，使用规范二进制 Manifest、Page Index、Bundle。未变化且未被截断影响的 chunk 可复用旧引用；按有界任务生成，不物化整个数据库。当前 chunk 最多 16 页，原始页合计至多 64 KiB。页块使用与 WAL 和 Journal 共用的独立 LZ4/原始页编码。
 
 Raft apply 不读写 S3，只校验已登记 plan 和安装数据；上传后未安装的对象不能进入正常读路径，同一 writer epoch 重启可复用持久 plan。writer 接管原子清除旧 owner 的 plan，新 owner 重新规划，旧安装请求仍被 epoch 拒绝。
 
@@ -272,7 +223,7 @@ Raft apply 不读写 S3，只校验已登记 plan 和安装数据；上传后未
 
 ### 保留 Keeper 磁盘的重启
 
-恢复本地完整 checkpoint，扫描 Raft 日志重建索引；由 Raft 重新确认提交边界并有序 apply。没有单独持久化的 committed 指针，磁盘存在的尾部不自动等于已提交。外部数据读取和恢复根发布经过线性化屏障；孤立 follower 不能返回旧状态冒充最新结果。
+校验 checkpoint manifest 与分块并恢复内存表，扫描保留的 Raft 段重建索引，再由 Raft 确认提交边界并有序 apply。读最新状态和发布恢复根时使用线性化屏障。固定 LSN 取页可使用有效的 ReadView 和副本已应用切点。详见[故障恢复](write-path.md#5-故障后从哪里继续)。
 
 Compute 取得权威 head 与保留凭证后，以该切点开启新本地 WAL session，丢弃旧 WAL/SHM；不下载和重放活跃 WAL。MAIN 由固定 ReadView 懒加载，随后原生 checkpoint 发布新的页引用。已确认数据仍由 Keeper/S3 提供，未知提交沿原 request receipt 解析，不能因新 session 而重新执行事务。
 
@@ -328,14 +279,14 @@ flowchart LR
 
 - 单库逻辑大小上限 100 GiB；单 WAL record 上限 64 MiB；独立的会话、Journal、快照和缓存限制见[配置说明](operations.md)。这些限制不构成已完成最大规模压力验证的承诺。
 - RPC 用于受信任内网，尚无 TLS/RPC 鉴权；对象存储凭证由运行环境提供。
-- 没有 HTTP 服务、自动放置/扩缩容、跨 Compute reader/书签服务、在线迁移或 branch API。
+- 自动放置/扩缩容、跨 Compute reader/书签服务、在线迁移及 branch API 尚未接入。
 - 没有 archive generation rollover 或分片 ArchiveIndex。历史 GC 已实现，但遗弃的显式 ReadView/分支不会自动超时回收；当前保留范围和控制记录上限见[实现说明](compute-read-path-implementation.md)。
 - Compaction 是本机 worker，尚无远程 compactor 服务；大 Region 流式快照/恢复 checkpoint 尚未实现。
 - 仅接受当前 schema/version，不支持旧持久格式自动迁移或混合版本滚动升级。对象长期格式使用显式 codec，RPC/Raft 内部结构使用 bincode；具体版本常量以代码为准。
 
 代码依赖方向为 `app → sqlite → runtime → keeper → storage → formats → model`，`support` 为底层辅助。`make check-structure` 检查向上层依赖；SQL、恢复和多节点验证入口见[运行说明](operations.md)。
 
-## 12. 本轮收敛结果与保留边界
+## 12. 2026-11-11 架构收敛记录
 
 正式页面读取统一为带持久 ReadView 的 `ReadPages`。旧 `ReadPage` / `FetchRegionRecords`、专属 DTO、日志分页、fetch 配置与计数已删除；内部日志索引继续服务读取与 GC。多 Region 与 PITR 保留。
 
