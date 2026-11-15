@@ -16,6 +16,8 @@ def main():
     parser.add_argument("binary", type=Path)
     parser.add_argument("--s3", action="store_true", help="use the configured test S3 namespace")
     parser.add_argument("--snapshot-logs", type=int, default=16)
+    parser.add_argument("--restart-binary", type=Path,
+                        help="switch binaries after the whole cluster is stopped")
     args = parser.parse_args()
     binary = str(args.binary.resolve())
     env = os.environ.copy()
@@ -176,6 +178,8 @@ def main():
             for child in children.values():
                 child.kill()
                 child.wait(timeout=5)
+            if args.restart_binary:
+                binary = str(args.restart_binary.resolve())
             start(elected)
             deadline = time.monotonic() + 10
             while time.monotonic() < deadline:
@@ -200,6 +204,11 @@ def main():
             assert "integrity|ok" in sql("SELECT 'integrity|'||integrity_check FROM pragma_integrity_check;")
             if not args.s3:
                 assert "length|94" in sql("SELECT 'length|'||length(value) FROM items WHERE id=201;")
+            if args.restart_binary:
+                sql("INSERT INTO items VALUES(202,'after-upgrade');")
+                assert "verified|202|20503" in sql(
+                    "SELECT 'verified|'||count(*)||'|'||sum(id) FROM items;")
+                print("granatum: snapshot and SQL verified after binary switch")
             print(f"granatum: three-process Raft SQL, SIGKILL failover, whole-cluster restart and minority read gate passed ({'S3' if args.s3 else 'local'})")
         except BaseException:
             for log in logs:

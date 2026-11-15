@@ -306,6 +306,15 @@ fn records_and_receipts_survive_snapshot_and_restart() {
             runtime.block_on(state.commit_status(&first, &request_identity_for_test(&first), 1)).unwrap(),
             CommitStatus::Committed(receipt) if receipt.request_id == first.request_id
         ));
+        let mut alternate = record(0, 1, 1);
+        alternate.writer_epoch += 1;
+        let alternate = request(alternate);
+        assert_eq!(alternate.commit_lsn, first.commit_lsn);
+        assert_ne!(alternate.request_id, first.request_id);
+        assert!(matches!(
+            runtime.block_on(state.commit_status(&alternate, &identity, 1)).unwrap(),
+            CommitStatus::Absent { .. }
+        ));
         let mut wrong_stream = request_identity_for_test(&first);
         wrong_stream.db_id = "another-database".into();
         assert!(matches!(
