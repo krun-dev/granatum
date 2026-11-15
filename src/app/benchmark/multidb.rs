@@ -251,10 +251,12 @@ pub(super) fn run(backend: &str, root: &Path) -> Result<(), String> {
     let (ready, opened) = std::sync::mpsc::channel::<Result<(), String>>();
     let (warmed, ready_to_measure) = std::sync::mpsc::channel::<Result<(), String>>();
     let (last, arrived) = std::sync::mpsc::channel();
+    let validation = Arc::new(std::sync::Barrier::new(writers + 1));
     let mut workers = Vec::new();
     for slot in 0..writers {
         let (ready, warmed, last) = (ready.clone(), warmed.clone(), last.clone());
         let (warm, measure, manager) = (warm.clone(), measure.clone(), manager.clone());
+        let validation = validation.clone();
         let (backend, root) = (backend.to_owned(), root.to_owned());
         let workload = workload.clone();
         workers.push(std::thread::spawn(move || {
@@ -309,6 +311,9 @@ pub(super) fn run(backend: &str, root: &Path) -> Result<(), String> {
                 .unwrap_or(0);
             let rotations = session.maintenance.wal_rotations - before_rotations;
             last.send(()).map_err(|e| e.to_string())?;
+            // Fast writers must not validate whole databases while another
+            // writer is still contributing measured CPU / I/O / TOS counters.
+            validation.wait();
             if let Some(error) = error {
                 return Err(error);
             }
@@ -369,6 +374,7 @@ pub(super) fn run(backend: &str, root: &Path) -> Result<(), String> {
     let timing_after = crate::support::timing::snapshot();
     let after_cpu = crate::support::timing::process_usage();
     let after = region_stats(remote.as_ref(), regions)?;
+    validation.wait();
 
     let mut samples = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
     let mut seconds_counts = vec![0; seconds as usize + 1];
