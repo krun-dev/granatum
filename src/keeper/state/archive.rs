@@ -63,6 +63,9 @@ impl PersistentStateMachine {
             .database
             .begin_read()
             .map_err(|e| RpcError::Protocol(e.to_string()))?;
+        // The read transaction pins both the table roots and their payloads.
+        // Let apply proceed while we scan and copy the immutable prefix.
+        drop(state);
         let table = tx
             .open_table(JOURNAL_TABLE)
             .map_err(|e| RpcError::Protocol(e.to_string()))?;
@@ -72,29 +75,39 @@ impl PersistentStateMachine {
             .ok_or_else(|| RpcError::Protocol("journal sequence overflow".into()))?;
         let mut events = Vec::new();
         let mut bytes = 0usize;
-        for seq in first..=journal_state.region_seq {
-            let key = seq.to_be_bytes();
-            let row = table
-                .get(key.as_slice())
-                .map_err(|e| RpcError::Protocol(e.to_string()))?
-                .ok_or_else(|| RpcError::Protocol("Region journal has a hole".into()))?;
-            let length = FileRef::decode(row.value())
-                .map_err(RpcError::Protocol)?
-                .length as usize;
-            if !events.is_empty()
-                && (events.len() >= journal::MAX_EVENTS || bytes.saturating_add(length) > target)
-            {
-                break;
+        if first <= journal_state.region_seq {
+            let lower = first.to_be_bytes();
+            let upper = journal_state.region_seq.to_be_bytes();
+            let mut rows = table
+                .range(lower.as_slice()..=upper.as_slice())
+                .map_err(|e| RpcError::Protocol(e.to_string()))?;
+            for seq in first..=journal_state.region_seq {
+                let (key, value) = rows
+                    .next()
+                    .ok_or_else(|| RpcError::Protocol("Region journal has a hole".into()))?
+                    .map_err(|e| RpcError::Protocol(e.to_string()))?;
+                if key.value() != seq.to_be_bytes() {
+                    return Err(RpcError::Protocol("Region journal has a hole".into()));
+                }
+                let length = FileRef::decode(value.value())
+                    .map_err(RpcError::Protocol)?
+                    .length as usize;
+                if !events.is_empty()
+                    && (events.len() >= journal::MAX_EVENTS
+                        || bytes.saturating_add(length) > target)
+                {
+                    break;
+                }
+                bytes = bytes
+                    .checked_add(length)
+                    .ok_or_else(|| RpcError::Protocol("journal byte count overflow".into()))?;
+                events.push(
+                    self.database
+                        .files
+                        .read(value.value())
+                        .map_err(RpcError::Protocol)?,
+                );
             }
-            bytes = bytes
-                .checked_add(length)
-                .ok_or_else(|| RpcError::Protocol("journal byte count overflow".into()))?;
-            events.push(
-                self.database
-                    .files
-                    .read(row.value())
-                    .map_err(RpcError::Protocol)?,
-            );
         }
         Ok(JournalBatch {
             state: journal_state,

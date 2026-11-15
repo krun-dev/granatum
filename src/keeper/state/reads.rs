@@ -413,9 +413,7 @@ impl PersistentStateMachine {
         let head = self.load_head(&stream)?.ok_or(RpcError::StreamNotFound)?;
         validate_stream_placement(&head, &record.identity)?;
         let stream_key = encode_stream_key(&stream).map_err(RpcError::Protocol)?;
-        let request_key =
-            stream_request_key(&stream, request.request_id).map_err(RpcError::Protocol)?;
-        // Floor, request index and receipt must come from one redb snapshot:
+        // Floor and receipt must come from one redb snapshot:
         // otherwise GC could expose an old floor with an already-deleted
         // receipt and incorrectly report Absent for a committed request.
         let transaction = self
@@ -429,41 +427,12 @@ impl PersistentStateMachine {
             .get(stream_key.as_slice())
             .map_err(|error| RpcError::Protocol(format!("read receipt floor: {error}")))?
             .map_or(0, |value| value.value());
-        let requests = transaction
-            .open_table(REGION_REQUEST_TABLE)
-            .map_err(|error| RpcError::Protocol(format!("open request table: {error}")))?;
-        let commit_lsn = requests
-            .get(request_key.as_slice())
-            .map_err(|error| RpcError::Protocol(format!("read request index: {error}")))?
-            .map(|value| value.value());
-        if commit_lsn.is_some_and(|commit_lsn| commit_lsn <= floor) {
-            return Ok(CommitStatus::Expired {
-                receipt_floor_lsn: floor,
-            });
-        }
-        let receipt = if let Some(commit_lsn) = commit_lsn {
-            let receipts = transaction
-                .open_table(REGION_RECEIPT_TABLE)
-                .map_err(|error| RpcError::Protocol(format!("open receipt table: {error}")))?;
-            let receipt_key = stream_record_key(&stream, commit_lsn).map_err(RpcError::Protocol)?;
-            let bytes = receipts
-                .get(receipt_key.as_slice())
-                .map_err(|error| RpcError::Protocol(format!("read receipt: {error}")))?
-                .ok_or_else(|| {
-                    RpcError::Protocol(format!(
-                        "request index references missing receipt LSN {commit_lsn}"
-                    ))
-                })?;
-            let receipt: CommitReceipt = bincode::deserialize(bytes.value())
-                .map_err(|error| RpcError::Protocol(format!("decode receipt: {error}")))?;
-            if receipt.request_id != request.request_id || receipt.commit_lsn != commit_lsn {
-                return Err(RpcError::Protocol(
-                    "request index disagrees with receipt".into(),
-                ));
-            }
-            Some(receipt)
-        } else {
+        let receipt = if request.commit_lsn <= floor {
             None
+        } else {
+            Self::receipt_at(&transaction, &stream, request.commit_lsn)
+                .map_err(RpcError::Protocol)?
+                .filter(|receipt| receipt.request_id == request.request_id)
         };
         drop(state_guard);
         match receipt {

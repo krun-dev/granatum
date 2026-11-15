@@ -141,16 +141,23 @@ pub(super) fn archive_region(
         let mut current = start_upload(first, batch.state)?;
         for _ in 1..SEGMENTS_PER_TURN {
             let (current_bytes, cursor, upload) = current;
-            let (publishing, finished) = std::sync::mpsc::channel::<()>();
+            let (publishing, finished) = std::sync::mpsc::channel::<bool>();
             let region = region.as_ref();
             let namespace = &namespace;
             let successor = scope.spawn(move || {
+                let mut confirmed = false;
                 loop {
                     let state = handle.block_on(region.region_state.journal_state())?;
-                    if state.archived_seq >= cursor.archived_seq {
+                    if state.archived_seq > cursor.archived_seq {
                         break;
                     }
-                    if state.unarchived_bytes.saturating_sub(current_bytes) >= minimum as u64 {
+                    let published = state.archived_seq == cursor.archived_seq;
+                    let available = if published {
+                        state.unarchived_bytes
+                    } else {
+                        state.unarchived_bytes.saturating_sub(current_bytes)
+                    };
+                    if available >= minimum as u64 {
                         let input = handle
                             .block_on(region.region_state.journal_batch_after(
                                 region.journal_maintenance.batch_bytes,
@@ -162,11 +169,15 @@ pub(super) fn archive_region(
                             return start_upload(segment, cursor.clone()).map(Some);
                         }
                     }
-                    if !matches!(
-                        finished.recv_timeout(region.journal_maintenance.admission_poll),
-                        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-                    ) {
+                    if published || confirmed {
                         break;
+                    }
+                    // Confirm can release capacity just as the successor
+                    // becomes eligible. Recheck the new cursor before yielding.
+                    match finished.recv_timeout(region.journal_maintenance.admission_poll) {
+                        Ok(true) => confirmed = true,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                        Ok(false) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                     }
                 }
                 Ok(None)
@@ -176,7 +187,7 @@ pub(super) fn archive_region(
                 .map_err(|_| "archive upload panicked".to_string())
                 .and_then(|result| result)
                 .and_then(|segment| publish(service, region, handle, store, segment, None, mode));
-            drop(publishing);
+            let _ = publishing.send(published.is_ok());
             let next = successor
                 .join()
                 .map_err(|_| "archive preparation panicked")?;

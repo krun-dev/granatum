@@ -17,7 +17,6 @@ impl PersistentStateMachine {
                     .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?
             };
         }
-        let state_bytes = w!(bincode::serialize(state));
         let _timing = crate::support::timing::Timer::start(crate::support::timing::Phase::Apply);
         let _pin = self.database.files.pin();
         let mut transaction = w!(self.database.begin_write());
@@ -109,17 +108,10 @@ impl PersistentStateMachine {
         }
         if !changes.commits.is_empty() {
             let mut receipts = w!(transaction.open_table(REGION_RECEIPT_TABLE));
-            for ((stream, _), effect) in &changes.commits {
-                let key = w!(stream_record_key(stream, effect.commit_lsn));
+            for ((stream, lsn), effect) in &changes.commits {
+                let key = w!(stream_record_key(stream, *lsn));
                 let value = w!(bincode::serialize(&effect));
                 w!(receipts.insert(key.as_slice(), value.as_slice()));
-            }
-        }
-        if !changes.commits.is_empty() {
-            let mut requests = w!(transaction.open_table(REGION_REQUEST_TABLE));
-            for ((stream, request_id), effect) in &changes.commits {
-                let key = w!(stream_request_key(stream, *request_id));
-                w!(requests.insert(key.as_slice(), effect.commit_lsn));
             }
         }
         // Sealing and receipt-window advancement only publish logical GC
@@ -196,7 +188,6 @@ impl PersistentStateMachine {
                 let reference = w!(files.append(&bytes));
                 w!(table.insert(ARCHIVE_PROJECTION_KEY, reference.as_slice()));
             }
-            w!(table.insert(STATE_KEY, state_bytes.as_slice()));
         }
         drop(files);
         if !changes.commits.is_empty() {
@@ -270,52 +261,22 @@ impl PersistentStateMachine {
             .map_or(0, |value| value.value()))
     }
 
-    pub(super) fn lookup_receipt_for_apply(
-        &self,
+    pub(super) fn receipt_at(
+        transaction: &redb::ReadTransaction,
         stream: &StreamKeyV1,
-        request_id: RequestId,
-        log_id: LogId,
-    ) -> Result<Option<CommitReceipt>, StorageError<RaftTypeConfig>> {
-        let subject = ErrorSubject::Apply(log_id);
-        let request_key = stream_request_key(stream, request_id)
-            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?;
-        let transaction = self
-            .database
-            .begin_read()
-            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?;
-        let requests = transaction
-            .open_table(REGION_REQUEST_TABLE)
-            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?;
-        let Some(commit_lsn) = requests
-            .get(request_key.as_slice())
-            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?
-            .map(|value| value.value())
-        else {
+        commit_lsn: u64,
+    ) -> Result<Option<CommitReceipt>, String> {
+        let key = stream_record_key(stream, commit_lsn)?;
+        let table = transaction
+            .open_table(REGION_RECEIPT_TABLE)
+            .map_err(|e| e.to_string())?;
+        let Some(value) = table.get(key.as_slice()).map_err(|e| e.to_string())? else {
             return Ok(None);
         };
-        let receipts = transaction
-            .open_table(REGION_RECEIPT_TABLE)
-            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?;
-        let receipt_key = stream_record_key(stream, commit_lsn)
-            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?;
-        let bytes = receipts
-            .get(receipt_key.as_slice())
-            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?
-            .ok_or_else(|| {
-                storage_error(
-                    subject.clone(),
-                    ErrorVerb::Read,
-                    format!("request index references missing receipt LSN {commit_lsn}"),
-                )
-            })?;
-        let receipt: CommitReceipt = bincode::deserialize(bytes.value())
-            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?;
-        if receipt.request_id != request_id || receipt.commit_lsn != commit_lsn {
-            return Err(storage_error(
-                subject,
-                ErrorVerb::Read,
-                "request index disagrees with receipt",
-            ));
+        let receipt: CommitReceipt =
+            bincode::deserialize(value.value()).map_err(|e| format!("decode receipt: {e}"))?;
+        if receipt.commit_lsn != commit_lsn {
+            return Err("receipt LSN disagrees with its key".into());
         }
         Ok(Some(receipt))
     }
@@ -351,19 +312,32 @@ impl PersistentStateMachine {
         let stream = Self::validate_region_identity(region, &record.identity)?;
         let mut head = self.current_head_for_apply(changes, &stream, log_id)?;
         validate_stream_placement(&head, &record.identity)?;
-        if let Some(effect) = changes.commits.get(&(stream.clone(), request.request_id)) {
-            return if effect.request_digest == request.request_digest {
-                Ok(effect.clone())
-            } else {
-                Err(RpcError::RequestConflict.into())
+        // The WAL validator binds the request ID to this stream and LSN.
+        // Read receipts only for already-applied positions and check the ID:
+        // a different writer or WAL session can have proposed the same LSN.
+        if request.commit_lsn <= head.commit_lsn {
+            let key = (stream.clone(), request.commit_lsn);
+            let receipt = match changes.commits.get(&key) {
+                Some(receipt) => Some(receipt.clone()),
+                None => {
+                    let subject = ErrorSubject::Apply(log_id);
+                    let transaction = self
+                        .database
+                        .begin_read()
+                        .map_err(|e| storage_error(subject.clone(), ErrorVerb::Read, e))?;
+                    Self::receipt_at(&transaction, &stream, request.commit_lsn)
+                        .map_err(|e| storage_error(subject, ErrorVerb::Read, e))?
+                }
             };
-        }
-        if let Some(receipt) = self.lookup_receipt_for_apply(&stream, request.request_id, log_id)? {
-            return if receipt.request_digest == request.request_digest {
-                Ok(receipt)
-            } else {
-                Err(RpcError::RequestConflict.into())
-            };
+            if let Some(receipt) =
+                receipt.filter(|receipt| receipt.request_id == request.request_id)
+            {
+                return if receipt.request_digest == request.request_digest {
+                    Ok(receipt)
+                } else {
+                    Err(RpcError::RequestConflict.into())
+                };
+            }
         }
         if request.writer_epoch != head.writer_epoch {
             return Err(RpcError::Fenced {
@@ -413,7 +387,7 @@ impl PersistentStateMachine {
         changes.heads.insert(stream.clone(), head);
         changes
             .commits
-            .insert((stream.clone(), request.request_id), receipt.clone());
+            .insert((stream.clone(), request.commit_lsn), receipt.clone());
         if new_floor > old_floor {
             changes.receipt_floors.insert(stream.clone(), new_floor);
             changes.gc_receipts_through.insert(stream, new_floor);

@@ -6,8 +6,6 @@ pub(super) const REGION_RECORD_TABLE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("region_records_v20");
 pub(super) const REGION_RECEIPT_TABLE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("region_receipts_v20");
-pub(super) const REGION_REQUEST_TABLE: TableDefinition<&[u8], u64> =
-    TableDefinition::new("region_request_index_v20");
 pub(super) const DB_HEAD_TABLE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("db_heads_v20");
 pub(super) const DB_RECEIPT_FLOOR_TABLE: TableDefinition<&[u8], u64> =
@@ -22,7 +20,6 @@ pub(super) const PAGE_BASE_TABLE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("page_bases_v20");
 pub(super) const COMPACTION_PLAN_TABLE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("compaction_plans_v20");
-pub(super) const STATE_KEY: &str = "state";
 pub(super) const ARCHIVE_PROJECTION_KEY: &str = "pending_archive_projection";
 pub(super) const JOURNAL_GC_KEY: &str = "journal_gc_through";
 pub(super) const JOURNAL_LOCAL_BYTES_KEY: &str = "journal_local_bytes";

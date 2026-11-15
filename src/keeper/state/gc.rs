@@ -63,6 +63,16 @@ impl PersistentStateMachine {
                 return Ok(true);
             };
             let through = w!(decode_journal_counter(value.value()));
+            // This marker is written only when Raft confirms an archive.
+            // Snapshot installation replaces the Journal and clears the marker
+            // in the same transaction.
+            if through == 0 {
+                return Err(storage_error(
+                    subject.clone(),
+                    ErrorVerb::Write,
+                    "invalid journal prune marker",
+                ));
+            }
             let local_bytes = w!(table.get(JOURNAL_LOCAL_BYTES_KEY)).ok_or_else(|| {
                 storage_error(
                     subject.clone(),
@@ -71,24 +81,6 @@ impl PersistentStateMachine {
                 )
             })?;
             let local_bytes = w!(decode_journal_counter(local_bytes.value()));
-            let state = w!(table.get(STATE_KEY)).ok_or_else(|| {
-                storage_error(subject.clone(), ErrorVerb::Write, "Raft state missing")
-            })?;
-            let state = w!(decode_persistent_state(state.value()));
-            let GroupState::Region(region) = state.group else {
-                return Err(storage_error(
-                    subject.clone(),
-                    ErrorVerb::Write,
-                    "Meta group has a journal prune intent",
-                ));
-            };
-            if through == 0 || through > region.journal.archived_seq {
-                return Err(storage_error(
-                    subject.clone(),
-                    ErrorVerb::Write,
-                    "journal prune intent exceeds confirmed archive cursor",
-                ));
-            }
             (through, local_bytes)
         };
         let (keys, deleted_bytes, exhausted) = {
@@ -263,10 +255,8 @@ impl PersistentStateMachine {
                         exhausted = false;
                         break;
                     }
-                    let receipt: CommitReceipt = bincode::deserialize(value.value())
-                        .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
                     bytes = next_bytes;
-                    rows.push((key.value().to_vec(), receipt.request_id));
+                    rows.push(key.value().to_vec());
                 }
                 (rows, exhausted)
             };
@@ -274,20 +264,8 @@ impl PersistentStateMachine {
                 let mut receipts = transaction
                     .open_table(REGION_RECEIPT_TABLE)
                     .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
-                for (key, _) in &rows {
+                for key in &rows {
                     receipts
-                        .remove(key.as_slice())
-                        .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
-                }
-            }
-            {
-                let mut requests = transaction
-                    .open_table(REGION_REQUEST_TABLE)
-                    .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
-                for (_, request_id) in &rows {
-                    let key = stream_request_key(&stream, *request_id)
-                        .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
-                    requests
                         .remove(key.as_slice())
                         .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
                 }

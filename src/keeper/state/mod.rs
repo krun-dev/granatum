@@ -333,7 +333,7 @@ struct StateChanges {
     compaction_plans: BTreeMap<StreamKeyV1, Option<CompactionPlan>>,
     heads: BTreeMap<StreamKeyV1, ShardStateV1>,
     receipt_floors: BTreeMap<StreamKeyV1, u64>,
-    commits: BTreeMap<(StreamKeyV1, RequestId), CommitReceipt>,
+    commits: BTreeMap<(StreamKeyV1, u64), CommitReceipt>,
     gc_history_through: BTreeMap<StreamKeyV1, u64>,
     gc_receipts_through: BTreeMap<StreamKeyV1, u64>,
 }
@@ -455,18 +455,6 @@ struct StateMachineSnapshot {
     compaction_plans: Vec<(Vec<u8>, Vec<u8>)>,
     client_receipts: Vec<(Vec<u8>, Vec<u8>)>,
     archive_projection: Option<journal::ArchiveProjection>,
-}
-
-fn decode_persistent_state(bytes: &[u8]) -> Result<PersistentState, String> {
-    let state: PersistentState = bincode::deserialize(bytes).map_err(|error| {
-        format!("incompatible Raft state format; clear the pre-release store: {error}")
-    })?;
-    if state.magic != PERSISTENT_STATE_MAGIC
-        || state.format_version != STATE_MACHINE_SNAPSHOT_VERSION
-    {
-        return Err("incompatible Raft state format; clear the pre-release store".to_string());
-    }
-    Ok(state)
 }
 
 pub struct CompactionContext {
