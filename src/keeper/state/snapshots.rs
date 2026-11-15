@@ -491,9 +491,9 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
                 .get(head_key)
                 .and_then(|records| {
                     records
-                        .iter()
-                        .map(|validated| validated.record())
-                        .find(|record| record.commit_lsn == receipt.commit_lsn)
+                        .binary_search_by_key(&receipt.commit_lsn, |wal| wal.record().commit_lsn)
+                        .ok()
+                        .map(|index| records[index].record())
                 })
                 .ok_or_else(|| "snapshot receipt has no retained WAL record".to_string())?;
             if record.request_id != receipt.request_id
