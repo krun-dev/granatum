@@ -35,9 +35,12 @@ pub enum Phase {
     WalLogical,
     WalVerifyBases,
     WalIndexBases,
+    WriterRenewal,
+    WriterRenewalStreams,
+    WriterLeaseExpired,
 }
 #[cfg(feature = "benchmarks")]
-const PHASES: [&str; 33] = [
+const PHASES: [&str; 36] = [
     "rpc",
     "raft_wait",
     "raft_append",
@@ -71,6 +74,9 @@ const PHASES: [&str; 33] = [
     "wal_logical",
     "wal_verify_bases",
     "wal_index_bases",
+    "writer_renewal",
+    "writer_renewal_streams",
+    "writer_lease_expired",
 ];
 #[cfg(feature = "benchmarks")]
 struct Counter {
@@ -79,13 +85,13 @@ struct Counter {
     bytes: std::sync::atomic::AtomicU64,
 }
 #[cfg(feature = "benchmarks")]
-static COUNTERS: [Counter; 33] = [const {
+static COUNTERS: [Counter; PHASES.len()] = [const {
     Counter {
         calls: std::sync::atomic::AtomicU64::new(0),
         ns: std::sync::atomic::AtomicU64::new(0),
         bytes: std::sync::atomic::AtomicU64::new(0),
     }
-}; 33];
+}; PHASES.len()];
 pub struct Timer {
     #[cfg(feature = "benchmarks")]
     phase: Phase,
@@ -125,6 +131,14 @@ pub fn bytes(phase: Phase, size: usize) {
     COUNTERS[phase as usize]
         .bytes
         .fetch_add(size as u64, std::sync::atomic::Ordering::Relaxed);
+}
+#[inline]
+pub fn events(phase: Phase, count: usize) {
+    let _ = (phase, count);
+    #[cfg(feature = "benchmarks")]
+    COUNTERS[phase as usize]
+        .calls
+        .fetch_add(count as u64, std::sync::atomic::Ordering::Relaxed);
 }
 #[cfg(feature = "benchmarks")]
 #[derive(serde::Serialize)]

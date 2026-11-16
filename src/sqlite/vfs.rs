@@ -350,6 +350,7 @@ unsafe fn capture_commits(file: &mut RemoteFile) -> c_int {
         &captured.payload,
     ) {
         Ok(()) => {
+            super::durable_statement::confirm(runtime);
             file.wal_written_end = 0;
             crate::support::failpoint::crash("compute-after-keeper-commit");
             ffi::SQLITE_OK

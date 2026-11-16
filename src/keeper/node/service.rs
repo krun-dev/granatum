@@ -60,6 +60,7 @@ impl KeeperService {
             | RpcRequest::RaftAdmin { .. } => unreachable!(),
             RpcRequest::AppendCommit { request, .. }
             | RpcRequest::GetCommitStatus { request, .. } => request.region_id,
+            RpcRequest::RenewWriterSessions { region_id, .. } => *region_id,
             RpcRequest::CheckRequest { identity, .. }
             | RpcRequest::CompleteRequest { identity, .. }
             | RpcRequest::ExpireRequests { identity }
@@ -386,6 +387,14 @@ impl RegionService {
                 expected_epoch,
             } => {
                 self.writer_session(identity, owner, release, expected_epoch)
+                    .await
+            }
+            RpcRequest::RenewWriterSessions {
+                region_id,
+                incarnation,
+                sessions,
+            } => {
+                self.renew_writer_sessions(region_id, incarnation, sessions)
                     .await
             }
             RpcRequest::CheckRequest { identity, token } => {

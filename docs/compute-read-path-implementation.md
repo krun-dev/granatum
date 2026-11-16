@@ -148,7 +148,8 @@ python3 scripts/benchmark-read-path.py \
 - Compaction 在远端 anchor 读取期间遇到归档推进，且 Raft 明确拒绝过期计划时，最多重新取得上下文规划 8 次；未知提交结果不进入此重试。
 - WriterSession 接管时，在同一状态机更新中清除旧 owner 的持久 compaction plan；新 owner 从当前权威状态重新规划。旧 owner 的在途安装仍由 epoch 拒绝，避免接管后旧计划永久阻塞压实。
 - S3 私有缓冲 Range GET 保留 OpenDAL 临时错误分类，接收部分响应后断连会丢弃该次缓冲并按既有有界策略重试。权限错误保持永久失败，已交给流式调用方的数据不自动重试。
-- WriterSession 的 owner/epoch 经 Raft 持久化并进入归档事件。后台续租；新 Compute 接管提升 epoch。Compute 以请求发送时刻起算 4 秒有效期，Keeper 保留 5 秒，leader 换届对其他 owner 隔离 5 秒。使用包含休眠时间的 elapsed clock，不依赖 NTP 墙钟；仍要求两端 elapsed-clock 漂移不超过预留的 1 秒余量。会话过期时热 pager 也不能继续提供最新读；可经权威续租确认同一 owner/epoch 后恢复。长 SQL 在进度回调及返回边界检查会话。
+- WriterSession 的 owner/epoch 经 Raft 持久化并进入归档事件。Compute 在后台按 Region 批量续租，每批最多 256 库，同时最多处理 4 个 Region。Keeper 为每批共享两次 ReadIndex，逐库校验 owner/epoch。获取、释放和接管沿用原协议。ReadView 回收有独立线程。
+- Compute 以续租请求发送时刻起算 4 秒有效期，Keeper 保留 5 秒，leader 换届对其他 owner 隔离 5 秒。使用包含休眠时间的 elapsed clock，两端 elapsed-clock 漂移需低于 1 秒余量。新 SQL 和读结果检查本地会话，过期时立即拒绝，同一 owner/epoch 经后台确认后恢复。SQLite 成功且当前语句已收到匹配的持久提交回执时，直接返回该语句的提交结果。SQL 脚本的下一条语句重新建立自己的回执状态。
 - 接管以已提交 head 开始新的本地 WAL session，打开 SQLite 前丢弃旧 WAL/SHM；删除了启动下载和重放整个活跃 WAL 的路径。未知提交仍通过原有 request receipt 机制解析。
 - xFetch/xUnfetch 借用不可变 RAM 页，引用和元数据计入节点预算；不映射本地 anchor。通过 `GRANATUM_COMPUTE_MMAP_BYTES` 显式启用，基准默认仍为 0。
 - Compute 顺序预取使用每缓存池 2 个 worker、最多 8 个排队任务，并对编码/解码缓冲预留在途 credit。迟到响应只填充不可变缓存，不修改 MAIN。显式预热 drain 等待预取和 L2 写入完成。

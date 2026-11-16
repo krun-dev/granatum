@@ -448,6 +448,7 @@ impl Database {
         };
         let mut rows = Vec::new();
         let changes_before = unsafe { ffi::sqlite3_total_changes64(self.raw) };
+        let durable = crate::sqlite::durable_statement::Execution::begin(&self._runtime);
         loop {
             let rc = unsafe { ffi::sqlite3_step(raw) };
             if rc == ffi::SQLITE_DONE {
@@ -516,7 +517,9 @@ impl Database {
             rows.push(row);
         }
 
-        self._runtime.check_session()?;
+        if !durable.confirmed() {
+            self._runtime.check_session()?;
+        }
         let changed_rows = unsafe { ffi::sqlite3_total_changes64(self.raw) } - changes_before;
         Ok(QueryResult {
             cols,

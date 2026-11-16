@@ -485,6 +485,11 @@ impl Database {
             authorization: Box::new(AuthorizationState::new(raw)),
             limits_enabled: false,
         };
+        check(
+            raw,
+            unsafe { super::durable_statement::install(raw, &runtime) },
+            "install durable statement tracking",
+        )?;
         // Concurrent connections may contend while their first PRAGMA opens the WAL.
         check(
             raw,
@@ -783,6 +788,7 @@ impl Database {
             unsafe extern "C" fn(*mut c_void, c_int, *mut *mut c_char, *mut *mut c_char) -> c_int,
         >,
     ) -> Result<(), String> {
+        let durable = super::durable_statement::Execution::begin(&self._runtime);
         let mut error = ptr::null_mut();
         let rc = unsafe {
             ffi::sqlite3_exec(
@@ -794,7 +800,9 @@ impl Database {
             )
         };
         if rc == ffi::SQLITE_OK {
-            self._runtime.check_session()?;
+            if !durable.confirmed() {
+                self._runtime.check_session()?;
+            }
             return Ok(());
         }
         let message = if error.is_null() {
