@@ -10,10 +10,28 @@ const POLL: Duration = Duration::from_millis(50);
 const RPC_TIMEOUT: Duration = Duration::from_millis(250);
 const RENEW_WORKERS: usize = 4;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct RegionKey {
+    routing_client: usize,
+    region_id: u64,
+    incarnation: u64,
+}
+
+impl From<&KeeperConnection> for RegionKey {
+    fn from(connection: &KeeperConnection) -> Self {
+        // for_region creates separate wrappers over the same cluster routing client.
+        Self {
+            routing_client: Arc::as_ptr(&connection.client) as usize,
+            region_id: connection.region_id,
+            incarnation: connection.shard_incarnation,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Queue {
     sessions: Vec<Weak<Renewal>>,
-    active_regions: BTreeSet<usize>,
+    active_regions: BTreeSet<RegionKey>,
 }
 
 #[derive(Default)]
@@ -55,9 +73,8 @@ pub(super) fn register(session: &Arc<Renewal>) -> Result<(), String> {
 }
 
 impl Renewal {
-    fn region(&self) -> usize {
-        // Each shared KeeperConnection is scoped to one cluster, Region and incarnation.
-        Arc::as_ptr(&self.connection) as usize
+    fn region(&self) -> RegionKey {
+        RegionKey::from(self.connection.as_ref())
     }
 
     fn active(&self) -> bool {

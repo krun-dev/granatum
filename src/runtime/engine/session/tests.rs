@@ -21,6 +21,14 @@ fn expired_compute_cannot_read_hot_pages_and_takeover_starts_at_lazy_head() {
     let old_epoch = a.lock_state().writer_epoch;
     let old_head = a.lock_state().commit_lsn;
     let connection = a._keeper_connection.clone();
+    let mut other_db = identity.clone();
+    other_db.db_id.push_str("-other");
+    let wrapper = connection.for_region(&other_db).unwrap();
+    assert!(!Arc::ptr_eq(&connection, &wrapper));
+    assert_eq!(
+        scheduler::RegionKey::from(connection.as_ref()),
+        scheduler::RegionKey::from(wrapper.as_ref()),
+    );
     // Stop renewal without releasing ownership, as a suspended Compute.
     a.session
         .as_ref()
