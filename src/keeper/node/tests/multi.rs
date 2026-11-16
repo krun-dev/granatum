@@ -223,12 +223,26 @@ fn remote_sql_keeps_its_connection_across_leader_change() {
     drop(hosts[previous].take());
     leader(&hosts, group());
     leader(&hosts, second_group);
+    // A new Raft leader and a valid local writer lease are distinct. Wait for
+    // background renewal with a read-only probe before issuing a new write.
+    let query_after_renewal = |db: &crate::sqlite::connection::Database, sql: &str| {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            match db.query_text(sql) {
+                Err(error) if error == "WriterSession lease expired" && Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                result => break result.unwrap(),
+            }
+        }
+    };
     assert_eq!(
-        second_db
-            .query_text("SELECT value FROM isolated")
-            .unwrap()
-            .as_deref(),
+        query_after_renewal(&second_db, "SELECT value FROM isolated").as_deref(),
         Some("second-region")
+    );
+    assert_eq!(
+        query_after_renewal(&db, "SELECT count(*) FROM items").as_deref(),
+        Some("1")
     );
     let replay = db.execute_request(&request).unwrap();
     assert!(replay.replayed);
