@@ -185,7 +185,7 @@ sequenceDiagram
     end
 ```
 
-默认积压达到 64 MiB 或等待 10 秒即触发归档；实际批次目标另由 `GRANATUM_ARCHIVE_BATCH_BYTES` 配置，默认 64 MiB，单个事件不拆分。节点调度器最多同时处理两个 leader Region。在同一 Region 内，下一段的构建和上传可以与当前段交叠，Decide、发布和 Confirm 保持顺序。详见[归档与容量释放](write-path.md#2-异步归档容量释放与内存回收)。手动与后台归档共用协议和发布锁。崩溃后优先接续已决定的 pending 内容，不另造不同决定覆盖它。
+默认积压达到 32 MiB 或等待 10 秒即触发归档；实际批次目标另由 `GRANATUM_ARCHIVE_BATCH_BYTES` 配置，默认 64 MiB，单个事件不拆分。节点调度器最多同时处理两个 leader Region。在同一 Region 内，下一段的构建和上传可以与当前段交叠，Decide、发布和 Confirm 保持顺序。详见[归档与容量释放](write-path.md#2-异步归档容量释放与内存回收)。手动与后台归档共用协议和发布锁。崩溃后优先接续已决定的 pending 内容，不另造不同决定覆盖它。
 
 `ConfirmArchiveCommit` 已释放这批 Journal 的额度；**归档线程不再执行恢复下载、回放或快照上传**。确认后把现有事件缓冲移交到每 Region 有界队列，无需整批复制。队列默认 64 MiB，可设为 0；满时丢弃交接缓存，由恢复线程稍后从不可变归档读取，不能反向阻塞归档。队列预算不包含恢复线程正在处理的一批或状态投影，不能当作整个进程 RSS 上限。
 
