@@ -32,6 +32,7 @@ impl RpcHandler for LoopbackHandler {
             }
             RpcRequest::AppendCommit { request, .. } => {
                 Ok(RpcResponse::CommitReceipt(CommitReceipt {
+                    region_seq: 1,
                     region_id: request.region_id,
                     commit_lsn: request.commit_lsn,
                     request_id: request.request_id,
@@ -42,6 +43,7 @@ impl RpcHandler for LoopbackHandler {
             }
             RpcRequest::GetCommitStatus { request, .. } => Ok(RpcResponse::CommitStatus(
                 CommitStatus::Committed(CommitReceipt {
+                    region_seq: 1,
                     region_id: request.region_id,
                     commit_lsn: request.commit_lsn,
                     request_id: request.request_id,

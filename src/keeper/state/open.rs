@@ -51,6 +51,9 @@ impl PersistentStateMachine {
         transaction
             .open_table(CLIENT_RECEIPT_TABLE)
             .map_err(|e| e.to_string())?;
+        transaction
+            .open_table(PAGE_ANCHOR_TABLE)
+            .map_err(|e| e.to_string())?;
         let initial_heads = match &mut state.group {
             GroupState::Region(region) => std::mem::take(&mut region.streams),
             GroupState::Meta { .. } => BTreeMap::new(),
@@ -193,7 +196,6 @@ impl PersistentStateMachine {
             match &state.group {
                 GroupState::Region(region)
                     if region.journal.unarchived_bytes <= journal::MAX_UNARCHIVED_JOURNAL_BYTES
-                        && region.journal.unarchived_bytes <= local
                         && through
                             .is_none_or(|cut| cut > 0 && cut <= region.journal.archived_seq) => {}
                 GroupState::Meta { .. } if local == 0 && through.is_none() => {}

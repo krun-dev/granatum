@@ -245,7 +245,24 @@ impl PersistentStateMachine {
                                 .map_err(RpcError::Protocol)?;
                             let block = crate::model::page_codec::PageBlock::parse(&bytes)
                                 .map_err(RpcError::Protocol)?;
-                            let page = block.decode().map_err(RpcError::Protocol)?;
+                            let base = if block.base_seq == 0 {
+                                None
+                            } else {
+                                let bytes = self
+                                    .anchor_on(
+                                        &transaction,
+                                        block.base_seq,
+                                        page_no,
+                                        stream.digest(),
+                                    )
+                                    .map_err(RpcError::Protocol)?;
+                                Some(
+                                    crate::model::page_codec::PageBlock::parse(&bytes)
+                                        .and_then(|b| b.decode_image())
+                                        .map_err(RpcError::Protocol)?,
+                                )
+                            };
+                            let page = block.decode(base.as_deref()).map_err(RpcError::Protocol)?;
                             Some(PageLookup::Found { page, source_lsn })
                         }
                         None => None,

@@ -55,18 +55,33 @@ impl PersistentStateMachine {
                 }
             }
         }
+        let mut event_refs = BTreeMap::new();
         if !changes.events.is_empty() {
             let mut journal = w!(transaction.open_table(JOURNAL_TABLE));
             let mut records = w!(transaction.open_table(REGION_RECORD_TABLE));
             for (seq, event) in &changes.events {
                 let key = seq.to_be_bytes();
                 let reference = w!(files.append_shared(event.bytes.clone()));
+                event_refs.insert(*seq, reference);
                 if let Some((record_key, offset)) = &event.record {
                     let shared = w!(w!(FileRef::decode(&reference))
                         .slice(*offset as u64, (event.bytes.len() - offset) as u64));
                     w!(records.insert(record_key.as_slice(), shared.as_slice()));
                 }
                 w!(journal.insert(key.as_slice(), reference.as_slice()));
+            }
+        }
+        if !changes.anchors.is_empty() {
+            let mut table = w!(transaction.open_table(PAGE_ANCHOR_TABLE));
+            for (key, change) in &changes.anchors {
+                let event = event_refs.get(&change.seq).expect("published base event");
+                let reference = w!(w!(FileRef::decode(event)).slice(change.offset, change.length));
+                let row = anchors::Anchor {
+                    stream: change.stream,
+                    reference: reference.to_vec(),
+                };
+                let bytes = w!(bincode::serialize(&row));
+                w!(table.insert(key.as_slice(), bytes.as_slice()));
             }
         }
         if !changes.archive_extents.is_empty() {
@@ -155,6 +170,11 @@ impl PersistentStateMachine {
         }
         {
             let mut table = w!(transaction.open_table(STATE_TABLE));
+            if let GroupState::Region(region) = &state.group {
+                let watermark = region.journal.archived_seq.to_be_bytes();
+                w!(table.insert(ANCHOR_WATERMARK_KEY, watermark.as_slice()));
+            }
+
             if !changes.events.is_empty() {
                 let current = {
                     let value = w!(table.get(JOURNAL_LOCAL_BYTES_KEY)).ok_or_else(|| {
@@ -385,10 +405,16 @@ impl PersistentStateMachine {
             )
             .map_err(RpcError::Rejected)?;
         }
-        validated.validate_pages().map_err(RpcError::Protocol)?;
+        let seq = region
+            .journal
+            .region_seq
+            .checked_add(1)
+            .ok_or_else(|| RpcError::Protocol("Region sequence overflow".into()))?;
+        self.validate_commit_pages(&validated, seq, changes)?;
         head.apply_validated_commit(&validated)
             .map_err(RpcError::Rejected)?;
         let receipt = CommitReceipt {
+            region_seq: seq,
             region_id: request.region_id,
             commit_lsn: request.commit_lsn,
             request_id: request.request_id,
@@ -402,6 +428,15 @@ impl PersistentStateMachine {
         };
         let new_floor = request.commit_lsn.saturating_sub(RECEIPT_RETENTION_LSNS);
         append_journal_commit(region, changes, &validated, &stream)?;
+        Self::stage_commit_anchors(&validated, seq, changes)?;
+        crate::support::timing::bytes(
+            crate::support::timing::Phase::WalWire,
+            validated.encoded().len(),
+        );
+        crate::support::timing::bytes(
+            crate::support::timing::Phase::WalLogical,
+            record.frames.len() * record.page_size as usize,
+        );
         if let Some(token) = &record.client_request {
             let receipt = crate::model::request::receipt_for(
                 &record.identity,

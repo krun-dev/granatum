@@ -208,6 +208,7 @@ fn decoded_commit_checks_transport_digest_and_all_wal_identity_fields() {
 
 fn receipt(request: &AppendCommitRequest, leader: NodeId) -> CommitReceipt {
     CommitReceipt {
+        region_seq: 1,
         region_id: request.region_id,
         commit_lsn: request.commit_lsn,
         request_id: request.request_id,

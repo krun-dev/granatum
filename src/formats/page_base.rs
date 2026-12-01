@@ -107,7 +107,7 @@ impl ChunkRef {
             let block = crate::model::page_codec::PageBlock::parse(
                 cursor.blob(PAGE_BYTES + crate::model::page_codec::HEADER_BYTES)?,
             )?;
-            if block.page_size != PAGE_BYTES {
+            if block.page_size != PAGE_BYTES || block.base_seq != 0 {
                 return Err("Page Base requires complete page images".into());
             }
             blocks.push(block);
