@@ -1596,7 +1596,8 @@ fn journal_cumulative_archived_bytes_can_exceed_backlog_budget() {
         .enable_all()
         .build()
         .unwrap();
-    let template = crate::model::protocol::tests::record_with_page_size(0, 1, 1, 65536);
+    use crate::model::protocol::tests::{randomize_record, record_with_page_size};
+    let template = randomize_record(record_with_page_size(0, 1, 1, 65536));
     let identity = template.identity.clone();
     let mut state = PersistentStateMachine::create(
         Arc::new(LocalStore::open(&path).unwrap()),
@@ -1635,7 +1636,6 @@ fn journal_cumulative_archived_bytes_can_exceed_backlog_budget() {
             record.assign_request_identity().unwrap();
             head = record.digest().unwrap();
             let commit = request(record);
-            total += commit.command.len() as u64;
             entries.push(entry(index, RaftAppRequest::Commit { request: commit }));
             index += 1;
             lsn += 1;
@@ -1652,6 +1652,12 @@ fn journal_cumulative_archived_bytes_can_exceed_backlog_budget() {
             );
         }
         let batch = runtime.block_on(state.journal_batch()).unwrap();
+        assert!(batch.exhausted);
+        total += batch
+            .events
+            .iter()
+            .map(|event| event.len() as u64)
+            .sum::<u64>();
         let bytes = journal_archive_command(&batch);
         let decision = crate::model::objects::digest(&bytes);
         runtime
@@ -1681,7 +1687,7 @@ fn journal_cumulative_archived_bytes_can_exceed_backlog_budget() {
         );
         assert_eq!(state.journal_local_bytes().unwrap(), 0);
         eprintln!(
-            "journal round {}: cumulative WAL {} bytes, local Journal 0",
+            "journal round {}: cumulative archived Journal {} bytes, local Journal 0",
             round + 1,
             total
         );
