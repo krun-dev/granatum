@@ -73,6 +73,63 @@ fn archive_pressure_waits_without_proposing_then_commits_the_original_request() 
 }
 
 #[test]
+fn full_journal_returns_original_receipts_inside_a_mixed_batch() {
+    let root = test_root();
+    let id = identity();
+    let host = KeeperHost::start(
+        &root,
+        "keeper-node-test".into(),
+        id.clone(),
+        KeeperInitialization::New,
+    )
+    .unwrap();
+    initialize_indexed_stream(&host, &id);
+    let committed = commit_request(&id, 0, 1, 1);
+    let receipt = TcpKeeperTransport::default()
+        .append_commit(host.endpoint(), &committed)
+        .unwrap();
+    let absent = commit_request(&id, 1, 1, 2);
+    let region = host.service.region(id.storage_shard_id).unwrap();
+    let writes = region.client_writes.load(Ordering::Relaxed);
+    host.service.handle.block_on(async {
+        region
+            .region_state
+            .set_journal_backlog_for_test(region.journal_maintenance.backlog_bytes)
+            .await;
+        let response = region
+            .write_region_until(
+                RaftAppRequest::CommitBatch {
+                    requests: vec![absent.clone(), committed],
+                },
+                tokio::time::Instant::now() + Duration::from_millis(80),
+            )
+            .await
+            .unwrap();
+        let RaftAppResponse::CommitBatch(results) = response else {
+            panic!("expected individual results")
+        };
+        assert_eq!(results.len(), 2);
+        assert!(matches!(
+            results[0],
+            Err(RpcError::ArchiveBackpressure { .. })
+        ));
+        assert_eq!(results[1].as_ref().unwrap(), &receipt);
+        assert!(matches!(
+            region
+                .region_state
+                .commit_status(&absent, &id, 1)
+                .await
+                .unwrap(),
+            CommitStatus::Absent { .. }
+        ));
+    });
+    assert_eq!(region.client_writes.load(Ordering::Relaxed), writes);
+    drop(region);
+    drop(host);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn archive_admission_timeout_and_cancellation_do_not_submit_a_commit() {
     let root = test_root();
     let id = identity();

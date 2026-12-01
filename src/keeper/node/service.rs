@@ -1,6 +1,6 @@
 //! RPC routing, linearizable reads and Region command dispatch.
 use super::*;
-use crate::keeper::client::{AppendCommitRequest, CommitStatus};
+use crate::keeper::client::{AppendCommitRequest, CommitReceipt, CommitStatus};
 use crate::model::protocol::WalTxnRecordV1;
 impl KeeperService {
     pub(super) fn region(&self, region_id: u64) -> Result<Arc<RegionService>, RpcError> {
@@ -128,6 +128,30 @@ impl RegionService {
         self.write_region_with_required(request, required, deadline)
             .await
     }
+    async fn receipt_during_admission(
+        &self,
+        request: &AppendCommitRequest,
+        term: u64,
+    ) -> Result<Option<CommitReceipt>, RpcError> {
+        let identity =
+            WalTxnRecordV1::encoded_identity(&request.command).map_err(RpcError::Protocol)?;
+        match self
+            .region_state
+            .commit_status(request, &identity, term)
+            .await?
+        {
+            CommitStatus::Committed(mut receipt) => {
+                receipt.leader_id = self.node_id;
+                receipt.term = term.max(1);
+                Ok(Some(receipt))
+            }
+            CommitStatus::Absent { .. } => Ok(None),
+            CommitStatus::Expired { .. } | CommitStatus::Unknown => Err(RpcError::OutcomeUnknown(
+                "cannot establish original commit outcome during archive admission".into(),
+            )),
+        }
+    }
+
     async fn write_region_with_required(
         &self,
         request: RaftAppRequest,
@@ -171,35 +195,39 @@ impl RegionService {
                         let term = self.region_raft.metrics().borrow_watched().current_term;
                         match &request {
                             RaftAppRequest::Commit { request } => {
-                                let identity = WalTxnRecordV1::encoded_identity(&request.command)
-                                    .map_err(RpcError::Protocol)?;
-                                match self.region_state.commit_status(request, &identity, term).await? {
-                                    CommitStatus::Committed(mut receipt) => {
-                                        receipt.leader_id = self.node_id;
-                                        receipt.term = term.max(1);
-                                        return Ok(RaftAppResponse::Commit(Ok(receipt)));
-                                    }
-                                    CommitStatus::Expired { .. } | CommitStatus::Unknown => return Err(RpcError::OutcomeUnknown(
-                                        "cannot establish original commit outcome during archive admission".into())),
-                                    CommitStatus::Absent { .. } => {}
+                                if let Some(receipt) =
+                                    self.receipt_during_admission(request, term).await?
+                                {
+                                    return Ok(RaftAppResponse::Commit(Ok(receipt)));
                                 }
                             }
-                            // A batch under admission pressure resolves per request:
-                            // an already-committed entry returns its receipt;
-                            // absent entries keep waiting with the batch.
-                            RaftAppRequest::CommitBatch { requests } if requests.len() == 1 => {
-                                let request = &requests[0];
-                                let identity = WalTxnRecordV1::encoded_identity(&request.command)
-                                    .map_err(RpcError::Protocol)?;
-                                match self.region_state.commit_status(request, &identity, term).await? {
-                                    CommitStatus::Committed(mut receipt) => {
-                                        receipt.leader_id = self.node_id;
-                                        receipt.term = term.max(1);
-                                        return Ok(RaftAppResponse::CommitBatch(vec![Ok(receipt)]));
-                                    }
-                                    CommitStatus::Expired { .. } | CommitStatus::Unknown => return Err(RpcError::OutcomeUnknown(
-                                        "cannot establish original commit outcome during archive admission".into())),
-                                    CommitStatus::Absent { .. } => {}
+                            RaftAppRequest::CommitBatch { requests } => {
+                                // A retried request may share this new FIFO batch with fresh writes.
+                                // Preserve each known outcome; the flush loop can retry absent entries.
+                                let mut resolved = false;
+                                let mut replies = Vec::with_capacity(requests.len());
+                                for request in requests {
+                                    let reply =
+                                        match self.receipt_during_admission(request, term).await {
+                                            Ok(None) => Err(RpcError::ArchiveBackpressure {
+                                                unarchived_bytes: journal.unarchived_bytes,
+                                                attempted_bytes: request.command.len() as u64
+                                                    + 1024,
+                                                limit_bytes: limit,
+                                            }),
+                                            Ok(Some(receipt)) => {
+                                                resolved = true;
+                                                Ok(receipt)
+                                            }
+                                            Err(error) => {
+                                                resolved = true;
+                                                Err(error)
+                                            }
+                                        };
+                                    replies.push(reply);
+                                }
+                                if resolved {
+                                    return Ok(RaftAppResponse::CommitBatch(replies));
                                 }
                             }
                             _ => {}
