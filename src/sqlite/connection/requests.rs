@@ -279,7 +279,7 @@ impl Database {
                     self.raw,
                     sql.as_ptr(),
                     -1,
-                    ffi::SQLITE_PREPARE_NO_VTAB as u32,
+                    ffi::SQLITE_PREPARE_NO_VTAB,
                     &mut raw,
                     &mut tail,
                 )
