@@ -301,3 +301,28 @@ fn handle_connection(mut stream: TcpStream, handler: Arc<dyn RpcHandler>) {
         }
     }
 }
+
+#[cfg(test)]
+mod pool_tests {
+    use super::*;
+
+    #[test]
+    fn remote_compute_keeps_a_second_wave_reusable_and_bounds_idle_fds() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (_peer, _) = listener.accept().unwrap();
+        let transport = TcpKeeperTransport::for_remote_compute();
+        let pool = &transport.rpc_client().pool;
+        for _ in 0..64 {
+            pool.put("keeper", stream.try_clone().unwrap());
+        }
+        for _ in 0..64 {
+            assert!(pool.take("keeper").is_some());
+        }
+        for _ in 0..140 {
+            pool.put("keeper", stream.try_clone().unwrap());
+        }
+        assert_eq!(pool.idle.lock().unwrap().len(), 128);
+        assert_eq!(TcpKeeperTransport::default().rpc_client().pool.max_idle, 32);
+    }
+}

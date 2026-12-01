@@ -562,7 +562,8 @@ impl TcpKeeperTransport {
         Self {
             client: RpcClient {
                 pool: Arc::new(transport::ConnectionPool::new(MAX_IDLE)),
-                ..RpcClient::default()
+                timeout: DEFAULT_RPC_TIMEOUT,
+                router: None,
             },
         }
     }
