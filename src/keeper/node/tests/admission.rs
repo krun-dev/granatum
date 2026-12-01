@@ -73,6 +73,63 @@ fn archive_pressure_waits_without_proposing_then_commits_the_original_request() 
 }
 
 #[test]
+fn full_journal_returns_original_receipts_inside_a_mixed_batch() {
+    let root = test_root();
+    let id = identity();
+    let host = KeeperHost::start(
+        &root,
+        "keeper-node-test".into(),
+        id.clone(),
+        KeeperInitialization::New,
+    )
+    .unwrap();
+    initialize_indexed_stream(&host, &id);
+    let committed = commit_request(&id, 0, 1, 1);
+    let receipt = TcpKeeperTransport::default()
+        .append_commit(host.endpoint(), &committed)
+        .unwrap();
+    let absent = commit_request(&id, 1, 1, 2);
+    let region = host.service.region(id.storage_shard_id).unwrap();
+    let writes = region.client_writes.load(Ordering::Relaxed);
+    host.service.handle.block_on(async {
+        region
+            .region_state
+            .set_journal_backlog_for_test(region.journal_maintenance.backlog_bytes)
+            .await;
+        let response = region
+            .write_region_until(
+                RaftAppRequest::CommitBatch {
+                    requests: vec![absent.clone(), committed],
+                },
+                tokio::time::Instant::now() + Duration::from_millis(80),
+            )
+            .await
+            .unwrap();
+        let RaftAppResponse::CommitBatch(results) = response else {
+            panic!("expected individual results")
+        };
+        assert_eq!(results.len(), 2);
+        assert!(matches!(
+            results[0],
+            Err(RpcError::ArchiveBackpressure { .. })
+        ));
+        assert_eq!(results[1].as_ref().unwrap(), &receipt);
+        assert!(matches!(
+            region
+                .region_state
+                .commit_status(&absent, &id, 1)
+                .await
+                .unwrap(),
+            CommitStatus::Absent { .. }
+        ));
+    });
+    assert_eq!(region.client_writes.load(Ordering::Relaxed), writes);
+    drop(region);
+    drop(host);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn archive_admission_timeout_and_cancellation_do_not_submit_a_commit() {
     let root = test_root();
     let id = identity();
@@ -519,14 +576,16 @@ fn successor_upload_survives_predecessor_publication_retry() {
                     .starts_with("00000000000000000001-");
                 if first {
                     let (lock, changed) = &self.gate;
-                    let _ = changed
-                        .wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(15), |open| {
-                            !*open
-                        })
-                        .unwrap();
+                    drop(
+                        changed
+                            .wait_while(lock.lock().unwrap(), |open| !*open)
+                            .unwrap(),
+                    );
                 }
                 self.store.put_immutable(key, bytes)?;
-                self.uploads.send(key.into()).unwrap();
+                if !first {
+                    self.uploads.send(key.into()).unwrap();
+                }
                 return Ok(());
             }
             if key.ends_with(".commit") && self.fail_publication.swap(false, Ordering::Relaxed) {
@@ -601,22 +660,21 @@ fn successor_upload_survives_predecessor_publication_retry() {
                 archive::ArchiveMode::Pipeline,
             )
         });
-        let successor = started.recv_timeout(Duration::from_secs(5));
-        let during = host.journal_state(id.storage_shard_id).unwrap();
-        let unpublished = store
-            .store
-            .read_optional(
-                &namespace.commit_key(1).unwrap(),
-                crate::formats::journal::MAX_COMMIT_BYTES,
-            )
-            .unwrap()
-            .is_none();
+        // Debug CI builds and hashes two large Segments before reporting the
+        // successor. Keep the predecessor gated until the observer releases it.
+        let successor = started.recv_timeout(Duration::from_secs(60));
+        let during = host.journal_state(id.storage_shard_id);
+        let unpublished = store.store.read_optional(
+            &namespace.commit_key(1).unwrap(),
+            crate::formats::journal::MAX_COMMIT_BYTES,
+        );
         *store.gate.0.lock().unwrap() = true;
         store.gate.1.notify_all();
         let error = worker.join().unwrap().unwrap_err();
         let successor = successor.expect("the next upload must finish while the first is blocked");
+        let during = during.unwrap();
         assert_eq!(during.archived_seq, 0);
-        assert!(unpublished);
+        assert!(unpublished.unwrap().is_none());
         assert_eq!(error, "test archive publication unavailable");
         let pending = host.journal_state(id.storage_shard_id).unwrap();
         assert!(pending.pending.is_some());

@@ -7,13 +7,14 @@ use std::sync::Mutex;
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
-const MAX_IDLE: usize = 32;
+const DEFAULT_MAX_IDLE: usize = 32;
 const DEFAULT_MAX_CONNECTIONS: usize = 128;
 const MAX_CONNECTIONS_ENV: &str = "GRANATUM_KEEPER_RPC_MAX_CONNECTIONS";
 const IDLE_LIFETIME: Duration = Duration::from_secs(15);
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct ConnectionPool {
+    max_idle: usize,
     idle: Mutex<VecDeque<(String, Instant, TcpStream)>>,
     calls: AtomicU64,
     connects: AtomicU64,
@@ -34,7 +35,23 @@ impl RpcClient {
         }
     }
 }
+impl Default for ConnectionPool {
+    fn default() -> Self {
+        Self::new(DEFAULT_MAX_IDLE)
+    }
+}
+
 impl ConnectionPool {
+    pub(super) fn new(max_idle: usize) -> Self {
+        Self {
+            max_idle,
+            idle: Mutex::default(),
+            calls: AtomicU64::new(0),
+            connects: AtomicU64::new(0),
+            reused: AtomicU64::new(0),
+        }
+    }
+
     fn take(&self, endpoint: &str) -> Option<TcpStream> {
         let mut pool = self.idle.lock().unwrap_or_else(|e| e.into_inner());
         pool.retain(|(_, used, _)| used.elapsed() < IDLE_LIFETIME);
@@ -43,7 +60,7 @@ impl ConnectionPool {
     }
     pub(super) fn put(&self, endpoint: &str, stream: TcpStream) {
         let mut pool = self.idle.lock().unwrap_or_else(|e| e.into_inner());
-        while pool.len() >= MAX_IDLE {
+        while pool.len() >= self.max_idle {
             pool.pop_front();
         }
         pool.push_back((endpoint.to_string(), Instant::now(), stream));
@@ -282,5 +299,30 @@ fn handle_connection(mut stream: TcpStream, handler: Arc<dyn RpcHandler>) {
         if written.is_err() {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod pool_tests {
+    use super::*;
+
+    #[test]
+    fn remote_compute_keeps_a_second_wave_reusable_and_bounds_idle_fds() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (_peer, _) = listener.accept().unwrap();
+        let transport = TcpKeeperTransport::for_remote_compute();
+        let pool = &transport.rpc_client().pool;
+        for _ in 0..64 {
+            pool.put("keeper", stream.try_clone().unwrap());
+        }
+        for _ in 0..64 {
+            assert!(pool.take("keeper").is_some());
+        }
+        for _ in 0..140 {
+            pool.put("keeper", stream.try_clone().unwrap());
+        }
+        assert_eq!(pool.idle.lock().unwrap().len(), 128);
+        assert_eq!(TcpKeeperTransport::default().rpc_client().pool.max_idle, 32);
     }
 }

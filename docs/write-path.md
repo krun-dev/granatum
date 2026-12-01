@@ -69,7 +69,8 @@ UPDATE 等语句需要的旧页由 SQLite pager 和当前会话 WAL 提供。MAI
 
 1. SQLite 使用 4 KiB 页、WAL 和 `synchronous=FULL`。本地 WAL 的 `xWrite` 保留 SQLite 的普通文件行为。持有 WAL 写锁的提交 `xSync` 捕获新增尾部，检查 salt、帧校验链和提交边界，并处理 FULL 的对齐填充。该回调以 Keeper 的持久确认为同步屏障，本地 WAL 作为可重建暂存。 [VFS](../src/sqlite/vfs.rs)
 2. Compute 用当前 writer epoch、WAL generation、`previous_lsn` 和下一条 `commit_lsn` 构造请求。每个改动页编码成可独立解码的完整页块。LZ4 更小时保留压缩字节，否则保留原始页，附带编码和还原页的校验。Raft 和 Journal 携带这一编码，Page Base 复用同一页 codec。更新几字节也可能产生一个或多个完整页镜像。 [Compute WAL 提交](../src/runtime/engine/wal.rs) · [WAL 协议](../src/model/protocol.rs) · [页 codec](../src/model/page_codec.rs)
-3. Region gateway 在上一批执行期间收集下一批，每批最多 16 笔，空闲时立即启动 drain。合批共享一条 Raft 命令的复制和持久化成本，每笔仍有自己的事务位置和结果。提交前检查 `unarchived_bytes + 所需字节`。容量不足时等待，默认每 25 ms 检查、最多等待 20 秒，等待期间释放 apply、log 和 archive 锁。apply 再做精确检查。一个批次卡在准入时，随后请求仍会积在该 Region 的队列。 [Gateway](../src/keeper/node/gateway.rs) · [准入](../src/keeper/node/service.rs)
+3. Region gateway 按入队顺序取请求，每批最多 16 笔。空闲时立即发送第一批。在第一批执行期间，如果队首已经凑满 16 笔，且其中所有数据库流都与在途批次独立，可以同时提交第二批。同一个流跨批等待前批返回。每批共享一条 Raft 命令，每笔按请求 ID 获得自己的提交结果。
+   提交前检查 `unarchived_bytes + 所需字节`，apply 时再次检查。容量不足时默认每 25 ms 检查一次，最多等 20 秒，等待期间释放 apply、log 和 archive 锁。收到重试时，leader 从一致的提交状态中逐笔辨认已提交的请求。若一批中只有部分请求遭到归档背压，网关保留已知结果，只重试明确被拒的请求。两个批次都在等待时，新的写会积在该 Region 的队列。[Gateway](../src/keeper/node/gateway.rs) · [准入与回执](../src/keeper/node/service.rs)
 4. 副本向 active segment 追加有校验的记录，`sync_all()` 成功后报告日志已落盘。默认通过 blocking worker 执行 sync，Raft 可以重叠部分复制工作。多数派满足持久化后推进 commit，本地 apply 仍要等本地日志持久化。 [Raft log store](../src/keeper/log.rs) · [追加格式](../src/keeper/log/durable.rs)
 5. apply 查验请求、epoch、连续 LSN、WAL 校验及回执冲突，在内存 redb 的事务内发布每库 head、Region Journal、WAL 记录索引及回执。Journal 事件与记录引用同一 arena 缓冲。已持久化的 Raft 日志支持重放，所以普通 apply 的 redb 提交只修改内存。Compute 收到匹配的回执后推进本地 LSN、帧索引和缓存可见性，使本次事务通过 SQLite 的提交屏障。 [状态机 apply](../src/keeper/state/apply.rs) · [内存存储](../src/keeper/files.rs)
 

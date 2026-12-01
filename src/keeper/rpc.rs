@@ -555,6 +555,19 @@ pub struct TcpKeeperTransport {
 }
 
 impl TcpKeeperTransport {
+    pub(crate) fn for_remote_compute() -> Self {
+        // The manager shares this bounded cache across all databases and Keeper
+        // endpoints. Bursty writes should reuse sockets released by other writers.
+        const MAX_IDLE: usize = 128;
+        Self {
+            client: RpcClient {
+                pool: Arc::new(transport::ConnectionPool::new(MAX_IDLE)),
+                timeout: DEFAULT_RPC_TIMEOUT,
+                router: None,
+            },
+        }
+    }
+
     pub fn rpc_client(&self) -> &RpcClient {
         &self.client
     }
