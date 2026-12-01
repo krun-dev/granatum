@@ -17,13 +17,13 @@ pub(super) struct RegionKey {
     incarnation: u64,
 }
 
-impl From<&KeeperConnection> for RegionKey {
-    fn from(connection: &KeeperConnection) -> Self {
+impl RegionKey {
+    pub(super) fn for_stream(client: &Arc<KeeperClient>, identity: &WalIdentityV1) -> Self {
         // for_region creates separate wrappers over the same cluster routing client.
         Self {
-            routing_client: Arc::as_ptr(&connection.client) as usize,
-            region_id: connection.region_id,
-            incarnation: connection.shard_incarnation,
+            routing_client: Arc::as_ptr(client) as usize,
+            region_id: identity.storage_shard_id,
+            incarnation: identity.shard_incarnation,
         }
     }
 }
@@ -74,7 +74,7 @@ pub(super) fn register(session: &Arc<Renewal>) -> Result<(), String> {
 
 impl Renewal {
     fn region(&self) -> RegionKey {
-        RegionKey::from(self.connection.as_ref())
+        RegionKey::for_stream(&self.routing_client, &self.request.identity)
     }
 
     fn active(&self) -> bool {
@@ -146,8 +146,8 @@ impl Scheduler {
                     .find(|view| Arc::strong_count(view) == 1)
                     .map(|view| view.token);
                 let Some(token) = token else { continue };
-                let result = session.connection.rpc.with_timeout(RPC_TIMEOUT).call(
-                    &session.connection.endpoint,
+                let result = session.rpc.with_timeout(RPC_TIMEOUT).call(
+                    &session.endpoint,
                     RpcRequest::RetainView {
                         identity: session.request.identity.clone(),
                         owner: session.request.owner,
@@ -172,15 +172,16 @@ fn renew_batch(batch: &[Arc<Renewal>]) {
     use crate::support::timing::{events, Phase, Timer};
     let _timing = Timer::start(Phase::WriterRenewal);
     events(Phase::WriterRenewalStreams, batch.len());
-    let connection = &batch[0].connection;
+    let first = &batch[0];
+    let identity = &first.request.identity;
     let Ok(sent) = now() else {
         return;
     };
-    let response = connection.rpc.with_timeout(RPC_TIMEOUT).call(
-        &connection.endpoint,
+    let response = first.rpc.with_timeout(RPC_TIMEOUT).call(
+        &first.endpoint,
         RpcRequest::RenewWriterSessions {
-            region_id: connection.region_id,
-            incarnation: connection.shard_incarnation,
+            region_id: identity.storage_shard_id,
+            incarnation: identity.shard_incarnation,
             sessions: batch.iter().map(|lease| lease.request.clone()).collect(),
         },
     );

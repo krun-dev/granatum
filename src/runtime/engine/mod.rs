@@ -693,7 +693,7 @@ impl Runtime {
             Err(error) => return Err(format!("read Region state: {error}")),
         }
         runtime.session = Some(session::WriterSession::acquire(
-            runtime._keeper_connection.clone(),
+            &runtime._keeper_connection,
             runtime.identity.clone(),
         )?);
         runtime.synchronize_from_region()?;

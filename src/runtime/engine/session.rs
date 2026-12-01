@@ -40,7 +40,11 @@ pub(super) struct WriterSession {
 }
 #[derive(Debug)]
 struct Renewal {
-    connection: Arc<KeeperConnection>,
+    // Workers can outlive a session while finishing an RPC. Keep the routing
+    // client alive for batch identity, without retaining the embedded Keeper.
+    routing_client: Arc<KeeperClient>,
+    rpc: RpcClient,
+    endpoint: String,
     clock: Arc<SessionClock>,
     request: WriterRenewal,
     next: AtomicU64,
@@ -66,20 +70,15 @@ impl WriterSession {
             views.push(view.clone());
         }
         if !initial {
-            match self
-                .renewal
-                .connection
-                .rpc
-                .with_timeout(Duration::from_secs(2))
-                .call(
-                    &self.renewal.connection.endpoint,
-                    RpcRequest::RetainView {
-                        identity: self.renewal.request.identity.clone(),
-                        token,
-                        owner: self.renewal.request.owner,
-                        floor: Some(floor),
-                    },
-                ) {
+            match self.renewal.rpc.with_timeout(Duration::from_secs(2)).call(
+                &self.renewal.endpoint,
+                RpcRequest::RetainView {
+                    identity: self.renewal.request.identity.clone(),
+                    token,
+                    owner: self.renewal.request.owner,
+                    floor: Some(floor),
+                },
+            ) {
                 Ok(RpcResponse::ReadViewRetained { token: got }) if got == token => (),
                 result => return Err(format!("retain MAIN ReadView: {result:?}")),
             }
@@ -96,10 +95,7 @@ impl WriterSession {
         crate::support::timing::events(crate::support::timing::Phase::WriterLeaseExpired, 1);
         Err("WriterSession lease expired".into())
     }
-    pub fn acquire(
-        connection: Arc<KeeperConnection>,
-        identity: WalIdentityV1,
-    ) -> Result<Self, String> {
+    pub fn acquire(connection: &KeeperConnection, identity: WalIdentityV1) -> Result<Self, String> {
         use std::io::Read;
         let mut owner = [0; 32];
         std::fs::File::open("/dev/urandom")
@@ -139,7 +135,9 @@ impl WriterSession {
             ..Default::default()
         });
         let renewal = Arc::new(Renewal {
-            connection,
+            routing_client: connection.client.clone(),
+            rpc: connection.rpc.clone(),
+            endpoint: connection.endpoint.clone(),
             clock: clock.clone(),
             request: WriterRenewal {
                 identity,
@@ -161,20 +159,15 @@ impl WriterSession {
 impl Drop for WriterSession {
     fn drop(&mut self) {
         self.clock.stopped.store(true, Ordering::Release);
-        let _ = self
-            .renewal
-            .connection
-            .rpc
-            .with_timeout(Duration::from_secs(2))
-            .call(
-                &self.renewal.connection.endpoint,
-                RpcRequest::WriterSession {
-                    identity: self.renewal.request.identity.clone(),
-                    owner: self.renewal.request.owner,
-                    release: true,
-                    expected_epoch: Some(self.epoch),
-                },
-            );
+        let _ = self.renewal.rpc.with_timeout(Duration::from_secs(2)).call(
+            &self.renewal.endpoint,
+            RpcRequest::WriterSession {
+                identity: self.renewal.request.identity.clone(),
+                owner: self.renewal.request.owner,
+                release: true,
+                expected_epoch: Some(self.epoch),
+            },
+        );
     }
 }
 impl Runtime {
