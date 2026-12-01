@@ -336,10 +336,9 @@ pub(super) fn run(backend: &str, root: &Path) -> Result<(), String> {
                     }
                 }
             } else {
-                for parity in 0..2 {
+                for (parity, payload) in workload.values.iter().enumerate() {
                     let mismatches = session.db().query(&format!(
-                        "SELECT count(*) FROM kv WHERE ((n-id)%2)={parity} AND payload <> X'{}'",
-                        workload.values[parity]
+                        "SELECT count(*) FROM kv WHERE ((n-id)%2)={parity} AND payload <> X'{payload}'"
                     ))?;
                     if mismatches.as_deref() != Some("0") {
                         return Err(format!("database {slot} BLOB mismatch: {mismatches:?}"));

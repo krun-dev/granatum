@@ -151,9 +151,15 @@ def main():
             deadline = time.monotonic() + 25
             while True:
                 leader_index = status(elected)["applied_index"]
-                applied = status(killed)["applied_index"]
-                if applied is not None and applied >= leader_index:
-                    break
+                try:
+                    applied = status(killed)["applied_index"]
+                except AssertionError as error:
+                    if children[killed].poll() is not None or "Connection refused" not in str(error):
+                        raise
+                    # A spawned Keeper can still be opening its log before it listens.
+                else:
+                    if applied is not None and applied >= leader_index:
+                        break
                 assert time.monotonic() < deadline, "restarted node did not catch up"
                 time.sleep(0.05)
             if args.s3:
