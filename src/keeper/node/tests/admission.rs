@@ -576,14 +576,16 @@ fn successor_upload_survives_predecessor_publication_retry() {
                     .starts_with("00000000000000000001-");
                 if first {
                     let (lock, changed) = &self.gate;
-                    let _ = changed
-                        .wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(15), |open| {
-                            !*open
-                        })
-                        .unwrap();
+                    drop(
+                        changed
+                            .wait_while(lock.lock().unwrap(), |open| !*open)
+                            .unwrap(),
+                    );
                 }
                 self.store.put_immutable(key, bytes)?;
-                self.uploads.send(key.into()).unwrap();
+                if !first {
+                    self.uploads.send(key.into()).unwrap();
+                }
                 return Ok(());
             }
             if key.ends_with(".commit") && self.fail_publication.swap(false, Ordering::Relaxed) {
@@ -658,22 +660,21 @@ fn successor_upload_survives_predecessor_publication_retry() {
                 archive::ArchiveMode::Pipeline,
             )
         });
-        let successor = started.recv_timeout(Duration::from_secs(5));
-        let during = host.journal_state(id.storage_shard_id).unwrap();
-        let unpublished = store
-            .store
-            .read_optional(
-                &namespace.commit_key(1).unwrap(),
-                crate::formats::journal::MAX_COMMIT_BYTES,
-            )
-            .unwrap()
-            .is_none();
+        // Debug CI builds and hashes two large Segments before reporting the
+        // successor. Keep the predecessor gated until the observer releases it.
+        let successor = started.recv_timeout(Duration::from_secs(60));
+        let during = host.journal_state(id.storage_shard_id);
+        let unpublished = store.store.read_optional(
+            &namespace.commit_key(1).unwrap(),
+            crate::formats::journal::MAX_COMMIT_BYTES,
+        );
         *store.gate.0.lock().unwrap() = true;
         store.gate.1.notify_all();
         let error = worker.join().unwrap().unwrap_err();
         let successor = successor.expect("the next upload must finish while the first is blocked");
+        let during = during.unwrap();
         assert_eq!(during.archived_seq, 0);
-        assert!(unpublished);
+        assert!(unpublished.unwrap().is_none());
         assert_eq!(error, "test archive publication unavailable");
         let pending = host.journal_state(id.storage_shard_id).unwrap();
         assert!(pending.pending.is_some());
