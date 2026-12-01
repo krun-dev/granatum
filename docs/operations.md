@@ -47,6 +47,8 @@
 
 手动 checkpoint 与后台维护共用 Journal、Page Base 和 RecoveryRoot 协议。SQLite WAL 回写仍由 Compute 的原生 checkpoint 处理。旧 catalog 的 `archive`、`restore` 和 `set-current` 命令已移除；新部署使用新的本地目录和 S3 namespace。
 
+远程 Compute 的一个 RuntimeManager 在所有库和 Keeper 端点之间共享 TCP 连接池，按需建连，最多保留 128 个空闲连接。下一次取连接时会清理闲置达到 15 秒的连接。该上限控制可复用的空闲 socket 数，业务并发和 Keeper 的入站连接数各自计量。`GRANATUM_KEEPER_RPC_MAX_CONNECTIONS` 设置每个 Keeper 的入站连接上限，默认 128。观察多个 Compute 连接同一 leader 时，应统计该 Keeper 的全部客户端和副本连接。[连接复用](../src/keeper/rpc/transport.rs)
+
 ## WAL、归档与背压配置
 
 直接 Runtime 从环境读取资源参数；`RuntimeManager` 从 `RuntimeManagerConfig` 字段读取资源与 `archive` 配置。当前 `remote-run` 采用 Manager 默认资源配置，不能假定下面所有环境变量会覆盖它。Keeper 的准入/恢复追赶参数在 Region 初始化时从环境读取。
