@@ -1629,3 +1629,74 @@ fn configured_node_cache_is_shared_by_independent_managers() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn d1_idle_writer_handoff_isolated_from_session_sql_and_runtime_eviction() {
+    use crate::model::request::SqlStatement;
+    let root = TestRoot::new();
+    let first = identity("reuse");
+    let manager = RuntimeManager::open(&root.0, config(1), first.clone()).unwrap();
+    let lease = manager.acquire(first.clone()).unwrap();
+    let stmt = |sql: &str| SqlStatement {
+        sql: sql.into(),
+        params: vec![],
+    };
+    let db = lease.open_database().unwrap();
+    db.exec("CREATE TABLE t(id INTEGER PRIMARY KEY, n INTEGER)")
+        .unwrap();
+    let inserted = db
+        .try_stateless_d1(&stmt("INSERT INTO t VALUES(42, 0)"), false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(inserted[0].last_insert_rowid, Some(42));
+    lease.park_d1(db);
+    thread::scope(|s| {
+        s.spawn(|| {
+            let db = lease.take_d1().unwrap();
+            let updated = db
+                .try_stateless_d1(&stmt("UPDATE t SET n=n+1 RETURNING n"), false)
+                .unwrap()
+                .unwrap();
+            assert_eq!(updated[0].changed_rows, 1);
+            assert_eq!(updated[0].last_insert_rowid, Some(0));
+            for sql in [
+                "PRAGMA query_only=ON",
+                "CREATE TEMP TABLE x(a)",
+                "SELECT total_changes()",
+                "SELECT last_insert_rowid()",
+                "UPDATE t SET n=17; SELECT changes()",
+            ] {
+                assert!(db.try_stateless_d1(&stmt(sql), false).unwrap().is_none());
+                assert!(db.is_autocommit());
+            }
+            assert_eq!(
+                db.query_text("SELECT n FROM t WHERE id=42").unwrap().as_deref(),
+                Some("1")
+            );
+            db.exec("CREATE TABLE counters(n INTEGER DEFAULT(total_changes()), c INTEGER DEFAULT(changes()))").unwrap();
+            db.exec("INSERT INTO t VALUES(45,3)").unwrap();
+            let input = stmt("INSERT INTO counters DEFAULT VALUES RETURNING n,c");
+            let implicit = match db.try_stateless_d1(&input, false).unwrap() {
+                Some(result) => result,
+                None => {
+                    assert_eq!(db.query_text("SELECT total_changes()").unwrap().as_deref(), Some("0"));
+                    lease.open_database().unwrap().http_atomic_batch(&[input], false).unwrap()
+                }
+            };
+            assert_eq!(implicit[0].rows[0], vec![crate::model::request::SqlValue::Integer(0); 2]);
+            lease.park_d1(db);
+        })
+        .join()
+        .unwrap();
+    });
+    drop(lease);
+    drop(manager.acquire(identity("evict")).unwrap());
+    let reopened = manager.acquire(first).unwrap().open_database().unwrap();
+    assert_eq!(
+        reopened
+            .query_text("SELECT n FROM t WHERE id=42")
+            .unwrap()
+            .as_deref(),
+        Some("1")
+    );
+}

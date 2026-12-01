@@ -146,7 +146,14 @@ struct IdentityMarkerV1 {
     identity: WalIdentityV1,
 }
 
+// SQLite multi-thread mode permits ownership transfer between calls. Only completed
+// autocommit D1 requests enter this slot. Statements, callbacks and execution TLS
+// have finished before handoff, and the connection is never shared concurrently.
+struct IdleD1(Database, tokio::sync::OwnedSemaphorePermit);
+unsafe impl Send for IdleD1 {}
+
 struct ManagedRuntime {
+    idle_d1: Mutex<Option<IdleD1>>,
     identity: WalIdentityV1,
     scratch_root: PathBuf,
     runtime: Arc<Runtime>,
@@ -188,6 +195,7 @@ impl ManagerState {
 
 #[derive(Debug)]
 struct RuntimeManagerInner {
+    idle_d1_budget: Arc<tokio::sync::Semaphore>,
     root: PathBuf,
     config: RuntimeManagerConfig,
     per_runtime_limits: RuntimeResourceLimits,
@@ -234,6 +242,33 @@ impl RuntimeLease {
             // closed before the manager may consider this Runtime idle.
             _lease: self.clone(),
         })
+    }
+
+    pub(crate) fn take_d1(&self) -> Result<ManagedDatabase, String> {
+        let idle = self
+            .inner
+            .idle_d1
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        match idle {
+            Some(IdleD1(database, _permit)) => Ok(ManagedDatabase {
+                database,
+                _lease: self.clone(),
+            }),
+            None => self.open_database(),
+        }
+    }
+
+    pub(crate) fn park_d1(&self, connection: ManagedDatabase) {
+        debug_assert!(self.same_instance(&connection._lease));
+        debug_assert!(connection.is_autocommit());
+        if let Ok(permit) = self._owner.idle_d1_budget.clone().try_acquire_owned() {
+            let mut idle = self.inner.idle_d1.lock().unwrap_or_else(|e| e.into_inner());
+            if idle.is_none() {
+                *idle = Some(IdleD1(connection.database, permit));
+            }
+        }
     }
 
     /// Backfill eligible frames without closing connections or invalidating readers.
@@ -382,6 +417,7 @@ impl RuntimeManager {
         .map_err(RuntimeManagerError::Storage)?;
         let manager = Self {
             inner: Arc::new(RuntimeManagerInner {
+                idle_d1_budget: Arc::new(tokio::sync::Semaphore::new(128)),
                 root,
                 config,
                 per_runtime_limits,
@@ -435,6 +471,7 @@ impl RuntimeManager {
         .map_err(RuntimeManagerError::Storage)?;
         let manager = Self {
             inner: Arc::new(RuntimeManagerInner {
+                idle_d1_budget: Arc::new(tokio::sync::Semaphore::new(128)),
                 root,
                 config,
                 per_runtime_limits,
@@ -625,6 +662,7 @@ impl RuntimeManager {
         let vfs =
             Arc::new(RegisteredVfs::new(runtime.clone()).map_err(RuntimeManagerError::Storage)?);
         Ok(ManagedRuntime {
+            idle_d1: Mutex::default(),
             identity,
             scratch_root,
             runtime,

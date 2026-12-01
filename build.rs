@@ -14,8 +14,9 @@ fn main() {
     assert!(header.is_file(), "missing {}", header.display());
     println!("cargo:rerun-if-changed={}", source.display());
     println!("cargo:rerun-if-changed={}", header.display());
+    println!("cargo:rerun-if-changed=src/sqlite/amalgamation.c");
     cc::Build::new()
-        .file(source)
+        .file("src/sqlite/amalgamation.c")
         .include(sqlite_dir)
         .define("SQLITE_THREADSAFE", "1")
         .define("SQLITE_ENABLE_FTS5", None)

@@ -59,15 +59,7 @@ async fn run(
     };
     let result = tokio::task::spawn_blocking(move || {
         let _slot = slot;
-        let db = service
-            .lease
-            .open_database()
-            .map_err(|error| (StatusCode::SERVICE_UNAVAILABLE, error))?;
-        db.exec("PRAGMA foreign_keys = ON")
-            .map_err(|error| (StatusCode::SERVICE_UNAVAILABLE, error))?;
-        let results = db
-            .http_atomic_batch(&inputs, !raw)
-            .map_err(|error| (StatusCode::BAD_REQUEST, error))?;
+        let results = execute_d1(&service.lease, &inputs, !raw)?;
         Ok::<_, (StatusCode, String)>(
             results
                 .into_iter()
@@ -88,6 +80,30 @@ async fn run(
             "SQL worker stopped".into(),
         ),
     }
+}
+
+fn execute_d1(
+    lease: &RuntimeLease,
+    inputs: &[SqlStatement],
+    object_rows: bool,
+) -> Result<Vec<QueryResult>, (StatusCode, String)> {
+    let unavailable = |error| (StatusCode::SERVICE_UNAVAILABLE, error);
+    let bad_request = |error| (StatusCode::BAD_REQUEST, error);
+    if let [input] = inputs {
+        let db = lease.take_d1().map_err(unavailable)?;
+        db.exec("PRAGMA foreign_keys = ON").map_err(unavailable)?;
+        if let Some(results) = db
+            .try_stateless_d1(input, object_rows)
+            .map_err(bad_request)?
+        {
+            lease.park_d1(db);
+            return Ok(results);
+        }
+    }
+    let db = lease.open_database().map_err(unavailable)?;
+    db.exec("PRAGMA foreign_keys = ON").map_err(unavailable)?;
+    db.http_atomic_batch(inputs, object_rows)
+        .map_err(bad_request)
 }
 
 fn parse(bytes: &[u8]) -> Result<Vec<SqlStatement>, String> {

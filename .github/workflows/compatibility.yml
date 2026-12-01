@@ -86,7 +86,9 @@ jobs:
           git -C third_party/turso fetch --depth=1 origin "$TURSO_REVISION"
           git -C third_party/turso checkout --detach FETCH_HEAD
       - name: Build SQLTest runner
-        run: cargo build --locked --manifest-path third_party/turso/testing/sqltest/Cargo.toml
+        # Use the pinned checkout's rust-toolchain.toml and workspace Cargo config.
+        working-directory: third_party/turso
+        run: cargo build --locked --manifest-path testing/sqltest/Cargo.toml
       - name: Run SQLite compatibility corpus
         env:
           SQLTEST_ROOT: ${{ github.workspace }}/third_party/turso
