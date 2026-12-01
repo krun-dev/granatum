@@ -30,7 +30,7 @@ impl KeeperConnection {
             .first()
             .ok_or("at least one Keeper seed is required")?
             .clone();
-        let transport = TcpKeeperTransport::default();
+        let transport = TcpKeeperTransport::for_remote_compute();
         let plain = transport.rpc_client().clone();
         let client = Arc::new(KeeperClient::new(
             KeeperClientConfig {

@@ -7,13 +7,14 @@ use std::sync::Mutex;
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
-const MAX_IDLE: usize = 32;
+const DEFAULT_MAX_IDLE: usize = 32;
 const DEFAULT_MAX_CONNECTIONS: usize = 128;
 const MAX_CONNECTIONS_ENV: &str = "GRANATUM_KEEPER_RPC_MAX_CONNECTIONS";
 const IDLE_LIFETIME: Duration = Duration::from_secs(15);
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct ConnectionPool {
+    max_idle: usize,
     idle: Mutex<VecDeque<(String, Instant, TcpStream)>>,
     calls: AtomicU64,
     connects: AtomicU64,
@@ -34,7 +35,23 @@ impl RpcClient {
         }
     }
 }
+impl Default for ConnectionPool {
+    fn default() -> Self {
+        Self::new(DEFAULT_MAX_IDLE)
+    }
+}
+
 impl ConnectionPool {
+    pub(super) fn new(max_idle: usize) -> Self {
+        Self {
+            max_idle,
+            idle: Mutex::default(),
+            calls: AtomicU64::new(0),
+            connects: AtomicU64::new(0),
+            reused: AtomicU64::new(0),
+        }
+    }
+
     fn take(&self, endpoint: &str) -> Option<TcpStream> {
         let mut pool = self.idle.lock().unwrap_or_else(|e| e.into_inner());
         pool.retain(|(_, used, _)| used.elapsed() < IDLE_LIFETIME);
@@ -43,7 +60,7 @@ impl ConnectionPool {
     }
     pub(super) fn put(&self, endpoint: &str, stream: TcpStream) {
         let mut pool = self.idle.lock().unwrap_or_else(|e| e.into_inner());
-        while pool.len() >= MAX_IDLE {
+        while pool.len() >= self.max_idle {
             pool.pop_front();
         }
         pool.push_back((endpoint.to_string(), Instant::now(), stream));
