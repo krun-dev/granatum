@@ -251,6 +251,71 @@ impl Database {
         self.run_prepared(&statement, params, named, want_rows, budget)
     }
 
+    /// A single statement on a clean writer connection. A fallback is possible
+    /// only before the first sqlite3_step. Arbitrary session SQL keeps its
+    /// original fresh-connection semantics, including PRAGMAs and temp tables.
+    pub(crate) fn try_stateless_d1(
+        &self,
+        input: &crate::model::request::SqlStatement,
+        object_rows: bool,
+    ) -> Result<Option<Vec<QueryResult>>, String> {
+        unsafe extern "C" {
+            fn granatum_reset_d1_counters(db: *mut ffi::sqlite3) -> c_int;
+        }
+        check(
+            self.raw,
+            unsafe { granatum_reset_d1_counters(self.raw) },
+            "reset idle D1 counters",
+        )?;
+        self.exec("BEGIN")?;
+        let result = (|| {
+            let _execution = self.execution_guard(&input.sql)?;
+            let _authorization = self.with_authorizer(stateless_authorizer);
+            let sql = CString::new(input.sql.as_str()).map_err(|_| "SQL contains NUL")?;
+            let mut raw = ptr::null_mut();
+            let mut tail = ptr::null();
+            let rc = unsafe {
+                ffi::sqlite3_prepare_v3(
+                    self.raw,
+                    sql.as_ptr(),
+                    -1,
+                    ffi::SQLITE_PREPARE_NO_VTAB as u32,
+                    &mut raw,
+                    &mut tail,
+                )
+            };
+            let stmt = Statement(raw);
+            if rc != ffi::SQLITE_OK
+                || raw.is_null()
+                || has_sql_tail(unsafe { CStr::from_ptr(tail) }.to_bytes())
+            {
+                return Ok(None);
+            }
+            let mut budget = ResultBudget {
+                object_rows,
+                ..ResultBudget::default()
+            };
+            self.run_prepared(&stmt, &input.params, &[], true, &mut budget)
+                .map(|result| Some(vec![result]))
+        })();
+        match result {
+            Ok(Some(results)) => {
+                self.exec("COMMIT")?;
+                Ok(Some(results))
+            }
+            Ok(None) => {
+                self.exec("ROLLBACK")?;
+                Ok(None)
+            }
+            Err(error) => {
+                if !self.is_autocommit() {
+                    let _ = self.exec("ROLLBACK");
+                }
+                Err(error)
+            }
+        }
+    }
+
     pub(crate) fn http_atomic_batch(
         &self,
         inputs: &[crate::model::request::SqlStatement],
@@ -504,6 +569,28 @@ fn has_sql_tail(mut tail: &[u8]) -> bool {
             }
             _ => return true,
         }
+    }
+}
+
+unsafe extern "C" fn stateless_authorizer(
+    _: *mut c_void,
+    action: c_int,
+    _: *const c_char,
+    _: *const c_char,
+    db: *const c_char,
+    source: *const c_char,
+) -> c_int {
+    if !source.is_null() {
+        return ffi::SQLITE_DENY;
+    }
+    match action {
+        ffi::SQLITE_SELECT => ffi::SQLITE_OK,
+        ffi::SQLITE_READ | ffi::SQLITE_INSERT | ffi::SQLITE_UPDATE | ffi::SQLITE_DELETE
+            if !db.is_null() && unsafe { CStr::from_ptr(db) }.to_bytes() == b"main" =>
+        {
+            ffi::SQLITE_OK
+        }
+        _ => ffi::SQLITE_DENY,
     }
 }
 

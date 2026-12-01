@@ -139,4 +139,10 @@ with tempfile.TemporaryDirectory(prefix="granatum-sql-http-") as directory:
             {"sql": "INSERT INTO children VALUES (5)"},
             {"sql": "INSERT INTO items VALUES (5, 'parent inserted later')"},
         ]})["success"]
+        call(D1 + "/query", {"sql": "INSERT INTO items VALUES (19, 'pool')"})
+        counters = call(D1 + "/query", {"sql": "SELECT changes() AS c, total_changes() AS t, last_insert_rowid() AS id"})
+        assert counters["result"][0]["results"] == [{"c": 0, "t": 0, "id": 0}]
+        call(D1 + "/query", {"sql": "PRAGMA query_only = ON"})
+        update = call(D1 + "/query", {"sql": "UPDATE items SET label='another request' WHERE id=19 RETURNING id"})
+        assert update["result"][0]["results"] == [{"id": 19}]
         print("Passed: Hrana transactions and D1 REST, including isolation, atomic rollback, and foreign keys")
