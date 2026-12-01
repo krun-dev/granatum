@@ -99,7 +99,9 @@ impl Default for ArchiveConfig {
         Self {
             interval: Duration::from_secs(10),
             compaction_interval: Duration::from_secs(60),
-            target_bytes: crate::formats::journal::TARGET_SEGMENT_BYTES as u64,
+            // Start uploading before the Journal admission budget is exhausted.
+            // This is a trigger; the Segment batch target is configured separately.
+            target_bytes: (crate::formats::journal::TARGET_SEGMENT_BYTES / 2) as u64,
         }
     }
 }
@@ -125,7 +127,7 @@ impl ArchiveConfig {
         let millis = parse("GRANATUM_ARCHIVE_INTERVAL_MS", 10_000)?;
         let target = parse(
             "GRANATUM_ARCHIVE_TARGET_BYTES",
-            crate::formats::journal::TARGET_SEGMENT_BYTES as u64,
+            Self::default().target_bytes,
         )?;
         if millis > 3_600_000
             || target == 0
