@@ -896,6 +896,7 @@ fn lost_batch_reply_recovers_each_commit_after_election_and_full_restart() {
     drop_reply.join().unwrap();
     drop(hosts[first].take());
     let check = |endpoint: &str| {
+        let rpc = RpcClient::default();
         let transport = TcpKeeperTransport::default();
         let receipts = [&a_req, &b_req].map(|request| {
             match transport.get_commit_status(endpoint, request).unwrap() {
@@ -903,8 +904,9 @@ fn lost_batch_reply_recovers_each_commit_after_election_and_full_restart() {
                 status => panic!("lost an acknowledged commit: {status:?}"),
             }
         });
-        let Ok(RpcResponse::CommitReceipts(replayed)) = rpc.call(endpoint, batch.clone()) else {
-            panic!("missing batch receipts")
+        let reply = rpc.call(endpoint, batch.clone());
+        let Ok(RpcResponse::CommitReceipts(replayed)) = reply else {
+            panic!("missing batch receipts: {reply:?}")
         };
         assert!(replayed[1].is_err());
         for ((id, original), current) in [&a, &b]
