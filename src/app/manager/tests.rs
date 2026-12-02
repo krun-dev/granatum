@@ -204,6 +204,101 @@ fn region_incarnation_and_database_placement_cannot_be_changed_by_acquire() {
 }
 
 #[test]
+fn cached_remote_runtime_needs_no_keeper_round_trip_but_writes_still_need_durability() {
+    let keeper_root = TestRoot::new();
+    let compute_root = TestRoot::new();
+    let id = identity("cached-remote");
+    let host = crate::keeper::node::KeeperHost::start(
+        &keeper_root.0,
+        "manager-test-cluster".into(),
+        id.clone(),
+        KeeperInitialization::New,
+    )
+    .unwrap();
+    let manager = RuntimeManager::open_remote(
+        &compute_root.0,
+        config(2),
+        id.clone(),
+        vec![host.endpoint().to_string()],
+    )
+    .unwrap();
+    let first = manager.acquire_owner(id.clone()).unwrap();
+    let database = first.open_database().unwrap();
+    database
+        .exec("CREATE TABLE data(value); INSERT INTO data VALUES(1)")
+        .unwrap();
+    drop(host);
+
+    let cached = manager.acquire_owner(id.clone()).unwrap();
+    assert!(cached.same_instance(&first));
+    let mut changed = id;
+    changed.placement_epoch += 1;
+    assert!(matches!(
+        manager.acquire_owner(changed),
+        Err(RuntimeManagerError::IdentityConflict(_))
+    ));
+    assert!(database.exec("INSERT INTO data VALUES(2)").is_err());
+}
+
+#[test]
+fn cached_remote_runtime_cannot_bypass_keeper_writer_fencing() {
+    let keeper_root = TestRoot::new();
+    let old_root = TestRoot::new();
+    let new_root = TestRoot::new();
+    let id = identity("cached-fencing");
+    let host = crate::keeper::node::KeeperHost::start(
+        &keeper_root.0,
+        "manager-test-cluster".into(),
+        id.clone(),
+        KeeperInitialization::New,
+    )
+    .unwrap();
+    let seeds = vec![host.endpoint().to_string()];
+    let old =
+        RuntimeManager::open_remote(&old_root.0, config(2), id.clone(), seeds.clone()).unwrap();
+    let lease = old.acquire_owner(id.clone()).unwrap();
+    let database = lease.open_database().unwrap();
+    database
+        .exec("CREATE TABLE data(value); INSERT INTO data VALUES(1)")
+        .unwrap();
+    let head = lease.runtime().region_view().unwrap();
+    crate::keeper::rpc::RpcClient::default()
+        .call(
+            host.endpoint(),
+            crate::keeper::rpc::RpcRequest::WriterSession {
+                identity: id.clone(),
+                owner: head.writer_owner,
+                release: true,
+                expected_epoch: Some(head.writer_epoch),
+            },
+        )
+        .unwrap();
+    let next = RuntimeManager::open_remote(&new_root.0, config(2), id.clone(), seeds).unwrap();
+    assert!(
+        next.acquire_owner(id.clone())
+            .unwrap()
+            .runtime()
+            .region_view()
+            .unwrap()
+            .writer_epoch
+            > head.writer_epoch
+    );
+    let next_database = next
+        .acquire_owner(id.clone())
+        .unwrap()
+        .open_database()
+        .unwrap();
+    next_database.exec("UPDATE data SET value=2").unwrap();
+
+    assert!(old.acquire_owner(id).unwrap().same_instance(&lease));
+    assert!(database.exec("UPDATE data SET value=3").is_err());
+    assert_eq!(
+        next_database.query_text("SELECT value FROM data").unwrap(),
+        Some("2".into())
+    );
+}
+
+#[test]
 fn missing_registered_region_store_is_not_recreated_on_restart() {
     let root = TestRoot::new();
     let first = identity("missing-first");
@@ -1746,5 +1841,133 @@ fn d1_idle_writer_handoff_isolated_from_session_sql_and_runtime_eviction() {
             .unwrap()
             .as_deref(),
         Some("1")
+    );
+}
+
+#[test]
+fn hot_reused_d1_writer_rotates_under_pressure_without_a_maintenance_tick() {
+    let root = TestRoot::new();
+    let id = identity("pressure");
+    {
+        let manager = RuntimeManager::open(&root.0, config(1), id.clone()).unwrap();
+        let lease = manager.acquire(id.clone()).unwrap();
+        let db = lease.take_d1().unwrap();
+        db.exec("CREATE TABLE t(n); INSERT INTO t VALUES(0)")
+            .unwrap();
+        lease.park_d1(db);
+        // One write stream reuses the same D1 handle while other databases occupy
+        // the background checkpoint worker. The test quota is 128 KiB.
+        for _ in 0..128 {
+            let db = lease.take_d1().unwrap();
+            db.exec("UPDATE t SET n=n+1").unwrap();
+            lease.park_d1(db);
+        }
+    }
+    let recovered = RuntimeManager::open(&root.0, config(1), id.clone()).unwrap();
+    let db = recovered.acquire(id).unwrap().open_database().unwrap();
+    assert_eq!(
+        db.query_text("SELECT n FROM t").unwrap().as_deref(),
+        Some("128")
+    );
+}
+
+#[test]
+fn reused_d1_checkpoints_preserve_pinned_reader_and_resume_after_release() {
+    let root = TestRoot::new();
+    let id = identity("pressure-reader");
+    let manager = RuntimeManager::open(&root.0, config(1), id.clone()).unwrap();
+    let lease = manager.acquire(id).unwrap();
+    let reader = lease.open_database().unwrap();
+    reader
+        .exec("CREATE TABLE t(n); INSERT INTO t VALUES(0)")
+        .unwrap();
+    reader.exec("BEGIN").unwrap();
+    assert_eq!(
+        reader.query_text("SELECT n FROM t").unwrap().as_deref(),
+        Some("0")
+    );
+    let mut successes = 0;
+    loop {
+        let writer = lease.take_d1().unwrap();
+        match writer.exec("UPDATE t SET n=n+1") {
+            Ok(()) => {
+                successes += 1;
+                lease.park_d1(writer);
+                assert!(
+                    successes < 128,
+                    "pinned reader must keep the hard WAL bound"
+                );
+            }
+            Err(error) => {
+                assert!(error.contains("rc=13"), "{error}");
+                break;
+            }
+        }
+    }
+    assert!(successes > 0);
+    assert_eq!(
+        reader.query_text("SELECT n FROM t").unwrap().as_deref(),
+        Some("0")
+    );
+    reader.exec("COMMIT").unwrap();
+    let writer = lease.take_d1().unwrap();
+    writer.exec("UPDATE t SET n=n+1").unwrap();
+    assert_eq!(
+        writer.query_text("SELECT n FROM t").unwrap(),
+        Some((successes + 1).to_string())
+    );
+}
+
+#[test]
+fn reused_d1_rotates_when_command_accounting_fills_before_the_native_file() {
+    use crate::model::protocol::MAX_CHECKPOINT_GENERATION_BYTES;
+    let root = TestRoot::new();
+    let id = identity("pressure-command-budget");
+    let manager = RuntimeManager::open(&root.0, config(1), id.clone()).unwrap();
+    let lease = manager.acquire(id).unwrap();
+    let db = lease.take_d1().unwrap();
+    db.exec("CREATE TABLE t(n); INSERT INTO t VALUES(0)")
+        .unwrap();
+    lease.park_d1(db);
+    // Exercise the accounting boundary without allocating a full generation.
+    let runtime = lease.runtime();
+    assert!(!runtime.wal_headroom_is_low());
+    runtime.lock_state().generation_command_bytes = MAX_CHECKPOINT_GENERATION_BYTES - 1;
+    let db = lease.take_d1().unwrap();
+    db.exec("UPDATE t SET n=n+1").unwrap();
+    assert_eq!(
+        db.query_text("SELECT n FROM t").unwrap().as_deref(),
+        Some("1")
+    );
+    assert!(runtime.lock_state().generation_command_bytes < MAX_CHECKPOINT_GENERATION_BYTES / 2);
+}
+
+#[test]
+fn a_generation_rejection_cannot_enter_a_reopened_sqlite_wal() {
+    use crate::model::protocol::MAX_CHECKPOINT_GENERATION_BYTES;
+    let root = TestRoot::new();
+    let id = identity("pressure-reject");
+    let manager = RuntimeManager::open(&root.0, config(1), id.clone()).unwrap();
+    let lease = manager.acquire(id).unwrap();
+    let writer = lease.take_d1().unwrap();
+    writer
+        .exec("CREATE TABLE t(n); INSERT INTO t VALUES(17)")
+        .unwrap();
+    // A larger request can exhaust the reserve even after checkout.
+    lease.runtime().lock_state().generation_command_bytes = MAX_CHECKPOINT_GENERATION_BYTES - 1;
+    assert!(writer
+        .exec("UPDATE t SET n=42")
+        .unwrap_err()
+        .contains("rc=13"));
+    drop(writer);
+    let next = lease.take_d1().unwrap();
+    assert_eq!(
+        next.query_text("SELECT n FROM t").unwrap().as_deref(),
+        Some("17")
+    );
+    next.exec("UPDATE t SET n=18").unwrap();
+    assert_eq!(
+        next.query_text("SELECT n FROM t").unwrap().as_deref(),
+        Some("18")
     );
 }

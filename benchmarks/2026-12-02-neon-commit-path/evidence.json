@@ -1,0 +1,16 @@
+{
+  "host": "10.132.16.108",
+  "path": "/mnt/nvme1n1/gmx281128-dec01-evidence/commit-path-dec02-fd443a5faa098ba8.tar.gz",
+  "sha256": "fd443a5faa098ba82656c5c8461b4a41fa2ee0cb576ed784ea46e0297bdeb66f",
+  "bytes": 59155215,
+  "files": 400,
+  "base": "359e085504440608772075eaf6b5e9cad569aead",
+  "contents": [
+    "per-window resources and stages",
+    "CPU and wait profiles",
+    "joined and source transaction traces",
+    "benchmark source patches and build hashes",
+    "per-run row audit and raw archive references",
+    "metrics.py recalculates formal resource windows"
+  ]
+}

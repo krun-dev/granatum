@@ -1,0 +1,1007 @@
+[
+  {
+    "point": "as294004",
+    "role": "compute-0-blocking",
+    "sampled_tids": 57,
+    "wait_samples": 462,
+    "channels": {
+      "wait_woken": 387,
+      "futex_wait_queue_me": 72,
+      "hrtimer_nanosleep": 3
+    },
+    "kernel_stacks": {
+      "entry_SYSCALL_64_after_hwframe;do_syscall_64;__x64_sys_recvfrom;__sys_recvfrom;inet_recvmsg;tcp_recvmsg;sk_wait_data;wait_woken": 386,
+      "entry_SYSCALL_64_after_hwframe;do_syscall_64;__x64_sys_futex;do_futex;futex_wait;futex_wait_queue_me": 72,
+      "entry_SYSCALL_64_after_hwframe;do_syscall_64;__x64_sys_clock_nanosleep;common_nsleep_timens;hrtimer_nanosleep": 3,
+      "entry_SYSCALL_64_after_hwframe;syscall_exit_to_user_mode;__sys_recvfrom;inet_recvmsg;tcp_recvmsg;sk_wait_data;wait_woken": 1
+    },
+    "flamegraph": "profiles/as294004-compute-0-blocking.svg"
+  },
+  {
+    "point": "as294004",
+    "role": "compute-0-cpu",
+    "cpu_samples": 17,
+    "scope": "ten target threads ranked by recent CPU ticks",
+    "return_code": 0,
+    "seconds": 6.2627856731414795,
+    "top_cpu_leaf": [
+      [
+        "_RNvXs3_NtNtCskADBYZwJmSU_4core4hash3sipINtB5_6HasherNtB5_11Sip13RoundsENtB7_6Hasher5writeCschl3PhRP60_8granatum",
+        4
+      ],
+      [
+        "mi_free_block_delayed_mt",
+        3
+      ],
+      [
+        "_RNvMs9_NtNtCschl3PhRP60_8granatum7storage10page_cacheNtB5_4Pool10flush_mode",
+        2
+      ],
+      [
+        "_RNvMs6_NtNtCschl3PhRP60_8granatum3app7managerNtB5_14RuntimeManager13acquire_owner",
+        1
+      ],
+      [
+        "_RNvMs9_NtNtCschl3PhRP60_8granatum7storage10page_cacheNtB5_4Pool22compact_extents_locked",
+        1
+      ],
+      [
+        "_RNvXs_NtNtCschl3PhRP60_8granatum5model8protocolNtB4_11StreamKeyV1INtNtCskADBYZwJmSU_4core7convert4FromRNtB4_13WalIdentityV1E4from",
+        1
+      ],
+      [
+        "_RINvYINtNvXs1_NtCslXFL125Hmxa_7bincode2deQINtBc_12DeserializerppENtNtCseSYzb9AC578_10serde_core2de12Deserializer17deserialize_tuple6AccessNtNtBc_4read11SliceReaderINtNtBe_6config14WithOtherLimitINtB2E_17WithOtherTrailingIB2C_INtB2E_20WithOtherIntEncodingNtB2E_14DefaultOptionsNtNtB2E_3int14FixintEncodingENtNtB2E_5limit7BoundedENtNtB2E_8trailing14RejectTrailingENtB4V_8InfiniteEENtB13_9SeqAccess12next_elementAhj20_ECschl3PhRP60_8granatum",
+        1
+      ],
+      [
+        "_RINvNtNtCskBNHvmsgW3N_8lz4_flex5block8compress17compress_internalNtNtB4_9hashtable14HashTable4KU16Kb0_NtNtB6_4sink9SliceSinkEB6_",
+        1
+      ],
+      [
+        "memcpy@plt",
+        1
+      ],
+      [
+        "_mi_page_free_collect",
+        1
+      ],
+      [
+        "_mi_heap_realloc_zero",
+        1
+      ]
+    ]
+  },
+  {
+    "point": "as294004",
+    "role": "keeper-1-blocking",
+    "sampled_tids": 60,
+    "wait_samples": 416,
+    "channels": {
+      "futex_wait_queue_me": 314,
+      "ep_poll": 24,
+      "wait_woken": 78
+    },
+    "kernel_stacks": {
+      "entry_SYSCALL_64_after_hwframe;do_syscall_64;__x64_sys_futex;do_futex;futex_wait;futex_wait_queue_me": 314,
+      "entry_SYSCALL_64_after_hwframe;do_syscall_64;__x64_sys_epoll_wait;do_epoll_wait;ep_poll": 24,
+      "entry_SYSCALL_64_after_hwframe;do_syscall_64;__x64_sys_recvfrom;__sys_recvfrom;inet_recvmsg;tcp_recvmsg;sk_wait_data;wait_woken": 78
+    },
+    "flamegraph": "profiles/as294004-keeper-1-blocking.svg"
+  },
+  {
+    "point": "as294004",
+    "role": "keeper-1-cpu",
+    "cpu_samples": 1397,
+    "scope": "ten target threads ranked by recent CPU ticks",
+    "return_code": 0,
+    "seconds": 6.400979042053223,
+    "top_cpu_leaf": [
+      [
+        "[unknown]",
+        196
+      ],
+      [
+        "_RINvNtNtCskBNHvmsgW3N_8lz4_flex5block15decompress_safe19decompress_internalKb0_NtNtB6_4sink9SliceSinkECschl3PhRP60_8granatum",
+        159
+      ],
+      [
+        "_RNvMs4_NtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store12page_managerNtB5_19TransactionalMemory8get_page.llvm.6591234450882616165",
+        64
+      ],
+      [
+        "_RNvMs0_NtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store12page_managerNtB5_13PageAllocator11uncommitted",
+        41
+      ],
+      [
+        "_RNvNtCs9VBQsfyVE24_11xxhash_rust4xxh329xxh3_stateful_consume_stripes.llvm.9212882387888017712",
+        38
+      ],
+      [
+        "_RNvMs5_NtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store11cached_fileNtB5_15PagedCachedFile5write.llvm.6591234450882616165",
+        36
+      ],
+      [
+        "_RNvMNtNtNtCschl3PhRP60_8granatum6keeper5state5applyNtB4_22PersistentStateMachine19apply_region_commit",
+        34
+      ],
+      [
+        "_mi_page_malloc",
+        30
+      ],
+      [
+        "_RNvMNtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store9lru_cacheINtB2_8LRUCacheINtNtCskADBYZwJmSU_4core6option6OptionINtNtCsgFX3jaOk65H_5alloc4sync3ArcShEEE6insertB8_",
+        29
+      ],
+      [
+        "mi_free",
+        27
+      ],
+      [
+        "_RNvMs_NtNtCsyF5ezNzWi3_4redb10tree_store13btree_mutatorINtB4_12MutateHelperRShB1b_E13insert_helperCschl3PhRP60_8granatum",
+        25
+      ],
+      [
+        "_mi_page_free_collect",
+        23
+      ],
+      [
+        "_RNvMs4_NtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store12page_managerNtB5_19TransactionalMemory11free_helper.llvm.6591234450882616165",
+        19
+      ],
+      [
+        "_RNvMs1_NtNtCschl3PhRP60_8granatum6keeper5filesNtB5_9FileStore10read_range",
+        18
+      ],
+      [
+        "_RNvXs3_NtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store8backendsNtB5_15InMemoryBackendNtNtBb_2db14StorageBackend5write",
+        17
+      ]
+    ],
+    "flamegraph": "profiles/as294004-keeper-1-cpu.svg"
+  },
+  {
+    "point": "as294004",
+    "role": "keeper-3-blocking",
+    "sampled_tids": 40,
+    "wait_samples": 424,
+    "channels": {
+      "futex_wait_queue_me": 254,
+      "ep_poll": 27,
+      "wait_woken": 136,
+      "jbd2_log_wait_commit": 6,
+      "wait_on_page_bit": 1
+    },
+    "kernel_stacks": {
+      "entry_SYSCALL_64_after_hwframe;do_syscall_64;__x64_sys_futex;do_futex;futex_wait;futex_wait_queue_me": 254,
+      "entry_SYSCALL_64_after_hwframe;do_syscall_64;__x64_sys_epoll_wait;do_epoll_wait;ep_poll": 27,
+      "entry_SYSCALL_64_after_hwframe;do_syscall_64;__x64_sys_recvfrom;__sys_recvfrom;inet_recvmsg;tcp_recvmsg;sk_wait_data;wait_woken": 136,
+      "entry_SYSCALL_64_after_hwframe;do_syscall_64;__x64_sys_fsync;do_fsync;ext4_sync_file;jbd2_log_wait_commit": 6,
+      "entry_SYSCALL_64_after_hwframe;do_syscall_64;__x64_sys_fsync;do_fsync;ext4_sync_file;file_write_and_wait_range;__filemap_fdatawait_range;wait_on_page_writeback;wait_on_page_bit": 1
+    },
+    "flamegraph": "profiles/as294004-keeper-3-blocking.svg"
+  },
+  {
+    "point": "as294004",
+    "role": "keeper-3-cpu",
+    "cpu_samples": 1082,
+    "scope": "ten target threads ranked by recent CPU ticks",
+    "return_code": 0,
+    "seconds": 6.41604471206665,
+    "top_cpu_leaf": [
+      [
+        "_RINvNtNtCskBNHvmsgW3N_8lz4_flex5block15decompress_safe19decompress_internalKb0_NtNtB6_4sink9SliceSinkECschl3PhRP60_8granatum",
+        144
+      ],
+      [
+        "[unknown]",
+        124
+      ],
+      [
+        "_RNvMs4_NtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store12page_managerNtB5_19TransactionalMemory8get_page.llvm.6591234450882616165",
+        68
+      ],
+      [
+        "_RNvMs0_NtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store12page_managerNtB5_13PageAllocator11uncommitted",
+        40
+      ],
+      [
+        "_RNvNtCs9VBQsfyVE24_11xxhash_rust4xxh329xxh3_stateful_consume_stripes.llvm.9212882387888017712",
+        36
+      ],
+      [
+        "_RNvMs5_NtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store11cached_fileNtB5_15PagedCachedFile5write.llvm.6591234450882616165",
+        29
+      ],
+      [
+        "_RNvMNtNtNtCschl3PhRP60_8granatum6keeper5state5applyNtB4_22PersistentStateMachine19apply_region_commit",
+        26
+      ],
+      [
+        "_RNvMNtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store9lru_cacheINtB2_8LRUCacheINtNtCskADBYZwJmSU_4core6option6OptionINtNtCsgFX3jaOk65H_5alloc4sync3ArcShEEE6insertB8_",
+        26
+      ],
+      [
+        "_mi_page_malloc",
+        23
+      ],
+      [
+        "_mi_page_free_collect",
+        20
+      ],
+      [
+        "_RNvMs4_NtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store12page_managerNtB5_19TransactionalMemory11free_helper.llvm.6591234450882616165",
+        16
+      ],
+      [
+        "mi_free",
+        16
+      ],
+      [
+        "_RNvXs3_NtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store8backendsNtB5_15InMemoryBackendNtNtBb_2db14StorageBackend5write",
+        13
+      ],
+      [
+        "_RNvMs1_NtNtCschl3PhRP60_8granatum6keeper5filesNtB5_9FileStore10read_range",
+        13
+      ],
+      [
+        "_RNvNtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store4xxh318hash128_large_avx2",
+        13
+      ]
+    ],
+    "flamegraph": "profiles/as294004-keeper-3-cpu.svg"
+  },
+  {
+    "point": "as294005",
+    "role": "compute-0-blocking",
+    "sampled_tids": 60,
+    "wait_samples": 460,
+    "channels": {
+      "futex_wait_queue_me": 445,
+      "wait_woken": 3,
+      "hrtimer_nanosleep": 12
+    },
+    "kernel_stacks": {
+      "entry_SYSCALL_64_after_hwframe;do_syscall_64;__x64_sys_futex;do_futex;futex_wait;futex_wait_queue_me": 445,
+      "entry_SYSCALL_64_after_hwframe;do_syscall_64;__x64_sys_recvfrom;__sys_recvfrom;inet_recvmsg;tcp_recvmsg;sk_wait_data;wait_woken": 3,
+      "entry_SYSCALL_64_after_hwframe;do_syscall_64;__x64_sys_clock_nanosleep;common_nsleep_timens;hrtimer_nanosleep": 12
+    },
+    "flamegraph": "profiles/as294005-compute-0-blocking.svg"
+  },
+  {
+    "point": "as294005",
+    "role": "compute-0-cpu",
+    "cpu_samples": 2,
+    "scope": "ten target threads ranked by recent CPU ticks",
+    "return_code": 0,
+    "seconds": 6.254521608352661,
+    "top_cpu_leaf": [
+      [
+        "sqlite3Update.constprop.955",
+        1
+      ],
+      [
+        "_RINvNtNtCskBNHvmsgW3N_8lz4_flex5block8compress17compress_internalNtNtB4_9hashtable14HashTable4KU16Kb0_NtNtB6_4sink9SliceSinkEB6_",
+        1
+      ]
+    ]
+  },
+  {
+    "point": "as294005",
+    "role": "keeper-1-blocking",
+    "sampled_tids": 26,
+    "wait_samples": 428,
+    "channels": {
+      "futex_wait_queue_me": 299,
+      "wait_woken": 106,
+      "jbd2_log_wait_commit": 2,
+      "ep_poll": 21
+    },
+    "kernel_stacks": {
+      "entry_SYSCALL_64_after_hwframe;do_syscall_64;__x64_sys_futex;do_futex;futex_wait;futex_wait_queue_me": 299,
+      "entry_SYSCALL_64_after_hwframe;do_syscall_64;__x64_sys_recvfrom;__sys_recvfrom;inet_recvmsg;tcp_recvmsg;sk_wait_data;wait_woken": 106,
+      "entry_SYSCALL_64_after_hwframe;do_syscall_64;__x64_sys_fsync;do_fsync;ext4_sync_file;jbd2_log_wait_commit": 2,
+      "entry_SYSCALL_64_after_hwframe;do_syscall_64;__x64_sys_epoll_wait;do_epoll_wait;ep_poll": 21
+    },
+    "flamegraph": "profiles/as294005-keeper-1-blocking.svg"
+  },
+  {
+    "point": "as294005",
+    "role": "keeper-1-cpu",
+    "cpu_samples": 0,
+    "scope": "ten target threads ranked by recent CPU ticks",
+    "return_code": 255,
+    "seconds": 0.46866512298583984,
+    "top_cpu_leaf": []
+  },
+  {
+    "point": "as294005",
+    "role": "keeper-3-blocking",
+    "sampled_tids": 27,
+    "wait_samples": 431,
+    "channels": {
+      "futex_wait_queue_me": 254,
+      "ep_poll": 38,
+      "wait_woken": 136,
+      "jbd2_log_wait_commit": 2,
+      "wait_on_page_bit": 1
+    },
+    "kernel_stacks": {
+      "entry_SYSCALL_64_after_hwframe;do_syscall_64;__x64_sys_futex;do_futex;futex_wait;futex_wait_queue_me": 254,
+      "entry_SYSCALL_64_after_hwframe;do_syscall_64;__x64_sys_epoll_wait;do_epoll_wait;ep_poll": 38,
+      "entry_SYSCALL_64_after_hwframe;do_syscall_64;__x64_sys_recvfrom;__sys_recvfrom;inet_recvmsg;tcp_recvmsg;sk_wait_data;wait_woken": 136,
+      "entry_SYSCALL_64_after_hwframe;do_syscall_64;__x64_sys_fsync;do_fsync;ext4_sync_file;jbd2_log_wait_commit": 2,
+      "entry_SYSCALL_64_after_hwframe;do_syscall_64;__x64_sys_fsync;do_fsync;ext4_sync_file;file_write_and_wait_range;__filemap_fdatawait_range;wait_on_page_writeback;wait_on_page_bit": 1
+    },
+    "flamegraph": "profiles/as294005-keeper-3-blocking.svg"
+  },
+  {
+    "point": "as294005",
+    "role": "keeper-3-cpu",
+    "cpu_samples": 799,
+    "scope": "ten target threads ranked by recent CPU ticks",
+    "return_code": 0,
+    "seconds": 5.537370681762695,
+    "top_cpu_leaf": [
+      [
+        "[unknown]",
+        106
+      ],
+      [
+        "_RINvNtNtCskBNHvmsgW3N_8lz4_flex5block15decompress_safe19decompress_internalKb0_NtNtB6_4sink9SliceSinkECschl3PhRP60_8granatum",
+        101
+      ],
+      [
+        "_RNvMs4_NtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store12page_managerNtB5_19TransactionalMemory8get_page.llvm.6591234450882616165",
+        43
+      ],
+      [
+        "_RNvNtCs9VBQsfyVE24_11xxhash_rust4xxh329xxh3_stateful_consume_stripes.llvm.9212882387888017712",
+        34
+      ],
+      [
+        "_RNvMs0_NtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store12page_managerNtB5_13PageAllocator11uncommitted",
+        24
+      ],
+      [
+        "_RNvMNtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store9lru_cacheINtB2_8LRUCacheINtNtCskADBYZwJmSU_4core6option6OptionINtNtCsgFX3jaOk65H_5alloc4sync3ArcShEEE6insertB8_",
+        22
+      ],
+      [
+        "_RNvMs5_NtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store11cached_fileNtB5_15PagedCachedFile5write.llvm.6591234450882616165",
+        22
+      ],
+      [
+        "_RNvMNtNtNtCschl3PhRP60_8granatum6keeper5state5applyNtB4_22PersistentStateMachine19apply_region_commit",
+        19
+      ],
+      [
+        "_mi_page_malloc",
+        16
+      ],
+      [
+        "_mi_heap_realloc_zero",
+        13
+      ],
+      [
+        "_RINvYINtNvXs1_NtCslXFL125Hmxa_7bincode2deQINtBc_12DeserializerppENtNtCseSYzb9AC578_10serde_core2de12Deserializer17deserialize_tuple6AccessNtNtBc_4read11SliceReaderINtNtBe_6config14WithOtherLimitINtB2E_17WithOtherTrailingIB2C_INtB2E_20WithOtherIntEncodingNtB2E_14DefaultOptionsNtNtB2E_3int14FixintEncodingENtNtB2E_5limit7BoundedENtNtB2E_8trailing14RejectTrailingENtB4V_8InfiniteEENtB13_9SeqAccess12next_elementhECschl3PhRP60_8granatum",
+        12
+      ],
+      [
+        "_RINvMsg_NtNtCsyF5ezNzWi3_4redb10tree_store10btree_baseINtB6_14BranchAccessorNtNtNtB8_10page_store4base8PageImplE13child_for_keyRShECschl3PhRP60_8granatum",
+        12
+      ],
+      [
+        "mi_free",
+        11
+      ],
+      [
+        "_RNvNtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store4xxh318hash128_large_avx2",
+        10
+      ],
+      [
+        "_mi_malloc_generic",
+        9
+      ]
+    ],
+    "flamegraph": "profiles/as294005-keeper-3-cpu.svg"
+  },
+  {
+    "point": "as294007",
+    "role": "compute-0-process-cpu",
+    "cpu_samples": 14,
+    "scope": "all existing benchmark process threads; process CPU sample",
+    "return_code": 0,
+    "seconds": 6.363858699798584,
+    "top_cpu_leaf": [
+      [
+        "[unknown]",
+        2
+      ],
+      [
+        "sqlite3ResolveExprListNames",
+        1
+      ],
+      [
+        "pager_unlock",
+        1
+      ],
+      [
+        "pagerWalFrames",
+        1
+      ],
+      [
+        "__pthread_mutex_unlock_usercnt",
+        1
+      ],
+      [
+        "_RNvMs5_NtNtCschl3PhRP60_8granatum5model8protocolINtB5_14WalTxnRecordV1RShE7inspect",
+        1
+      ],
+      [
+        "pcache1Fetch",
+        1
+      ],
+      [
+        "_mi_malloc_generic",
+        1
+      ],
+      [
+        "_RNvMs8_NtNtCschl3PhRP60_8granatum7storage10page_cacheNtB5_9PageCache7install",
+        1
+      ],
+      [
+        "moveToRoot",
+        1
+      ],
+      [
+        "sqlite3ExprCodeTarget",
+        1
+      ],
+      [
+        "_RNvMNtNtNtCschl3PhRP60_8granatum7runtime6engine3walNtB4_7Runtime13append_record",
+        1
+      ],
+      [
+        "mi_free",
+        1
+      ]
+    ]
+  },
+  {
+    "point": "as294007",
+    "role": "keeper-1-process-cpu",
+    "cpu_samples": 736,
+    "scope": "all existing benchmark process threads; process CPU sample",
+    "return_code": 0,
+    "seconds": 5.840274095535278,
+    "top_cpu_leaf": [
+      [
+        "[unknown]",
+        86
+      ],
+      [
+        "_RINvNtNtCskBNHvmsgW3N_8lz4_flex5block15decompress_safe19decompress_internalKb0_NtNtB6_4sink9SliceSinkECschl3PhRP60_8granatum",
+        80
+      ],
+      [
+        "_RNvMs4_NtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store12page_managerNtB5_19TransactionalMemory8get_page.llvm.6591234450882616165",
+        47
+      ],
+      [
+        "_RNvNtCs9VBQsfyVE24_11xxhash_rust4xxh329xxh3_stateful_consume_stripes.llvm.9212882387888017712",
+        34
+      ],
+      [
+        "_RNvMs0_NtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store12page_managerNtB5_13PageAllocator11uncommitted",
+        20
+      ],
+      [
+        "_RNvMNtNtNtCschl3PhRP60_8granatum6keeper5state5applyNtB4_22PersistentStateMachine19apply_region_commit",
+        16
+      ],
+      [
+        "_RNvMNtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store9lru_cacheINtB2_8LRUCacheINtNtCskADBYZwJmSU_4core6option6OptionINtNtCsgFX3jaOk65H_5alloc4sync3ArcShEEE6insertB8_",
+        16
+      ],
+      [
+        "_mi_page_malloc",
+        15
+      ],
+      [
+        "_RNvMs1_NtNtCschl3PhRP60_8granatum6keeper5filesNtB5_9FileStore10read_range",
+        13
+      ],
+      [
+        "_RNvMs5_NtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store11cached_fileNtB5_15PagedCachedFile5write.llvm.6591234450882616165",
+        11
+      ],
+      [
+        "mi_free",
+        10
+      ],
+      [
+        "_mi_heap_realloc_zero",
+        10
+      ],
+      [
+        "_RNvMs4_NtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store12page_managerNtB5_19TransactionalMemory11free_helper.llvm.6591234450882616165",
+        9
+      ],
+      [
+        "mi_heap_malloc_aligned_at",
+        9
+      ],
+      [
+        "_RNvMs3_NtCs9VBQsfyVE24_11xxhash_rust4xxh3NtB5_4Xxh320digest_mid_sized_128",
+        9
+      ]
+    ],
+    "flamegraph": "profiles/as294007-keeper-1-process-cpu.svg"
+  },
+  {
+    "point": "as294007",
+    "role": "keeper-3-process-cpu",
+    "cpu_samples": 632,
+    "scope": "all existing benchmark process threads; process CPU sample",
+    "return_code": 0,
+    "seconds": 5.732794284820557,
+    "top_cpu_leaf": [
+      [
+        "_RINvNtNtCskBNHvmsgW3N_8lz4_flex5block15decompress_safe19decompress_internalKb0_NtNtB6_4sink9SliceSinkECschl3PhRP60_8granatum",
+        94
+      ],
+      [
+        "[unknown]",
+        85
+      ],
+      [
+        "_RNvNtCs9VBQsfyVE24_11xxhash_rust4xxh329xxh3_stateful_consume_stripes.llvm.9212882387888017712",
+        24
+      ],
+      [
+        "_RNvMs4_NtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store12page_managerNtB5_19TransactionalMemory8get_page.llvm.6591234450882616165",
+        21
+      ],
+      [
+        "_RNvMNtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store9lru_cacheINtB2_8LRUCacheINtNtCskADBYZwJmSU_4core6option6OptionINtNtCsgFX3jaOk65H_5alloc4sync3ArcShEEE6insertB8_",
+        20
+      ],
+      [
+        "_RNvMs0_NtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store12page_managerNtB5_13PageAllocator11uncommitted",
+        19
+      ],
+      [
+        "_RNvMNtNtNtCschl3PhRP60_8granatum6keeper5state5applyNtB4_22PersistentStateMachine19apply_region_commit",
+        15
+      ],
+      [
+        "_RNvMs5_NtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store11cached_fileNtB5_15PagedCachedFile5write.llvm.6591234450882616165",
+        14
+      ],
+      [
+        "_mi_heap_realloc_zero",
+        12
+      ],
+      [
+        "_RNvMs1_NtNtCschl3PhRP60_8granatum6keeper5filesNtB5_9FileStore10read_range",
+        12
+      ],
+      [
+        "_RNvMs4_NtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store12page_managerNtB5_19TransactionalMemory11free_helper.llvm.6591234450882616165",
+        11
+      ],
+      [
+        "_mi_page_malloc",
+        11
+      ],
+      [
+        "_mi_malloc_generic",
+        8
+      ],
+      [
+        "_RINvYINtNvXs1_NtCslXFL125Hmxa_7bincode2deQINtBc_12DeserializerppENtNtCseSYzb9AC578_10serde_core2de12Deserializer17deserialize_tuple6AccessNtNtBc_4read11SliceReaderINtNtBe_6config14WithOtherLimitINtB2E_17WithOtherTrailingIB2C_INtB2E_20WithOtherIntEncodingNtB2E_14DefaultOptionsNtNtB2E_3int14FixintEncodingENtNtB2E_5limit7BoundedENtNtB2E_8trailing14RejectTrailingENtB4V_8InfiniteEENtB13_9SeqAccess12next_elementhECschl3PhRP60_8granatum",
+        8
+      ],
+      [
+        "_RNvMs_NtNtCschl3PhRP60_8granatum5model10page_codecNtB4_9PageBlock5parse",
+        8
+      ]
+    ],
+    "flamegraph": "profiles/as294007-keeper-3-process-cpu.svg"
+  },
+  {
+    "point": "as294008",
+    "role": "compute-0-cgroup-cpu",
+    "cpu_samples": 0,
+    "scope": "container perf_event cgroup, all threads",
+    "return_code": 129,
+    "seconds": 0.13276267051696777,
+    "top_cpu_leaf": []
+  },
+  {
+    "point": "as294009",
+    "role": "compute-0-thread-cpu",
+    "cpu_samples": 6989,
+    "scope": "all benchmark TIDs sampled every millisecond of user CPU",
+    "return_code": 0,
+    "seconds": 4.380899667739868,
+    "top_cpu_leaf": [
+      [
+        "_RINvNtNtCskBNHvmsgW3N_8lz4_flex5block8compress17compress_internalNtNtB4_9hashtable14HashTable4KU16Kb0_NtNtB6_4sink9SliceSinkEB6_",
+        998
+      ],
+      [
+        "[unknown]",
+        502
+      ],
+      [
+        "_mi_page_malloc",
+        272
+      ],
+      [
+        "_RNvNtCs9VBQsfyVE24_11xxhash_rust4xxh329xxh3_stateful_consume_stripes.llvm.9212882387888017712",
+        189
+      ],
+      [
+        "_RNvMNtNtNtNtCs8ZKwes1zzDd_3std3sys4sync5mutex5futexNtB2_5Mutex14lock_contended",
+        188
+      ],
+      [
+        "walIndexAppend",
+        154
+      ],
+      [
+        "mi_free",
+        112
+      ],
+      [
+        "sqlite3VdbeExec",
+        110
+      ],
+      [
+        "__pthread_mutex_lock",
+        108
+      ],
+      [
+        "__lll_lock_wait",
+        108
+      ],
+      [
+        "_RNvMs8_NtNtCschl3PhRP60_8granatum7storage10page_cacheNtB5_9PageCache7install",
+        103
+      ],
+      [
+        "sqlite3RunParser",
+        102
+      ],
+      [
+        "_mi_malloc_generic",
+        98
+      ],
+      [
+        "_RNvNtNtCschl3PhRP60_8granatum6sqlite3vfs21decode_new_wal_frames",
+        91
+      ],
+      [
+        "_mi_page_free_collect",
+        89
+      ]
+    ],
+    "flamegraph": "profiles/as294009-compute-0-thread-cpu.svg"
+  },
+  {
+    "point": "as294012",
+    "role": "compute-0-process-cpu",
+    "cpu_samples": 5,
+    "scope": "all existing benchmark process threads; process CPU sample",
+    "return_code": 0,
+    "seconds": 6.347431421279907,
+    "top_cpu_leaf": [
+      [
+        "_RINvXs7_NtCs1xGtd9Qnyyb_10serde_json3serINtB6_8CompoundQINtNtCsgFX3jaOk65H_5alloc3vec3VechENtB6_16CompactFormatterENtNtCseSYzb9AC578_10serde_core3ser15SerializeStruct15serialize_fieldxECschl3PhRP60_8granatum",
+        1
+      ],
+      [
+        "_RNvNtNtCskADBYZwJmSU_4core3str8converts9from_utf8",
+        1
+      ],
+      [
+        "_mi_page_free_collect",
+        1
+      ],
+      [
+        "_RNvMs1_NtCs3BTM885nGDo_9hashbrown3mapINtB5_7HashMapNtNtNtCschl3PhRP60_8granatum7storage10page_cache9ScopedKeyuNtNtNtCs8ZKwes1zzDd_3std4hash6random11RandomStateE6insertBT_",
+        1
+      ],
+      [
+        "walIndexAppend",
+        1
+      ]
+    ]
+  },
+  {
+    "point": "as294012",
+    "role": "compute-0-thread-cpu",
+    "cpu_samples": 2000,
+    "scope": "all benchmark TIDs sampled every millisecond of user CPU",
+    "return_code": 0,
+    "seconds": 4.326793432235718,
+    "top_cpu_leaf": [
+      [
+        "_RINvNtNtCskBNHvmsgW3N_8lz4_flex5block8compress17compress_internalNtNtB4_9hashtable14HashTable4KU16Kb0_NtNtB6_4sink9SliceSinkEB6_",
+        246
+      ],
+      [
+        "[unknown]",
+        151
+      ],
+      [
+        "_mi_page_malloc",
+        84
+      ],
+      [
+        "_RNvMNtNtNtNtCs8ZKwes1zzDd_3std3sys4sync5mutex5futexNtB2_5Mutex14lock_contended",
+        54
+      ],
+      [
+        "_RNvNtCs9VBQsfyVE24_11xxhash_rust4xxh329xxh3_stateful_consume_stripes.llvm.9212882387888017712",
+        52
+      ],
+      [
+        "_mi_malloc_generic",
+        41
+      ],
+      [
+        "sqlite3VdbeExec",
+        38
+      ],
+      [
+        "__lll_lock_wait",
+        35
+      ],
+      [
+        "_RINvMs0_NtNtNtCschl3PhRP60_8granatum7runtime6engine12virtual_mainNtB8_7Runtime25register_committed_framesRShEBc_",
+        33
+      ],
+      [
+        "mi_free",
+        33
+      ],
+      [
+        "__pthread_mutex_lock",
+        32
+      ],
+      [
+        "_RNvMs8_NtNtCschl3PhRP60_8granatum7storage10page_cacheNtB5_9PageCache7install",
+        29
+      ],
+      [
+        "_mi_page_free_collect",
+        29
+      ],
+      [
+        "sqlite3RunParser",
+        29
+      ],
+      [
+        "_mi_heap_realloc_zero",
+        26
+      ]
+    ],
+    "flamegraph": "profiles/as294012-compute-0-thread-cpu.svg"
+  },
+  {
+    "point": "as294012",
+    "role": "keeper-1-process-cpu",
+    "cpu_samples": 516,
+    "scope": "all existing benchmark process threads; process CPU sample",
+    "return_code": 0,
+    "seconds": 5.698840141296387,
+    "top_cpu_leaf": [
+      [
+        "[unknown]",
+        70
+      ],
+      [
+        "_RINvNtNtCskBNHvmsgW3N_8lz4_flex5block15decompress_safe19decompress_internalKb0_NtNtB6_4sink9SliceSinkECschl3PhRP60_8granatum",
+        41
+      ],
+      [
+        "_RNvMs4_NtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store12page_managerNtB5_19TransactionalMemory8get_page.llvm.6591234450882616165",
+        26
+      ],
+      [
+        "_RNvNtCs9VBQsfyVE24_11xxhash_rust4xxh329xxh3_stateful_consume_stripes.llvm.9212882387888017712",
+        25
+      ],
+      [
+        "_RNvMNtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store9lru_cacheINtB2_8LRUCacheINtNtCskADBYZwJmSU_4core6option6OptionINtNtCsgFX3jaOk65H_5alloc4sync3ArcShEEE6insertB8_",
+        14
+      ],
+      [
+        "_mi_page_free_collect",
+        14
+      ],
+      [
+        "_RNvMNtNtNtCschl3PhRP60_8granatum6keeper5state5applyNtB4_22PersistentStateMachine19apply_region_commit",
+        14
+      ],
+      [
+        "_RNvMs4_NtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store12page_managerNtB5_19TransactionalMemory11free_helper.llvm.6591234450882616165",
+        10
+      ],
+      [
+        "_RNvMs1_NtNtCschl3PhRP60_8granatum6keeper5filesNtB5_9FileStore10read_range",
+        8
+      ],
+      [
+        "_RINvXs3_NtCseSYzb9AC578_10serde_core2deINtNtCskADBYZwJmSU_4core6marker11PhantomDataAhj20_ENtB6_15DeserializeSeed11deserializeQINtNtCslXFL125Hmxa_7bincode2de12DeserializerNtNtB23_4read11SliceReaderINtNtB25_6config14WithOtherLimitINtB3b_17WithOtherTrailingINtB3b_20WithOtherIntEncodingNtB3b_14DefaultOptionsNtNtB3b_3int14FixintEncodingENtNtB3b_8trailing13AllowTrailingENtNtB3b_5limit8InfiniteEEECschl3PhRP60_8granatum",
+        7
+      ],
+      [
+        "_RNvMs5_NtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store11cached_fileNtB5_15PagedCachedFile5write.llvm.6591234450882616165",
+        7
+      ],
+      [
+        "_RNvMs_NtNtCsyF5ezNzWi3_4redb10tree_store13btree_mutatorINtB4_12MutateHelperRShB1b_E13insert_helperCschl3PhRP60_8granatum",
+        7
+      ],
+      [
+        "_RNvMNtNtCschl3PhRP60_8granatum6keeper5filesNtB2_7FileRef6decode",
+        6
+      ],
+      [
+        "mi_heap_malloc_aligned_at",
+        6
+      ],
+      [
+        "_RNvMs3_NtCs9VBQsfyVE24_11xxhash_rust4xxh3NtB5_4Xxh320digest_mid_sized_128",
+        6
+      ]
+    ],
+    "flamegraph": "profiles/as294012-keeper-1-process-cpu.svg"
+  },
+  {
+    "point": "as294012",
+    "role": "keeper-3-process-cpu",
+    "cpu_samples": 439,
+    "scope": "all existing benchmark process threads; process CPU sample",
+    "return_code": 0,
+    "seconds": 5.671313285827637,
+    "top_cpu_leaf": [
+      [
+        "[unknown]",
+        51
+      ],
+      [
+        "_RINvNtNtCskBNHvmsgW3N_8lz4_flex5block15decompress_safe19decompress_internalKb0_NtNtB6_4sink9SliceSinkECschl3PhRP60_8granatum",
+        50
+      ],
+      [
+        "_RNvMs4_NtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store12page_managerNtB5_19TransactionalMemory8get_page.llvm.6591234450882616165",
+        30
+      ],
+      [
+        "_mi_page_malloc",
+        14
+      ],
+      [
+        "_RNvMs0_NtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store12page_managerNtB5_13PageAllocator11uncommitted",
+        13
+      ],
+      [
+        "_RNvNtCs9VBQsfyVE24_11xxhash_rust4xxh329xxh3_stateful_consume_stripes.llvm.9212882387888017712",
+        13
+      ],
+      [
+        "_RNvMNtNtNtCschl3PhRP60_8granatum6keeper5state5applyNtB4_22PersistentStateMachine19apply_region_commit",
+        11
+      ],
+      [
+        "_RNvMNtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store9lru_cacheINtB2_8LRUCacheINtNtCskADBYZwJmSU_4core6option6OptionINtNtCsgFX3jaOk65H_5alloc4sync3ArcShEEE6insertB8_",
+        9
+      ],
+      [
+        "mi_free",
+        9
+      ],
+      [
+        "_RNvMs5_NtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store11cached_fileNtB5_15PagedCachedFile5write.llvm.6591234450882616165",
+        8
+      ],
+      [
+        "_RNvMsi_NtNtNtCsgFX3jaOk65H_5alloc11collections5btree3mapINtB5_8BTreeMapyNtNtB7_7set_val9SetValZSTE6insertCschl3PhRP60_8granatum",
+        6
+      ],
+      [
+        "_RNvXs_NtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store11cached_fileNtB4_12WritablePageNtNtNtCskADBYZwJmSU_4core3ops4drop4Drop4drop",
+        6
+      ],
+      [
+        "_RNvMs4_NtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store12page_managerNtB5_19TransactionalMemory11free_helper.llvm.6591234450882616165",
+        6
+      ],
+      [
+        "_RINvMs6_NtNtCschl3PhRP60_8granatum6keeper5filesNtB6_10LocalStore18gc_files_with_hookNCNvB2_8gc_files0EBa_",
+        6
+      ],
+      [
+        "_RNvNtNtNtCsyF5ezNzWi3_4redb10tree_store10page_store4xxh318hash128_large_avx2",
+        6
+      ]
+    ],
+    "flamegraph": "profiles/as294012-keeper-3-process-cpu.svg"
+  },
+  {
+    "point": "as294017",
+    "role": "compute-0-thread-cpu",
+    "cpu_samples": 3379,
+    "scope": "all benchmark TIDs sampled every millisecond of user CPU",
+    "return_code": 0,
+    "seconds": 4.296085357666016,
+    "top_cpu_leaf": [
+      [
+        "_RINvNtNtCskBNHvmsgW3N_8lz4_flex5block8compress17compress_internalNtNtB4_9hashtable14HashTable4KU16Kb0_NtNtB6_4sink9SliceSinkEB6_",
+        474
+      ],
+      [
+        "[unknown]",
+        259
+      ],
+      [
+        "_mi_page_malloc",
+        112
+      ],
+      [
+        "_RNvNtCs9VBQsfyVE24_11xxhash_rust4xxh329xxh3_stateful_consume_stripes.llvm.9212882387888017712",
+        76
+      ],
+      [
+        "_RNvMNtNtNtNtCs8ZKwes1zzDd_3std3sys4sync5mutex5futexNtB2_5Mutex14lock_contended",
+        66
+      ],
+      [
+        "sqlite3RunParser",
+        53
+      ],
+      [
+        "sqlite3DbMallocRawNN",
+        51
+      ],
+      [
+        "_mi_page_free_collect",
+        48
+      ],
+      [
+        "sqlite3VdbeExec",
+        47
+      ],
+      [
+        "mi_free",
+        46
+      ],
+      [
+        "__vdso_clock_gettime",
+        43
+      ],
+      [
+        "__pthread_mutex_lock",
+        42
+      ],
+      [
+        "_RNvMs8_NtNtCsgxpiV3eNANB_8granatum7storage10page_cacheNtB5_9PageCache7install",
+        40
+      ],
+      [
+        "_mi_malloc_generic",
+        40
+      ],
+      [
+        "_RNvNtNtCsgxpiV3eNANB_8granatum6sqlite3vfs21decode_new_wal_frames",
+        37
+      ]
+    ],
+    "flamegraph": "profiles/as294017-compute-0-thread-cpu.svg"
+  }
+]

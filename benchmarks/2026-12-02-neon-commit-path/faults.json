@@ -1,0 +1,20 @@
+{
+  "sha": "9232d93f",
+  "hosts": 3,
+  "binary_sha256": "d41f32b16c439d9d431b6f771e9828edfbf0e356fcad796a90489afa2b13b1b3",
+  "checks": [
+    "takeover 1->2: same live Compute renewed and wrote",
+    "partition: expired read and write refused; same Compute recovered",
+    "lost receipt: exact status recovered after lease expired; mutation applied once",
+    "writer handoff: old Compute fenced; new owner retained every confirmed write"
+  ],
+  "same_host_integration": {
+    "sql_http": [
+      "Passed: Hrana transactions and D1 REST, including isolation, atomic rollback, and foreign keys"
+    ],
+    "multinode_process": [
+      "granatum: three-process Raft SQL, SIGKILL failover, whole-cluster restart and minority read gate passed (local)"
+    ]
+  },
+  "owned_nvme_data_removed": true
+}

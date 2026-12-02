@@ -1,0 +1,5471 @@
+{
+  "coverage": [
+    {
+      "region": 1,
+      "sql_retained": 14478,
+      "slow_selected": 75,
+      "matched_unique_index": 1
+    },
+    {
+      "region": 2,
+      "sql_retained": 14478,
+      "slow_selected": 75,
+      "matched_unique_index": 14
+    },
+    {
+      "region": 3,
+      "sql_retained": 14479,
+      "slow_selected": 75,
+      "matched_unique_index": 32
+    },
+    {
+      "region": 4,
+      "sql_retained": 14478,
+      "slow_selected": 75,
+      "matched_unique_index": 37
+    }
+  ],
+  "request_span": "maximum local duration per phase, same request ID; multiple Raft phases may overlap",
+  "selected": {
+    "region": 3,
+    "leader": 3,
+    "index": 4309,
+    "id": "44a0cdb7400231c2ecbd4f2341f1c2c6",
+    "compute_ms": {
+      "BatchExchange": 14.4825,
+      "BatchSendWait": 16.75,
+      "BlockingWorkerQueue": 0.0091,
+      "ComputePrepare": 0.0317,
+      "ComputePublish": 0.4343,
+      "ComputeRpc": 31.3822,
+      "RuntimeAcquire": 0.0019,
+      "SQLiteStatement": 31.9168,
+      "SqlCommit": 31.9277
+    },
+    "keeper_ms": {
+      "Admission": 0.0008,
+      "GatewayQueue": 0.0203,
+      "GatewayReply": 0.0001,
+      "Proposal": 8.65,
+      "RaftEncode": 0.0057
+    },
+    "replicas": {
+      "1": {
+        "Append": 0.0627,
+        "AppendQueue": 0.0004,
+        "Apply": 0.936,
+        "ApplyCommand": 0.4573,
+        "ApplyComplete": 0.0012,
+        "ApplyLock": 0.0003,
+        "MetadataCommit": 0.1658,
+        "MetadataUpdate": 0.309,
+        "MetadataWait": 0.0014,
+        "Sync": 0.0787
+      },
+      "2": {
+        "Append": 1.4461,
+        "AppendQueue": 0.0081,
+        "Apply": 1.4916,
+        "ApplyCommand": 0.4396,
+        "ApplyComplete": 0.0007,
+        "ApplyLock": 0.0002,
+        "MetadataCommit": 0.0743,
+        "MetadataUpdate": 0.1919,
+        "MetadataWait": 0.7839,
+        "Sync": 1.3459
+      },
+      "3": {
+        "Append": 0.0519,
+        "AppendAck": 24.0779,
+        "AppendQueue": 0.0003,
+        "Apply": 1.1897,
+        "ApplyCommand": 0.6901,
+        "ApplyComplete": 0.0012,
+        "ApplyLock": 0.0002,
+        "Commit": 8.6435,
+        "MetadataCommit": 0.1485,
+        "MetadataUpdate": 0.3473,
+        "MetadataWait": 0.0015,
+        "Sync": 0.1088
+      }
+    }
+  },
+  "retained_cases": [
+    {
+      "region": 3,
+      "leader": 3,
+      "index": 4309,
+      "id": "44a0cdb7400231c2ecbd4f2341f1c2c6",
+      "compute_ms": {
+        "BatchExchange": 14.4825,
+        "BatchSendWait": 16.75,
+        "BlockingWorkerQueue": 0.0091,
+        "ComputePrepare": 0.0317,
+        "ComputePublish": 0.4343,
+        "ComputeRpc": 31.3822,
+        "RuntimeAcquire": 0.0019,
+        "SQLiteStatement": 31.9168,
+        "SqlCommit": 31.9277
+      },
+      "keeper_ms": {
+        "Admission": 0.0008,
+        "GatewayQueue": 0.0203,
+        "GatewayReply": 0.0001,
+        "Proposal": 8.65,
+        "RaftEncode": 0.0057
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.0627,
+          "AppendQueue": 0.0004,
+          "Apply": 0.936,
+          "ApplyCommand": 0.4573,
+          "ApplyComplete": 0.0012,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.1658,
+          "MetadataUpdate": 0.309,
+          "MetadataWait": 0.0014,
+          "Sync": 0.0787
+        },
+        "2": {
+          "Append": 1.4461,
+          "AppendQueue": 0.0081,
+          "Apply": 1.4916,
+          "ApplyCommand": 0.4396,
+          "ApplyComplete": 0.0007,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0743,
+          "MetadataUpdate": 0.1919,
+          "MetadataWait": 0.7839,
+          "Sync": 1.3459
+        },
+        "3": {
+          "Append": 0.0519,
+          "AppendAck": 24.0779,
+          "AppendQueue": 0.0003,
+          "Apply": 1.1897,
+          "ApplyCommand": 0.6901,
+          "ApplyComplete": 0.0012,
+          "ApplyLock": 0.0002,
+          "Commit": 8.6435,
+          "MetadataCommit": 0.1485,
+          "MetadataUpdate": 0.3473,
+          "MetadataWait": 0.0015,
+          "Sync": 0.1088
+        }
+      }
+    },
+    {
+      "region": 3,
+      "leader": 3,
+      "index": 4309,
+      "id": "b21cb93ad3bed2f2b15068537423c99d",
+      "compute_ms": {
+        "BatchExchange": 14.4825,
+        "BatchSendWait": 16.4962,
+        "BlockingWorkerQueue": 0.0227,
+        "ComputePrepare": 0.0285,
+        "ComputePublish": 0.651,
+        "ComputeRpc": 31.0163,
+        "RuntimeAcquire": 0.001,
+        "SQLiteStatement": 31.8087,
+        "SqlCommit": 31.8325
+      },
+      "keeper_ms": {
+        "Admission": 0.0008,
+        "GatewayQueue": 0.0113,
+        "GatewayReply": 0.0068,
+        "Proposal": 8.65,
+        "RaftEncode": 0.0057
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.0627,
+          "AppendQueue": 0.0004,
+          "Apply": 0.936,
+          "ApplyCommand": 0.4573,
+          "ApplyComplete": 0.0012,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.1658,
+          "MetadataUpdate": 0.309,
+          "MetadataWait": 0.0014,
+          "Sync": 0.0787
+        },
+        "2": {
+          "Append": 1.4461,
+          "AppendQueue": 0.0081,
+          "Apply": 1.4916,
+          "ApplyCommand": 0.4396,
+          "ApplyComplete": 0.0007,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0743,
+          "MetadataUpdate": 0.1919,
+          "MetadataWait": 0.7839,
+          "Sync": 1.3459
+        },
+        "3": {
+          "Append": 0.0519,
+          "AppendAck": 24.0779,
+          "AppendQueue": 0.0003,
+          "Apply": 1.1897,
+          "ApplyCommand": 0.6901,
+          "ApplyComplete": 0.0012,
+          "ApplyLock": 0.0002,
+          "Commit": 8.6435,
+          "MetadataCommit": 0.1485,
+          "MetadataUpdate": 0.3473,
+          "MetadataWait": 0.0015,
+          "Sync": 0.1088
+        }
+      }
+    },
+    {
+      "region": 3,
+      "leader": 3,
+      "index": 4309,
+      "id": "d5c7ce6400637f58ff7ddbaba8d167da",
+      "compute_ms": {
+        "BatchExchange": 14.4825,
+        "BatchSendWait": 16.3616,
+        "BlockingWorkerQueue": 0.0068,
+        "ComputePrepare": 0.0429,
+        "ComputePublish": 0.5846,
+        "ComputeRpc": 30.8908,
+        "RuntimeAcquire": 0.0016,
+        "SQLiteStatement": 31.763,
+        "SqlCommit": 31.7714
+      },
+      "keeper_ms": {
+        "Admission": 0.0008,
+        "GatewayQueue": 0.0092,
+        "GatewayReply": 0.0075,
+        "Proposal": 8.65,
+        "RaftEncode": 0.0057
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.0627,
+          "AppendQueue": 0.0004,
+          "Apply": 0.936,
+          "ApplyCommand": 0.4573,
+          "ApplyComplete": 0.0012,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.1658,
+          "MetadataUpdate": 0.309,
+          "MetadataWait": 0.0014,
+          "Sync": 0.0787
+        },
+        "2": {
+          "Append": 1.4461,
+          "AppendQueue": 0.0081,
+          "Apply": 1.4916,
+          "ApplyCommand": 0.4396,
+          "ApplyComplete": 0.0007,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0743,
+          "MetadataUpdate": 0.1919,
+          "MetadataWait": 0.7839,
+          "Sync": 1.3459
+        },
+        "3": {
+          "Append": 0.0519,
+          "AppendAck": 24.0779,
+          "AppendQueue": 0.0003,
+          "Apply": 1.1897,
+          "ApplyCommand": 0.6901,
+          "ApplyComplete": 0.0012,
+          "ApplyLock": 0.0002,
+          "Commit": 8.6435,
+          "MetadataCommit": 0.1485,
+          "MetadataUpdate": 0.3473,
+          "MetadataWait": 0.0015,
+          "Sync": 0.1088
+        }
+      }
+    },
+    {
+      "region": 3,
+      "leader": 3,
+      "index": 4309,
+      "id": "de56a1724c19c3e1662c18c35461c305",
+      "compute_ms": {
+        "BatchExchange": 14.4825,
+        "BatchSendWait": 16.2394,
+        "BlockingWorkerQueue": 0.0061,
+        "ComputePrepare": 0.0393,
+        "ComputePublish": 0.6579,
+        "ComputeRpc": 30.7855,
+        "RuntimeAcquire": 0.002,
+        "SQLiteStatement": 31.6602,
+        "SqlCommit": 31.6682
+      },
+      "keeper_ms": {
+        "Admission": 0.0008,
+        "GatewayQueue": 0.0066,
+        "GatewayReply": 0.0084,
+        "Proposal": 8.65,
+        "RaftEncode": 0.0057
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.0627,
+          "AppendQueue": 0.0004,
+          "Apply": 0.936,
+          "ApplyCommand": 0.4573,
+          "ApplyComplete": 0.0012,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.1658,
+          "MetadataUpdate": 0.309,
+          "MetadataWait": 0.0014,
+          "Sync": 0.0787
+        },
+        "2": {
+          "Append": 1.4461,
+          "AppendQueue": 0.0081,
+          "Apply": 1.4916,
+          "ApplyCommand": 0.4396,
+          "ApplyComplete": 0.0007,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0743,
+          "MetadataUpdate": 0.1919,
+          "MetadataWait": 0.7839,
+          "Sync": 1.3459
+        },
+        "3": {
+          "Append": 0.0519,
+          "AppendAck": 24.0779,
+          "AppendQueue": 0.0003,
+          "Apply": 1.1897,
+          "ApplyCommand": 0.6901,
+          "ApplyComplete": 0.0012,
+          "ApplyLock": 0.0002,
+          "Commit": 8.6435,
+          "MetadataCommit": 0.1485,
+          "MetadataUpdate": 0.3473,
+          "MetadataWait": 0.0015,
+          "Sync": 0.1088
+        }
+      }
+    },
+    {
+      "region": 3,
+      "leader": 3,
+      "index": 4309,
+      "id": "2333cd027303a08dfb3d516a7df93eb1",
+      "compute_ms": {
+        "BatchExchange": 14.4825,
+        "BatchSendWait": 16.2009,
+        "BlockingWorkerQueue": 0.0063,
+        "ComputePrepare": 0.038,
+        "ComputePublish": 0.64,
+        "ComputeRpc": 30.7481,
+        "RuntimeAcquire": 0.0012,
+        "SQLiteStatement": 31.6536,
+        "SqlCommit": 31.6611
+      },
+      "keeper_ms": {
+        "Admission": 0.0008,
+        "GatewayQueue": 0.0059,
+        "GatewayReply": 0.0085,
+        "Proposal": 8.65,
+        "RaftEncode": 0.0057
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.0627,
+          "AppendQueue": 0.0004,
+          "Apply": 0.936,
+          "ApplyCommand": 0.4573,
+          "ApplyComplete": 0.0012,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.1658,
+          "MetadataUpdate": 0.309,
+          "MetadataWait": 0.0014,
+          "Sync": 0.0787
+        },
+        "2": {
+          "Append": 1.4461,
+          "AppendQueue": 0.0081,
+          "Apply": 1.4916,
+          "ApplyCommand": 0.4396,
+          "ApplyComplete": 0.0007,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0743,
+          "MetadataUpdate": 0.1919,
+          "MetadataWait": 0.7839,
+          "Sync": 1.3459
+        },
+        "3": {
+          "Append": 0.0519,
+          "AppendAck": 24.0779,
+          "AppendQueue": 0.0003,
+          "Apply": 1.1897,
+          "ApplyCommand": 0.6901,
+          "ApplyComplete": 0.0012,
+          "ApplyLock": 0.0002,
+          "Commit": 8.6435,
+          "MetadataCommit": 0.1485,
+          "MetadataUpdate": 0.3473,
+          "MetadataWait": 0.0015,
+          "Sync": 0.1088
+        }
+      }
+    },
+    {
+      "region": 3,
+      "leader": 3,
+      "index": 4309,
+      "id": "6ddd8f25a15727bbd24182b76bc33099",
+      "compute_ms": {
+        "BatchExchange": 14.4825,
+        "BatchSendWait": 16.529,
+        "BlockingWorkerQueue": 0.0071,
+        "ComputePrepare": 0.0346,
+        "ComputePublish": 0.436,
+        "ComputeRpc": 31.0392,
+        "RuntimeAcquire": 0.0018,
+        "SQLiteStatement": 31.5976,
+        "SqlCommit": 31.6065
+      },
+      "keeper_ms": {
+        "Admission": 0.0008,
+        "GatewayQueue": 0.013,
+        "GatewayReply": 0.0063,
+        "Proposal": 8.65,
+        "RaftEncode": 0.0057
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.0627,
+          "AppendQueue": 0.0004,
+          "Apply": 0.936,
+          "ApplyCommand": 0.4573,
+          "ApplyComplete": 0.0012,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.1658,
+          "MetadataUpdate": 0.309,
+          "MetadataWait": 0.0014,
+          "Sync": 0.0787
+        },
+        "2": {
+          "Append": 1.4461,
+          "AppendQueue": 0.0081,
+          "Apply": 1.4916,
+          "ApplyCommand": 0.4396,
+          "ApplyComplete": 0.0007,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0743,
+          "MetadataUpdate": 0.1919,
+          "MetadataWait": 0.7839,
+          "Sync": 1.3459
+        },
+        "3": {
+          "Append": 0.0519,
+          "AppendAck": 24.0779,
+          "AppendQueue": 0.0003,
+          "Apply": 1.1897,
+          "ApplyCommand": 0.6901,
+          "ApplyComplete": 0.0012,
+          "ApplyLock": 0.0002,
+          "Commit": 8.6435,
+          "MetadataCommit": 0.1485,
+          "MetadataUpdate": 0.3473,
+          "MetadataWait": 0.0015,
+          "Sync": 0.1088
+        }
+      }
+    },
+    {
+      "region": 3,
+      "leader": 3,
+      "index": 4310,
+      "id": "45138be26203b9c1116d1036de7838e6",
+      "compute_ms": {
+        "BatchExchange": 14.4825,
+        "BatchSendWait": 16.0928,
+        "BlockingWorkerQueue": 0.0041,
+        "ComputePrepare": 0.0386,
+        "ComputePublish": 0.6161,
+        "ComputeRpc": 30.6743,
+        "RuntimeAcquire": 0.0016,
+        "SQLiteStatement": 31.5839,
+        "SqlCommit": 31.5895
+      },
+      "keeper_ms": {
+        "Admission": 0.0001,
+        "GatewayQueue": 0.0261,
+        "GatewayReply": 0.0032,
+        "Proposal": 8.649,
+        "RaftEncode": 0.0021
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.0627,
+          "AppendQueue": 0.0004,
+          "Apply": 1.0348,
+          "ApplyCommand": 0.5122,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0006,
+          "MetadataCommit": 0.1502,
+          "MetadataUpdate": 0.369,
+          "MetadataWait": 0.0012,
+          "Sync": 0.0787
+        },
+        "2": {
+          "Append": 1.4461,
+          "AppendQueue": 0.0081,
+          "Apply": 1.4086,
+          "ApplyCommand": 0.5091,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0745,
+          "MetadataUpdate": 0.1846,
+          "MetadataWait": 0.628,
+          "Sync": 1.3459
+        },
+        "3": {
+          "Append": 0.0519,
+          "AppendAck": 24.0779,
+          "AppendQueue": 0.0003,
+          "Apply": 1.0809,
+          "ApplyCommand": 0.6222,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0003,
+          "Commit": 8.6468,
+          "MetadataCommit": 0.108,
+          "MetadataUpdate": 0.3478,
+          "MetadataWait": 0.0012,
+          "Sync": 0.1088
+        }
+      }
+    },
+    {
+      "region": 3,
+      "leader": 3,
+      "index": 4309,
+      "id": "5e09a2b6e74726473df33930d5c97e73",
+      "compute_ms": {
+        "BatchExchange": 14.4825,
+        "BatchSendWait": 16.3987,
+        "BlockingWorkerQueue": 0.0057,
+        "ComputePrepare": 0.0516,
+        "ComputePublish": 0.3613,
+        "ComputeRpc": 30.9227,
+        "RuntimeAcquire": 0.0011,
+        "SQLiteStatement": 31.5721,
+        "SqlCommit": 31.5789
+      },
+      "keeper_ms": {
+        "Admission": 0.0008,
+        "GatewayQueue": 0.0099,
+        "GatewayReply": 0.0072,
+        "Proposal": 8.65,
+        "RaftEncode": 0.0057
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.0627,
+          "AppendQueue": 0.0004,
+          "Apply": 0.936,
+          "ApplyCommand": 0.4573,
+          "ApplyComplete": 0.0012,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.1658,
+          "MetadataUpdate": 0.309,
+          "MetadataWait": 0.0014,
+          "Sync": 0.0787
+        },
+        "2": {
+          "Append": 1.4461,
+          "AppendQueue": 0.0081,
+          "Apply": 1.4916,
+          "ApplyCommand": 0.4396,
+          "ApplyComplete": 0.0007,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0743,
+          "MetadataUpdate": 0.1919,
+          "MetadataWait": 0.7839,
+          "Sync": 1.3459
+        },
+        "3": {
+          "Append": 0.0519,
+          "AppendAck": 24.0779,
+          "AppendQueue": 0.0003,
+          "Apply": 1.1897,
+          "ApplyCommand": 0.6901,
+          "ApplyComplete": 0.0012,
+          "ApplyLock": 0.0002,
+          "Commit": 8.6435,
+          "MetadataCommit": 0.1485,
+          "MetadataUpdate": 0.3473,
+          "MetadataWait": 0.0015,
+          "Sync": 0.1088
+        }
+      }
+    },
+    {
+      "region": 3,
+      "leader": 3,
+      "index": 4309,
+      "id": "d7e9a83131b8f4471e98aabba5ded247",
+      "compute_ms": {
+        "BatchExchange": 14.4825,
+        "BatchSendWait": 16.3039,
+        "BlockingWorkerQueue": 0.0051,
+        "ComputePrepare": 0.034,
+        "ComputePublish": 0.5068,
+        "ComputeRpc": 30.8442,
+        "RuntimeAcquire": 0.0016,
+        "SQLiteStatement": 31.5123,
+        "SqlCommit": 31.5191
+      },
+      "keeper_ms": {
+        "Admission": 0.0008,
+        "GatewayQueue": 0.0073,
+        "GatewayReply": 0.0082,
+        "Proposal": 8.65,
+        "RaftEncode": 0.0057
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.0627,
+          "AppendQueue": 0.0004,
+          "Apply": 0.936,
+          "ApplyCommand": 0.4573,
+          "ApplyComplete": 0.0012,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.1658,
+          "MetadataUpdate": 0.309,
+          "MetadataWait": 0.0014,
+          "Sync": 0.0787
+        },
+        "2": {
+          "Append": 1.4461,
+          "AppendQueue": 0.0081,
+          "Apply": 1.4916,
+          "ApplyCommand": 0.4396,
+          "ApplyComplete": 0.0007,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0743,
+          "MetadataUpdate": 0.1919,
+          "MetadataWait": 0.7839,
+          "Sync": 1.3459
+        },
+        "3": {
+          "Append": 0.0519,
+          "AppendAck": 24.0779,
+          "AppendQueue": 0.0003,
+          "Apply": 1.1897,
+          "ApplyCommand": 0.6901,
+          "ApplyComplete": 0.0012,
+          "ApplyLock": 0.0002,
+          "Commit": 8.6435,
+          "MetadataCommit": 0.1485,
+          "MetadataUpdate": 0.3473,
+          "MetadataWait": 0.0015,
+          "Sync": 0.1088
+        }
+      }
+    },
+    {
+      "region": 3,
+      "leader": 3,
+      "index": 4310,
+      "id": "52b52d57fea13389ca1b1afb659a1b4d",
+      "compute_ms": {
+        "BatchExchange": 14.4825,
+        "BatchSendWait": 16.135,
+        "BlockingWorkerQueue": 0.0046,
+        "ComputePrepare": 0.0344,
+        "ComputePublish": 0.5238,
+        "ComputeRpc": 30.7062,
+        "RuntimeAcquire": 0.0013,
+        "SQLiteStatement": 31.4858,
+        "SqlCommit": 31.4916
+      },
+      "keeper_ms": {
+        "Admission": 0.0001,
+        "GatewayQueue": 0.0284,
+        "GatewayReply": 0.0029,
+        "Proposal": 8.649,
+        "RaftEncode": 0.0021
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.0627,
+          "AppendQueue": 0.0004,
+          "Apply": 1.0348,
+          "ApplyCommand": 0.5122,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0006,
+          "MetadataCommit": 0.1502,
+          "MetadataUpdate": 0.369,
+          "MetadataWait": 0.0012,
+          "Sync": 0.0787
+        },
+        "2": {
+          "Append": 1.4461,
+          "AppendQueue": 0.0081,
+          "Apply": 1.4086,
+          "ApplyCommand": 0.5091,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0745,
+          "MetadataUpdate": 0.1846,
+          "MetadataWait": 0.628,
+          "Sync": 1.3459
+        },
+        "3": {
+          "Append": 0.0519,
+          "AppendAck": 24.0779,
+          "AppendQueue": 0.0003,
+          "Apply": 1.0809,
+          "ApplyCommand": 0.6222,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0003,
+          "Commit": 8.6468,
+          "MetadataCommit": 0.108,
+          "MetadataUpdate": 0.3478,
+          "MetadataWait": 0.0012,
+          "Sync": 0.1088
+        }
+      }
+    },
+    {
+      "region": 3,
+      "leader": 3,
+      "index": 4310,
+      "id": "15a4d2226a38b0275d47773774a7251d",
+      "compute_ms": {
+        "BatchExchange": 14.4825,
+        "BatchSendWait": 16.165,
+        "BlockingWorkerQueue": 0.0178,
+        "ComputePrepare": 0.0379,
+        "ComputePublish": 0.5242,
+        "ComputeRpc": 30.7252,
+        "RuntimeAcquire": 0.0021,
+        "SQLiteStatement": 31.4641,
+        "SqlCommit": 31.484
+      },
+      "keeper_ms": {
+        "Admission": 0.0001,
+        "GatewayQueue": 0.0313,
+        "GatewayReply": 0.0024,
+        "Proposal": 8.649,
+        "RaftEncode": 0.0021
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.0627,
+          "AppendQueue": 0.0004,
+          "Apply": 1.0348,
+          "ApplyCommand": 0.5122,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0006,
+          "MetadataCommit": 0.1502,
+          "MetadataUpdate": 0.369,
+          "MetadataWait": 0.0012,
+          "Sync": 0.0787
+        },
+        "2": {
+          "Append": 1.4461,
+          "AppendQueue": 0.0081,
+          "Apply": 1.4086,
+          "ApplyCommand": 0.5091,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0745,
+          "MetadataUpdate": 0.1846,
+          "MetadataWait": 0.628,
+          "Sync": 1.3459
+        },
+        "3": {
+          "Append": 0.0519,
+          "AppendAck": 24.0779,
+          "AppendQueue": 0.0003,
+          "Apply": 1.0809,
+          "ApplyCommand": 0.6222,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0003,
+          "Commit": 8.6468,
+          "MetadataCommit": 0.108,
+          "MetadataUpdate": 0.3478,
+          "MetadataWait": 0.0012,
+          "Sync": 0.1088
+        }
+      }
+    },
+    {
+      "region": 3,
+      "leader": 3,
+      "index": 4309,
+      "id": "d3b0611977a6aa6beb595b7fc690fe81",
+      "compute_ms": {
+        "BatchExchange": 14.4825,
+        "BatchSendWait": 16.3571,
+        "BlockingWorkerQueue": 0.0075,
+        "ComputePrepare": 0.0373,
+        "ComputePublish": 0.3682,
+        "ComputeRpc": 30.894,
+        "RuntimeAcquire": 0.0018,
+        "SQLiteStatement": 31.3714,
+        "SqlCommit": 31.3806
+      },
+      "keeper_ms": {
+        "Admission": 0.0008,
+        "GatewayQueue": 0.0086,
+        "GatewayReply": 0.0077,
+        "Proposal": 8.65,
+        "RaftEncode": 0.0057
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.0627,
+          "AppendQueue": 0.0004,
+          "Apply": 0.936,
+          "ApplyCommand": 0.4573,
+          "ApplyComplete": 0.0012,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.1658,
+          "MetadataUpdate": 0.309,
+          "MetadataWait": 0.0014,
+          "Sync": 0.0787
+        },
+        "2": {
+          "Append": 1.4461,
+          "AppendQueue": 0.0081,
+          "Apply": 1.4916,
+          "ApplyCommand": 0.4396,
+          "ApplyComplete": 0.0007,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0743,
+          "MetadataUpdate": 0.1919,
+          "MetadataWait": 0.7839,
+          "Sync": 1.3459
+        },
+        "3": {
+          "Append": 0.0519,
+          "AppendAck": 24.0779,
+          "AppendQueue": 0.0003,
+          "Apply": 1.1897,
+          "ApplyCommand": 0.6901,
+          "ApplyComplete": 0.0012,
+          "ApplyLock": 0.0002,
+          "Commit": 8.6435,
+          "MetadataCommit": 0.1485,
+          "MetadataUpdate": 0.3473,
+          "MetadataWait": 0.0015,
+          "Sync": 0.1088
+        }
+      }
+    },
+    {
+      "region": 3,
+      "leader": 3,
+      "index": 4310,
+      "id": "04ff752632d7d411754294bbbc7b8b80",
+      "compute_ms": {
+        "BatchExchange": 14.4825,
+        "BatchSendWait": 16.1749,
+        "BlockingWorkerQueue": 0.0094,
+        "ComputePrepare": 0.0339,
+        "ComputePublish": 0.4719,
+        "ComputeRpc": 30.7287,
+        "RuntimeAcquire": 0.0014,
+        "SQLiteStatement": 31.3632,
+        "SqlCommit": 31.3741
+      },
+      "keeper_ms": {
+        "Admission": 0.0001,
+        "GatewayQueue": 0.032,
+        "GatewayReply": 0.0021,
+        "Proposal": 8.649,
+        "RaftEncode": 0.0021
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.0627,
+          "AppendQueue": 0.0004,
+          "Apply": 1.0348,
+          "ApplyCommand": 0.5122,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0006,
+          "MetadataCommit": 0.1502,
+          "MetadataUpdate": 0.369,
+          "MetadataWait": 0.0012,
+          "Sync": 0.0787
+        },
+        "2": {
+          "Append": 1.4461,
+          "AppendQueue": 0.0081,
+          "Apply": 1.4086,
+          "ApplyCommand": 0.5091,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0745,
+          "MetadataUpdate": 0.1846,
+          "MetadataWait": 0.628,
+          "Sync": 1.3459
+        },
+        "3": {
+          "Append": 0.0519,
+          "AppendAck": 24.0779,
+          "AppendQueue": 0.0003,
+          "Apply": 1.0809,
+          "ApplyCommand": 0.6222,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0003,
+          "Commit": 8.6468,
+          "MetadataCommit": 0.108,
+          "MetadataUpdate": 0.3478,
+          "MetadataWait": 0.0012,
+          "Sync": 0.1088
+        }
+      }
+    },
+    {
+      "region": 3,
+      "leader": 3,
+      "index": 4311,
+      "id": "64e3237d8e5477781857a594d4773320",
+      "compute_ms": {
+        "BatchExchange": 14.4825,
+        "BatchSendWait": 16.0196,
+        "BlockingWorkerQueue": 0.0219,
+        "ComputePrepare": 0.0394,
+        "ComputePublish": 0.4331,
+        "ComputeRpc": 30.6502,
+        "RuntimeAcquire": 0.0019,
+        "SQLiteStatement": 31.302,
+        "SqlCommit": 31.3258
+      },
+      "keeper_ms": {
+        "Admission": 0.0007,
+        "GatewayQueue": 8.6892,
+        "GatewayReply": 0.0044,
+        "Proposal": 4.2987,
+        "RaftEncode": 0.0008
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.1114,
+          "AppendQueue": 0.0003,
+          "Apply": 0.158,
+          "ApplyCommand": 0.0745,
+          "ApplyComplete": 0.0002,
+          "ApplyLock": 0.0006,
+          "MetadataCommit": 0.0266,
+          "MetadataUpdate": 0.0546,
+          "MetadataWait": 0.0012,
+          "Sync": 0.0992
+        },
+        "2": {
+          "Append": 0.2129,
+          "AppendQueue": 0.0003,
+          "Apply": 1.1879,
+          "ApplyCommand": 0.0721,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0342,
+          "MetadataUpdate": 0.0462,
+          "MetadataWait": 1.0338,
+          "Sync": 1.4178
+        },
+        "3": {
+          "Append": 0.0194,
+          "AppendAck": 3.9318,
+          "AppendQueue": 0.0002,
+          "Apply": 0.2065,
+          "ApplyCommand": 0.0889,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0003,
+          "Commit": 4.2972,
+          "MetadataCommit": 0.0485,
+          "MetadataUpdate": 0.0661,
+          "MetadataWait": 0.0013,
+          "Sync": 0.0619
+        }
+      }
+    },
+    {
+      "region": 3,
+      "leader": 3,
+      "index": 4310,
+      "id": "11774352130bf5634312a9a108c2b326",
+      "compute_ms": {
+        "BatchExchange": 14.4825,
+        "BatchSendWait": 16.1488,
+        "BlockingWorkerQueue": 0.0086,
+        "ComputePrepare": 0.0333,
+        "ComputePublish": 0.343,
+        "ComputeRpc": 30.7196,
+        "RuntimeAcquire": 0.0013,
+        "SQLiteStatement": 31.3074,
+        "SqlCommit": 31.3172
+      },
+      "keeper_ms": {
+        "Admission": 0.0001,
+        "GatewayQueue": 0.0295,
+        "GatewayReply": 0.0028,
+        "Proposal": 8.649,
+        "RaftEncode": 0.0021
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.0627,
+          "AppendQueue": 0.0004,
+          "Apply": 1.0348,
+          "ApplyCommand": 0.5122,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0006,
+          "MetadataCommit": 0.1502,
+          "MetadataUpdate": 0.369,
+          "MetadataWait": 0.0012,
+          "Sync": 0.0787
+        },
+        "2": {
+          "Append": 1.4461,
+          "AppendQueue": 0.0081,
+          "Apply": 1.4086,
+          "ApplyCommand": 0.5091,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0745,
+          "MetadataUpdate": 0.1846,
+          "MetadataWait": 0.628,
+          "Sync": 1.3459
+        },
+        "3": {
+          "Append": 0.0519,
+          "AppendAck": 24.0779,
+          "AppendQueue": 0.0003,
+          "Apply": 1.0809,
+          "ApplyCommand": 0.6222,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0003,
+          "Commit": 8.6468,
+          "MetadataCommit": 0.108,
+          "MetadataUpdate": 0.3478,
+          "MetadataWait": 0.0012,
+          "Sync": 0.1088
+        }
+      }
+    },
+    {
+      "region": 3,
+      "leader": 3,
+      "index": 4310,
+      "id": "f99622ff2645b61f60809d2150352275",
+      "compute_ms": {
+        "BatchExchange": 14.4825,
+        "BatchSendWait": 16.1195,
+        "BlockingWorkerQueue": 0.0064,
+        "ComputePrepare": 0.0423,
+        "ComputePublish": 0.3524,
+        "ComputeRpc": 30.6954,
+        "RuntimeAcquire": 0.0018,
+        "SQLiteStatement": 31.3079,
+        "SqlCommit": 31.3161
+      },
+      "keeper_ms": {
+        "Admission": 0.0001,
+        "GatewayQueue": 0.0275,
+        "GatewayReply": 0.0031,
+        "Proposal": 8.649,
+        "RaftEncode": 0.0021
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.0627,
+          "AppendQueue": 0.0004,
+          "Apply": 1.0348,
+          "ApplyCommand": 0.5122,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0006,
+          "MetadataCommit": 0.1502,
+          "MetadataUpdate": 0.369,
+          "MetadataWait": 0.0012,
+          "Sync": 0.0787
+        },
+        "2": {
+          "Append": 1.4461,
+          "AppendQueue": 0.0081,
+          "Apply": 1.4086,
+          "ApplyCommand": 0.5091,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0745,
+          "MetadataUpdate": 0.1846,
+          "MetadataWait": 0.628,
+          "Sync": 1.3459
+        },
+        "3": {
+          "Append": 0.0519,
+          "AppendAck": 24.0779,
+          "AppendQueue": 0.0003,
+          "Apply": 1.0809,
+          "ApplyCommand": 0.6222,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0003,
+          "Commit": 8.6468,
+          "MetadataCommit": 0.108,
+          "MetadataUpdate": 0.3478,
+          "MetadataWait": 0.0012,
+          "Sync": 0.1088
+        }
+      }
+    },
+    {
+      "region": 3,
+      "leader": 3,
+      "index": 4309,
+      "id": "8f00472da07d70584797db85207de192",
+      "compute_ms": {
+        "BatchExchange": 14.4825,
+        "BatchSendWait": 16.6537,
+        "BlockingWorkerQueue": 0.0088,
+        "ComputePrepare": 0.0382,
+        "ComputePublish": 0.047,
+        "ComputeRpc": 31.1536,
+        "RuntimeAcquire": 0.0014,
+        "SQLiteStatement": 31.305,
+        "SqlCommit": 31.3152
+      },
+      "keeper_ms": {
+        "Admission": 0.0008,
+        "GatewayQueue": 0.015,
+        "GatewayReply": 0.0057,
+        "Proposal": 8.65,
+        "RaftEncode": 0.0057
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.0627,
+          "AppendQueue": 0.0004,
+          "Apply": 0.936,
+          "ApplyCommand": 0.4573,
+          "ApplyComplete": 0.0012,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.1658,
+          "MetadataUpdate": 0.309,
+          "MetadataWait": 0.0014,
+          "Sync": 0.0787
+        },
+        "2": {
+          "Append": 1.4461,
+          "AppendQueue": 0.0081,
+          "Apply": 1.4916,
+          "ApplyCommand": 0.4396,
+          "ApplyComplete": 0.0007,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0743,
+          "MetadataUpdate": 0.1919,
+          "MetadataWait": 0.7839,
+          "Sync": 1.3459
+        },
+        "3": {
+          "Append": 0.0519,
+          "AppendAck": 24.0779,
+          "AppendQueue": 0.0003,
+          "Apply": 1.1897,
+          "ApplyCommand": 0.6901,
+          "ApplyComplete": 0.0012,
+          "ApplyLock": 0.0002,
+          "Commit": 8.6435,
+          "MetadataCommit": 0.1485,
+          "MetadataUpdate": 0.3473,
+          "MetadataWait": 0.0015,
+          "Sync": 0.1088
+        }
+      }
+    },
+    {
+      "region": 3,
+      "leader": 3,
+      "index": 4309,
+      "id": "e64288313abef3a1f50f85330459df1d",
+      "compute_ms": {
+        "BatchExchange": 14.4825,
+        "BatchSendWait": 16.5781,
+        "BlockingWorkerQueue": 0.0078,
+        "ComputePrepare": 0.0406,
+        "ComputePublish": 0.0689,
+        "ComputeRpc": 31.085,
+        "RuntimeAcquire": 0.0014,
+        "SQLiteStatement": 31.303,
+        "SqlCommit": 31.3123
+      },
+      "keeper_ms": {
+        "Admission": 0.0008,
+        "GatewayQueue": 0.0141,
+        "GatewayReply": 0.006,
+        "Proposal": 8.65,
+        "RaftEncode": 0.0057
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.0627,
+          "AppendQueue": 0.0004,
+          "Apply": 0.936,
+          "ApplyCommand": 0.4573,
+          "ApplyComplete": 0.0012,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.1658,
+          "MetadataUpdate": 0.309,
+          "MetadataWait": 0.0014,
+          "Sync": 0.0787
+        },
+        "2": {
+          "Append": 1.4461,
+          "AppendQueue": 0.0081,
+          "Apply": 1.4916,
+          "ApplyCommand": 0.4396,
+          "ApplyComplete": 0.0007,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0743,
+          "MetadataUpdate": 0.1919,
+          "MetadataWait": 0.7839,
+          "Sync": 1.3459
+        },
+        "3": {
+          "Append": 0.0519,
+          "AppendAck": 24.0779,
+          "AppendQueue": 0.0003,
+          "Apply": 1.1897,
+          "ApplyCommand": 0.6901,
+          "ApplyComplete": 0.0012,
+          "ApplyLock": 0.0002,
+          "Commit": 8.6435,
+          "MetadataCommit": 0.1485,
+          "MetadataUpdate": 0.3473,
+          "MetadataWait": 0.0015,
+          "Sync": 0.1088
+        }
+      }
+    },
+    {
+      "region": 3,
+      "leader": 3,
+      "index": 4310,
+      "id": "5100a3d77d7dc36df2bd60a14787a8bf",
+      "compute_ms": {
+        "BatchExchange": 14.4825,
+        "BatchSendWait": 16.0391,
+        "BlockingWorkerQueue": 0.0049,
+        "ComputePrepare": 0.0322,
+        "ComputePublish": 0.3952,
+        "ComputeRpc": 30.6549,
+        "RuntimeAcquire": 0.0012,
+        "SQLiteStatement": 31.2984,
+        "SqlCommit": 31.3046
+      },
+      "keeper_ms": {
+        "Admission": 0.0001,
+        "GatewayQueue": 0.0198,
+        "GatewayReply": 0.0043,
+        "Proposal": 8.649,
+        "RaftEncode": 0.0021
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.0627,
+          "AppendQueue": 0.0004,
+          "Apply": 1.0348,
+          "ApplyCommand": 0.5122,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0006,
+          "MetadataCommit": 0.1502,
+          "MetadataUpdate": 0.369,
+          "MetadataWait": 0.0012,
+          "Sync": 0.0787
+        },
+        "2": {
+          "Append": 1.4461,
+          "AppendQueue": 0.0081,
+          "Apply": 1.4086,
+          "ApplyCommand": 0.5091,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0745,
+          "MetadataUpdate": 0.1846,
+          "MetadataWait": 0.628,
+          "Sync": 1.3459
+        },
+        "3": {
+          "Append": 0.0519,
+          "AppendAck": 24.0779,
+          "AppendQueue": 0.0003,
+          "Apply": 1.0809,
+          "ApplyCommand": 0.6222,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0003,
+          "Commit": 8.6468,
+          "MetadataCommit": 0.108,
+          "MetadataUpdate": 0.3478,
+          "MetadataWait": 0.0012,
+          "Sync": 0.1088
+        }
+      }
+    },
+    {
+      "region": 3,
+      "leader": 3,
+      "index": 4311,
+      "id": "8f059717ec6d0453e1d2603f8f89a0a5",
+      "compute_ms": {
+        "BatchExchange": 14.4825,
+        "BatchSendWait": 16.0217,
+        "BlockingWorkerQueue": 0.0111,
+        "ComputePrepare": 0.0338,
+        "ComputePublish": 0.4467,
+        "ComputeRpc": 30.647,
+        "RuntimeAcquire": 0.0021,
+        "SQLiteStatement": 31.2791,
+        "SqlCommit": 31.2923
+      },
+      "keeper_ms": {
+        "Admission": 0.0007,
+        "GatewayQueue": 8.69,
+        "GatewayReply": 0.0001,
+        "Proposal": 4.2987,
+        "RaftEncode": 0.0008
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.1114,
+          "AppendQueue": 0.0003,
+          "Apply": 0.158,
+          "ApplyCommand": 0.0745,
+          "ApplyComplete": 0.0002,
+          "ApplyLock": 0.0006,
+          "MetadataCommit": 0.0266,
+          "MetadataUpdate": 0.0546,
+          "MetadataWait": 0.0012,
+          "Sync": 0.0992
+        },
+        "2": {
+          "Append": 0.2129,
+          "AppendQueue": 0.0003,
+          "Apply": 1.1879,
+          "ApplyCommand": 0.0721,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0342,
+          "MetadataUpdate": 0.0462,
+          "MetadataWait": 1.0338,
+          "Sync": 1.4178
+        },
+        "3": {
+          "Append": 0.0194,
+          "AppendAck": 3.9318,
+          "AppendQueue": 0.0002,
+          "Apply": 0.2065,
+          "ApplyCommand": 0.0889,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0003,
+          "Commit": 4.2972,
+          "MetadataCommit": 0.0485,
+          "MetadataUpdate": 0.0661,
+          "MetadataWait": 0.0013,
+          "Sync": 0.0619
+        }
+      }
+    },
+    {
+      "region": 3,
+      "leader": 3,
+      "index": 4309,
+      "id": "e14fcf6f2dc28af092860cff70438c56",
+      "compute_ms": {
+        "BatchExchange": 14.4825,
+        "BatchSendWait": 16.5124,
+        "BlockingWorkerQueue": 0.0041,
+        "ComputePrepare": 0.0313,
+        "ComputePublish": 0.1586,
+        "ComputeRpc": 31.025,
+        "RuntimeAcquire": 0.0011,
+        "SQLiteStatement": 31.2848,
+        "SqlCommit": 31.29
+      },
+      "keeper_ms": {
+        "Admission": 0.0008,
+        "GatewayQueue": 0.0121,
+        "GatewayReply": 0.0066,
+        "Proposal": 8.65,
+        "RaftEncode": 0.0057
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.0627,
+          "AppendQueue": 0.0004,
+          "Apply": 0.936,
+          "ApplyCommand": 0.4573,
+          "ApplyComplete": 0.0012,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.1658,
+          "MetadataUpdate": 0.309,
+          "MetadataWait": 0.0014,
+          "Sync": 0.0787
+        },
+        "2": {
+          "Append": 1.4461,
+          "AppendQueue": 0.0081,
+          "Apply": 1.4916,
+          "ApplyCommand": 0.4396,
+          "ApplyComplete": 0.0007,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0743,
+          "MetadataUpdate": 0.1919,
+          "MetadataWait": 0.7839,
+          "Sync": 1.3459
+        },
+        "3": {
+          "Append": 0.0519,
+          "AppendAck": 24.0779,
+          "AppendQueue": 0.0003,
+          "Apply": 1.1897,
+          "ApplyCommand": 0.6901,
+          "ApplyComplete": 0.0012,
+          "ApplyLock": 0.0002,
+          "Commit": 8.6435,
+          "MetadataCommit": 0.1485,
+          "MetadataUpdate": 0.3473,
+          "MetadataWait": 0.0015,
+          "Sync": 0.1088
+        }
+      }
+    },
+    {
+      "region": 3,
+      "leader": 3,
+      "index": 4310,
+      "id": "e47daf348e1a20abe2e2d498e277c76b",
+      "compute_ms": {
+        "BatchExchange": 14.4825,
+        "BatchSendWait": 16.064,
+        "BlockingWorkerQueue": 0.0042,
+        "ComputePrepare": 0.0337,
+        "ComputePublish": 0.3727,
+        "ComputeRpc": 30.6664,
+        "RuntimeAcquire": 0.0017,
+        "SQLiteStatement": 31.2725,
+        "SqlCommit": 31.2784
+      },
+      "keeper_ms": {
+        "Admission": 0.0001,
+        "GatewayQueue": 0.0251,
+        "GatewayReply": 0.0033,
+        "Proposal": 8.649,
+        "RaftEncode": 0.0021
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.0627,
+          "AppendQueue": 0.0004,
+          "Apply": 1.0348,
+          "ApplyCommand": 0.5122,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0006,
+          "MetadataCommit": 0.1502,
+          "MetadataUpdate": 0.369,
+          "MetadataWait": 0.0012,
+          "Sync": 0.0787
+        },
+        "2": {
+          "Append": 1.4461,
+          "AppendQueue": 0.0081,
+          "Apply": 1.4086,
+          "ApplyCommand": 0.5091,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0745,
+          "MetadataUpdate": 0.1846,
+          "MetadataWait": 0.628,
+          "Sync": 1.3459
+        },
+        "3": {
+          "Append": 0.0519,
+          "AppendAck": 24.0779,
+          "AppendQueue": 0.0003,
+          "Apply": 1.0809,
+          "ApplyCommand": 0.6222,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0003,
+          "Commit": 8.6468,
+          "MetadataCommit": 0.108,
+          "MetadataUpdate": 0.3478,
+          "MetadataWait": 0.0012,
+          "Sync": 0.1088
+        }
+      }
+    },
+    {
+      "region": 3,
+      "leader": 3,
+      "index": 4310,
+      "id": "942e87b10cb41b063a8f3f9d56b8325c",
+      "compute_ms": {
+        "BatchExchange": 14.4825,
+        "BatchSendWait": 16.1764,
+        "BlockingWorkerQueue": 0.0232,
+        "ComputePrepare": 0.0572,
+        "ComputePublish": 0.2632,
+        "ComputeRpc": 30.7288,
+        "RuntimeAcquire": 0.0019,
+        "SQLiteStatement": 31.2422,
+        "SqlCommit": 31.2673
+      },
+      "keeper_ms": {
+        "Admission": 0.0001,
+        "GatewayQueue": 0.0339,
+        "GatewayReply": 0.0,
+        "Proposal": 8.649,
+        "RaftEncode": 0.0021
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.0627,
+          "AppendQueue": 0.0004,
+          "Apply": 1.0348,
+          "ApplyCommand": 0.5122,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0006,
+          "MetadataCommit": 0.1502,
+          "MetadataUpdate": 0.369,
+          "MetadataWait": 0.0012,
+          "Sync": 0.0787
+        },
+        "2": {
+          "Append": 1.4461,
+          "AppendQueue": 0.0081,
+          "Apply": 1.4086,
+          "ApplyCommand": 0.5091,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0745,
+          "MetadataUpdate": 0.1846,
+          "MetadataWait": 0.628,
+          "Sync": 1.3459
+        },
+        "3": {
+          "Append": 0.0519,
+          "AppendAck": 24.0779,
+          "AppendQueue": 0.0003,
+          "Apply": 1.0809,
+          "ApplyCommand": 0.6222,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0003,
+          "Commit": 8.6468,
+          "MetadataCommit": 0.108,
+          "MetadataUpdate": 0.3478,
+          "MetadataWait": 0.0012,
+          "Sync": 0.1088
+        }
+      }
+    },
+    {
+      "region": 3,
+      "leader": 3,
+      "index": 4310,
+      "id": "0052cdcd9fc278ba2213eb02d2f88ee2",
+      "compute_ms": {
+        "BatchExchange": 14.4825,
+        "BatchSendWait": 16.1645,
+        "BlockingWorkerQueue": 0.009,
+        "ComputePrepare": 0.0349,
+        "ComputePublish": 0.3251,
+        "ComputeRpc": 30.7307,
+        "RuntimeAcquire": 0.0014,
+        "SQLiteStatement": 31.25,
+        "SqlCommit": 31.2605
+      },
+      "keeper_ms": {
+        "Admission": 0.0001,
+        "GatewayQueue": 0.0303,
+        "GatewayReply": 0.0027,
+        "Proposal": 8.649,
+        "RaftEncode": 0.0021
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.0627,
+          "AppendQueue": 0.0004,
+          "Apply": 1.0348,
+          "ApplyCommand": 0.5122,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0006,
+          "MetadataCommit": 0.1502,
+          "MetadataUpdate": 0.369,
+          "MetadataWait": 0.0012,
+          "Sync": 0.0787
+        },
+        "2": {
+          "Append": 1.4461,
+          "AppendQueue": 0.0081,
+          "Apply": 1.4086,
+          "ApplyCommand": 0.5091,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0745,
+          "MetadataUpdate": 0.1846,
+          "MetadataWait": 0.628,
+          "Sync": 1.3459
+        },
+        "3": {
+          "Append": 0.0519,
+          "AppendAck": 24.0779,
+          "AppendQueue": 0.0003,
+          "Apply": 1.0809,
+          "ApplyCommand": 0.6222,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0003,
+          "Commit": 8.6468,
+          "MetadataCommit": 0.108,
+          "MetadataUpdate": 0.3478,
+          "MetadataWait": 0.0012,
+          "Sync": 0.1088
+        }
+      }
+    },
+    {
+      "region": 3,
+      "leader": 3,
+      "index": 4310,
+      "id": "86157db54de835cd4033b6e26a0b277d",
+      "compute_ms": {
+        "BatchExchange": 14.4825,
+        "BatchSendWait": 16.0451,
+        "BlockingWorkerQueue": 0.0157,
+        "ComputePrepare": 0.0327,
+        "ComputePublish": 0.3725,
+        "ComputeRpc": 30.6589,
+        "RuntimeAcquire": 0.0019,
+        "SQLiteStatement": 31.2355,
+        "SqlCommit": 31.2531
+      },
+      "keeper_ms": {
+        "Admission": 0.0001,
+        "GatewayQueue": 0.0206,
+        "GatewayReply": 0.0041,
+        "Proposal": 8.649,
+        "RaftEncode": 0.0021
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.0627,
+          "AppendQueue": 0.0004,
+          "Apply": 1.0348,
+          "ApplyCommand": 0.5122,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0006,
+          "MetadataCommit": 0.1502,
+          "MetadataUpdate": 0.369,
+          "MetadataWait": 0.0012,
+          "Sync": 0.0787
+        },
+        "2": {
+          "Append": 1.4461,
+          "AppendQueue": 0.0081,
+          "Apply": 1.4086,
+          "ApplyCommand": 0.5091,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0745,
+          "MetadataUpdate": 0.1846,
+          "MetadataWait": 0.628,
+          "Sync": 1.3459
+        },
+        "3": {
+          "Append": 0.0519,
+          "AppendAck": 24.0779,
+          "AppendQueue": 0.0003,
+          "Apply": 1.0809,
+          "ApplyCommand": 0.6222,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0003,
+          "Commit": 8.6468,
+          "MetadataCommit": 0.108,
+          "MetadataUpdate": 0.3478,
+          "MetadataWait": 0.0012,
+          "Sync": 0.1088
+        }
+      }
+    },
+    {
+      "region": 3,
+      "leader": 3,
+      "index": 4310,
+      "id": "0881111441a0d3c92c56569c196c8f99",
+      "compute_ms": {
+        "BatchExchange": 14.4825,
+        "BatchSendWait": 16.0481,
+        "BlockingWorkerQueue": 0.0067,
+        "ComputePrepare": 0.0396,
+        "ComputePublish": 0.3863,
+        "ComputeRpc": 30.6555,
+        "RuntimeAcquire": 0.0014,
+        "SQLiteStatement": 31.2353,
+        "SqlCommit": 31.2435
+      },
+      "keeper_ms": {
+        "Admission": 0.0001,
+        "GatewayQueue": 0.0214,
+        "GatewayReply": 0.0039,
+        "Proposal": 8.649,
+        "RaftEncode": 0.0021
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.0627,
+          "AppendQueue": 0.0004,
+          "Apply": 1.0348,
+          "ApplyCommand": 0.5122,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0006,
+          "MetadataCommit": 0.1502,
+          "MetadataUpdate": 0.369,
+          "MetadataWait": 0.0012,
+          "Sync": 0.0787
+        },
+        "2": {
+          "Append": 1.4461,
+          "AppendQueue": 0.0081,
+          "Apply": 1.4086,
+          "ApplyCommand": 0.5091,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0745,
+          "MetadataUpdate": 0.1846,
+          "MetadataWait": 0.628,
+          "Sync": 1.3459
+        },
+        "3": {
+          "Append": 0.0519,
+          "AppendAck": 24.0779,
+          "AppendQueue": 0.0003,
+          "Apply": 1.0809,
+          "ApplyCommand": 0.6222,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0003,
+          "Commit": 8.6468,
+          "MetadataCommit": 0.108,
+          "MetadataUpdate": 0.3478,
+          "MetadataWait": 0.0012,
+          "Sync": 0.1088
+        }
+      }
+    },
+    {
+      "region": 3,
+      "leader": 3,
+      "index": 4310,
+      "id": "2579a39cd34839f518967dc5b9af339f",
+      "compute_ms": {
+        "BatchExchange": 14.4825,
+        "BatchSendWait": 16.0507,
+        "BlockingWorkerQueue": 0.0158,
+        "ComputePrepare": 0.0326,
+        "ComputePublish": 0.3528,
+        "ComputeRpc": 30.6531,
+        "RuntimeAcquire": 0.0016,
+        "SQLiteStatement": 31.2124,
+        "SqlCommit": 31.2298
+      },
+      "keeper_ms": {
+        "Admission": 0.0001,
+        "GatewayQueue": 0.0223,
+        "GatewayReply": 0.0037,
+        "Proposal": 8.649,
+        "RaftEncode": 0.0021
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.0627,
+          "AppendQueue": 0.0004,
+          "Apply": 1.0348,
+          "ApplyCommand": 0.5122,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0006,
+          "MetadataCommit": 0.1502,
+          "MetadataUpdate": 0.369,
+          "MetadataWait": 0.0012,
+          "Sync": 0.0787
+        },
+        "2": {
+          "Append": 1.4461,
+          "AppendQueue": 0.0081,
+          "Apply": 1.4086,
+          "ApplyCommand": 0.5091,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0745,
+          "MetadataUpdate": 0.1846,
+          "MetadataWait": 0.628,
+          "Sync": 1.3459
+        },
+        "3": {
+          "Append": 0.0519,
+          "AppendAck": 24.0779,
+          "AppendQueue": 0.0003,
+          "Apply": 1.0809,
+          "ApplyCommand": 0.6222,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0003,
+          "Commit": 8.6468,
+          "MetadataCommit": 0.108,
+          "MetadataUpdate": 0.3478,
+          "MetadataWait": 0.0012,
+          "Sync": 0.1088
+        }
+      }
+    },
+    {
+      "region": 3,
+      "leader": 3,
+      "index": 4309,
+      "id": "a9e50f067e5bbda027c23605c8a2462f",
+      "compute_ms": {
+        "BatchExchange": 14.4825,
+        "BatchSendWait": 16.4514,
+        "BlockingWorkerQueue": 0.0065,
+        "ComputePrepare": 0.0344,
+        "ComputePublish": 0.1397,
+        "ComputeRpc": 30.9698,
+        "RuntimeAcquire": 0.003,
+        "SQLiteStatement": 31.2148,
+        "SqlCommit": 31.2242
+      },
+      "keeper_ms": {
+        "Admission": 0.0008,
+        "GatewayQueue": 0.0106,
+        "GatewayReply": 0.007,
+        "Proposal": 8.65,
+        "RaftEncode": 0.0057
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.0627,
+          "AppendQueue": 0.0004,
+          "Apply": 0.936,
+          "ApplyCommand": 0.4573,
+          "ApplyComplete": 0.0012,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.1658,
+          "MetadataUpdate": 0.309,
+          "MetadataWait": 0.0014,
+          "Sync": 0.0787
+        },
+        "2": {
+          "Append": 1.4461,
+          "AppendQueue": 0.0081,
+          "Apply": 1.4916,
+          "ApplyCommand": 0.4396,
+          "ApplyComplete": 0.0007,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0743,
+          "MetadataUpdate": 0.1919,
+          "MetadataWait": 0.7839,
+          "Sync": 1.3459
+        },
+        "3": {
+          "Append": 0.0519,
+          "AppendAck": 24.0779,
+          "AppendQueue": 0.0003,
+          "Apply": 1.1897,
+          "ApplyCommand": 0.6901,
+          "ApplyComplete": 0.0012,
+          "ApplyLock": 0.0002,
+          "Commit": 8.6435,
+          "MetadataCommit": 0.1485,
+          "MetadataUpdate": 0.3473,
+          "MetadataWait": 0.0015,
+          "Sync": 0.1088
+        }
+      }
+    },
+    {
+      "region": 3,
+      "leader": 3,
+      "index": 4309,
+      "id": "e321d726f104d3c0ea86e5a6501f0666",
+      "compute_ms": {
+        "BatchExchange": 14.4825,
+        "BatchSendWait": 16.3064,
+        "BlockingWorkerQueue": 0.008,
+        "ComputePrepare": 0.0382,
+        "ComputePublish": 0.1631,
+        "ComputeRpc": 30.8439,
+        "RuntimeAcquire": 0.0026,
+        "SQLiteStatement": 31.2116,
+        "SqlCommit": 31.2222
+      },
+      "keeper_ms": {
+        "Admission": 0.0008,
+        "GatewayQueue": 0.008,
+        "GatewayReply": 0.0079,
+        "Proposal": 8.65,
+        "RaftEncode": 0.0057
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.0627,
+          "AppendQueue": 0.0004,
+          "Apply": 0.936,
+          "ApplyCommand": 0.4573,
+          "ApplyComplete": 0.0012,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.1658,
+          "MetadataUpdate": 0.309,
+          "MetadataWait": 0.0014,
+          "Sync": 0.0787
+        },
+        "2": {
+          "Append": 1.4461,
+          "AppendQueue": 0.0081,
+          "Apply": 1.4916,
+          "ApplyCommand": 0.4396,
+          "ApplyComplete": 0.0007,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0743,
+          "MetadataUpdate": 0.1919,
+          "MetadataWait": 0.7839,
+          "Sync": 1.3459
+        },
+        "3": {
+          "Append": 0.0519,
+          "AppendAck": 24.0779,
+          "AppendQueue": 0.0003,
+          "Apply": 1.1897,
+          "ApplyCommand": 0.6901,
+          "ApplyComplete": 0.0012,
+          "ApplyLock": 0.0002,
+          "Commit": 8.6435,
+          "MetadataCommit": 0.1485,
+          "MetadataUpdate": 0.3473,
+          "MetadataWait": 0.0015,
+          "Sync": 0.1088
+        }
+      }
+    },
+    {
+      "region": 3,
+      "leader": 3,
+      "index": 4310,
+      "id": "1899bcdc7cbeaea4ad9dd2738dcd2834",
+      "compute_ms": {
+        "BatchExchange": 14.4825,
+        "BatchSendWait": 16.0295,
+        "BlockingWorkerQueue": 0.0092,
+        "ComputePrepare": 0.0377,
+        "ComputePublish": 0.2392,
+        "ComputeRpc": 30.6516,
+        "RuntimeAcquire": 0.0015,
+        "SQLiteStatement": 31.1652,
+        "SqlCommit": 31.1758
+      },
+      "keeper_ms": {
+        "Admission": 0.0001,
+        "GatewayQueue": 0.0189,
+        "GatewayReply": 0.0046,
+        "Proposal": 8.649,
+        "RaftEncode": 0.0021
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.0627,
+          "AppendQueue": 0.0004,
+          "Apply": 1.0348,
+          "ApplyCommand": 0.5122,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0006,
+          "MetadataCommit": 0.1502,
+          "MetadataUpdate": 0.369,
+          "MetadataWait": 0.0012,
+          "Sync": 0.0787
+        },
+        "2": {
+          "Append": 1.4461,
+          "AppendQueue": 0.0081,
+          "Apply": 1.4086,
+          "ApplyCommand": 0.5091,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0745,
+          "MetadataUpdate": 0.1846,
+          "MetadataWait": 0.628,
+          "Sync": 1.3459
+        },
+        "3": {
+          "Append": 0.0519,
+          "AppendAck": 24.0779,
+          "AppendQueue": 0.0003,
+          "Apply": 1.0809,
+          "ApplyCommand": 0.6222,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0003,
+          "Commit": 8.6468,
+          "MetadataCommit": 0.108,
+          "MetadataUpdate": 0.3478,
+          "MetadataWait": 0.0012,
+          "Sync": 0.1088
+        }
+      }
+    },
+    {
+      "region": 3,
+      "leader": 3,
+      "index": 4310,
+      "id": "7a24b96d86eab0576f21d9f72cd8df7e",
+      "compute_ms": {
+        "BatchExchange": 14.4825,
+        "BatchSendWait": 16.0616,
+        "BlockingWorkerQueue": 0.0229,
+        "ComputePrepare": 0.0309,
+        "ComputePublish": 0.3066,
+        "ComputeRpc": 30.6523,
+        "RuntimeAcquire": 0.0017,
+        "SQLiteStatement": 31.1442,
+        "SqlCommit": 31.1687
+      },
+      "keeper_ms": {
+        "Admission": 0.0001,
+        "GatewayQueue": 0.0244,
+        "GatewayReply": 0.0035,
+        "Proposal": 8.649,
+        "RaftEncode": 0.0021
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.0627,
+          "AppendQueue": 0.0004,
+          "Apply": 1.0348,
+          "ApplyCommand": 0.5122,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0006,
+          "MetadataCommit": 0.1502,
+          "MetadataUpdate": 0.369,
+          "MetadataWait": 0.0012,
+          "Sync": 0.0787
+        },
+        "2": {
+          "Append": 1.4461,
+          "AppendQueue": 0.0081,
+          "Apply": 1.4086,
+          "ApplyCommand": 0.5091,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0745,
+          "MetadataUpdate": 0.1846,
+          "MetadataWait": 0.628,
+          "Sync": 1.3459
+        },
+        "3": {
+          "Append": 0.0519,
+          "AppendAck": 24.0779,
+          "AppendQueue": 0.0003,
+          "Apply": 1.0809,
+          "ApplyCommand": 0.6222,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0003,
+          "Commit": 8.6468,
+          "MetadataCommit": 0.108,
+          "MetadataUpdate": 0.3478,
+          "MetadataWait": 0.0012,
+          "Sync": 0.1088
+        }
+      }
+    },
+    {
+      "region": 3,
+      "leader": 3,
+      "index": 4310,
+      "id": "11b1eb085cc6f54ff061903650d036e4",
+      "compute_ms": {
+        "BatchExchange": 14.4825,
+        "BatchSendWait": 16.051,
+        "BlockingWorkerQueue": 0.0041,
+        "ComputePrepare": 0.0323,
+        "ComputePublish": 0.1459,
+        "ComputeRpc": 30.6503,
+        "RuntimeAcquire": 0.0011,
+        "SQLiteStatement": 31.0248,
+        "SqlCommit": 31.0299
+      },
+      "keeper_ms": {
+        "Admission": 0.0001,
+        "GatewayQueue": 0.0234,
+        "GatewayReply": 0.0036,
+        "Proposal": 8.649,
+        "RaftEncode": 0.0021
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.0627,
+          "AppendQueue": 0.0004,
+          "Apply": 1.0348,
+          "ApplyCommand": 0.5122,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0006,
+          "MetadataCommit": 0.1502,
+          "MetadataUpdate": 0.369,
+          "MetadataWait": 0.0012,
+          "Sync": 0.0787
+        },
+        "2": {
+          "Append": 1.4461,
+          "AppendQueue": 0.0081,
+          "Apply": 1.4086,
+          "ApplyCommand": 0.5091,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0745,
+          "MetadataUpdate": 0.1846,
+          "MetadataWait": 0.628,
+          "Sync": 1.3459
+        },
+        "3": {
+          "Append": 0.0519,
+          "AppendAck": 24.0779,
+          "AppendQueue": 0.0003,
+          "Apply": 1.0809,
+          "ApplyCommand": 0.6222,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0003,
+          "Commit": 8.6468,
+          "MetadataCommit": 0.108,
+          "MetadataUpdate": 0.3478,
+          "MetadataWait": 0.0012,
+          "Sync": 0.1088
+        }
+      }
+    },
+    {
+      "region": 1,
+      "leader": 1,
+      "index": 7595,
+      "id": "503fcac472308eceae4543b3e9224e96",
+      "compute_ms": {
+        "BatchExchange": 6.2542,
+        "BatchSendWait": 20.009,
+        "BlockingWorkerQueue": 0.0085,
+        "ComputePrepare": 0.0351,
+        "ComputePublish": 0.5778,
+        "ComputeRpc": 26.281,
+        "RuntimeAcquire": 0.0018,
+        "SQLiteStatement": 26.9743,
+        "SqlCommit": 26.9846
+      },
+      "keeper_ms": {
+        "Admission": 0.0007,
+        "GatewayQueue": 0.0112,
+        "GatewayReply": 0.0039,
+        "Proposal": 3.5112,
+        "RaftEncode": 0.0037
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.0517,
+          "AppendAck": 1.3843,
+          "AppendQueue": 0.0002,
+          "Apply": 1.09,
+          "ApplyCommand": 0.406,
+          "ApplyComplete": 0.0013,
+          "ApplyLock": 0.0004,
+          "Commit": 3.5067,
+          "MetadataCommit": 0.1867,
+          "MetadataUpdate": 0.4934,
+          "MetadataWait": 0.0013,
+          "Sync": 0.0798
+        },
+        "2": {
+          "Append": 0.0556,
+          "AppendQueue": 0.0002,
+          "Apply": 0.6674,
+          "ApplyCommand": 0.2883,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0938,
+          "MetadataUpdate": 0.2826,
+          "MetadataWait": 0.0012,
+          "Sync": 0.1015
+        },
+        "3": {
+          "Append": 0.0398,
+          "AppendQueue": 0.0001,
+          "Apply": 0.576,
+          "ApplyCommand": 0.2984,
+          "ApplyComplete": 0.0009,
+          "ApplyLock": 0.0001,
+          "MetadataCommit": 0.0803,
+          "MetadataUpdate": 0.1933,
+          "MetadataWait": 0.0014,
+          "Sync": 0.1116
+        }
+      }
+    },
+    {
+      "region": 4,
+      "leader": 1,
+      "index": 7006,
+      "id": "400a874c905a1e7e216195243cc84073",
+      "compute_ms": {
+        "BatchExchange": 8.6145,
+        "BatchSendWait": 14.558,
+        "BlockingWorkerQueue": 0.004,
+        "ComputePrepare": 0.0286,
+        "ComputePublish": 0.3951,
+        "ComputeRpc": 23.2955,
+        "RuntimeAcquire": 0.001,
+        "SQLiteStatement": 23.7716,
+        "SqlCommit": 23.7766
+      },
+      "keeper_ms": {
+        "Admission": 0.0571,
+        "GatewayQueue": 0.3614,
+        "GatewayReply": 0.0001,
+        "Proposal": 5.4187,
+        "RaftEncode": 0.1465
+      },
+      "replicas": {
+        "1": {
+          "Append": 1.0277,
+          "AppendAck": 1.6214,
+          "AppendQueue": 0.0156,
+          "Apply": 0.7909,
+          "ApplyCommand": 0.498,
+          "ApplyComplete": 0.0017,
+          "ApplyLock": 0.0004,
+          "Commit": 5.2151,
+          "MetadataCommit": 0.1055,
+          "MetadataUpdate": 0.1805,
+          "MetadataWait": 0.0037,
+          "Sync": 0.264
+        },
+        "2": {
+          "Append": 0.0452,
+          "AppendQueue": 0.0001,
+          "Apply": 0.6825,
+          "ApplyCommand": 0.4527,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0777,
+          "MetadataUpdate": 0.1494,
+          "MetadataWait": 0.0011,
+          "Sync": 0.1197
+        },
+        "3": {
+          "Append": 0.0573,
+          "AppendQueue": 0.0003,
+          "Apply": 0.7382,
+          "ApplyCommand": 0.4945,
+          "ApplyComplete": 0.0011,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0798,
+          "MetadataUpdate": 0.1605,
+          "MetadataWait": 0.0013,
+          "Sync": 0.1141
+        }
+      }
+    },
+    {
+      "region": 4,
+      "leader": 1,
+      "index": 7006,
+      "id": "20a7689150bf1a62d1d9156a4a7cc6f8",
+      "compute_ms": {
+        "BatchExchange": 8.6145,
+        "BatchSendWait": 14.4968,
+        "BlockingWorkerQueue": 0.0152,
+        "ComputePrepare": 0.0348,
+        "ComputePublish": 0.3178,
+        "ComputeRpc": 23.1275,
+        "RuntimeAcquire": 0.0019,
+        "SQLiteStatement": 23.5556,
+        "SqlCommit": 23.5727
+      },
+      "keeper_ms": {
+        "Admission": 0.0571,
+        "GatewayQueue": 0.3409,
+        "GatewayReply": 0.0045,
+        "Proposal": 5.4187,
+        "RaftEncode": 0.1465
+      },
+      "replicas": {
+        "1": {
+          "Append": 1.0277,
+          "AppendAck": 1.6214,
+          "AppendQueue": 0.0156,
+          "Apply": 0.7909,
+          "ApplyCommand": 0.498,
+          "ApplyComplete": 0.0017,
+          "ApplyLock": 0.0004,
+          "Commit": 5.2151,
+          "MetadataCommit": 0.1055,
+          "MetadataUpdate": 0.1805,
+          "MetadataWait": 0.0037,
+          "Sync": 0.264
+        },
+        "2": {
+          "Append": 0.0452,
+          "AppendQueue": 0.0001,
+          "Apply": 0.6825,
+          "ApplyCommand": 0.4527,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0777,
+          "MetadataUpdate": 0.1494,
+          "MetadataWait": 0.0011,
+          "Sync": 0.1197
+        },
+        "3": {
+          "Append": 0.0573,
+          "AppendQueue": 0.0003,
+          "Apply": 0.7382,
+          "ApplyCommand": 0.4945,
+          "ApplyComplete": 0.0011,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0798,
+          "MetadataUpdate": 0.1605,
+          "MetadataWait": 0.0013,
+          "Sync": 0.1141
+        }
+      }
+    },
+    {
+      "region": 4,
+      "leader": 1,
+      "index": 7006,
+      "id": "e8b921254c99b1fb04ca4d226cf5b617",
+      "compute_ms": {
+        "BatchExchange": 8.6145,
+        "BatchSendWait": 14.5158,
+        "BlockingWorkerQueue": 0.0074,
+        "ComputePrepare": 0.0278,
+        "ComputePublish": 0.3255,
+        "ComputeRpc": 23.1442,
+        "RuntimeAcquire": 0.0013,
+        "SQLiteStatement": 23.5564,
+        "SqlCommit": 23.5651
+      },
+      "keeper_ms": {
+        "Admission": 0.0571,
+        "GatewayQueue": 0.3457,
+        "GatewayReply": 0.0039,
+        "Proposal": 5.4187,
+        "RaftEncode": 0.1465
+      },
+      "replicas": {
+        "1": {
+          "Append": 1.0277,
+          "AppendAck": 1.6214,
+          "AppendQueue": 0.0156,
+          "Apply": 0.7909,
+          "ApplyCommand": 0.498,
+          "ApplyComplete": 0.0017,
+          "ApplyLock": 0.0004,
+          "Commit": 5.2151,
+          "MetadataCommit": 0.1055,
+          "MetadataUpdate": 0.1805,
+          "MetadataWait": 0.0037,
+          "Sync": 0.264
+        },
+        "2": {
+          "Append": 0.0452,
+          "AppendQueue": 0.0001,
+          "Apply": 0.6825,
+          "ApplyCommand": 0.4527,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0777,
+          "MetadataUpdate": 0.1494,
+          "MetadataWait": 0.0011,
+          "Sync": 0.1197
+        },
+        "3": {
+          "Append": 0.0573,
+          "AppendQueue": 0.0003,
+          "Apply": 0.7382,
+          "ApplyCommand": 0.4945,
+          "ApplyComplete": 0.0011,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0798,
+          "MetadataUpdate": 0.1605,
+          "MetadataWait": 0.0013,
+          "Sync": 0.1141
+        }
+      }
+    },
+    {
+      "region": 4,
+      "leader": 1,
+      "index": 7006,
+      "id": "40a169e7e1976e1a2b953ef6dd86a125",
+      "compute_ms": {
+        "BatchExchange": 8.6145,
+        "BatchSendWait": 14.4055,
+        "BlockingWorkerQueue": 0.0096,
+        "ComputePrepare": 0.028,
+        "ComputePublish": 0.4163,
+        "ComputeRpc": 23.0489,
+        "RuntimeAcquire": 0.0012,
+        "SQLiteStatement": 23.5487,
+        "SqlCommit": 23.5595
+      },
+      "keeper_ms": {
+        "Admission": 0.0571,
+        "GatewayQueue": 0.3251,
+        "GatewayReply": 0.0059,
+        "Proposal": 5.4187,
+        "RaftEncode": 0.1465
+      },
+      "replicas": {
+        "1": {
+          "Append": 1.0277,
+          "AppendAck": 1.6214,
+          "AppendQueue": 0.0156,
+          "Apply": 0.7909,
+          "ApplyCommand": 0.498,
+          "ApplyComplete": 0.0017,
+          "ApplyLock": 0.0004,
+          "Commit": 5.2151,
+          "MetadataCommit": 0.1055,
+          "MetadataUpdate": 0.1805,
+          "MetadataWait": 0.0037,
+          "Sync": 0.264
+        },
+        "2": {
+          "Append": 0.0452,
+          "AppendQueue": 0.0001,
+          "Apply": 0.6825,
+          "ApplyCommand": 0.4527,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0777,
+          "MetadataUpdate": 0.1494,
+          "MetadataWait": 0.0011,
+          "Sync": 0.1197
+        },
+        "3": {
+          "Append": 0.0573,
+          "AppendQueue": 0.0003,
+          "Apply": 0.7382,
+          "ApplyCommand": 0.4945,
+          "ApplyComplete": 0.0011,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0798,
+          "MetadataUpdate": 0.1605,
+          "MetadataWait": 0.0013,
+          "Sync": 0.1141
+        }
+      }
+    },
+    {
+      "region": 4,
+      "leader": 1,
+      "index": 7006,
+      "id": "1fb957418fd573610329bef770e7f7f4",
+      "compute_ms": {
+        "BatchExchange": 8.6145,
+        "BatchSendWait": 14.496,
+        "BlockingWorkerQueue": 0.0093,
+        "ComputePrepare": 0.0352,
+        "ComputePublish": 0.2754,
+        "ComputeRpc": 23.1349,
+        "RuntimeAcquire": 0.0017,
+        "SQLiteStatement": 23.531,
+        "SqlCommit": 23.5421
+      },
+      "keeper_ms": {
+        "Admission": 0.0571,
+        "GatewayQueue": 0.3377,
+        "GatewayReply": 0.0049,
+        "Proposal": 5.4187,
+        "RaftEncode": 0.1465
+      },
+      "replicas": {
+        "1": {
+          "Append": 1.0277,
+          "AppendAck": 1.6214,
+          "AppendQueue": 0.0156,
+          "Apply": 0.7909,
+          "ApplyCommand": 0.498,
+          "ApplyComplete": 0.0017,
+          "ApplyLock": 0.0004,
+          "Commit": 5.2151,
+          "MetadataCommit": 0.1055,
+          "MetadataUpdate": 0.1805,
+          "MetadataWait": 0.0037,
+          "Sync": 0.264
+        },
+        "2": {
+          "Append": 0.0452,
+          "AppendQueue": 0.0001,
+          "Apply": 0.6825,
+          "ApplyCommand": 0.4527,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0777,
+          "MetadataUpdate": 0.1494,
+          "MetadataWait": 0.0011,
+          "Sync": 0.1197
+        },
+        "3": {
+          "Append": 0.0573,
+          "AppendQueue": 0.0003,
+          "Apply": 0.7382,
+          "ApplyCommand": 0.4945,
+          "ApplyComplete": 0.0011,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0798,
+          "MetadataUpdate": 0.1605,
+          "MetadataWait": 0.0013,
+          "Sync": 0.1141
+        }
+      }
+    },
+    {
+      "region": 4,
+      "leader": 1,
+      "index": 7006,
+      "id": "2c4738f88057ce74277fd80cbbd7f716",
+      "compute_ms": {
+        "BatchExchange": 8.6145,
+        "BatchSendWait": 14.3892,
+        "BlockingWorkerQueue": 0.011,
+        "ComputePrepare": 0.0332,
+        "ComputePublish": 0.3679,
+        "ComputeRpc": 23.0379,
+        "RuntimeAcquire": 0.0014,
+        "SQLiteStatement": 23.513,
+        "SqlCommit": 23.5253
+      },
+      "keeper_ms": {
+        "Admission": 0.0571,
+        "GatewayQueue": 0.3175,
+        "GatewayReply": 0.0064,
+        "Proposal": 5.4187,
+        "RaftEncode": 0.1465
+      },
+      "replicas": {
+        "1": {
+          "Append": 1.0277,
+          "AppendAck": 1.6214,
+          "AppendQueue": 0.0156,
+          "Apply": 0.7909,
+          "ApplyCommand": 0.498,
+          "ApplyComplete": 0.0017,
+          "ApplyLock": 0.0004,
+          "Commit": 5.2151,
+          "MetadataCommit": 0.1055,
+          "MetadataUpdate": 0.1805,
+          "MetadataWait": 0.0037,
+          "Sync": 0.264
+        },
+        "2": {
+          "Append": 0.0452,
+          "AppendQueue": 0.0001,
+          "Apply": 0.6825,
+          "ApplyCommand": 0.4527,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0777,
+          "MetadataUpdate": 0.1494,
+          "MetadataWait": 0.0011,
+          "Sync": 0.1197
+        },
+        "3": {
+          "Append": 0.0573,
+          "AppendQueue": 0.0003,
+          "Apply": 0.7382,
+          "ApplyCommand": 0.4945,
+          "ApplyComplete": 0.0011,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0798,
+          "MetadataUpdate": 0.1605,
+          "MetadataWait": 0.0013,
+          "Sync": 0.1141
+        }
+      }
+    },
+    {
+      "region": 4,
+      "leader": 1,
+      "index": 7006,
+      "id": "4e84b405ea88af05122afeb08b28efcb",
+      "compute_ms": {
+        "BatchExchange": 8.6145,
+        "BatchSendWait": 14.4129,
+        "BlockingWorkerQueue": 0.008,
+        "ComputePrepare": 0.0312,
+        "ComputePublish": 0.3349,
+        "ComputeRpc": 23.0559,
+        "RuntimeAcquire": 0.0014,
+        "SQLiteStatement": 23.5044,
+        "SqlCommit": 23.5138
+      },
+      "keeper_ms": {
+        "Admission": 0.0571,
+        "GatewayQueue": 0.3333,
+        "GatewayReply": 0.0054,
+        "Proposal": 5.4187,
+        "RaftEncode": 0.1465
+      },
+      "replicas": {
+        "1": {
+          "Append": 1.0277,
+          "AppendAck": 1.6214,
+          "AppendQueue": 0.0156,
+          "Apply": 0.7909,
+          "ApplyCommand": 0.498,
+          "ApplyComplete": 0.0017,
+          "ApplyLock": 0.0004,
+          "Commit": 5.2151,
+          "MetadataCommit": 0.1055,
+          "MetadataUpdate": 0.1805,
+          "MetadataWait": 0.0037,
+          "Sync": 0.264
+        },
+        "2": {
+          "Append": 0.0452,
+          "AppendQueue": 0.0001,
+          "Apply": 0.6825,
+          "ApplyCommand": 0.4527,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0777,
+          "MetadataUpdate": 0.1494,
+          "MetadataWait": 0.0011,
+          "Sync": 0.1197
+        },
+        "3": {
+          "Append": 0.0573,
+          "AppendQueue": 0.0003,
+          "Apply": 0.7382,
+          "ApplyCommand": 0.4945,
+          "ApplyComplete": 0.0011,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0798,
+          "MetadataUpdate": 0.1605,
+          "MetadataWait": 0.0013,
+          "Sync": 0.1141
+        }
+      }
+    },
+    {
+      "region": 4,
+      "leader": 1,
+      "index": 7006,
+      "id": "6cd8766ebd8e6b1ef4630160c6ffa5fb",
+      "compute_ms": {
+        "BatchExchange": 8.6145,
+        "BatchSendWait": 14.3476,
+        "BlockingWorkerQueue": 0.0091,
+        "ComputePrepare": 0.0318,
+        "ComputePublish": 0.3906,
+        "ComputeRpc": 23.0034,
+        "RuntimeAcquire": 0.0017,
+        "SQLiteStatement": 23.5018,
+        "SqlCommit": 23.5126
+      },
+      "keeper_ms": {
+        "Admission": 0.0571,
+        "GatewayQueue": 0.3128,
+        "GatewayReply": 0.0072,
+        "Proposal": 5.4187,
+        "RaftEncode": 0.1465
+      },
+      "replicas": {
+        "1": {
+          "Append": 1.0277,
+          "AppendAck": 1.6214,
+          "AppendQueue": 0.0156,
+          "Apply": 0.7909,
+          "ApplyCommand": 0.498,
+          "ApplyComplete": 0.0017,
+          "ApplyLock": 0.0004,
+          "Commit": 5.2151,
+          "MetadataCommit": 0.1055,
+          "MetadataUpdate": 0.1805,
+          "MetadataWait": 0.0037,
+          "Sync": 0.264
+        },
+        "2": {
+          "Append": 0.0452,
+          "AppendQueue": 0.0001,
+          "Apply": 0.6825,
+          "ApplyCommand": 0.4527,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0777,
+          "MetadataUpdate": 0.1494,
+          "MetadataWait": 0.0011,
+          "Sync": 0.1197
+        },
+        "3": {
+          "Append": 0.0573,
+          "AppendQueue": 0.0003,
+          "Apply": 0.7382,
+          "ApplyCommand": 0.4945,
+          "ApplyComplete": 0.0011,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0798,
+          "MetadataUpdate": 0.1605,
+          "MetadataWait": 0.0013,
+          "Sync": 0.1141
+        }
+      }
+    },
+    {
+      "region": 4,
+      "leader": 1,
+      "index": 7006,
+      "id": "aba689a4a64daac8fe14c52b8e2e31d8",
+      "compute_ms": {
+        "BatchExchange": 8.6145,
+        "BatchSendWait": 14.3346,
+        "BlockingWorkerQueue": 0.01,
+        "ComputePrepare": 0.0297,
+        "ComputePublish": 0.3719,
+        "ComputeRpc": 22.9933,
+        "RuntimeAcquire": 0.0013,
+        "SQLiteStatement": 23.4566,
+        "SqlCommit": 23.4679
+      },
+      "keeper_ms": {
+        "Admission": 0.0571,
+        "GatewayQueue": 0.311,
+        "GatewayReply": 0.0077,
+        "Proposal": 5.4187,
+        "RaftEncode": 0.1465
+      },
+      "replicas": {
+        "1": {
+          "Append": 1.0277,
+          "AppendAck": 1.6214,
+          "AppendQueue": 0.0156,
+          "Apply": 0.7909,
+          "ApplyCommand": 0.498,
+          "ApplyComplete": 0.0017,
+          "ApplyLock": 0.0004,
+          "Commit": 5.2151,
+          "MetadataCommit": 0.1055,
+          "MetadataUpdate": 0.1805,
+          "MetadataWait": 0.0037,
+          "Sync": 0.264
+        },
+        "2": {
+          "Append": 0.0452,
+          "AppendQueue": 0.0001,
+          "Apply": 0.6825,
+          "ApplyCommand": 0.4527,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0777,
+          "MetadataUpdate": 0.1494,
+          "MetadataWait": 0.0011,
+          "Sync": 0.1197
+        },
+        "3": {
+          "Append": 0.0573,
+          "AppendQueue": 0.0003,
+          "Apply": 0.7382,
+          "ApplyCommand": 0.4945,
+          "ApplyComplete": 0.0011,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0798,
+          "MetadataUpdate": 0.1605,
+          "MetadataWait": 0.0013,
+          "Sync": 0.1141
+        }
+      }
+    },
+    {
+      "region": 4,
+      "leader": 1,
+      "index": 7006,
+      "id": "f1b3e0eb2193cd6cdfa2c160d80e15fd",
+      "compute_ms": {
+        "BatchExchange": 8.6145,
+        "BatchSendWait": 14.1945,
+        "BlockingWorkerQueue": 0.0075,
+        "ComputePrepare": 0.0289,
+        "ComputePublish": 0.4635,
+        "ComputeRpc": 22.8703,
+        "RuntimeAcquire": 0.0012,
+        "SQLiteStatement": 23.4268,
+        "SqlCommit": 23.4354
+      },
+      "keeper_ms": {
+        "Admission": 0.0571,
+        "GatewayQueue": 0.3013,
+        "GatewayReply": 0.0096,
+        "Proposal": 5.4187,
+        "RaftEncode": 0.1465
+      },
+      "replicas": {
+        "1": {
+          "Append": 1.0277,
+          "AppendAck": 1.6214,
+          "AppendQueue": 0.0156,
+          "Apply": 0.7909,
+          "ApplyCommand": 0.498,
+          "ApplyComplete": 0.0017,
+          "ApplyLock": 0.0004,
+          "Commit": 5.2151,
+          "MetadataCommit": 0.1055,
+          "MetadataUpdate": 0.1805,
+          "MetadataWait": 0.0037,
+          "Sync": 0.264
+        },
+        "2": {
+          "Append": 0.0452,
+          "AppendQueue": 0.0001,
+          "Apply": 0.6825,
+          "ApplyCommand": 0.4527,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0777,
+          "MetadataUpdate": 0.1494,
+          "MetadataWait": 0.0011,
+          "Sync": 0.1197
+        },
+        "3": {
+          "Append": 0.0573,
+          "AppendQueue": 0.0003,
+          "Apply": 0.7382,
+          "ApplyCommand": 0.4945,
+          "ApplyComplete": 0.0011,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0798,
+          "MetadataUpdate": 0.1605,
+          "MetadataWait": 0.0013,
+          "Sync": 0.1141
+        }
+      }
+    },
+    {
+      "region": 4,
+      "leader": 1,
+      "index": 7006,
+      "id": "ba3c282147d39cb5735d762e07437ad7",
+      "compute_ms": {
+        "BatchExchange": 8.6145,
+        "BatchSendWait": 14.2026,
+        "BlockingWorkerQueue": 0.0082,
+        "ComputePrepare": 0.0291,
+        "ComputePublish": 0.4106,
+        "ComputeRpc": 22.8705,
+        "RuntimeAcquire": 0.0013,
+        "SQLiteStatement": 23.3836,
+        "SqlCommit": 23.3931
+      },
+      "keeper_ms": {
+        "Admission": 0.0571,
+        "GatewayQueue": 0.3052,
+        "GatewayReply": 0.009,
+        "Proposal": 5.4187,
+        "RaftEncode": 0.1465
+      },
+      "replicas": {
+        "1": {
+          "Append": 1.0277,
+          "AppendAck": 1.6214,
+          "AppendQueue": 0.0156,
+          "Apply": 0.7909,
+          "ApplyCommand": 0.498,
+          "ApplyComplete": 0.0017,
+          "ApplyLock": 0.0004,
+          "Commit": 5.2151,
+          "MetadataCommit": 0.1055,
+          "MetadataUpdate": 0.1805,
+          "MetadataWait": 0.0037,
+          "Sync": 0.264
+        },
+        "2": {
+          "Append": 0.0452,
+          "AppendQueue": 0.0001,
+          "Apply": 0.6825,
+          "ApplyCommand": 0.4527,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0777,
+          "MetadataUpdate": 0.1494,
+          "MetadataWait": 0.0011,
+          "Sync": 0.1197
+        },
+        "3": {
+          "Append": 0.0573,
+          "AppendQueue": 0.0003,
+          "Apply": 0.7382,
+          "ApplyCommand": 0.4945,
+          "ApplyComplete": 0.0011,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0798,
+          "MetadataUpdate": 0.1605,
+          "MetadataWait": 0.0013,
+          "Sync": 0.1141
+        }
+      }
+    },
+    {
+      "region": 4,
+      "leader": 1,
+      "index": 7006,
+      "id": "ccb3b98d75ec78e15baafee1ed5fb218",
+      "compute_ms": {
+        "BatchExchange": 8.6145,
+        "BatchSendWait": 14.2051,
+        "BlockingWorkerQueue": 0.0067,
+        "ComputePrepare": 0.0325,
+        "ComputePublish": 0.4036,
+        "ComputeRpc": 22.8698,
+        "RuntimeAcquire": 0.0017,
+        "SQLiteStatement": 23.3821,
+        "SqlCommit": 23.3905
+      },
+      "keeper_ms": {
+        "Admission": 0.0571,
+        "GatewayQueue": 0.3064,
+        "GatewayReply": 0.0085,
+        "Proposal": 5.4187,
+        "RaftEncode": 0.1465
+      },
+      "replicas": {
+        "1": {
+          "Append": 1.0277,
+          "AppendAck": 1.6214,
+          "AppendQueue": 0.0156,
+          "Apply": 0.7909,
+          "ApplyCommand": 0.498,
+          "ApplyComplete": 0.0017,
+          "ApplyLock": 0.0004,
+          "Commit": 5.2151,
+          "MetadataCommit": 0.1055,
+          "MetadataUpdate": 0.1805,
+          "MetadataWait": 0.0037,
+          "Sync": 0.264
+        },
+        "2": {
+          "Append": 0.0452,
+          "AppendQueue": 0.0001,
+          "Apply": 0.6825,
+          "ApplyCommand": 0.4527,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0777,
+          "MetadataUpdate": 0.1494,
+          "MetadataWait": 0.0011,
+          "Sync": 0.1197
+        },
+        "3": {
+          "Append": 0.0573,
+          "AppendQueue": 0.0003,
+          "Apply": 0.7382,
+          "ApplyCommand": 0.4945,
+          "ApplyComplete": 0.0011,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0798,
+          "MetadataUpdate": 0.1605,
+          "MetadataWait": 0.0013,
+          "Sync": 0.1141
+        }
+      }
+    },
+    {
+      "region": 4,
+      "leader": 1,
+      "index": 7006,
+      "id": "28a32901c7bd275fefd1d24afbfafb2e",
+      "compute_ms": {
+        "BatchExchange": 8.6145,
+        "BatchSendWait": 14.3775,
+        "BlockingWorkerQueue": 0.0076,
+        "ComputePrepare": 0.0318,
+        "ComputePublish": 0.2074,
+        "ComputeRpc": 23.03,
+        "RuntimeAcquire": 0.0014,
+        "SQLiteStatement": 23.3357,
+        "SqlCommit": 23.3447
+      },
+      "keeper_ms": {
+        "Admission": 0.0571,
+        "GatewayQueue": 0.316,
+        "GatewayReply": 0.0069,
+        "Proposal": 5.4187,
+        "RaftEncode": 0.1465
+      },
+      "replicas": {
+        "1": {
+          "Append": 1.0277,
+          "AppendAck": 1.6214,
+          "AppendQueue": 0.0156,
+          "Apply": 0.7909,
+          "ApplyCommand": 0.498,
+          "ApplyComplete": 0.0017,
+          "ApplyLock": 0.0004,
+          "Commit": 5.2151,
+          "MetadataCommit": 0.1055,
+          "MetadataUpdate": 0.1805,
+          "MetadataWait": 0.0037,
+          "Sync": 0.264
+        },
+        "2": {
+          "Append": 0.0452,
+          "AppendQueue": 0.0001,
+          "Apply": 0.6825,
+          "ApplyCommand": 0.4527,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0777,
+          "MetadataUpdate": 0.1494,
+          "MetadataWait": 0.0011,
+          "Sync": 0.1197
+        },
+        "3": {
+          "Append": 0.0573,
+          "AppendQueue": 0.0003,
+          "Apply": 0.7382,
+          "ApplyCommand": 0.4945,
+          "ApplyComplete": 0.0011,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0798,
+          "MetadataUpdate": 0.1605,
+          "MetadataWait": 0.0013,
+          "Sync": 0.1141
+        }
+      }
+    },
+    {
+      "region": 4,
+      "leader": 1,
+      "index": 7006,
+      "id": "4f08b96c19ee2c2fd74009f9f65bc7cb",
+      "compute_ms": {
+        "BatchExchange": 8.6145,
+        "BatchSendWait": 14.154,
+        "BlockingWorkerQueue": 0.0044,
+        "ComputePrepare": 0.0302,
+        "ComputePublish": 0.3424,
+        "ComputeRpc": 22.8345,
+        "RuntimeAcquire": 0.0017,
+        "SQLiteStatement": 23.2702,
+        "SqlCommit": 23.2763
+      },
+      "keeper_ms": {
+        "Admission": 0.0571,
+        "GatewayQueue": 0.2965,
+        "GatewayReply": 0.0097,
+        "Proposal": 5.4187,
+        "RaftEncode": 0.1465
+      },
+      "replicas": {
+        "1": {
+          "Append": 1.0277,
+          "AppendAck": 1.6214,
+          "AppendQueue": 0.0156,
+          "Apply": 0.7909,
+          "ApplyCommand": 0.498,
+          "ApplyComplete": 0.0017,
+          "ApplyLock": 0.0004,
+          "Commit": 5.2151,
+          "MetadataCommit": 0.1055,
+          "MetadataUpdate": 0.1805,
+          "MetadataWait": 0.0037,
+          "Sync": 0.264
+        },
+        "2": {
+          "Append": 0.0452,
+          "AppendQueue": 0.0001,
+          "Apply": 0.6825,
+          "ApplyCommand": 0.4527,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0777,
+          "MetadataUpdate": 0.1494,
+          "MetadataWait": 0.0011,
+          "Sync": 0.1197
+        },
+        "3": {
+          "Append": 0.0573,
+          "AppendQueue": 0.0003,
+          "Apply": 0.7382,
+          "ApplyCommand": 0.4945,
+          "ApplyComplete": 0.0011,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0798,
+          "MetadataUpdate": 0.1605,
+          "MetadataWait": 0.0013,
+          "Sync": 0.1141
+        }
+      }
+    },
+    {
+      "region": 4,
+      "leader": 1,
+      "index": 7007,
+      "id": "5d825aab32727e0e398728e64a8b1399",
+      "compute_ms": {
+        "BatchExchange": 8.6145,
+        "BatchSendWait": 14.047,
+        "BlockingWorkerQueue": 0.0063,
+        "ComputePrepare": 0.0383,
+        "ComputePublish": 0.3583,
+        "ComputeRpc": 22.7411,
+        "RuntimeAcquire": 0.0022,
+        "SQLiteStatement": 23.2315,
+        "SqlCommit": 23.24
+      },
+      "keeper_ms": {
+        "Admission": 0.0003,
+        "GatewayQueue": 1.0239,
+        "GatewayReply": 0.0039,
+        "Proposal": 5.0117,
+        "RaftEncode": 0.0275
+      },
+      "replicas": {
+        "1": {
+          "Append": 1.0277,
+          "AppendAck": 1.6214,
+          "AppendQueue": 0.0156,
+          "Apply": 1.473,
+          "ApplyCommand": 0.4368,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0004,
+          "Commit": 4.9839,
+          "MetadataCommit": 0.1158,
+          "MetadataUpdate": 0.9163,
+          "MetadataWait": 0.0014,
+          "Sync": 0.264
+        },
+        "2": {
+          "Append": 0.0452,
+          "AppendQueue": 0.0001,
+          "Apply": 0.6504,
+          "ApplyCommand": 0.4315,
+          "ApplyComplete": 0.0004,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0821,
+          "MetadataUpdate": 0.1346,
+          "MetadataWait": 0.001,
+          "Sync": 0.1197
+        },
+        "3": {
+          "Append": 0.0573,
+          "AppendQueue": 0.0003,
+          "Apply": 0.6337,
+          "ApplyCommand": 0.4239,
+          "ApplyComplete": 0.0004,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0744,
+          "MetadataUpdate": 0.1333,
+          "MetadataWait": 0.001,
+          "Sync": 0.1141
+        }
+      }
+    },
+    {
+      "region": 4,
+      "leader": 1,
+      "index": 7007,
+      "id": "e11fb7e0aaec10c5630d32411b7c3f4f",
+      "compute_ms": {
+        "BatchExchange": 8.6145,
+        "BatchSendWait": 13.9441,
+        "BlockingWorkerQueue": 0.0157,
+        "ComputePrepare": 0.0311,
+        "ComputePublish": 0.4201,
+        "ComputeRpc": 22.6706,
+        "RuntimeAcquire": 0.0013,
+        "SQLiteStatement": 23.2204,
+        "SqlCommit": 23.2374
+      },
+      "keeper_ms": {
+        "Admission": 0.0003,
+        "GatewayQueue": 0.9937,
+        "GatewayReply": 0.0075,
+        "Proposal": 5.0117,
+        "RaftEncode": 0.0275
+      },
+      "replicas": {
+        "1": {
+          "Append": 1.0277,
+          "AppendAck": 1.6214,
+          "AppendQueue": 0.0156,
+          "Apply": 1.473,
+          "ApplyCommand": 0.4368,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0004,
+          "Commit": 4.9839,
+          "MetadataCommit": 0.1158,
+          "MetadataUpdate": 0.9163,
+          "MetadataWait": 0.0014,
+          "Sync": 0.264
+        },
+        "2": {
+          "Append": 0.0452,
+          "AppendQueue": 0.0001,
+          "Apply": 0.6504,
+          "ApplyCommand": 0.4315,
+          "ApplyComplete": 0.0004,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0821,
+          "MetadataUpdate": 0.1346,
+          "MetadataWait": 0.001,
+          "Sync": 0.1197
+        },
+        "3": {
+          "Append": 0.0573,
+          "AppendQueue": 0.0003,
+          "Apply": 0.6337,
+          "ApplyCommand": 0.4239,
+          "ApplyComplete": 0.0004,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0744,
+          "MetadataUpdate": 0.1333,
+          "MetadataWait": 0.001,
+          "Sync": 0.1141
+        }
+      }
+    },
+    {
+      "region": 4,
+      "leader": 1,
+      "index": 7007,
+      "id": "084801671bfcb9a508624e74ab3e78a9",
+      "compute_ms": {
+        "BatchExchange": 8.6145,
+        "BatchSendWait": 13.9336,
+        "BlockingWorkerQueue": 0.0066,
+        "ComputePrepare": 0.0363,
+        "ComputePublish": 0.3823,
+        "ComputeRpc": 22.6703,
+        "RuntimeAcquire": 0.0018,
+        "SQLiteStatement": 23.2263,
+        "SqlCommit": 23.2347
+      },
+      "keeper_ms": {
+        "Admission": 0.0003,
+        "GatewayQueue": 0.9885,
+        "GatewayReply": 0.0082,
+        "Proposal": 5.0117,
+        "RaftEncode": 0.0275
+      },
+      "replicas": {
+        "1": {
+          "Append": 1.0277,
+          "AppendAck": 1.6214,
+          "AppendQueue": 0.0156,
+          "Apply": 1.473,
+          "ApplyCommand": 0.4368,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0004,
+          "Commit": 4.9839,
+          "MetadataCommit": 0.1158,
+          "MetadataUpdate": 0.9163,
+          "MetadataWait": 0.0014,
+          "Sync": 0.264
+        },
+        "2": {
+          "Append": 0.0452,
+          "AppendQueue": 0.0001,
+          "Apply": 0.6504,
+          "ApplyCommand": 0.4315,
+          "ApplyComplete": 0.0004,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0821,
+          "MetadataUpdate": 0.1346,
+          "MetadataWait": 0.001,
+          "Sync": 0.1197
+        },
+        "3": {
+          "Append": 0.0573,
+          "AppendQueue": 0.0003,
+          "Apply": 0.6337,
+          "ApplyCommand": 0.4239,
+          "ApplyComplete": 0.0004,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0744,
+          "MetadataUpdate": 0.1333,
+          "MetadataWait": 0.001,
+          "Sync": 0.1141
+        }
+      }
+    },
+    {
+      "region": 4,
+      "leader": 1,
+      "index": 6787,
+      "id": "1755636d6adc24866329accb87d2ae90",
+      "compute_ms": {
+        "BatchExchange": 5.4095,
+        "BatchSendWait": 17.1252,
+        "BlockingWorkerQueue": 0.0054,
+        "ComputePrepare": 0.0312,
+        "ComputePublish": 0.5504,
+        "ComputeRpc": 22.5522,
+        "RuntimeAcquire": 0.0011,
+        "SQLiteStatement": 23.2255,
+        "SqlCommit": 23.2321
+      },
+      "keeper_ms": {
+        "Admission": 0.0007,
+        "GatewayQueue": 0.0121,
+        "GatewayReply": 0.0036,
+        "Proposal": 3.118,
+        "RaftEncode": 0.0036
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.047,
+          "AppendAck": 1.4296,
+          "AppendQueue": 0.0002,
+          "Apply": 1.0189,
+          "ApplyCommand": 0.4409,
+          "ApplyComplete": 0.0011,
+          "ApplyLock": 0.0003,
+          "Commit": 3.1136,
+          "MetadataCommit": 0.1915,
+          "MetadataUpdate": 0.3824,
+          "MetadataWait": 0.0015,
+          "Sync": 0.091
+        },
+        "2": {
+          "Append": 0.0523,
+          "AppendQueue": 0.0004,
+          "Apply": 1.1169,
+          "ApplyCommand": 0.3492,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0758,
+          "MetadataUpdate": 0.1503,
+          "MetadataWait": 0.5399,
+          "Sync": 0.0922
+        },
+        "3": {
+          "Append": 0.0472,
+          "AppendQueue": 0.0002,
+          "Apply": 7.3783,
+          "ApplyCommand": 0.3635,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0843,
+          "MetadataUpdate": 0.1523,
+          "MetadataWait": 6.7765,
+          "Sync": 0.0999
+        }
+      }
+    },
+    {
+      "region": 4,
+      "leader": 1,
+      "index": 7007,
+      "id": "67f55d3eb72563f3617d963538969c59",
+      "compute_ms": {
+        "BatchExchange": 8.6145,
+        "BatchSendWait": 13.9556,
+        "BlockingWorkerQueue": 0.0069,
+        "ComputePrepare": 0.031,
+        "ComputePublish": 0.3794,
+        "ComputeRpc": 22.6787,
+        "RuntimeAcquire": 0.002,
+        "SQLiteStatement": 23.2157,
+        "SqlCommit": 23.2246
+      },
+      "keeper_ms": {
+        "Admission": 0.0003,
+        "GatewayQueue": 0.9979,
+        "GatewayReply": 0.0067,
+        "Proposal": 5.0117,
+        "RaftEncode": 0.0275
+      },
+      "replicas": {
+        "1": {
+          "Append": 1.0277,
+          "AppendAck": 1.6214,
+          "AppendQueue": 0.0156,
+          "Apply": 1.473,
+          "ApplyCommand": 0.4368,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0004,
+          "Commit": 4.9839,
+          "MetadataCommit": 0.1158,
+          "MetadataUpdate": 0.9163,
+          "MetadataWait": 0.0014,
+          "Sync": 0.264
+        },
+        "2": {
+          "Append": 0.0452,
+          "AppendQueue": 0.0001,
+          "Apply": 0.6504,
+          "ApplyCommand": 0.4315,
+          "ApplyComplete": 0.0004,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0821,
+          "MetadataUpdate": 0.1346,
+          "MetadataWait": 0.001,
+          "Sync": 0.1197
+        },
+        "3": {
+          "Append": 0.0573,
+          "AppendQueue": 0.0003,
+          "Apply": 0.6337,
+          "ApplyCommand": 0.4239,
+          "ApplyComplete": 0.0004,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0744,
+          "MetadataUpdate": 0.1333,
+          "MetadataWait": 0.001,
+          "Sync": 0.1141
+        }
+      }
+    },
+    {
+      "region": 4,
+      "leader": 1,
+      "index": 7007,
+      "id": "2911e884afb55a39fa13efb27bde8814",
+      "compute_ms": {
+        "BatchExchange": 8.6145,
+        "BatchSendWait": 13.9593,
+        "BlockingWorkerQueue": 0.0061,
+        "ComputePrepare": 0.0351,
+        "ComputePublish": 0.2436,
+        "ComputeRpc": 22.68,
+        "RuntimeAcquire": 0.0014,
+        "SQLiteStatement": 23.2154,
+        "SqlCommit": 23.2229
+      },
+      "keeper_ms": {
+        "Admission": 0.0003,
+        "GatewayQueue": 0.9997,
+        "GatewayReply": 0.0063,
+        "Proposal": 5.0117,
+        "RaftEncode": 0.0275
+      },
+      "replicas": {
+        "1": {
+          "Append": 1.0277,
+          "AppendAck": 1.6214,
+          "AppendQueue": 0.0156,
+          "Apply": 1.473,
+          "ApplyCommand": 0.4368,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0004,
+          "Commit": 4.9839,
+          "MetadataCommit": 0.1158,
+          "MetadataUpdate": 0.9163,
+          "MetadataWait": 0.0014,
+          "Sync": 0.264
+        },
+        "2": {
+          "Append": 0.0452,
+          "AppendQueue": 0.0001,
+          "Apply": 0.6504,
+          "ApplyCommand": 0.4315,
+          "ApplyComplete": 0.0004,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0821,
+          "MetadataUpdate": 0.1346,
+          "MetadataWait": 0.001,
+          "Sync": 0.1197
+        },
+        "3": {
+          "Append": 0.0573,
+          "AppendQueue": 0.0003,
+          "Apply": 0.6337,
+          "ApplyCommand": 0.4239,
+          "ApplyComplete": 0.0004,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0744,
+          "MetadataUpdate": 0.1333,
+          "MetadataWait": 0.001,
+          "Sync": 0.1141
+        }
+      }
+    },
+    {
+      "region": 4,
+      "leader": 1,
+      "index": 7006,
+      "id": "d44eaea105dba1b5de30f01afe17bc03",
+      "compute_ms": {
+        "BatchExchange": 8.6145,
+        "BatchSendWait": 14.1989,
+        "BlockingWorkerQueue": 0.0122,
+        "ComputePrepare": 0.0309,
+        "ComputePublish": 0.2236,
+        "ComputeRpc": 22.8707,
+        "RuntimeAcquire": 0.0015,
+        "SQLiteStatement": 23.2013,
+        "SqlCommit": 23.215
+      },
+      "keeper_ms": {
+        "Admission": 0.0571,
+        "GatewayQueue": 0.303,
+        "GatewayReply": 0.0093,
+        "Proposal": 5.4187,
+        "RaftEncode": 0.1465
+      },
+      "replicas": {
+        "1": {
+          "Append": 1.0277,
+          "AppendAck": 1.6214,
+          "AppendQueue": 0.0156,
+          "Apply": 0.7909,
+          "ApplyCommand": 0.498,
+          "ApplyComplete": 0.0017,
+          "ApplyLock": 0.0004,
+          "Commit": 5.2151,
+          "MetadataCommit": 0.1055,
+          "MetadataUpdate": 0.1805,
+          "MetadataWait": 0.0037,
+          "Sync": 0.264
+        },
+        "2": {
+          "Append": 0.0452,
+          "AppendQueue": 0.0001,
+          "Apply": 0.6825,
+          "ApplyCommand": 0.4527,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0777,
+          "MetadataUpdate": 0.1494,
+          "MetadataWait": 0.0011,
+          "Sync": 0.1197
+        },
+        "3": {
+          "Append": 0.0573,
+          "AppendQueue": 0.0003,
+          "Apply": 0.7382,
+          "ApplyCommand": 0.4945,
+          "ApplyComplete": 0.0011,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0798,
+          "MetadataUpdate": 0.1605,
+          "MetadataWait": 0.0013,
+          "Sync": 0.1141
+        }
+      }
+    },
+    {
+      "region": 4,
+      "leader": 1,
+      "index": 7006,
+      "id": "7c87fac1a69d1faddd0cdcdeab82f56c",
+      "compute_ms": {
+        "BatchExchange": 8.6145,
+        "BatchSendWait": 14.2471,
+        "BlockingWorkerQueue": 0.008,
+        "ComputePrepare": 0.0303,
+        "ComputePublish": 0.1955,
+        "ComputeRpc": 22.9114,
+        "RuntimeAcquire": 0.0015,
+        "SQLiteStatement": 23.2053,
+        "SqlCommit": 23.2149
+      },
+      "keeper_ms": {
+        "Admission": 0.0571,
+        "GatewayQueue": 0.3094,
+        "GatewayReply": 0.0081,
+        "Proposal": 5.4187,
+        "RaftEncode": 0.1465
+      },
+      "replicas": {
+        "1": {
+          "Append": 1.0277,
+          "AppendAck": 1.6214,
+          "AppendQueue": 0.0156,
+          "Apply": 0.7909,
+          "ApplyCommand": 0.498,
+          "ApplyComplete": 0.0017,
+          "ApplyLock": 0.0004,
+          "Commit": 5.2151,
+          "MetadataCommit": 0.1055,
+          "MetadataUpdate": 0.1805,
+          "MetadataWait": 0.0037,
+          "Sync": 0.264
+        },
+        "2": {
+          "Append": 0.0452,
+          "AppendQueue": 0.0001,
+          "Apply": 0.6825,
+          "ApplyCommand": 0.4527,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0777,
+          "MetadataUpdate": 0.1494,
+          "MetadataWait": 0.0011,
+          "Sync": 0.1197
+        },
+        "3": {
+          "Append": 0.0573,
+          "AppendQueue": 0.0003,
+          "Apply": 0.7382,
+          "ApplyCommand": 0.4945,
+          "ApplyComplete": 0.0011,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0798,
+          "MetadataUpdate": 0.1605,
+          "MetadataWait": 0.0013,
+          "Sync": 0.1141
+        }
+      }
+    },
+    {
+      "region": 4,
+      "leader": 1,
+      "index": 7007,
+      "id": "78c4ce948e91d5ddfd8a7e05b6a61aee",
+      "compute_ms": {
+        "BatchExchange": 8.6145,
+        "BatchSendWait": 13.9498,
+        "BlockingWorkerQueue": 0.0126,
+        "ComputePrepare": 0.0335,
+        "ComputePublish": 0.3879,
+        "ComputeRpc": 22.674,
+        "RuntimeAcquire": 0.0019,
+        "SQLiteStatement": 23.1941,
+        "SqlCommit": 23.2086
+      },
+      "keeper_ms": {
+        "Admission": 0.0003,
+        "GatewayQueue": 0.9959,
+        "GatewayReply": 0.0072,
+        "Proposal": 5.0117,
+        "RaftEncode": 0.0275
+      },
+      "replicas": {
+        "1": {
+          "Append": 1.0277,
+          "AppendAck": 1.6214,
+          "AppendQueue": 0.0156,
+          "Apply": 1.473,
+          "ApplyCommand": 0.4368,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0004,
+          "Commit": 4.9839,
+          "MetadataCommit": 0.1158,
+          "MetadataUpdate": 0.9163,
+          "MetadataWait": 0.0014,
+          "Sync": 0.264
+        },
+        "2": {
+          "Append": 0.0452,
+          "AppendQueue": 0.0001,
+          "Apply": 0.6504,
+          "ApplyCommand": 0.4315,
+          "ApplyComplete": 0.0004,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0821,
+          "MetadataUpdate": 0.1346,
+          "MetadataWait": 0.001,
+          "Sync": 0.1197
+        },
+        "3": {
+          "Append": 0.0573,
+          "AppendQueue": 0.0003,
+          "Apply": 0.6337,
+          "ApplyCommand": 0.4239,
+          "ApplyComplete": 0.0004,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0744,
+          "MetadataUpdate": 0.1333,
+          "MetadataWait": 0.001,
+          "Sync": 0.1141
+        }
+      }
+    },
+    {
+      "region": 4,
+      "leader": 1,
+      "index": 6787,
+      "id": "1dc21be733f9676d7723f7d3fc236beb",
+      "compute_ms": {
+        "BatchExchange": 5.4095,
+        "BatchSendWait": 17.085,
+        "BlockingWorkerQueue": 0.0089,
+        "ComputePrepare": 0.0301,
+        "ComputePublish": 0.5128,
+        "ComputeRpc": 22.5244,
+        "RuntimeAcquire": 0.0013,
+        "SQLiteStatement": 23.1532,
+        "SqlCommit": 23.1635
+      },
+      "keeper_ms": {
+        "Admission": 0.0007,
+        "GatewayQueue": 0.0088,
+        "GatewayReply": 0.0045,
+        "Proposal": 3.118,
+        "RaftEncode": 0.0036
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.047,
+          "AppendAck": 1.4296,
+          "AppendQueue": 0.0002,
+          "Apply": 1.0189,
+          "ApplyCommand": 0.4409,
+          "ApplyComplete": 0.0011,
+          "ApplyLock": 0.0003,
+          "Commit": 3.1136,
+          "MetadataCommit": 0.1915,
+          "MetadataUpdate": 0.3824,
+          "MetadataWait": 0.0015,
+          "Sync": 0.091
+        },
+        "2": {
+          "Append": 0.0523,
+          "AppendQueue": 0.0004,
+          "Apply": 1.1169,
+          "ApplyCommand": 0.3492,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0758,
+          "MetadataUpdate": 0.1503,
+          "MetadataWait": 0.5399,
+          "Sync": 0.0922
+        },
+        "3": {
+          "Append": 0.0472,
+          "AppendQueue": 0.0002,
+          "Apply": 7.3783,
+          "ApplyCommand": 0.3635,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0843,
+          "MetadataUpdate": 0.1523,
+          "MetadataWait": 6.7765,
+          "Sync": 0.0999
+        }
+      }
+    },
+    {
+      "region": 4,
+      "leader": 1,
+      "index": 7007,
+      "id": "b94ff5111f12038139083c61ed9dc845",
+      "compute_ms": {
+        "BatchExchange": 8.6145,
+        "BatchSendWait": 13.9362,
+        "BlockingWorkerQueue": 0.0125,
+        "ComputePrepare": 0.0311,
+        "ComputePublish": 0.2845,
+        "ComputeRpc": 22.6685,
+        "RuntimeAcquire": 0.0013,
+        "SQLiteStatement": 23.0934,
+        "SqlCommit": 23.1072
+      },
+      "keeper_ms": {
+        "Admission": 0.0003,
+        "GatewayQueue": 0.9902,
+        "GatewayReply": 0.0079,
+        "Proposal": 5.0117,
+        "RaftEncode": 0.0275
+      },
+      "replicas": {
+        "1": {
+          "Append": 1.0277,
+          "AppendAck": 1.6214,
+          "AppendQueue": 0.0156,
+          "Apply": 1.473,
+          "ApplyCommand": 0.4368,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0004,
+          "Commit": 4.9839,
+          "MetadataCommit": 0.1158,
+          "MetadataUpdate": 0.9163,
+          "MetadataWait": 0.0014,
+          "Sync": 0.264
+        },
+        "2": {
+          "Append": 0.0452,
+          "AppendQueue": 0.0001,
+          "Apply": 0.6504,
+          "ApplyCommand": 0.4315,
+          "ApplyComplete": 0.0004,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0821,
+          "MetadataUpdate": 0.1346,
+          "MetadataWait": 0.001,
+          "Sync": 0.1197
+        },
+        "3": {
+          "Append": 0.0573,
+          "AppendQueue": 0.0003,
+          "Apply": 0.6337,
+          "ApplyCommand": 0.4239,
+          "ApplyComplete": 0.0004,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0744,
+          "MetadataUpdate": 0.1333,
+          "MetadataWait": 0.001,
+          "Sync": 0.1141
+        }
+      }
+    },
+    {
+      "region": 4,
+      "leader": 1,
+      "index": 7007,
+      "id": "cdb9e06246884da2e98b0e55bb4e33c5",
+      "compute_ms": {
+        "BatchExchange": 8.6145,
+        "BatchSendWait": 13.9717,
+        "BlockingWorkerQueue": 0.0034,
+        "ComputePrepare": 0.0306,
+        "ComputePublish": 0.2125,
+        "ComputeRpc": 22.6849,
+        "RuntimeAcquire": 0.0012,
+        "SQLiteStatement": 23.0938,
+        "SqlCommit": 23.0984
+      },
+      "keeper_ms": {
+        "Admission": 0.0003,
+        "GatewayQueue": 1.003,
+        "GatewayReply": 0.0057,
+        "Proposal": 5.0117,
+        "RaftEncode": 0.0275
+      },
+      "replicas": {
+        "1": {
+          "Append": 1.0277,
+          "AppendAck": 1.6214,
+          "AppendQueue": 0.0156,
+          "Apply": 1.473,
+          "ApplyCommand": 0.4368,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0004,
+          "Commit": 4.9839,
+          "MetadataCommit": 0.1158,
+          "MetadataUpdate": 0.9163,
+          "MetadataWait": 0.0014,
+          "Sync": 0.264
+        },
+        "2": {
+          "Append": 0.0452,
+          "AppendQueue": 0.0001,
+          "Apply": 0.6504,
+          "ApplyCommand": 0.4315,
+          "ApplyComplete": 0.0004,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0821,
+          "MetadataUpdate": 0.1346,
+          "MetadataWait": 0.001,
+          "Sync": 0.1197
+        },
+        "3": {
+          "Append": 0.0573,
+          "AppendQueue": 0.0003,
+          "Apply": 0.6337,
+          "ApplyCommand": 0.4239,
+          "ApplyComplete": 0.0004,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0744,
+          "MetadataUpdate": 0.1333,
+          "MetadataWait": 0.001,
+          "Sync": 0.1141
+        }
+      }
+    },
+    {
+      "region": 4,
+      "leader": 1,
+      "index": 6787,
+      "id": "f8052d21ac1324ce09bfbd85ae92d141",
+      "compute_ms": {
+        "BatchExchange": 5.4095,
+        "BatchSendWait": 17.1418,
+        "BlockingWorkerQueue": 0.0047,
+        "ComputePrepare": 0.0326,
+        "ComputePublish": 0.383,
+        "ComputeRpc": 22.567,
+        "RuntimeAcquire": 0.0012,
+        "SQLiteStatement": 23.0752,
+        "SqlCommit": 23.0811
+      },
+      "keeper_ms": {
+        "Admission": 0.0007,
+        "GatewayQueue": 0.0132,
+        "GatewayReply": 0.0034,
+        "Proposal": 3.118,
+        "RaftEncode": 0.0036
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.047,
+          "AppendAck": 1.4296,
+          "AppendQueue": 0.0002,
+          "Apply": 1.0189,
+          "ApplyCommand": 0.4409,
+          "ApplyComplete": 0.0011,
+          "ApplyLock": 0.0003,
+          "Commit": 3.1136,
+          "MetadataCommit": 0.1915,
+          "MetadataUpdate": 0.3824,
+          "MetadataWait": 0.0015,
+          "Sync": 0.091
+        },
+        "2": {
+          "Append": 0.0523,
+          "AppendQueue": 0.0004,
+          "Apply": 1.1169,
+          "ApplyCommand": 0.3492,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0758,
+          "MetadataUpdate": 0.1503,
+          "MetadataWait": 0.5399,
+          "Sync": 0.0922
+        },
+        "3": {
+          "Append": 0.0472,
+          "AppendQueue": 0.0002,
+          "Apply": 7.3783,
+          "ApplyCommand": 0.3635,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0843,
+          "MetadataUpdate": 0.1523,
+          "MetadataWait": 6.7765,
+          "Sync": 0.0999
+        }
+      }
+    },
+    {
+      "region": 4,
+      "leader": 1,
+      "index": 7007,
+      "id": "34acfae8bbdb0eb061fbe29126dddcb4",
+      "compute_ms": {
+        "BatchExchange": 8.6145,
+        "BatchSendWait": 14.1356,
+        "BlockingWorkerQueue": 0.0095,
+        "ComputePrepare": 0.0315,
+        "ComputePublish": 0.1268,
+        "ComputeRpc": 22.8237,
+        "RuntimeAcquire": 0.0013,
+        "SQLiteStatement": 23.0573,
+        "SqlCommit": 23.0681
+      },
+      "keeper_ms": {
+        "Admission": 0.0003,
+        "GatewayQueue": 1.03,
+        "GatewayReply": 0.0028,
+        "Proposal": 5.0117,
+        "RaftEncode": 0.0275
+      },
+      "replicas": {
+        "1": {
+          "Append": 1.0277,
+          "AppendAck": 1.6214,
+          "AppendQueue": 0.0156,
+          "Apply": 1.473,
+          "ApplyCommand": 0.4368,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0004,
+          "Commit": 4.9839,
+          "MetadataCommit": 0.1158,
+          "MetadataUpdate": 0.9163,
+          "MetadataWait": 0.0014,
+          "Sync": 0.264
+        },
+        "2": {
+          "Append": 0.0452,
+          "AppendQueue": 0.0001,
+          "Apply": 0.6504,
+          "ApplyCommand": 0.4315,
+          "ApplyComplete": 0.0004,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0821,
+          "MetadataUpdate": 0.1346,
+          "MetadataWait": 0.001,
+          "Sync": 0.1197
+        },
+        "3": {
+          "Append": 0.0573,
+          "AppendQueue": 0.0003,
+          "Apply": 0.6337,
+          "ApplyCommand": 0.4239,
+          "ApplyComplete": 0.0004,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0744,
+          "MetadataUpdate": 0.1333,
+          "MetadataWait": 0.001,
+          "Sync": 0.1141
+        }
+      }
+    },
+    {
+      "region": 4,
+      "leader": 1,
+      "index": 7007,
+      "id": "89492ca528adc752314bca500a164f85",
+      "compute_ms": {
+        "BatchExchange": 8.6145,
+        "BatchSendWait": 14.0262,
+        "BlockingWorkerQueue": 0.0085,
+        "ComputePrepare": 0.0464,
+        "ComputePublish": 0.1694,
+        "ComputeRpc": 22.7272,
+        "RuntimeAcquire": 0.0019,
+        "SQLiteStatement": 23.0554,
+        "SqlCommit": 23.0657
+      },
+      "keeper_ms": {
+        "Admission": 0.0003,
+        "GatewayQueue": 1.0121,
+        "GatewayReply": 0.0049,
+        "Proposal": 5.0117,
+        "RaftEncode": 0.0275
+      },
+      "replicas": {
+        "1": {
+          "Append": 1.0277,
+          "AppendAck": 1.6214,
+          "AppendQueue": 0.0156,
+          "Apply": 1.473,
+          "ApplyCommand": 0.4368,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0004,
+          "Commit": 4.9839,
+          "MetadataCommit": 0.1158,
+          "MetadataUpdate": 0.9163,
+          "MetadataWait": 0.0014,
+          "Sync": 0.264
+        },
+        "2": {
+          "Append": 0.0452,
+          "AppendQueue": 0.0001,
+          "Apply": 0.6504,
+          "ApplyCommand": 0.4315,
+          "ApplyComplete": 0.0004,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0821,
+          "MetadataUpdate": 0.1346,
+          "MetadataWait": 0.001,
+          "Sync": 0.1197
+        },
+        "3": {
+          "Append": 0.0573,
+          "AppendQueue": 0.0003,
+          "Apply": 0.6337,
+          "ApplyCommand": 0.4239,
+          "ApplyComplete": 0.0004,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0744,
+          "MetadataUpdate": 0.1333,
+          "MetadataWait": 0.001,
+          "Sync": 0.1141
+        }
+      }
+    },
+    {
+      "region": 4,
+      "leader": 1,
+      "index": 6788,
+      "id": "8f0c9495b7c497e43cfd418f5557b8d8",
+      "compute_ms": {
+        "BatchExchange": 5.4095,
+        "BatchSendWait": 16.9216,
+        "BlockingWorkerQueue": 0.0037,
+        "ComputePrepare": 0.0448,
+        "ComputePublish": 0.4628,
+        "ComputeRpc": 22.3947,
+        "RuntimeAcquire": 0.0016,
+        "SQLiteStatement": 23.0335,
+        "SqlCommit": 23.0387
+      },
+      "keeper_ms": {
+        "Admission": 0.0002,
+        "GatewayQueue": 0.0248,
+        "GatewayReply": 0.0,
+        "Proposal": 3.1083,
+        "RaftEncode": 0.0033
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.047,
+          "AppendAck": 1.4296,
+          "AppendQueue": 0.0002,
+          "Apply": 1.1021,
+          "ApplyCommand": 0.5381,
+          "ApplyComplete": 0.0007,
+          "ApplyLock": 0.0004,
+          "Commit": 3.1048,
+          "MetadataCommit": 0.1752,
+          "MetadataUpdate": 0.3851,
+          "MetadataWait": 0.0017,
+          "Sync": 0.091
+        },
+        "2": {
+          "Append": 0.0523,
+          "AppendQueue": 0.0004,
+          "Apply": 1.373,
+          "ApplyCommand": 0.4471,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0724,
+          "MetadataUpdate": 0.1957,
+          "MetadataWait": 0.656,
+          "Sync": 0.0922
+        },
+        "3": {
+          "Append": 0.0472,
+          "AppendQueue": 0.0002,
+          "Apply": 0.6627,
+          "ApplyCommand": 0.435,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0699,
+          "MetadataUpdate": 0.1549,
+          "MetadataWait": 0.0014,
+          "Sync": 0.0999
+        }
+      }
+    },
+    {
+      "region": 4,
+      "leader": 1,
+      "index": 6788,
+      "id": "666c8feeeadbaa1807ab1cbba49459a4",
+      "compute_ms": {
+        "BatchExchange": 5.4095,
+        "BatchSendWait": 16.7725,
+        "BlockingWorkerQueue": 0.0171,
+        "ComputePrepare": 0.0425,
+        "ComputePublish": 0.4732,
+        "ComputeRpc": 22.2749,
+        "RuntimeAcquire": 0.0022,
+        "SQLiteStatement": 23.0141,
+        "SqlCommit": 23.0334
+      },
+      "keeper_ms": {
+        "Admission": 0.0002,
+        "GatewayQueue": 0.0148,
+        "GatewayReply": 0.0039,
+        "Proposal": 3.1083,
+        "RaftEncode": 0.0033
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.047,
+          "AppendAck": 1.4296,
+          "AppendQueue": 0.0002,
+          "Apply": 1.1021,
+          "ApplyCommand": 0.5381,
+          "ApplyComplete": 0.0007,
+          "ApplyLock": 0.0004,
+          "Commit": 3.1048,
+          "MetadataCommit": 0.1752,
+          "MetadataUpdate": 0.3851,
+          "MetadataWait": 0.0017,
+          "Sync": 0.091
+        },
+        "2": {
+          "Append": 0.0523,
+          "AppendQueue": 0.0004,
+          "Apply": 1.373,
+          "ApplyCommand": 0.4471,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0724,
+          "MetadataUpdate": 0.1957,
+          "MetadataWait": 0.656,
+          "Sync": 0.0922
+        },
+        "3": {
+          "Append": 0.0472,
+          "AppendQueue": 0.0002,
+          "Apply": 0.6627,
+          "ApplyCommand": 0.435,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0699,
+          "MetadataUpdate": 0.1549,
+          "MetadataWait": 0.0014,
+          "Sync": 0.0999
+        }
+      }
+    },
+    {
+      "region": 4,
+      "leader": 1,
+      "index": 7007,
+      "id": "91eff073b45167b43261e16d416c0f46",
+      "compute_ms": {
+        "BatchExchange": 8.6145,
+        "BatchSendWait": 14.0253,
+        "BlockingWorkerQueue": 0.0075,
+        "ComputePrepare": 0.0322,
+        "ComputePublish": 0.1723,
+        "ComputeRpc": 22.7305,
+        "RuntimeAcquire": 0.0013,
+        "SQLiteStatement": 23.0208,
+        "SqlCommit": 23.0296
+      },
+      "keeper_ms": {
+        "Admission": 0.0003,
+        "GatewayQueue": 1.0106,
+        "GatewayReply": 0.0051,
+        "Proposal": 5.0117,
+        "RaftEncode": 0.0275
+      },
+      "replicas": {
+        "1": {
+          "Append": 1.0277,
+          "AppendAck": 1.6214,
+          "AppendQueue": 0.0156,
+          "Apply": 1.473,
+          "ApplyCommand": 0.4368,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0004,
+          "Commit": 4.9839,
+          "MetadataCommit": 0.1158,
+          "MetadataUpdate": 0.9163,
+          "MetadataWait": 0.0014,
+          "Sync": 0.264
+        },
+        "2": {
+          "Append": 0.0452,
+          "AppendQueue": 0.0001,
+          "Apply": 0.6504,
+          "ApplyCommand": 0.4315,
+          "ApplyComplete": 0.0004,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0821,
+          "MetadataUpdate": 0.1346,
+          "MetadataWait": 0.001,
+          "Sync": 0.1197
+        },
+        "3": {
+          "Append": 0.0573,
+          "AppendQueue": 0.0003,
+          "Apply": 0.6337,
+          "ApplyCommand": 0.4239,
+          "ApplyComplete": 0.0004,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0744,
+          "MetadataUpdate": 0.1333,
+          "MetadataWait": 0.001,
+          "Sync": 0.1141
+        }
+      }
+    },
+    {
+      "region": 4,
+      "leader": 1,
+      "index": 7007,
+      "id": "94a5ef7a0d0072327170dddffe1acf23",
+      "compute_ms": {
+        "BatchExchange": 8.6145,
+        "BatchSendWait": 14.0267,
+        "BlockingWorkerQueue": 0.0043,
+        "ComputePrepare": 0.0466,
+        "ComputePublish": 0.1363,
+        "ComputeRpc": 22.7274,
+        "RuntimeAcquire": 0.0027,
+        "SQLiteStatement": 23.0222,
+        "SqlCommit": 23.0292
+      },
+      "keeper_ms": {
+        "Admission": 0.0003,
+        "GatewayQueue": 1.0201,
+        "GatewayReply": 0.0044,
+        "Proposal": 5.0117,
+        "RaftEncode": 0.0275
+      },
+      "replicas": {
+        "1": {
+          "Append": 1.0277,
+          "AppendAck": 1.6214,
+          "AppendQueue": 0.0156,
+          "Apply": 1.473,
+          "ApplyCommand": 0.4368,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0004,
+          "Commit": 4.9839,
+          "MetadataCommit": 0.1158,
+          "MetadataUpdate": 0.9163,
+          "MetadataWait": 0.0014,
+          "Sync": 0.264
+        },
+        "2": {
+          "Append": 0.0452,
+          "AppendQueue": 0.0001,
+          "Apply": 0.6504,
+          "ApplyCommand": 0.4315,
+          "ApplyComplete": 0.0004,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0821,
+          "MetadataUpdate": 0.1346,
+          "MetadataWait": 0.001,
+          "Sync": 0.1197
+        },
+        "3": {
+          "Append": 0.0573,
+          "AppendQueue": 0.0003,
+          "Apply": 0.6337,
+          "ApplyCommand": 0.4239,
+          "ApplyComplete": 0.0004,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0744,
+          "MetadataUpdate": 0.1333,
+          "MetadataWait": 0.001,
+          "Sync": 0.1141
+        }
+      }
+    },
+    {
+      "region": 4,
+      "leader": 1,
+      "index": 7007,
+      "id": "4e37c4e36a3b140dff99dd0f315148fc",
+      "compute_ms": {
+        "BatchExchange": 8.6145,
+        "BatchSendWait": 14.1421,
+        "BlockingWorkerQueue": 0.0082,
+        "ComputePrepare": 0.0314,
+        "ComputePublish": 0.0923,
+        "ComputeRpc": 22.823,
+        "RuntimeAcquire": 0.0016,
+        "SQLiteStatement": 23.0026,
+        "SqlCommit": 23.0124
+      },
+      "keeper_ms": {
+        "Admission": 0.0003,
+        "GatewayQueue": 1.0363,
+        "GatewayReply": 0.0001,
+        "Proposal": 5.0117,
+        "RaftEncode": 0.0275
+      },
+      "replicas": {
+        "1": {
+          "Append": 1.0277,
+          "AppendAck": 1.6214,
+          "AppendQueue": 0.0156,
+          "Apply": 1.473,
+          "ApplyCommand": 0.4368,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0004,
+          "Commit": 4.9839,
+          "MetadataCommit": 0.1158,
+          "MetadataUpdate": 0.9163,
+          "MetadataWait": 0.0014,
+          "Sync": 0.264
+        },
+        "2": {
+          "Append": 0.0452,
+          "AppendQueue": 0.0001,
+          "Apply": 0.6504,
+          "ApplyCommand": 0.4315,
+          "ApplyComplete": 0.0004,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0821,
+          "MetadataUpdate": 0.1346,
+          "MetadataWait": 0.001,
+          "Sync": 0.1197
+        },
+        "3": {
+          "Append": 0.0573,
+          "AppendQueue": 0.0003,
+          "Apply": 0.6337,
+          "ApplyCommand": 0.4239,
+          "ApplyComplete": 0.0004,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0744,
+          "MetadataUpdate": 0.1333,
+          "MetadataWait": 0.001,
+          "Sync": 0.1141
+        }
+      }
+    },
+    {
+      "region": 4,
+      "leader": 1,
+      "index": 7007,
+      "id": "e9c520f674ab498d4c8955a615f37d93",
+      "compute_ms": {
+        "BatchExchange": 8.6145,
+        "BatchSendWait": 13.9652,
+        "BlockingWorkerQueue": 0.01,
+        "ComputePrepare": 0.0292,
+        "ComputePublish": 0.1957,
+        "ComputeRpc": 22.6781,
+        "RuntimeAcquire": 0.0012,
+        "SQLiteStatement": 23.0012,
+        "SqlCommit": 23.0124
+      },
+      "keeper_ms": {
+        "Admission": 0.0003,
+        "GatewayQueue": 1.0012,
+        "GatewayReply": 0.0062,
+        "Proposal": 5.0117,
+        "RaftEncode": 0.0275
+      },
+      "replicas": {
+        "1": {
+          "Append": 1.0277,
+          "AppendAck": 1.6214,
+          "AppendQueue": 0.0156,
+          "Apply": 1.473,
+          "ApplyCommand": 0.4368,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0004,
+          "Commit": 4.9839,
+          "MetadataCommit": 0.1158,
+          "MetadataUpdate": 0.9163,
+          "MetadataWait": 0.0014,
+          "Sync": 0.264
+        },
+        "2": {
+          "Append": 0.0452,
+          "AppendQueue": 0.0001,
+          "Apply": 0.6504,
+          "ApplyCommand": 0.4315,
+          "ApplyComplete": 0.0004,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0821,
+          "MetadataUpdate": 0.1346,
+          "MetadataWait": 0.001,
+          "Sync": 0.1197
+        },
+        "3": {
+          "Append": 0.0573,
+          "AppendQueue": 0.0003,
+          "Apply": 0.6337,
+          "ApplyCommand": 0.4239,
+          "ApplyComplete": 0.0004,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0744,
+          "MetadataUpdate": 0.1333,
+          "MetadataWait": 0.001,
+          "Sync": 0.1141
+        }
+      }
+    },
+    {
+      "region": 4,
+      "leader": 1,
+      "index": 7007,
+      "id": "9aa656c857962b43f55903133b94e28e",
+      "compute_ms": {
+        "BatchExchange": 8.6145,
+        "BatchSendWait": 14.0617,
+        "BlockingWorkerQueue": 0.0086,
+        "ComputePrepare": 0.0322,
+        "ComputePublish": 0.1329,
+        "ComputeRpc": 22.7529,
+        "RuntimeAcquire": 0.0017,
+        "SQLiteStatement": 23.0011,
+        "SqlCommit": 23.0114
+      },
+      "keeper_ms": {
+        "Admission": 0.0003,
+        "GatewayQueue": 1.0277,
+        "GatewayReply": 0.0034,
+        "Proposal": 5.0117,
+        "RaftEncode": 0.0275
+      },
+      "replicas": {
+        "1": {
+          "Append": 1.0277,
+          "AppendAck": 1.6214,
+          "AppendQueue": 0.0156,
+          "Apply": 1.473,
+          "ApplyCommand": 0.4368,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0004,
+          "Commit": 4.9839,
+          "MetadataCommit": 0.1158,
+          "MetadataUpdate": 0.9163,
+          "MetadataWait": 0.0014,
+          "Sync": 0.264
+        },
+        "2": {
+          "Append": 0.0452,
+          "AppendQueue": 0.0001,
+          "Apply": 0.6504,
+          "ApplyCommand": 0.4315,
+          "ApplyComplete": 0.0004,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0821,
+          "MetadataUpdate": 0.1346,
+          "MetadataWait": 0.001,
+          "Sync": 0.1197
+        },
+        "3": {
+          "Append": 0.0573,
+          "AppendQueue": 0.0003,
+          "Apply": 0.6337,
+          "ApplyCommand": 0.4239,
+          "ApplyComplete": 0.0004,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0744,
+          "MetadataUpdate": 0.1333,
+          "MetadataWait": 0.001,
+          "Sync": 0.1141
+        }
+      }
+    },
+    {
+      "region": 4,
+      "leader": 1,
+      "index": 6787,
+      "id": "823e6a0d2ed8b5e958281b182de59a48",
+      "compute_ms": {
+        "BatchExchange": 5.4095,
+        "BatchSendWait": 17.1205,
+        "BlockingWorkerQueue": 0.008,
+        "ComputePrepare": 0.0329,
+        "ComputePublish": 0.3181,
+        "ComputeRpc": 22.5504,
+        "RuntimeAcquire": 0.0013,
+        "SQLiteStatement": 22.9898,
+        "SqlCommit": 22.9992
+      },
+      "keeper_ms": {
+        "Admission": 0.0007,
+        "GatewayQueue": 0.011,
+        "GatewayReply": 0.0039,
+        "Proposal": 3.118,
+        "RaftEncode": 0.0036
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.047,
+          "AppendAck": 1.4296,
+          "AppendQueue": 0.0002,
+          "Apply": 1.0189,
+          "ApplyCommand": 0.4409,
+          "ApplyComplete": 0.0011,
+          "ApplyLock": 0.0003,
+          "Commit": 3.1136,
+          "MetadataCommit": 0.1915,
+          "MetadataUpdate": 0.3824,
+          "MetadataWait": 0.0015,
+          "Sync": 0.091
+        },
+        "2": {
+          "Append": 0.0523,
+          "AppendQueue": 0.0004,
+          "Apply": 1.1169,
+          "ApplyCommand": 0.3492,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0758,
+          "MetadataUpdate": 0.1503,
+          "MetadataWait": 0.5399,
+          "Sync": 0.0922
+        },
+        "3": {
+          "Append": 0.0472,
+          "AppendQueue": 0.0002,
+          "Apply": 7.3783,
+          "ApplyCommand": 0.3635,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0843,
+          "MetadataUpdate": 0.1523,
+          "MetadataWait": 6.7765,
+          "Sync": 0.0999
+        }
+      }
+    },
+    {
+      "region": 2,
+      "leader": 2,
+      "index": 7377,
+      "id": "fcccbe1869b3cc8503d4d9832fc790e9",
+      "compute_ms": {
+        "BatchExchange": 8.1421,
+        "BatchSendWait": 13.7612,
+        "BlockingWorkerQueue": 0.0129,
+        "ComputePrepare": 0.0411,
+        "ComputePublish": 0.5461,
+        "ComputeRpc": 21.9657,
+        "RuntimeAcquire": 0.0015,
+        "SQLiteStatement": 22.6899,
+        "SqlCommit": 22.7043
+      },
+      "keeper_ms": {
+        "Admission": 0.0007,
+        "GatewayQueue": 0.0076,
+        "GatewayReply": 0.007,
+        "Proposal": 3.8398,
+        "RaftEncode": 0.0071
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.2173,
+          "AppendQueue": 0.0002,
+          "Apply": 1.3669,
+          "ApplyCommand": 0.366,
+          "ApplyComplete": 0.0005,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0786,
+          "MetadataUpdate": 0.1641,
+          "MetadataWait": 0.7565,
+          "Sync": 0.1091
+        },
+        "2": {
+          "Append": 0.0692,
+          "AppendAck": 1.7449,
+          "AppendQueue": 0.0003,
+          "Apply": 0.8032,
+          "ApplyCommand": 0.4886,
+          "ApplyComplete": 0.0011,
+          "ApplyLock": 0.0002,
+          "Commit": 3.8321,
+          "MetadataCommit": 0.0722,
+          "MetadataUpdate": 0.2389,
+          "MetadataWait": 0.0014,
+          "Sync": 0.1687
+        },
+        "3": {
+          "Append": 0.1792,
+          "AppendQueue": 0.0003,
+          "Apply": 4.5629,
+          "ApplyCommand": 0.3368,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0739,
+          "MetadataUpdate": 0.1925,
+          "MetadataWait": 3.9578,
+          "Sync": 0.1174
+        }
+      }
+    },
+    {
+      "region": 2,
+      "leader": 2,
+      "index": 7377,
+      "id": "45c52fe0bf5f6c16ac280e73a6dc5c47",
+      "compute_ms": {
+        "BatchExchange": 8.1421,
+        "BatchSendWait": 13.9623,
+        "BlockingWorkerQueue": 0.0083,
+        "ComputePrepare": 0.0291,
+        "ComputePublish": 0.3623,
+        "ComputeRpc": 22.1333,
+        "RuntimeAcquire": 0.0013,
+        "SQLiteStatement": 22.6081,
+        "SqlCommit": 22.6177
+      },
+      "keeper_ms": {
+        "Admission": 0.0007,
+        "GatewayQueue": 0.0122,
+        "GatewayReply": 0.0054,
+        "Proposal": 3.8398,
+        "RaftEncode": 0.0071
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.2173,
+          "AppendQueue": 0.0002,
+          "Apply": 1.3669,
+          "ApplyCommand": 0.366,
+          "ApplyComplete": 0.0005,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0786,
+          "MetadataUpdate": 0.1641,
+          "MetadataWait": 0.7565,
+          "Sync": 0.1091
+        },
+        "2": {
+          "Append": 0.0692,
+          "AppendAck": 1.7449,
+          "AppendQueue": 0.0003,
+          "Apply": 0.8032,
+          "ApplyCommand": 0.4886,
+          "ApplyComplete": 0.0011,
+          "ApplyLock": 0.0002,
+          "Commit": 3.8321,
+          "MetadataCommit": 0.0722,
+          "MetadataUpdate": 0.2389,
+          "MetadataWait": 0.0014,
+          "Sync": 0.1687
+        },
+        "3": {
+          "Append": 0.1792,
+          "AppendQueue": 0.0003,
+          "Apply": 4.5629,
+          "ApplyCommand": 0.3368,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0739,
+          "MetadataUpdate": 0.1925,
+          "MetadataWait": 3.9578,
+          "Sync": 0.1174
+        }
+      }
+    },
+    {
+      "region": 2,
+      "leader": 2,
+      "index": 7377,
+      "id": "843623808b24b8150e9c8b5b47cfccbb",
+      "compute_ms": {
+        "BatchExchange": 8.1421,
+        "BatchSendWait": 13.8894,
+        "BlockingWorkerQueue": 0.0112,
+        "ComputePrepare": 0.0403,
+        "ComputePublish": 0.384,
+        "ComputeRpc": 22.0742,
+        "RuntimeAcquire": 0.002,
+        "SQLiteStatement": 22.6009,
+        "SqlCommit": 22.6141
+      },
+      "keeper_ms": {
+        "Admission": 0.0007,
+        "GatewayQueue": 0.0095,
+        "GatewayReply": 0.0062,
+        "Proposal": 3.8398,
+        "RaftEncode": 0.0071
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.2173,
+          "AppendQueue": 0.0002,
+          "Apply": 1.3669,
+          "ApplyCommand": 0.366,
+          "ApplyComplete": 0.0005,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0786,
+          "MetadataUpdate": 0.1641,
+          "MetadataWait": 0.7565,
+          "Sync": 0.1091
+        },
+        "2": {
+          "Append": 0.0692,
+          "AppendAck": 1.7449,
+          "AppendQueue": 0.0003,
+          "Apply": 0.8032,
+          "ApplyCommand": 0.4886,
+          "ApplyComplete": 0.0011,
+          "ApplyLock": 0.0002,
+          "Commit": 3.8321,
+          "MetadataCommit": 0.0722,
+          "MetadataUpdate": 0.2389,
+          "MetadataWait": 0.0014,
+          "Sync": 0.1687
+        },
+        "3": {
+          "Append": 0.1792,
+          "AppendQueue": 0.0003,
+          "Apply": 4.5629,
+          "ApplyCommand": 0.3368,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0739,
+          "MetadataUpdate": 0.1925,
+          "MetadataWait": 3.9578,
+          "Sync": 0.1174
+        }
+      }
+    },
+    {
+      "region": 2,
+      "leader": 2,
+      "index": 7377,
+      "id": "e14528b400d9559077f0b9d9c95243e0",
+      "compute_ms": {
+        "BatchExchange": 8.1421,
+        "BatchSendWait": 13.8261,
+        "BlockingWorkerQueue": 0.0091,
+        "ComputePrepare": 0.0328,
+        "ComputePublish": 0.4749,
+        "ComputeRpc": 22.0156,
+        "RuntimeAcquire": 0.0015,
+        "SQLiteStatement": 22.5934,
+        "SqlCommit": 22.604
+      },
+      "keeper_ms": {
+        "Admission": 0.0007,
+        "GatewayQueue": 0.0089,
+        "GatewayReply": 0.0065,
+        "Proposal": 3.8398,
+        "RaftEncode": 0.0071
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.2173,
+          "AppendQueue": 0.0002,
+          "Apply": 1.3669,
+          "ApplyCommand": 0.366,
+          "ApplyComplete": 0.0005,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0786,
+          "MetadataUpdate": 0.1641,
+          "MetadataWait": 0.7565,
+          "Sync": 0.1091
+        },
+        "2": {
+          "Append": 0.0692,
+          "AppendAck": 1.7449,
+          "AppendQueue": 0.0003,
+          "Apply": 0.8032,
+          "ApplyCommand": 0.4886,
+          "ApplyComplete": 0.0011,
+          "ApplyLock": 0.0002,
+          "Commit": 3.8321,
+          "MetadataCommit": 0.0722,
+          "MetadataUpdate": 0.2389,
+          "MetadataWait": 0.0014,
+          "Sync": 0.1687
+        },
+        "3": {
+          "Append": 0.1792,
+          "AppendQueue": 0.0003,
+          "Apply": 4.5629,
+          "ApplyCommand": 0.3368,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0739,
+          "MetadataUpdate": 0.1925,
+          "MetadataWait": 3.9578,
+          "Sync": 0.1174
+        }
+      }
+    },
+    {
+      "region": 2,
+      "leader": 2,
+      "index": 7377,
+      "id": "48fc92d8d69c42d42df248e47fa94328",
+      "compute_ms": {
+        "BatchExchange": 8.1421,
+        "BatchSendWait": 13.7075,
+        "BlockingWorkerQueue": 0.0046,
+        "ComputePrepare": 0.0328,
+        "ComputePublish": 0.5403,
+        "ComputeRpc": 21.9141,
+        "RuntimeAcquire": 0.0013,
+        "SQLiteStatement": 22.587,
+        "SqlCommit": 22.5929
+      },
+      "keeper_ms": {
+        "Admission": 0.0007,
+        "GatewayQueue": 0.0068,
+        "GatewayReply": 0.0076,
+        "Proposal": 3.8398,
+        "RaftEncode": 0.0071
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.2173,
+          "AppendQueue": 0.0002,
+          "Apply": 1.3669,
+          "ApplyCommand": 0.366,
+          "ApplyComplete": 0.0005,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0786,
+          "MetadataUpdate": 0.1641,
+          "MetadataWait": 0.7565,
+          "Sync": 0.1091
+        },
+        "2": {
+          "Append": 0.0692,
+          "AppendAck": 1.7449,
+          "AppendQueue": 0.0003,
+          "Apply": 0.8032,
+          "ApplyCommand": 0.4886,
+          "ApplyComplete": 0.0011,
+          "ApplyLock": 0.0002,
+          "Commit": 3.8321,
+          "MetadataCommit": 0.0722,
+          "MetadataUpdate": 0.2389,
+          "MetadataWait": 0.0014,
+          "Sync": 0.1687
+        },
+        "3": {
+          "Append": 0.1792,
+          "AppendQueue": 0.0003,
+          "Apply": 4.5629,
+          "ApplyCommand": 0.3368,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0739,
+          "MetadataUpdate": 0.1925,
+          "MetadataWait": 3.9578,
+          "Sync": 0.1174
+        }
+      }
+    },
+    {
+      "region": 2,
+      "leader": 2,
+      "index": 7378,
+      "id": "4d39305ab74f3dd8f6c3a5f8aa9c6213",
+      "compute_ms": {
+        "BatchExchange": 8.1421,
+        "BatchSendWait": 13.6309,
+        "BlockingWorkerQueue": 0.008,
+        "ComputePrepare": 0.0338,
+        "ComputePublish": 0.473,
+        "ComputeRpc": 21.8673,
+        "RuntimeAcquire": 0.0019,
+        "SQLiteStatement": 22.5777,
+        "SqlCommit": 22.5876
+      },
+      "keeper_ms": {
+        "Admission": 0.0001,
+        "GatewayQueue": 0.0832,
+        "GatewayReply": 0.0032,
+        "Proposal": 3.8407,
+        "RaftEncode": 0.0038
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.2173,
+          "AppendQueue": 0.0002,
+          "Apply": 1.5084,
+          "ApplyCommand": 0.4028,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0748,
+          "MetadataUpdate": 0.1884,
+          "MetadataWait": 0.8403,
+          "Sync": 0.1091
+        },
+        "2": {
+          "Append": 0.0692,
+          "AppendAck": 1.7449,
+          "AppendQueue": 0.0003,
+          "Apply": 1.0763,
+          "ApplyCommand": 0.4578,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0005,
+          "Commit": 3.8367,
+          "MetadataCommit": 0.1626,
+          "MetadataUpdate": 0.4525,
+          "MetadataWait": 0.0013,
+          "Sync": 0.1687
+        },
+        "3": {
+          "Append": 0.1792,
+          "AppendQueue": 0.0003,
+          "Apply": 1.5267,
+          "ApplyCommand": 0.4659,
+          "ApplyComplete": 0.0007,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0797,
+          "MetadataUpdate": 0.1938,
+          "MetadataWait": 0.7858,
+          "Sync": 0.1174
+        }
+      }
+    },
+    {
+      "region": 2,
+      "leader": 2,
+      "index": 7378,
+      "id": "c00b3682cd7fd2ed7ec21791f89d2dad",
+      "compute_ms": {
+        "BatchExchange": 8.1421,
+        "BatchSendWait": 13.6281,
+        "BlockingWorkerQueue": 0.0056,
+        "ComputePrepare": 0.0305,
+        "ComputePublish": 0.498,
+        "ComputeRpc": 21.8663,
+        "RuntimeAcquire": 0.0016,
+        "SQLiteStatement": 22.5343,
+        "SqlCommit": 22.5415
+      },
+      "keeper_ms": {
+        "Admission": 0.0001,
+        "GatewayQueue": 0.082,
+        "GatewayReply": 0.0035,
+        "Proposal": 3.8407,
+        "RaftEncode": 0.0038
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.2173,
+          "AppendQueue": 0.0002,
+          "Apply": 1.5084,
+          "ApplyCommand": 0.4028,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0748,
+          "MetadataUpdate": 0.1884,
+          "MetadataWait": 0.8403,
+          "Sync": 0.1091
+        },
+        "2": {
+          "Append": 0.0692,
+          "AppendAck": 1.7449,
+          "AppendQueue": 0.0003,
+          "Apply": 1.0763,
+          "ApplyCommand": 0.4578,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0005,
+          "Commit": 3.8367,
+          "MetadataCommit": 0.1626,
+          "MetadataUpdate": 0.4525,
+          "MetadataWait": 0.0013,
+          "Sync": 0.1687
+        },
+        "3": {
+          "Append": 0.1792,
+          "AppendQueue": 0.0003,
+          "Apply": 1.5267,
+          "ApplyCommand": 0.4659,
+          "ApplyComplete": 0.0007,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0797,
+          "MetadataUpdate": 0.1938,
+          "MetadataWait": 0.7858,
+          "Sync": 0.1174
+        }
+      }
+    },
+    {
+      "region": 2,
+      "leader": 2,
+      "index": 7378,
+      "id": "c60b620c55fc6ae61103b4eb45b0e61f",
+      "compute_ms": {
+        "BatchExchange": 8.1421,
+        "BatchSendWait": 13.5847,
+        "BlockingWorkerQueue": 0.0074,
+        "ComputePrepare": 0.0355,
+        "ComputePublish": 0.4853,
+        "ComputeRpc": 21.8417,
+        "RuntimeAcquire": 0.0022,
+        "SQLiteStatement": 22.5152,
+        "SqlCommit": 22.5248
+      },
+      "keeper_ms": {
+        "Admission": 0.0001,
+        "GatewayQueue": 0.0776,
+        "GatewayReply": 0.0049,
+        "Proposal": 3.8407,
+        "RaftEncode": 0.0038
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.2173,
+          "AppendQueue": 0.0002,
+          "Apply": 1.5084,
+          "ApplyCommand": 0.4028,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0748,
+          "MetadataUpdate": 0.1884,
+          "MetadataWait": 0.8403,
+          "Sync": 0.1091
+        },
+        "2": {
+          "Append": 0.0692,
+          "AppendAck": 1.7449,
+          "AppendQueue": 0.0003,
+          "Apply": 1.0763,
+          "ApplyCommand": 0.4578,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0005,
+          "Commit": 3.8367,
+          "MetadataCommit": 0.1626,
+          "MetadataUpdate": 0.4525,
+          "MetadataWait": 0.0013,
+          "Sync": 0.1687
+        },
+        "3": {
+          "Append": 0.1792,
+          "AppendQueue": 0.0003,
+          "Apply": 1.5267,
+          "ApplyCommand": 0.4659,
+          "ApplyComplete": 0.0007,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0797,
+          "MetadataUpdate": 0.1938,
+          "MetadataWait": 0.7858,
+          "Sync": 0.1174
+        }
+      }
+    },
+    {
+      "region": 2,
+      "leader": 2,
+      "index": 7378,
+      "id": "d8caec5b7e7df5876a5717baf5420e6d",
+      "compute_ms": {
+        "BatchExchange": 8.1421,
+        "BatchSendWait": 13.653,
+        "BlockingWorkerQueue": 0.0101,
+        "ComputePrepare": 0.0332,
+        "ComputePublish": 0.46,
+        "ComputeRpc": 21.8711,
+        "RuntimeAcquire": 0.0018,
+        "SQLiteStatement": 22.508,
+        "SqlCommit": 22.52
+      },
+      "keeper_ms": {
+        "Admission": 0.0001,
+        "GatewayQueue": 0.0865,
+        "GatewayReply": 0.0002,
+        "Proposal": 3.8407,
+        "RaftEncode": 0.0038
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.2173,
+          "AppendQueue": 0.0002,
+          "Apply": 1.5084,
+          "ApplyCommand": 0.4028,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0748,
+          "MetadataUpdate": 0.1884,
+          "MetadataWait": 0.8403,
+          "Sync": 0.1091
+        },
+        "2": {
+          "Append": 0.0692,
+          "AppendAck": 1.7449,
+          "AppendQueue": 0.0003,
+          "Apply": 1.0763,
+          "ApplyCommand": 0.4578,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0005,
+          "Commit": 3.8367,
+          "MetadataCommit": 0.1626,
+          "MetadataUpdate": 0.4525,
+          "MetadataWait": 0.0013,
+          "Sync": 0.1687
+        },
+        "3": {
+          "Append": 0.1792,
+          "AppendQueue": 0.0003,
+          "Apply": 1.5267,
+          "ApplyCommand": 0.4659,
+          "ApplyComplete": 0.0007,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0797,
+          "MetadataUpdate": 0.1938,
+          "MetadataWait": 0.7858,
+          "Sync": 0.1174
+        }
+      }
+    },
+    {
+      "region": 2,
+      "leader": 2,
+      "index": 7377,
+      "id": "2a114b2c782839142aeecb20664123f5",
+      "compute_ms": {
+        "BatchExchange": 8.1421,
+        "BatchSendWait": 13.9256,
+        "BlockingWorkerQueue": 0.0062,
+        "ComputePrepare": 0.0307,
+        "ComputePublish": 0.2275,
+        "ComputeRpc": 22.1055,
+        "RuntimeAcquire": 0.0019,
+        "SQLiteStatement": 22.426,
+        "SqlCommit": 22.434
+      },
+      "keeper_ms": {
+        "Admission": 0.0007,
+        "GatewayQueue": 0.0102,
+        "GatewayReply": 0.006,
+        "Proposal": 3.8398,
+        "RaftEncode": 0.0071
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.2173,
+          "AppendQueue": 0.0002,
+          "Apply": 1.3669,
+          "ApplyCommand": 0.366,
+          "ApplyComplete": 0.0005,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0786,
+          "MetadataUpdate": 0.1641,
+          "MetadataWait": 0.7565,
+          "Sync": 0.1091
+        },
+        "2": {
+          "Append": 0.0692,
+          "AppendAck": 1.7449,
+          "AppendQueue": 0.0003,
+          "Apply": 0.8032,
+          "ApplyCommand": 0.4886,
+          "ApplyComplete": 0.0011,
+          "ApplyLock": 0.0002,
+          "Commit": 3.8321,
+          "MetadataCommit": 0.0722,
+          "MetadataUpdate": 0.2389,
+          "MetadataWait": 0.0014,
+          "Sync": 0.1687
+        },
+        "3": {
+          "Append": 0.1792,
+          "AppendQueue": 0.0003,
+          "Apply": 4.5629,
+          "ApplyCommand": 0.3368,
+          "ApplyComplete": 0.0008,
+          "ApplyLock": 0.0002,
+          "MetadataCommit": 0.0739,
+          "MetadataUpdate": 0.1925,
+          "MetadataWait": 3.9578,
+          "Sync": 0.1174
+        }
+      }
+    },
+    {
+      "region": 2,
+      "leader": 2,
+      "index": 7378,
+      "id": "d1e218bf20437fbff7949ad9e9d89f29",
+      "compute_ms": {
+        "BatchExchange": 8.1421,
+        "BatchSendWait": 13.6469,
+        "BlockingWorkerQueue": 0.0073,
+        "ComputePrepare": 0.0306,
+        "ComputePublish": 0.3526,
+        "ComputeRpc": 21.8686,
+        "RuntimeAcquire": 0.0023,
+        "SQLiteStatement": 22.4174,
+        "SqlCommit": 22.4271
+      },
+      "keeper_ms": {
+        "Admission": 0.0001,
+        "GatewayQueue": 0.0848,
+        "GatewayReply": 0.0027,
+        "Proposal": 3.8407,
+        "RaftEncode": 0.0038
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.2173,
+          "AppendQueue": 0.0002,
+          "Apply": 1.5084,
+          "ApplyCommand": 0.4028,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0748,
+          "MetadataUpdate": 0.1884,
+          "MetadataWait": 0.8403,
+          "Sync": 0.1091
+        },
+        "2": {
+          "Append": 0.0692,
+          "AppendAck": 1.7449,
+          "AppendQueue": 0.0003,
+          "Apply": 1.0763,
+          "ApplyCommand": 0.4578,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0005,
+          "Commit": 3.8367,
+          "MetadataCommit": 0.1626,
+          "MetadataUpdate": 0.4525,
+          "MetadataWait": 0.0013,
+          "Sync": 0.1687
+        },
+        "3": {
+          "Append": 0.1792,
+          "AppendQueue": 0.0003,
+          "Apply": 1.5267,
+          "ApplyCommand": 0.4659,
+          "ApplyComplete": 0.0007,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0797,
+          "MetadataUpdate": 0.1938,
+          "MetadataWait": 0.7858,
+          "Sync": 0.1174
+        }
+      }
+    },
+    {
+      "region": 2,
+      "leader": 2,
+      "index": 7378,
+      "id": "4d903b332d032fd4af78d63988459480",
+      "compute_ms": {
+        "BatchExchange": 8.1421,
+        "BatchSendWait": 13.5,
+        "BlockingWorkerQueue": 0.0053,
+        "ComputePrepare": 0.0304,
+        "ComputePublish": 0.4221,
+        "ComputeRpc": 21.7816,
+        "RuntimeAcquire": 0.0013,
+        "SQLiteStatement": 22.3326,
+        "SqlCommit": 22.3392
+      },
+      "keeper_ms": {
+        "Admission": 0.0001,
+        "GatewayQueue": 0.072,
+        "GatewayReply": 0.0088,
+        "Proposal": 3.8407,
+        "RaftEncode": 0.0038
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.2173,
+          "AppendQueue": 0.0002,
+          "Apply": 1.5084,
+          "ApplyCommand": 0.4028,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0748,
+          "MetadataUpdate": 0.1884,
+          "MetadataWait": 0.8403,
+          "Sync": 0.1091
+        },
+        "2": {
+          "Append": 0.0692,
+          "AppendAck": 1.7449,
+          "AppendQueue": 0.0003,
+          "Apply": 1.0763,
+          "ApplyCommand": 0.4578,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0005,
+          "Commit": 3.8367,
+          "MetadataCommit": 0.1626,
+          "MetadataUpdate": 0.4525,
+          "MetadataWait": 0.0013,
+          "Sync": 0.1687
+        },
+        "3": {
+          "Append": 0.1792,
+          "AppendQueue": 0.0003,
+          "Apply": 1.5267,
+          "ApplyCommand": 0.4659,
+          "ApplyComplete": 0.0007,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0797,
+          "MetadataUpdate": 0.1938,
+          "MetadataWait": 0.7858,
+          "Sync": 0.1174
+        }
+      }
+    },
+    {
+      "region": 2,
+      "leader": 2,
+      "index": 7378,
+      "id": "b2cd2a033f4b451a91ceaabbc4331e78",
+      "compute_ms": {
+        "BatchExchange": 8.1421,
+        "BatchSendWait": 13.5666,
+        "BlockingWorkerQueue": 0.0075,
+        "ComputePrepare": 0.0469,
+        "ComputePublish": 0.3766,
+        "ComputeRpc": 21.8247,
+        "RuntimeAcquire": 0.0013,
+        "SQLiteStatement": 22.326,
+        "SqlCommit": 22.3347
+      },
+      "keeper_ms": {
+        "Admission": 0.0001,
+        "GatewayQueue": 0.0765,
+        "GatewayReply": 0.0056,
+        "Proposal": 3.8407,
+        "RaftEncode": 0.0038
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.2173,
+          "AppendQueue": 0.0002,
+          "Apply": 1.5084,
+          "ApplyCommand": 0.4028,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0748,
+          "MetadataUpdate": 0.1884,
+          "MetadataWait": 0.8403,
+          "Sync": 0.1091
+        },
+        "2": {
+          "Append": 0.0692,
+          "AppendAck": 1.7449,
+          "AppendQueue": 0.0003,
+          "Apply": 1.0763,
+          "ApplyCommand": 0.4578,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0005,
+          "Commit": 3.8367,
+          "MetadataCommit": 0.1626,
+          "MetadataUpdate": 0.4525,
+          "MetadataWait": 0.0013,
+          "Sync": 0.1687
+        },
+        "3": {
+          "Append": 0.1792,
+          "AppendQueue": 0.0003,
+          "Apply": 1.5267,
+          "ApplyCommand": 0.4659,
+          "ApplyComplete": 0.0007,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0797,
+          "MetadataUpdate": 0.1938,
+          "MetadataWait": 0.7858,
+          "Sync": 0.1174
+        }
+      }
+    },
+    {
+      "region": 2,
+      "leader": 2,
+      "index": 7378,
+      "id": "84bb66604780da908c584b58fd3d9cc4",
+      "compute_ms": {
+        "BatchExchange": 8.1421,
+        "BatchSendWait": 13.5056,
+        "BlockingWorkerQueue": 0.0066,
+        "ComputePrepare": 0.0352,
+        "ComputePublish": 0.3803,
+        "ComputeRpc": 21.7786,
+        "RuntimeAcquire": 0.0019,
+        "SQLiteStatement": 22.3226,
+        "SqlCommit": 22.3312
+      },
+      "keeper_ms": {
+        "Admission": 0.0001,
+        "GatewayQueue": 0.0737,
+        "GatewayReply": 0.0072,
+        "Proposal": 3.8407,
+        "RaftEncode": 0.0038
+      },
+      "replicas": {
+        "1": {
+          "Append": 0.2173,
+          "AppendQueue": 0.0002,
+          "Apply": 1.5084,
+          "ApplyCommand": 0.4028,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0004,
+          "MetadataCommit": 0.0748,
+          "MetadataUpdate": 0.1884,
+          "MetadataWait": 0.8403,
+          "Sync": 0.1091
+        },
+        "2": {
+          "Append": 0.0692,
+          "AppendAck": 1.7449,
+          "AppendQueue": 0.0003,
+          "Apply": 1.0763,
+          "ApplyCommand": 0.4578,
+          "ApplyComplete": 0.0006,
+          "ApplyLock": 0.0005,
+          "Commit": 3.8367,
+          "MetadataCommit": 0.1626,
+          "MetadataUpdate": 0.4525,
+          "MetadataWait": 0.0013,
+          "Sync": 0.1687
+        },
+        "3": {
+          "Append": 0.1792,
+          "AppendQueue": 0.0003,
+          "Apply": 1.5267,
+          "ApplyCommand": 0.4659,
+          "ApplyComplete": 0.0007,
+          "ApplyLock": 0.0003,
+          "MetadataCommit": 0.0797,
+          "MetadataUpdate": 0.1938,
+          "MetadataWait": 0.7858,
+          "Sync": 0.1174
+        }
+      }
+    }
+  ]
+}

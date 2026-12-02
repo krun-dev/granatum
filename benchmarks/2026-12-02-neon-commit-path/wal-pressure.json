@@ -1,0 +1,1399 @@
+{
+  "as294010": {
+    "by_compute": {
+      "compute-0-0": {
+        "samples": 16,
+        "scratch_peak_bytes": 2099425280,
+        "largest_observed_wal": 79779712,
+        "capacity": 12884901888
+      },
+      "compute-4-0": {
+        "samples": 16,
+        "scratch_peak_bytes": 2136113152,
+        "largest_observed_wal": 107783352,
+        "capacity": 12884901888
+      },
+      "compute-6-0": {
+        "samples": 16,
+        "scratch_peak_bytes": 2139779072,
+        "largest_observed_wal": 74477272,
+        "capacity": 12884901888
+      },
+      "compute-7-0": {
+        "samples": 16,
+        "scratch_peak_bytes": 2100822016,
+        "largest_observed_wal": 79281192,
+        "capacity": 12884901888
+      },
+      "compute-2-0": {
+        "samples": 16,
+        "scratch_peak_bytes": 2204053504,
+        "largest_observed_wal": 76327152,
+        "capacity": 12884901888
+      },
+      "compute-5-0": {
+        "samples": 16,
+        "scratch_peak_bytes": 2131742720,
+        "largest_observed_wal": 108034672,
+        "capacity": 12884901888
+      },
+      "compute-1-0": {
+        "samples": 16,
+        "scratch_peak_bytes": 2081517568,
+        "largest_observed_wal": 105290752,
+        "capacity": 12884901888
+      },
+      "compute-3-0": {
+        "samples": 16,
+        "scratch_peak_bytes": 2100621312,
+        "largest_observed_wal": 106703912,
+        "capacity": 12884901888
+      }
+    },
+    "diagnostics": []
+  },
+  "as294011": {
+    "by_compute": {
+      "compute-3-0": {
+        "samples": 23,
+        "scratch_peak_bytes": 5782368256,
+        "largest_observed_wal": 61140832,
+        "capacity": 12884901888
+      },
+      "compute-1-0": {
+        "samples": 23,
+        "scratch_peak_bytes": 5724020736,
+        "largest_observed_wal": 60897752,
+        "capacity": 12884901888
+      },
+      "compute-6-0": {
+        "samples": 23,
+        "scratch_peak_bytes": 4468903936,
+        "largest_observed_wal": 60996632,
+        "capacity": 12884901888
+      },
+      "compute-5-0": {
+        "samples": 23,
+        "scratch_peak_bytes": 5735141376,
+        "largest_observed_wal": 61371552,
+        "capacity": 12884901888
+      },
+      "compute-0-0": {
+        "samples": 23,
+        "scratch_peak_bytes": 5746348032,
+        "largest_observed_wal": 60959552,
+        "capacity": 12884901888
+      },
+      "compute-7-0": {
+        "samples": 23,
+        "scratch_peak_bytes": 5706940416,
+        "largest_observed_wal": 60576392,
+        "capacity": 12884901888
+      },
+      "compute-4-0": {
+        "samples": 23,
+        "scratch_peak_bytes": 5718687744,
+        "largest_observed_wal": 60737072,
+        "capacity": 12884901888
+      },
+      "compute-2-0": {
+        "samples": 23,
+        "scratch_peak_bytes": 4203716608,
+        "largest_observed_wal": 56959032,
+        "capacity": 12884901888
+      }
+    },
+    "diagnostics": []
+  },
+  "as294013": {
+    "by_compute": {
+      "compute-1-0": {
+        "samples": 23,
+        "scratch_peak_bytes": 4834889728,
+        "largest_observed_wal": 119348192,
+        "capacity": 12884901888
+      },
+      "compute-2-0": {
+        "samples": 23,
+        "scratch_peak_bytes": 4758441984,
+        "largest_observed_wal": 129615232,
+        "capacity": 12884901888
+      },
+      "compute-0-0": {
+        "samples": 23,
+        "scratch_peak_bytes": 5153001472,
+        "largest_observed_wal": 120468832,
+        "capacity": 12884901888
+      },
+      "compute-3-0": {
+        "samples": 22,
+        "scratch_peak_bytes": 4701294592,
+        "largest_observed_wal": 119306992,
+        "capacity": 12884901888
+      }
+    },
+    "diagnostics": [
+      "granatum: durable WAL append needs a management checkpoint for frames 31428..=31430: checkpoint required: WAL generation uses 134206116 bytes and the next 12801 bytes exceed the 134217728 byte limit",
+      "granatum: durable WAL append needs a management checkpoint for frames 31428..=31430: checkpoint required: WAL generation uses 134208027 bytes and the next 12801 bytes exceed the 134217728 byte limit",
+      "granatum: durable WAL append needs a management checkpoint for frames 31432..=31433: checkpoint required: WAL generation uses 134210808 bytes and the next 8625 bytes exceed the 134217728 byte limit",
+      "granatum: durable WAL append needs a management checkpoint for frames 31432..=31433: checkpoint required: WAL generation uses 134214357 bytes and the next 8625 bytes exceed the 134217728 byte limit",
+      "granatum: durable WAL append needs a management checkpoint for frames 31435..=31437: checkpoint required: WAL generation uses 134215692 bytes and the next 12801 bytes exceed the 134217728 byte limit",
+      "granatum: durable WAL append needs a management checkpoint for frames 31458..=31460: checkpoint required: WAL generation uses 134214279 bytes and the next 12801 bytes exceed the 134217728 byte limit",
+      "granatum: durable WAL append needs a management checkpoint for frames 31458..=31460: checkpoint required: WAL generation uses 134215917 bytes and the next 12801 bytes exceed the 134217728 byte limit"
+    ]
+  },
+  "as294018": {
+    "by_compute": {
+      "compute-0-0": {
+        "samples": 27,
+        "scratch_peak_bytes": 5896429568,
+        "largest_observed_wal": 62640512,
+        "capacity": 12884901888
+      },
+      "compute-1-0": {
+        "samples": 27,
+        "scratch_peak_bytes": 5596553216,
+        "largest_observed_wal": 68923512,
+        "capacity": 12884901888
+      },
+      "compute-2-0": {
+        "samples": 27,
+        "scratch_peak_bytes": 4103811072,
+        "largest_observed_wal": 55842512,
+        "capacity": 12884901888
+      },
+      "compute-4-0": {
+        "samples": 29,
+        "scratch_peak_bytes": 5593743360,
+        "largest_observed_wal": 72998192,
+        "capacity": 12884901888
+      },
+      "compute-7-0": {
+        "samples": 29,
+        "scratch_peak_bytes": 5874286592,
+        "largest_observed_wal": 63476872,
+        "capacity": 12884901888
+      },
+      "compute-6-0": {
+        "samples": 29,
+        "scratch_peak_bytes": 4269846528,
+        "largest_observed_wal": 59212672,
+        "capacity": 12884901888
+      },
+      "compute-3-0": {
+        "samples": 27,
+        "scratch_peak_bytes": 5674606592,
+        "largest_observed_wal": 59978992,
+        "capacity": 12884901888
+      },
+      "compute-5-0": {
+        "samples": 29,
+        "scratch_peak_bytes": 5737316352,
+        "largest_observed_wal": 61161432,
+        "capacity": 12884901888
+      }
+    },
+    "diagnostics": []
+  },
+  "as294019": {
+    "by_compute": {
+      "compute-3-0": {
+        "samples": 26,
+        "scratch_peak_bytes": 4812075008,
+        "largest_observed_wal": 117164592,
+        "capacity": 12884901888
+      },
+      "compute-0-0": {
+        "samples": 26,
+        "scratch_peak_bytes": 4820406272,
+        "largest_observed_wal": 119389392,
+        "capacity": 12884901888
+      },
+      "compute-1-0": {
+        "samples": 26,
+        "scratch_peak_bytes": 4995170304,
+        "largest_observed_wal": 120864352,
+        "capacity": 12884901888
+      },
+      "compute-6-0": {
+        "samples": 26,
+        "scratch_peak_bytes": 6506045440,
+        "largest_observed_wal": 83644272,
+        "capacity": 12884901888
+      },
+      "compute-4-0": {
+        "samples": 26,
+        "scratch_peak_bytes": 4876988416,
+        "largest_observed_wal": 103531512,
+        "capacity": 12884901888
+      },
+      "compute-5-0": {
+        "samples": 26,
+        "scratch_peak_bytes": 4818280448,
+        "largest_observed_wal": 117951512,
+        "capacity": 12884901888
+      },
+      "compute-2-0": {
+        "samples": 26,
+        "scratch_peak_bytes": 6445490176,
+        "largest_observed_wal": 77971032,
+        "capacity": 12884901888
+      },
+      "compute-7-0": {
+        "samples": 26,
+        "scratch_peak_bytes": 4968452096,
+        "largest_observed_wal": 115990392,
+        "capacity": 12884901888
+      }
+    },
+    "diagnostics": []
+  },
+  "as294021": {
+    "after_window_samples": [
+      {
+        "window_and_pod": "as294021-0-direct-measure-compute-0-0",
+        "space": {
+          "t": 1796198169.8922868,
+          "used": 3145097216,
+          "cap": 12884901888,
+          "wals": 64,
+          "wal_bytes": 2549511576,
+          "largest": [
+            [
+              74366032,
+              "compute/scratch/v1/96/961ca4cb4d91b046c761e5a42ef26fe347522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              56238032,
+              "compute/scratch/v1/79/79237c49f9b28701f1a50e216540048247522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              56077352,
+              "compute/scratch/v1/52/5262d9b2dbed747252b8d74bff93ca5f47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              55863112,
+              "compute/scratch/v1/81/816a9a85b53930363575fa33cfd2f24947522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              55760112,
+              "compute/scratch/v1/83/8302a523c89b78b776a6d2deefb835ca47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ]
+          ],
+          "over64": 1
+        },
+        "errors": []
+      },
+      {
+        "window_and_pod": "as294021-0-direct-measure-compute-1-0",
+        "space": {
+          "t": 1796198169.87407,
+          "used": 2458382336,
+          "cap": 12884901888,
+          "wals": 64,
+          "wal_bytes": 1862497264,
+          "largest": [
+            [
+              73377232,
+              "compute/scratch/v1/09/094a9260326892c74c66a2ceacbff2d547522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              71650952,
+              "compute/scratch/v1/c6/c60eea5fb8f3bdd9f7b3b07aa8dce6de47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              55286312,
+              "compute/scratch/v1/9f/9f6b30bc84e327c34a64950a5935636b47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              53881392,
+              "compute/scratch/v1/a0/a0ee30b5480d758693bf562925ae681147522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              53362272,
+              "compute/scratch/v1/7d/7d776736d57569521e6c3953389917a047522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ]
+          ],
+          "over64": 2
+        },
+        "errors": []
+      },
+      {
+        "window_and_pod": "as294021-0-direct-measure-compute-2-0",
+        "space": {
+          "t": 1796198169.828213,
+          "used": 2868629504,
+          "cap": 12884901888,
+          "wals": 64,
+          "wal_bytes": 2273846144,
+          "largest": [
+            [
+              76772112,
+              "compute/scratch/v1/5e/5e82e4329f1b6644adcecac77536584047522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              65433872,
+              "compute/scratch/v1/fd/fdb2f74d01842c729f50875190374b2f47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              65087792,
+              "compute/scratch/v1/c9/c94125a822120dffb800aad4c057eef047522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              64968312,
+              "compute/scratch/v1/76/76e0526f9408fc26eb3c9ad407ea7a8447522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              63880632,
+              "compute/scratch/v1/f7/f70f7b5708a7aa3632af10e91d7274d747522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ]
+          ],
+          "over64": 1
+        },
+        "errors": []
+      },
+      {
+        "window_and_pod": "as294021-0-direct-measure-compute-3-0",
+        "space": {
+          "t": 1796198169.9117033,
+          "used": 2460385280,
+          "cap": 12884901888,
+          "wals": 64,
+          "wal_bytes": 1871721848,
+          "largest": [
+            [
+              78601392,
+              "compute/scratch/v1/6e/6e0c628c3f163929ffa00226373a6e9e47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              52427032,
+              "compute/scratch/v1/f3/f353f0122b9cfc5c9c55f12abe7a279a47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              52422912,
+              "compute/scratch/v1/72/721b25edee165fc7673473731bbfdb1447522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              52274592,
+              "compute/scratch/v1/ab/abc392579d364118ec3f77a24631d3b747522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              52101552,
+              "compute/scratch/v1/d8/d8073d3598975cd325917aa52239217c47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ]
+          ],
+          "over64": 1
+        },
+        "errors": []
+      },
+      {
+        "window_and_pod": "as294021-1-direct-measure-compute-0-0",
+        "space": {
+          "t": 1796198230.5821989,
+          "used": 3045081088,
+          "cap": 12884901888,
+          "wals": 64,
+          "wal_bytes": 2310329064,
+          "largest": [
+            [
+              55533512,
+              "compute/scratch/v1/eb/eb66ff1cc74ad1a6a5e75192df8f69d947522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              55203912,
+              "compute/scratch/v1/b0/b0015c36670998d1850ffe8a43ce63a147522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              54145072,
+              "compute/scratch/v1/1a/1abe5abe496e9493b5e46b4f640ed23347522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              53695992,
+              "compute/scratch/v1/73/737d76bee55089d1652b8726b467b66447522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              53564152,
+              "compute/scratch/v1/9d/9d21157d8176cb020c339cd56b8e0c4147522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ]
+          ],
+          "over64": 0
+        },
+        "errors": []
+      },
+      {
+        "window_and_pod": "as294021-1-direct-measure-compute-1-0",
+        "space": {
+          "t": 1796198230.5876825,
+          "used": 3071479808,
+          "cap": 12884901888,
+          "wals": 64,
+          "wal_bytes": 2019185080,
+          "largest": [
+            [
+              77793872,
+              "compute/scratch/v1/ad/ad62ce71ee18d25dcbd938063b8e1e8947522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              67337312,
+              "compute/scratch/v1/30/309e4f3a9b35b615de04d7bebdfed5e347522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              55595312,
+              "compute/scratch/v1/2c/2cff3caefdcc4c352460d85284a23b4047522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              55570592,
+              "compute/scratch/v1/89/89470251d8611fbe44744098396490cc47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              55117392,
+              "compute/scratch/v1/84/8437261ee6d36fc7525c7d5b85d5735c47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ]
+          ],
+          "over64": 2
+        },
+        "errors": [
+          "SQL WAL maintenance gmx281128-as294021-db-00071: native WAL checkpoint: rc=5: database is locked"
+        ]
+      },
+      {
+        "window_and_pod": "as294021-1-direct-measure-compute-2-0",
+        "space": {
+          "t": 1796198230.5755455,
+          "used": 3536433152,
+          "cap": 12884901888,
+          "wals": 64,
+          "wal_bytes": 2578297824,
+          "largest": [
+            [
+              76496072,
+              "compute/scratch/v1/ec/ec94851e0244036bcb15c40ee4d008f947522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              65808792,
+              "compute/scratch/v1/57/57dbafa5bfd475953c98c8beba261cac47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              65405032,
+              "compute/scratch/v1/7b/7b3afc363585acd4dbc6e56bd416c38847522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              62121392,
+              "compute/scratch/v1/04/04f63976bea9581c4ff3fdf5b1bfa1bb47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              62113152,
+              "compute/scratch/v1/83/8395f610ec026a55a980c5b45e73f61447522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ]
+          ],
+          "over64": 1
+        },
+        "errors": [
+          "SQL WAL maintenance gmx281128-as294021-db-00164: native WAL checkpoint: rc=5: database is locked",
+          "SQL WAL maintenance gmx281128-as294021-db-00187: native WAL checkpoint: rc=5: database is locked"
+        ]
+      },
+      {
+        "window_and_pod": "as294021-1-direct-measure-compute-3-0",
+        "space": {
+          "t": 1796198230.5871263,
+          "used": 2563063808,
+          "cap": 12884901888,
+          "wals": 64,
+          "wal_bytes": 1372612592,
+          "largest": [
+            [
+              50976792,
+              "compute/scratch/v1/1c/1c20bea0f11b1bac8dfd347f62b2cdaa47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              49839672,
+              "compute/scratch/v1/72/721b25edee165fc7673473731bbfdb1447522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              49802592,
+              "compute/scratch/v1/a1/a17bf2cf38e8294a9393c490121f415447522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              47289392,
+              "compute/scratch/v1/7b/7baa16d1661155d423446cd263f8131a47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              46869152,
+              "compute/scratch/v1/60/60110c57d74dc85c4c2eb47a286a805747522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ]
+          ],
+          "over64": 0
+        },
+        "errors": []
+      },
+      {
+        "window_and_pod": "as294021-2-direct-measure-compute-0-0",
+        "space": {
+          "t": 1796198291.2718012,
+          "used": 3628859392,
+          "cap": 12884901888,
+          "wals": 64,
+          "wal_bytes": 2389787448,
+          "largest": [
+            [
+              79046352,
+              "compute/scratch/v1/eb/eb66ff1cc74ad1a6a5e75192df8f69d947522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              54004992,
+              "compute/scratch/v1/41/41989edc853af822d697a853ac6c884a47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              53024432,
+              "compute/scratch/v1/96/961ca4cb4d91b046c761e5a42ef26fe347522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              52715432,
+              "compute/scratch/v1/1e/1ec46c922f31bbde4ac5475f1fc7b05b47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              52694832,
+              "compute/scratch/v1/52/527961a43b67acd48852d83edd1fd6ca47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ]
+          ],
+          "over64": 1
+        },
+        "errors": []
+      },
+      {
+        "window_and_pod": "as294021-2-direct-measure-compute-1-0",
+        "space": {
+          "t": 1796198291.3026383,
+          "used": 3516289024,
+          "cap": 12884901888,
+          "wals": 64,
+          "wal_bytes": 1730863104,
+          "largest": [
+            [
+              109542592,
+              "compute/scratch/v1/a0/a0ee30b5480d758693bf562925ae681147522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              56419312,
+              "compute/scratch/v1/c1/c128117a5eb744c1c05986b89c4e136247522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              56242152,
+              "compute/scratch/v1/83/83782ac58ea205e80027cd68752b6ba747522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              54977312,
+              "compute/scratch/v1/2c/2c9f20d5d598c8c8dbea9937bb20f16d47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              53947312,
+              "compute/scratch/v1/bd/bd41ca4af6aa25910cb5c375089ac1d247522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ]
+          ],
+          "over64": 1
+        },
+        "errors": [
+          "SQL WAL maintenance gmx281128-as294021-db-00071: native WAL checkpoint: rc=5: database is locked"
+        ]
+      },
+      {
+        "window_and_pod": "as294021-2-direct-measure-compute-2-0",
+        "space": {
+          "t": 1796198291.2817736,
+          "used": 5119254528,
+          "cap": 12884901888,
+          "wals": 64,
+          "wal_bytes": 3103120064,
+          "largest": [
+            [
+              129347432,
+              "compute/scratch/v1/7b/7b3afc363585acd4dbc6e56bd416c38847522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              98653432,
+              "compute/scratch/v1/0b/0b53b9615a9e8b536cfde9008a61167347522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              86037992,
+              "compute/scratch/v1/34/34df35ce2302b72d1dd81617da77d5f047522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              66727552,
+              "compute/scratch/v1/b2/b2af2cbb8daf844a435f045ea6fd64fa47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              66142512,
+              "compute/scratch/v1/42/4236c3ec861dcc33b42b6296c992390547522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ]
+          ],
+          "over64": 3
+        },
+        "errors": [
+          "SQL WAL maintenance gmx281128-as294021-db-00164: native WAL checkpoint: rc=5: database is locked",
+          "SQL WAL maintenance gmx281128-as294021-db-00187: native WAL checkpoint: rc=5: database is locked",
+          "granatum: durable WAL append needs a management checkpoint for frames 31393..=31395: checkpoint required: WAL generation uses 134213382 bytes and the next 12801 bytes exceed the 134217728 byte limit",
+          "granatum: checkpoint read is not an acknowledged final WAL frame",
+          "SQL WAL maintenance gmx281128-as294021-db-00176: native WAL checkpoint: rc=10: disk I/O error",
+          "granatum: checkpoint read is not an acknowledged final WAL frame",
+          "SQL WAL maintenance gmx281128-as294021-db-00176: native WAL checkpoint: rc=10: disk I/O error",
+          "granatum: checkpoint read is not an acknowledged final WAL frame",
+          "SQL WAL maintenance gmx281128-as294021-db-00176: native WAL checkpoint: rc=10: disk I/O error",
+          "granatum: checkpoint read is not an acknowledged final WAL frame",
+          "SQL WAL maintenance gmx281128-as294021-db-00176: native WAL checkpoint: rc=10: disk I/O error",
+          "granatum: checkpoint read is not an acknowledged final WAL frame",
+          "SQL WAL maintenance gmx281128-as294021-db-00176: native WAL checkpoint: rc=10: disk I/O error"
+        ]
+      },
+      {
+        "window_and_pod": "as294021-2-direct-measure-compute-3-0",
+        "space": {
+          "t": 1796198291.2816129,
+          "used": 3372670976,
+          "cap": 12884901888,
+          "wals": 64,
+          "wal_bytes": 1237377776,
+          "largest": [
+            [
+              82161072,
+              "compute/scratch/v1/9d/9d79000136a797bde602b626bc6df34847522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              47190512,
+              "compute/scratch/v1/be/be2a1bd5d5a2db0be76809c6f37c7b5647522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              47165792,
+              "compute/scratch/v1/b6/b649a705ac5326e73864935075dc7fad47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              46860912,
+              "compute/scratch/v1/f3/f353f0122b9cfc5c9c55f12abe7a279a47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              41307152,
+              "compute/scratch/v1/ab/abc392579d364118ec3f77a24631d3b747522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ]
+          ],
+          "over64": 1
+        },
+        "errors": []
+      }
+    ]
+  },
+  "as294022": {
+    "after_window_samples": [
+      {
+        "window_and_pod": "as294022-0-direct-measure-compute-0-0",
+        "space": {
+          "t": 1796199264.9670887,
+          "used": 3321376768,
+          "cap": 12884901888,
+          "wals": 64,
+          "wal_bytes": 2732748608,
+          "largest": [
+            [
+              59002552,
+              "compute/scratch/v1/1f/1fd91a1ec5ead5b1973f1678742dc27f47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              58775952,
+              "compute/scratch/v1/39/3965cf0bd0bf9a87dff00861e3868dac47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              58450472,
+              "compute/scratch/v1/4c/4ca118eea2dedf55593052ba8d7463c747522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              57869552,
+              "compute/scratch/v1/6f/6ff1afe6f90a7abe72e37d6f5a2d5e5247522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              56827192,
+              "compute/scratch/v1/07/072083ac90ee79d764b9be2e8c1f791547522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ]
+          ],
+          "over64": 0
+        },
+        "errors": [
+          "SQL WAL maintenance gmx281128-as294022-db-00012: native WAL checkpoint: rc=5: database is locked"
+        ]
+      },
+      {
+        "window_and_pod": "as294022-0-direct-measure-compute-1-0",
+        "space": {
+          "t": 1796199264.9676702,
+          "used": 2556919808,
+          "cap": 12884901888,
+          "wals": 64,
+          "wal_bytes": 1963449848,
+          "largest": [
+            [
+              57729472,
+              "compute/scratch/v1/23/23b0164b1dbd2623c14cf44887eebc3d47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              56823072,
+              "compute/scratch/v1/21/21a77482cee57f0f15b1645e78706fc847522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              56773632,
+              "compute/scratch/v1/10/109dc068f9979ce5a1987986d7c79c1f47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              54680672,
+              "compute/scratch/v1/bc/bc36f89790c9ddae4105ad64d728c74a47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              54408752,
+              "compute/scratch/v1/3e/3e43b33676d53bd4df713b0482abe64647522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ]
+          ],
+          "over64": 0
+        },
+        "errors": [
+          "SQL WAL maintenance gmx281128-as294022-db-00122: native WAL checkpoint: rc=5: database is locked",
+          "SQL WAL maintenance gmx281128-as294022-db-00094: native WAL checkpoint: rc=5: database is locked"
+        ]
+      },
+      {
+        "window_and_pod": "as294022-0-direct-measure-compute-2-0",
+        "space": {
+          "t": 1796199264.9392884,
+          "used": 2682929152,
+          "cap": 12884901888,
+          "wals": 64,
+          "wal_bytes": 2095738640,
+          "largest": [
+            [
+              64564552,
+              "compute/scratch/v1/78/78db1f85175558fdee3439551013c8da47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              64156672,
+              "compute/scratch/v1/f9/f953d02feca122c14dc81ed615d88d1447522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              63501592,
+              "compute/scratch/v1/43/43f52e3aada3c8df65394491878d80f847522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              60889512,
+              "compute/scratch/v1/be/be763816b975efd2cfe1da3a66ff2a3b47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              60716472,
+              "compute/scratch/v1/e7/e76f0796e1a1cda1ea4df35971717cdb47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ]
+          ],
+          "over64": 0
+        },
+        "errors": [
+          "SQL WAL maintenance gmx281128-as294022-db-00142: native WAL checkpoint: rc=5: database is locked"
+        ]
+      },
+      {
+        "window_and_pod": "as294022-0-direct-measure-compute-3-0",
+        "space": {
+          "t": 1796199264.9246004,
+          "used": 2574782464,
+          "cap": 12884901888,
+          "wals": 64,
+          "wal_bytes": 1976691528,
+          "largest": [
+            [
+              56308072,
+              "compute/scratch/v1/69/694941f1675a4a695eab391d41ba5eca47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              55212152,
+              "compute/scratch/v1/55/556ccebeb0357e41f2465dfbd5041ef747522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              54359312,
+              "compute/scratch/v1/c1/c1a0870fc081ae72acf27606e4b1f8f247522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              54029712,
+              "compute/scratch/v1/78/78f52cf975b6d0b9eabf88a9ce82bc1047522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              53790752,
+              "compute/scratch/v1/6f/6f93f46f47b00503a1f1a0e2f688fc8b47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ]
+          ],
+          "over64": 0
+        },
+        "errors": []
+      },
+      {
+        "window_and_pod": "as294022-1-direct-measure-compute-0-0",
+        "space": {
+          "t": 1796199325.798287,
+          "used": 3283517440,
+          "cap": 12884901888,
+          "wals": 64,
+          "wal_bytes": 2388930488,
+          "largest": [
+            [
+              86165712,
+              "compute/scratch/v1/0b/0b8f717dad3167e4ed46409ad2c0486b47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              79651992,
+              "compute/scratch/v1/38/380ad670e656a9f4b8b46aa25c4475b647522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              52727792,
+              "compute/scratch/v1/43/43a15f07ff8a9610f9a9252bd8bc35c847522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              51751352,
+              "compute/scratch/v1/8c/8c8d952c0727728f6a53c06e551ef4e747522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              50622472,
+              "compute/scratch/v1/26/269bee4c4afe13c54159a43c190a34b347522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ]
+          ],
+          "over64": 2
+        },
+        "errors": [
+          "SQL WAL maintenance gmx281128-as294022-db-00012: native WAL checkpoint: rc=5: database is locked"
+        ]
+      },
+      {
+        "window_and_pod": "as294022-1-direct-measure-compute-1-0",
+        "space": {
+          "t": 1796199325.798212,
+          "used": 2791632896,
+          "cap": 12884901888,
+          "wals": 64,
+          "wal_bytes": 1891976088,
+          "largest": [
+            [
+              73525552,
+              "compute/scratch/v1/cb/cb7a6d0bc341cfc85c6c85844016c46047522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              56180352,
+              "compute/scratch/v1/d1/d1d5f3cad4800e76c4e3902c2458d21247522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              55809552,
+              "compute/scratch/v1/37/3773032171bafb7f73e998338dc56e5347522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              55739512,
+              "compute/scratch/v1/19/19b9cd5ae2b1d452833feeb6d4b3111a47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              54796032,
+              "compute/scratch/v1/c3/c39075292f8ab06f78925e497962412c47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ]
+          ],
+          "over64": 1
+        },
+        "errors": [
+          "SQL WAL maintenance gmx281128-as294022-db-00122: native WAL checkpoint: rc=5: database is locked",
+          "SQL WAL maintenance gmx281128-as294022-db-00094: native WAL checkpoint: rc=5: database is locked"
+        ]
+      },
+      {
+        "window_and_pod": "as294022-1-direct-measure-compute-2-0",
+        "space": {
+          "t": 1796199325.784102,
+          "used": 3634876416,
+          "cap": 12884901888,
+          "wals": 64,
+          "wal_bytes": 2797877408,
+          "largest": [
+            [
+              77674392,
+              "compute/scratch/v1/30/30b84d625d6fa88e0b0d5465eeb72e3847522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              64539832,
+              "compute/scratch/v1/7e/7e8aaadad4f4a2cfde5167505d42441d47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              64321472,
+              "compute/scratch/v1/3a/3ae1fa55cbf16ff713efa00831146bad47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              63884752,
+              "compute/scratch/v1/3b/3b3c36b4f40b28200043364207b7684e47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              62735272,
+              "compute/scratch/v1/f9/f953d02feca122c14dc81ed615d88d1447522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ]
+          ],
+          "over64": 1
+        },
+        "errors": [
+          "SQL WAL maintenance gmx281128-as294022-db-00142: native WAL checkpoint: rc=5: database is locked"
+        ]
+      },
+      {
+        "window_and_pod": "as294022-1-direct-measure-compute-3-0",
+        "space": {
+          "t": 1796199325.7874515,
+          "used": 2867326976,
+          "cap": 12884901888,
+          "wals": 64,
+          "wal_bytes": 1775688960,
+          "largest": [
+            [
+              52365232,
+              "compute/scratch/v1/f3/f30e14d920fdbd8ec0b953fbc070cbea47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              51347592,
+              "compute/scratch/v1/74/7443971650dd1a14121e24b32bc4b8c647522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              50952072,
+              "compute/scratch/v1/55/556ccebeb0357e41f2465dfbd5041ef747522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              48995072,
+              "compute/scratch/v1/30/307d16d6358f83228d8b8d6e6d75f01447522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              48611912,
+              "compute/scratch/v1/69/694941f1675a4a695eab391d41ba5eca47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ]
+          ],
+          "over64": 0
+        },
+        "errors": []
+      },
+      {
+        "window_and_pod": "as294022-2-direct-measure-compute-0-0",
+        "space": {
+          "t": 1796199386.680513,
+          "used": 3980292096,
+          "cap": 12884901888,
+          "wals": 64,
+          "wal_bytes": 2465830288,
+          "largest": [
+            [
+              69133632,
+              "compute/scratch/v1/8c/8c17b8a54d9c8d2ec3ebda25a842f8ad47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              53522952,
+              "compute/scratch/v1/dc/dc338606bad519a7e4f311a6d16fded647522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              53040912,
+              "compute/scratch/v1/f6/f634c1f8fa5316f0b6ef6764245fcb9747522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              51751352,
+              "compute/scratch/v1/5a/5adb21ff5d7fb71385b7a0ce91285bbf47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              51668952,
+              "compute/scratch/v1/72/722fcb8521bb2abfeab4a0fdcfd2904c47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ]
+          ],
+          "over64": 1
+        },
+        "errors": [
+          "SQL WAL maintenance gmx281128-as294022-db-00012: native WAL checkpoint: rc=5: database is locked",
+          "SQL WAL maintenance gmx281128-as294022-db-00046: native WAL checkpoint: rc=5: database is locked"
+        ]
+      },
+      {
+        "window_and_pod": "as294022-2-direct-measure-compute-1-0",
+        "space": {
+          "t": 1796199386.666253,
+          "used": 3374043136,
+          "cap": 12884901888,
+          "wals": 64,
+          "wal_bytes": 1811384512,
+          "largest": [
+            [
+              65619272,
+              "compute/scratch/v1/55/5537ea0b745f10ffb8f059515b62824247522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              56205072,
+              "compute/scratch/v1/06/06a05276c3cd28c91c0edf244fc176a847522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              55966112,
+              "compute/scratch/v1/b7/b70487529de4c260e6514b935151951247522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              54079152,
+              "compute/scratch/v1/bc/bc40005a675b56a6e3febeb63dc7178e47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              53757792,
+              "compute/scratch/v1/3c/3c129de54675d9ce917dd54bede99a9547522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ]
+          ],
+          "over64": 0
+        },
+        "errors": [
+          "SQL WAL maintenance gmx281128-as294022-db-00122: native WAL checkpoint: rc=5: database is locked",
+          "SQL WAL maintenance gmx281128-as294022-db-00094: native WAL checkpoint: rc=5: database is locked"
+        ]
+      },
+      {
+        "window_and_pod": "as294022-2-direct-measure-compute-2-0",
+        "space": {
+          "t": 1796199386.6990864,
+          "used": 4844929024,
+          "cap": 12884901888,
+          "wals": 64,
+          "wal_bytes": 2896176648,
+          "largest": [
+            [
+              63427432,
+              "compute/scratch/v1/e0/e0427f2e9a4c3c5ca2cb5dee33e6c19347522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              61128472,
+              "compute/scratch/v1/c1/c16d15fbce168c5b6b19a1fd9f09f81447522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              59439272,
+              "compute/scratch/v1/34/34e54425bd67c527a5a29b88f1bccecf47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              59373352,
+              "compute/scratch/v1/7e/7e8aaadad4f4a2cfde5167505d42441d47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              59266232,
+              "compute/scratch/v1/3a/3ae1fa55cbf16ff713efa00831146bad47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ]
+          ],
+          "over64": 0
+        },
+        "errors": [
+          "SQL WAL maintenance gmx281128-as294022-db-00142: native WAL checkpoint: rc=5: database is locked",
+          "SQL WAL maintenance gmx281128-as294022-db-00142: native WAL checkpoint: rc=5: database is locked"
+        ]
+      },
+      {
+        "window_and_pod": "as294022-2-direct-measure-compute-3-0",
+        "space": {
+          "t": 1796199386.6526792,
+          "used": 3286675456,
+          "cap": 12884901888,
+          "wals": 64,
+          "wal_bytes": 1022045880,
+          "largest": [
+            [
+              67518592,
+              "compute/scratch/v1/da/daef8d06caaabdef57c6539fce653adb47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              35563872,
+              "compute/scratch/v1/8e/8e6d0fa78ac4735bfc6d360c3acf929247522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              35275472,
+              "compute/scratch/v1/5a/5ae50148873ef64a15f11a459b15a44047522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              35143632,
+              "compute/scratch/v1/9f/9f7742468160f928d785541f93f76b4047522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              34851112,
+              "compute/scratch/v1/f3/f3fefe5aa44836b63a20ccfa6fdaee4f47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ]
+          ],
+          "over64": 1
+        },
+        "errors": [
+          "SQL WAL maintenance gmx281128-as294022-db-00193: native WAL checkpoint: rc=5: database is locked"
+        ]
+      }
+    ]
+  },
+  "as294023": {
+    "after_window_samples": [
+      {
+        "window_and_pod": "as294023-0-direct-measure-compute-0-0",
+        "space": {
+          "t": 1796199594.6730962,
+          "used": 1988263936,
+          "cap": 12884901888,
+          "wals": 64,
+          "wal_bytes": 926403400,
+          "largest": [
+            [
+              72956992,
+              "compute/scratch/v1/31/318543e0cf190a9b82217dbb15909c7947522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              72882832,
+              "compute/scratch/v1/38/38d9ac207a663c6bf506bd0f0d8fb07e47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              72858112,
+              "compute/scratch/v1/d6/d60f53f07714d0169919d8761627d3b947522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              72858112,
+              "compute/scratch/v1/1a/1a43d8ba8cb8c10f7c2defc56be5a86247522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              72845752,
+              "compute/scratch/v1/a4/a45fbcad96aefd3598757f59ca3d468d47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ]
+          ],
+          "over64": 12
+        },
+        "errors": []
+      },
+      {
+        "window_and_pod": "as294023-0-direct-measure-compute-1-0",
+        "space": {
+          "t": 1796199594.675648,
+          "used": 2234609664,
+          "cap": 12884901888,
+          "wals": 64,
+          "wal_bytes": 1136156720,
+          "largest": [
+            [
+              73570872,
+              "compute/scratch/v1/1e/1e252dbf4c1bdd3908518d39adc4140847522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              73546152,
+              "compute/scratch/v1/95/95b338f27959e81ee4f2e0289701310747522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              73521432,
+              "compute/scratch/v1/fd/fd931439947be32891f60eb6b261c50a47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              73521432,
+              "compute/scratch/v1/eb/ebc3279ca2295864eeea111e131d9ff147522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              73521432,
+              "compute/scratch/v1/e4/e4e54d7d3e43865eeb96278a4b9f099547522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ]
+          ],
+          "over64": 15
+        },
+        "errors": []
+      },
+      {
+        "window_and_pod": "as294023-0-direct-measure-compute-2-0",
+        "space": {
+          "t": 1796199594.6716938,
+          "used": 4293079040,
+          "cap": 12884901888,
+          "wals": 64,
+          "wal_bytes": 3754298488,
+          "largest": [
+            [
+              58701792,
+              "compute/scratch/v1/ab/abd26845cfdd82197c88762288506b5d47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              58701792,
+              "compute/scratch/v1/41/418a58dc1c66f1f93895ef74d407a89147522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              58689432,
+              "compute/scratch/v1/d5/d5bbddbe5d4584c9547aacb37fb8316c47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              58685312,
+              "compute/scratch/v1/88/880e3afd59d12cf74210b47efadc6e3f47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              58685312,
+              "compute/scratch/v1/3f/3f7d4808849a9d8db2ad84cd37cdf21947522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ]
+          ],
+          "over64": 0
+        },
+        "errors": []
+      },
+      {
+        "window_and_pod": "as294023-0-direct-measure-compute-3-0",
+        "space": {
+          "t": 1796199594.6757386,
+          "used": 2399559680,
+          "cap": 12884901888,
+          "wals": 64,
+          "wal_bytes": 1371462408,
+          "largest": [
+            [
+              73406072,
+              "compute/scratch/v1/fe/fec847dc8c163e0193333f15b12c932447522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              73368992,
+              "compute/scratch/v1/d5/d5905fc00e0e35f7b3163e613e6743d647522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              73344272,
+              "compute/scratch/v1/d5/d5c62f32ff842bf44b338e2196e8a36147522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              73344272,
+              "compute/scratch/v1/c3/c3d332f62d708fbfa4eba1a4b19d723c47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              73344272,
+              "compute/scratch/v1/89/893293373f69cb3e9421e966d04c666f47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ]
+          ],
+          "over64": 18
+        },
+        "errors": []
+      },
+      {
+        "window_and_pod": "as294023-1-direct-measure-compute-0-0",
+        "space": {
+          "t": 1796199655.493037,
+          "used": 2910441472,
+          "cap": 12884901888,
+          "wals": 64,
+          "wal_bytes": 879731976,
+          "largest": [
+            [
+              71688032,
+              "compute/scratch/v1/a4/a4ba252a45b824789559d19feec4ac4547522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              70744552,
+              "compute/scratch/v1/1b/1b460310c9e15629275cd72614164b4147522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              70649792,
+              "compute/scratch/v1/5b/5b4066731e94bf0958671a1b210a6f8547522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              70612712,
+              "compute/scratch/v1/1b/1b13c58b214464bf851de2e588d89b7647522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              70604472,
+              "compute/scratch/v1/5a/5ad76606414c2814c2d0adb9252ab0d947522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ]
+          ],
+          "over64": 12
+        },
+        "errors": []
+      },
+      {
+        "window_and_pod": "as294023-1-direct-measure-compute-1-0",
+        "space": {
+          "t": 1796199655.504702,
+          "used": 2969505792,
+          "cap": 12884901888,
+          "wals": 64,
+          "wal_bytes": 912061488,
+          "largest": [
+            [
+              69801072,
+              "compute/scratch/v1/69/69e3d7531b81e709548ece4620318e7547522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              69751632,
+              "compute/scratch/v1/19/1991100fe9d3b80c88341d4acc95ac7e47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              69298432,
+              "compute/scratch/v1/67/67dffc3fd3df78ebe0d514f9b8fd02ee47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              69257232,
+              "compute/scratch/v1/2b/2bf57f16da28aada011518cc7933a80047522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              69240752,
+              "compute/scratch/v1/95/95b338f27959e81ee4f2e0289701310747522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ]
+          ],
+          "over64": 13
+        },
+        "errors": []
+      },
+      {
+        "window_and_pod": "as294023-1-direct-measure-compute-2-0",
+        "space": {
+          "t": 1796199655.4704058,
+          "used": 3830575104,
+          "cap": 12884901888,
+          "wals": 64,
+          "wal_bytes": 3230226248,
+          "largest": [
+            [
+              50535952,
+              "compute/scratch/v1/66/661221b995f41449fac1e446e34ec71647522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              50535952,
+              "compute/scratch/v1/0d/0d622cd6e843b3c6a6969a23b3b38d0f47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              50531832,
+              "compute/scratch/v1/14/14d9aee35d16ceef3012985d5ab44b7947522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              50527712,
+              "compute/scratch/v1/ac/ac4b9292500445c9a2f7cf7c5911eac647522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              50527712,
+              "compute/scratch/v1/23/23984c27af028d7d289609ec3fb658ac47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ]
+          ],
+          "over64": 0
+        },
+        "errors": []
+      },
+      {
+        "window_and_pod": "as294023-1-direct-measure-compute-3-0",
+        "space": {
+          "t": 1796199655.4655097,
+          "used": 2481348608,
+          "cap": 12884901888,
+          "wals": 64,
+          "wal_bytes": 400567640,
+          "largest": [
+            [
+              71823992,
+              "compute/scratch/v1/50/50076e94405f8f42f9de26792872b49f47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              71576792,
+              "compute/scratch/v1/fc/fc2ce44baff695e509ac20fb5f8c378347522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              71469672,
+              "compute/scratch/v1/0e/0ed62679c40d527e68643bc5df1f843a47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              71407872,
+              "compute/scratch/v1/34/346605ccbf4d67e14a78462d04baebb947522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ],
+            [
+              71313112,
+              "compute/scratch/v1/f5/f5930c1adf3db49379d2ef517a9ff7da47522d585848332d3132382d56310000/compute/main.anchor-wal"
+            ]
+          ],
+          "over64": 5
+        },
+        "errors": [
+          "SQL WAL maintenance gmx281128-as294023-db-00195: native WAL checkpoint: rc=5: database is locked"
+        ]
+      }
+    ]
+  }
+}

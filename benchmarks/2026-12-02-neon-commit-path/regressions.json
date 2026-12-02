@@ -1,0 +1,22 @@
+{
+  "negative_controls": [
+    {
+      "test": "reused D1 under native WAL pressure",
+      "before": "called `Result::unwrap()` on an `Err` value: \"execute SQL: rc=13: database or disk is full\"",
+      "after": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 322 filtered out; finished in 1.09s"
+    },
+    {
+      "test": "generation budget reaches its ceiling first",
+      "before": "called `Result::unwrap()` on an `Err` value: \"execute SQL: rc=13: database or disk is full\"",
+      "after": "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 322 filtered out; finished in 3.33s"
+    },
+    {
+      "test": "native scratch reopen after a definitive generation rejection",
+      "before": "called `Result::unwrap()` on an `Err` value: \"native WAL checkpoint: rc=10: disk I/O error\"",
+      "after": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 325 filtered out; finished in 0.30s"
+    }
+  ],
+  "pinned_snapshot": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 323 filtered out; finished in 0.42s",
+  "library_candidate": "test result: ok. 315 passed; 0 failed; 11 ignored; 0 measured; 0 filtered out; finished in 51.00s",
+  "clippy_ok": true
+}

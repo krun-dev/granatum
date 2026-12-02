@@ -38,6 +38,14 @@ with tempfile.TemporaryDirectory(prefix="granatum-sql-http-") as directory:
                GRANATUM_UNSAFE_LOCAL_NO_S3="1",
                GRANATUM_BASE_DISK_CACHE_BYTES="1073741824",
                GRANATUM_HTTP_TOKEN=TOKEN, TENANT_ID="test", DB_ID="testdb")
+    routes = Path(directory) / "routes"
+    routes.mkdir()
+    def owner_route(db, compute):
+        return {"compute": compute, "identity": {"tenant_id": "test", "db_id": db, "timeline_id": "main",
+            "storage_shard_id": 1, "shard_incarnation": 1, "placement_epoch": 1}}
+    (routes / "routes.json").write_text(json.dumps({"databases": [
+        owner_route("routed", "sql-test"), owner_route("elsewhere", "other-compute")]}))
+    env.update(GRANATUM_HTTP_ROUTES_DIR=str(routes), GRANATUM_COMPUTE_ID="sql-test")
     with open(Path(directory) / "server.log", "w+") as log, running_server(
         [sys.argv[1], "serve-http", str(Path(directory) / "db"), f"127.0.0.1:{port}"],
         env, log
@@ -66,6 +74,13 @@ with tempfile.TemporaryDirectory(prefix="granatum-sql-http-") as directory:
                 time.sleep(.05)
         else:
             raise RuntimeError("server did not listen")
+
+        routed = D1.replace("/testdb", "/routed") + "/query"
+        call(routed, {"sql": "CREATE TABLE route_marker(n)"})
+        call(routed, {"sql": "INSERT INTO route_marker VALUES(17)"})
+        assert call(routed, {"sql": "SELECT n FROM route_marker"})["result"][0]["results"] == [{"n": 17}]
+        call(D1 + "/query", {"sql": "SELECT n FROM route_marker"}, status=400)
+        call(D1.replace("/testdb", "/elsewhere") + "/query", {"sql": "SELECT 1"}, status=404)
 
         def execute(sql, **stmt):
             return {"type": "execute", "stmt": {"sql": sql, **stmt}}
