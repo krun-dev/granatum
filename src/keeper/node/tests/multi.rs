@@ -842,3 +842,103 @@ fn batch_request(pages: u32) -> AppendCommitRequest {
     )
     .unwrap()
 }
+
+#[test]
+fn lost_batch_reply_recovers_each_commit_after_election_and_full_restart() {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
+    let (configs, mut hosts, root) = nodes(3);
+    wait_map(&hosts);
+    let first = leader(&hosts, group());
+    let original = hosts[first].as_ref().unwrap();
+    let a = identity();
+    let b = WalIdentityV1 {
+        db_id: "batch-second".into(),
+        ..a.clone()
+    };
+    for id in [&a, &b] {
+        initialize_indexed_stream(original, id);
+    }
+    let a_req = commit_request(&a, 0, 1, 1);
+    let b_req = commit_request(&b, 0, 1, 1);
+    let mut rejected = a_req.clone();
+    rejected.command_digest[0] ^= 1;
+    let batch = RpcRequest::AppendCommits {
+        region_id: a.storage_shard_id,
+        incarnation: a.shard_incarnation,
+        placement_epoch: a.placement_epoch,
+        requests: vec![a_req.clone(), rejected, b_req.clone()],
+    };
+    // Forward one entire frame and consume the durable reply without delivering it.
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_addr = format!("tcp://{}", proxy.local_addr().unwrap());
+    let target = original.endpoint().trim_start_matches("tcp://").to_owned();
+    let drop_reply = std::thread::spawn(move || {
+        fn frame(source: &mut TcpStream) -> Vec<u8> {
+            let mut header = [0_u8; 4];
+            source.read_exact(&mut header).unwrap();
+            let mut bytes = vec![0; 4 + u32::from_be_bytes(header) as usize];
+            bytes[..4].copy_from_slice(&header);
+            source.read_exact(&mut bytes[4..]).unwrap();
+            bytes
+        }
+        let (mut client, _) = proxy.accept().unwrap();
+        let mut server = TcpStream::connect(target).unwrap();
+        server.write_all(&frame(&mut client)).unwrap();
+        assert!(frame(&mut server).len() > 4);
+    });
+    let rpc = RpcClient::default();
+    assert!(matches!(
+        rpc.call(&proxy_addr, batch.clone()),
+        Err(RpcError::OutcomeUnknown(_))
+    ));
+    drop_reply.join().unwrap();
+    drop(hosts[first].take());
+    let check = |endpoint: &str| {
+        let transport = TcpKeeperTransport::default();
+        let receipts = [&a_req, &b_req].map(|request| {
+            match transport.get_commit_status(endpoint, request).unwrap() {
+                CommitStatus::Committed(receipt) => receipt,
+                status => panic!("lost an acknowledged commit: {status:?}"),
+            }
+        });
+        let Ok(RpcResponse::CommitReceipts(replayed)) = rpc.call(endpoint, batch.clone()) else {
+            panic!("missing batch receipts")
+        };
+        assert!(replayed[1].is_err());
+        for ((id, original), current) in [&a, &b]
+            .into_iter()
+            .zip(&receipts)
+            .zip([&replayed[0], &replayed[2]])
+        {
+            let current = current.as_ref().unwrap();
+            assert_eq!(
+                (original.region_seq, original.request_id),
+                (current.region_seq, current.request_id)
+            );
+            assert_eq!(rpc.region_view(endpoint, id).unwrap().commit_lsn, 1);
+        }
+        receipts.map(|r| r.region_seq)
+    };
+    let next = leader(&hosts, group());
+    let seqs = check(hosts[next].as_ref().unwrap().endpoint());
+    for host in &mut hosts {
+        drop(host.take());
+    }
+    for (i, config) in configs.into_iter().enumerate() {
+        hosts[i] = Some(
+            KeeperHost::start_node(
+                &root.join(format!("node-{}", i + 1)),
+                "multi-test".into(),
+                config,
+            )
+            .unwrap(),
+        );
+    }
+    wait_map(&hosts);
+    let last = leader(&hosts, group());
+    assert_eq!(seqs, check(hosts[last].as_ref().unwrap().endpoint()));
+    drop(hosts);
+    fs::remove_dir_all(root).unwrap();
+}

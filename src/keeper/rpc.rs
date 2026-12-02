@@ -1,3 +1,4 @@
+pub(crate) mod batch;
 mod transport;
 use crate::keeper::client::{
     AppendCommitRequest, ClusterMap, CommitReceipt, CommitStatus, KeeperTransport, NodeId,
@@ -26,7 +27,7 @@ pub(crate) const MAX_RAFT_APPEND_BYTES: u64 = MAX_RAFT_PEER_BYTES - 64 * 1024;
 pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 // Build features never change normal request/response layouts. Optional
 // diagnostics have their own payload and are rejected by non-benchmark nodes.
-const RPC_PROTOCOL_VERSION: u16 = 35;
+const RPC_PROTOCOL_VERSION: u16 = 36;
 pub(crate) const MAX_WRITER_RENEWALS: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,6 +118,12 @@ pub enum RpcRequest<C = AppendCommitRequest> {
         incarnation: u64,
         sessions: Vec<WriterRenewal>,
     },
+    AppendCommits {
+        region_id: u64,
+        incarnation: u64,
+        placement_epoch: u64,
+        requests: Vec<C>,
+    },
 }
 
 impl<C> RpcRequest<C> {
@@ -132,6 +139,7 @@ impl<C> RpcRequest<C> {
                 | Self::CompleteRequest { .. }
                 | Self::ExpireRequests { .. }
                 | Self::AppendCommit { .. }
+                | Self::AppendCommits { .. }
                 | Self::RotateWalSession { .. }
                 | Self::InitializeBase { .. }
                 | Self::RaftAdmin {
@@ -237,6 +245,7 @@ pub enum RpcResponse {
     Pages(Vec<ReadPageEntry>),
     Diagnostic(String),
     WriterSessionsRenewed(Vec<Result<(), RpcError>>),
+    CommitReceipts(Vec<Result<CommitReceipt, RpcError>>),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -269,6 +278,22 @@ impl Default for RpcClient {
 }
 
 impl RpcClient {
+    fn append_single(
+        &self,
+        endpoint: &str,
+        identity: WalIdentityV1,
+        request: &AppendCommitRequest,
+    ) -> Result<CommitReceipt, RpcError> {
+        crate::support::timing::events(crate::support::timing::Phase::CommitRpc, 1);
+        crate::support::timing::events(crate::support::timing::Phase::CommitRpcItems, 1);
+        match self.call_ref(endpoint, &RpcRequest::AppendCommit { identity, request })? {
+            RpcResponse::CommitReceipt(receipt) => Ok(receipt),
+            other => Err(RpcError::OutcomeUnknown(format!(
+                "unexpected AppendCommit response: {other:?}"
+            ))),
+        }
+    }
+
     pub fn new(timeout: Duration) -> Self {
         Self {
             timeout,
@@ -311,7 +336,8 @@ impl RpcClient {
                 | RpcRequest::GetClusterMap { .. } => None,
                 RpcRequest::AppendCommit { request, .. }
                 | RpcRequest::GetCommitStatus { request, .. } => Some(request.borrow().region_id),
-                RpcRequest::RenewWriterSessions { region_id, .. } => Some(*region_id),
+                RpcRequest::RenewWriterSessions { region_id, .. }
+                | RpcRequest::AppendCommits { region_id, .. } => Some(*region_id),
                 RpcRequest::CheckRequest { identity, .. }
                 | RpcRequest::CompleteRequest { identity, .. }
                 | RpcRequest::ExpireRequests { identity }
@@ -584,6 +610,7 @@ impl RpcClient {
 #[derive(Debug, Clone, Default)]
 pub struct TcpKeeperTransport {
     client: RpcClient,
+    batcher: Option<Arc<batch::CommitBatcher>>,
 }
 
 impl TcpKeeperTransport {
@@ -592,6 +619,7 @@ impl TcpKeeperTransport {
         // endpoints. Bursty writes should reuse sockets released by other writers.
         const MAX_IDLE: usize = 128;
         Self {
+            batcher: Some(Arc::default()),
             client: RpcClient {
                 pool: Arc::new(transport::ConnectionPool::new(MAX_IDLE)),
                 timeout: DEFAULT_RPC_TIMEOUT,
@@ -624,15 +652,12 @@ impl KeeperTransport for TcpKeeperTransport {
         request: &AppendCommitRequest,
     ) -> Result<CommitReceipt, RpcError> {
         let identity = request_identity(request)?;
-        match self
-            .client
-            .call_ref(endpoint, &RpcRequest::AppendCommit { identity, request })?
-        {
-            RpcResponse::CommitReceipt(receipt) => Ok(receipt),
-            other => Err(RpcError::OutcomeUnknown(format!(
-                "unexpected AppendCommit response: {other:?}"
-            ))),
+        if let Some(batcher) = &self.batcher {
+            if request.command.len() <= batch::MAX_ITEM_BYTES {
+                return batcher.append(&self.client, endpoint, identity, request);
+            }
         }
+        self.client.append_single(endpoint, identity, request)
     }
 
     fn get_commit_status(

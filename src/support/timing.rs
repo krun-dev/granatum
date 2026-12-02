@@ -38,9 +38,11 @@ pub enum Phase {
     WriterRenewal,
     WriterRenewalStreams,
     WriterLeaseExpired,
+    CommitRpc,
+    CommitRpcItems,
 }
 #[cfg(feature = "benchmarks")]
-const PHASES: [&str; 36] = [
+const PHASES: [&str; 38] = [
     "rpc",
     "raft_wait",
     "raft_append",
@@ -77,6 +79,8 @@ const PHASES: [&str; 36] = [
     "writer_renewal",
     "writer_renewal_streams",
     "writer_lease_expired",
+    "commit_rpc",
+    "commit_rpc_items",
 ];
 #[cfg(feature = "benchmarks")]
 struct Counter {
