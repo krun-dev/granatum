@@ -253,10 +253,13 @@ impl RuntimeLease {
             .unwrap_or_else(|e| e.into_inner())
             .take();
         match idle {
-            Some(IdleD1(database, _permit)) => Ok(ManagedDatabase {
-                database,
-                _lease: self.clone(),
-            }),
+            Some(IdleD1(database, _permit)) => {
+                database.relieve_wal_pressure()?;
+                Ok(ManagedDatabase {
+                    database,
+                    _lease: self.clone(),
+                })
+            }
             None => self.open_database(),
         }
     }

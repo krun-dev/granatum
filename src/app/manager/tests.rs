@@ -1843,3 +1843,30 @@ fn d1_idle_writer_handoff_isolated_from_session_sql_and_runtime_eviction() {
         Some("1")
     );
 }
+
+#[test]
+fn hot_reused_d1_writer_rotates_under_pressure_without_a_maintenance_tick() {
+    let root = TestRoot::new();
+    let id = identity("pressure");
+    {
+        let manager = RuntimeManager::open(&root.0, config(1), id.clone()).unwrap();
+        let lease = manager.acquire(id.clone()).unwrap();
+        let db = lease.take_d1().unwrap();
+        db.exec("CREATE TABLE t(n); INSERT INTO t VALUES(0)")
+            .unwrap();
+        lease.park_d1(db);
+        // One write stream reuses the same D1 handle while other databases occupy
+        // the background checkpoint worker. The test quota is 128 KiB.
+        for _ in 0..128 {
+            let db = lease.take_d1().unwrap();
+            db.exec("UPDATE t SET n=n+1").unwrap();
+            lease.park_d1(db);
+        }
+    }
+    let recovered = RuntimeManager::open(&root.0, config(1), id.clone()).unwrap();
+    let db = recovered.acquire(id).unwrap().open_database().unwrap();
+    assert_eq!(
+        db.query_text("SELECT n FROM t").unwrap().as_deref(),
+        Some("128")
+    );
+}

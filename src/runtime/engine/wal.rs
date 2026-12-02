@@ -3,6 +3,14 @@ use super::*;
 #[cfg(feature = "benchmarks")]
 use crate::support::commit_trace::{self, RequestPhase};
 impl Runtime {
+    /// Reserve one quarter of the native WAL budget for writes that arrive while
+    /// a busy Compute is checkpointing other databases.
+    pub(crate) fn wal_headroom_is_low(&self) -> bool {
+        let last_frame = self.lock_state().last_frame;
+        let bytes = 32 + u64::from(last_frame) * (4096 + 24);
+        bytes >= self.max_compute_wal_bytes - self.max_compute_wal_bytes / 4
+    }
+
     /// The threshold is checked only against committed bytes, never in xWrite.
     pub(crate) fn wal_rotation_due(&self, idle_for: std::time::Duration) -> Option<(u64, bool)> {
         let state = self.lock_state();

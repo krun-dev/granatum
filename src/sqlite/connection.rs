@@ -693,6 +693,24 @@ impl Database {
         );
     }
 
+    /// A reused D1 handle can outpace the shared background checkpoint sweep.
+    /// Try before starting the next request, while this handle is in autocommit.
+    /// Readers and another checkpointer may keep the current WAL generation live.
+    pub(crate) fn relieve_wal_pressure(&self) -> Result<(), String> {
+        if !self._runtime.wal_headroom_is_low() {
+            return Ok(());
+        }
+        match self.checkpoint() {
+            Ok((log, done)) if log >= 0 && log == done => {
+                self.try_reset_wal()?;
+            }
+            Ok(_) => {}
+            Err(_) if unsafe { ffi::sqlite3_errcode(self.raw) } == ffi::SQLITE_BUSY => {}
+            Err(error) => return Err(error),
+        }
+        Ok(())
+    }
+
     pub fn checkpoint(&self) -> Result<(i32, i32), String> {
         let salt = self._runtime.lock_state().wal_salt;
         let mut log = 0;
