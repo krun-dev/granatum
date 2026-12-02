@@ -1870,3 +1870,50 @@ fn hot_reused_d1_writer_rotates_under_pressure_without_a_maintenance_tick() {
         Some("128")
     );
 }
+
+#[test]
+fn reused_d1_checkpoints_preserve_pinned_reader_and_resume_after_release() {
+    let root = TestRoot::new();
+    let id = identity("pressure-reader");
+    let manager = RuntimeManager::open(&root.0, config(1), id.clone()).unwrap();
+    let lease = manager.acquire(id).unwrap();
+    let reader = lease.open_database().unwrap();
+    reader
+        .exec("CREATE TABLE t(n); INSERT INTO t VALUES(0)")
+        .unwrap();
+    reader.exec("BEGIN").unwrap();
+    assert_eq!(
+        reader.query_text("SELECT n FROM t").unwrap().as_deref(),
+        Some("0")
+    );
+    let mut successes = 0;
+    loop {
+        let writer = lease.take_d1().unwrap();
+        match writer.exec("UPDATE t SET n=n+1") {
+            Ok(()) => {
+                successes += 1;
+                lease.park_d1(writer);
+                assert!(
+                    successes < 128,
+                    "pinned reader must keep the hard WAL bound"
+                );
+            }
+            Err(error) => {
+                assert!(error.contains("rc=13"), "{error}");
+                break;
+            }
+        }
+    }
+    assert!(successes > 0);
+    assert_eq!(
+        reader.query_text("SELECT n FROM t").unwrap().as_deref(),
+        Some("0")
+    );
+    reader.exec("COMMIT").unwrap();
+    let writer = lease.take_d1().unwrap();
+    writer.exec("UPDATE t SET n=n+1").unwrap();
+    assert_eq!(
+        writer.query_text("SELECT n FROM t").unwrap(),
+        Some((successes + 1).to_string())
+    );
+}
