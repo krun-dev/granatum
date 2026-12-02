@@ -9,8 +9,7 @@ struct LoopbackHandler {
 impl RpcHandler for LoopbackHandler {
     fn handle(&self, request: RpcRequest) -> Result<RpcResponse, RpcError> {
         match request {
-            RpcRequest::AppendCommits { .. }
-            | RpcRequest::RetainView { .. }
+            RpcRequest::RetainView { .. }
             | RpcRequest::WriterSession { .. }
             | RpcRequest::RenewWriterSessions { .. } => Err(RpcError::Protocol(
                 "mock does not grant writer leases".into(),

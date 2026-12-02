@@ -60,8 +60,7 @@ impl KeeperService {
             | RpcRequest::RaftAdmin { .. } => unreachable!(),
             RpcRequest::AppendCommit { request, .. }
             | RpcRequest::GetCommitStatus { request, .. } => request.region_id,
-            RpcRequest::RenewWriterSessions { region_id, .. }
-            | RpcRequest::AppendCommits { region_id, .. } => *region_id,
+            RpcRequest::RenewWriterSessions { region_id, .. } => *region_id,
             RpcRequest::CheckRequest { identity, .. }
             | RpcRequest::CompleteRequest { identity, .. }
             | RpcRequest::ExpireRequests { identity }
@@ -76,10 +75,7 @@ impl KeeperService {
         let region = self.region(region_id)?;
         region.rpc_requests.fetch_add(1, Ordering::Relaxed);
         if let RpcRequest::AppendCommit { request, .. } = request {
-            return region
-                .commit_through_gateway(request)
-                .await
-                .map(RpcResponse::CommitReceipt);
+            return region.commit_through_gateway(request).await;
         }
         region.dispatch(request).await
     }
@@ -361,39 +357,8 @@ impl RegionService {
         }
     }
 
-    pub(super) async fn dispatch(
-        self: &Arc<Self>,
-        request: RpcRequest,
-    ) -> Result<RpcResponse, RpcError> {
+    pub(super) async fn dispatch(&self, request: RpcRequest) -> Result<RpcResponse, RpcError> {
         match request {
-            RpcRequest::AppendCommits {
-                region_id,
-                incarnation,
-                placement_epoch,
-                requests,
-            } => {
-                use crate::keeper::rpc::batch::{MAX_ITEMS, MAX_ITEM_BYTES};
-                if requests.is_empty()
-                    || requests.len() > MAX_ITEMS
-                    || requests.iter().any(|r| {
-                        r.command.len() > MAX_ITEM_BYTES
-                            || r.region_id != region_id
-                            || r.placement_epoch != placement_epoch
-                    })
-                {
-                    return Err(RpcError::Protocol("invalid Region commit batch".into()));
-                }
-                if incarnation != self.incarnation {
-                    return Err(RpcError::Rejected("Region incarnation has changed".into()));
-                }
-                let replies = futures_util::future::join_all(
-                    requests
-                        .into_iter()
-                        .map(|request| self.commit_through_gateway(request)),
-                )
-                .await;
-                Ok(RpcResponse::CommitReceipts(replies))
-            }
             RpcRequest::RetainView {
                 identity,
                 token,
@@ -813,7 +778,7 @@ impl RegionService {
     pub(super) async fn commit_through_gateway(
         self: &Arc<Self>,
         request: AppendCommitRequest,
-    ) -> Result<CommitReceipt, RpcError> {
+    ) -> Result<RpcResponse, RpcError> {
         self.check_region(request.region_id)?;
         let record = request.inspect_command().map_err(RpcError::Protocol)?;
         if let Some(token) = &record.client_request {
@@ -829,6 +794,7 @@ impl RegionService {
             let region = region.clone();
             Box::pin(async move { region.flush_commit_batch(requests).await })
         });
-        self.commit_gateway.submit(stream, request, flush).await
+        let receipt = self.commit_gateway.submit(stream, request, flush).await?;
+        Ok(RpcResponse::CommitReceipt(receipt))
     }
 }
