@@ -1,0 +1,167 @@
+{
+ "windows": [
+  {
+   "label": "as293022-0-direct-measure",
+   "tps": 45443.15,
+   "p999_ms": 38.238,
+   "mean_ms": 5.632068073831314,
+   "seconds": 40,
+   "failures": 0,
+   "acks": 1817982
+  },
+  {
+   "label": "as293022-1-direct-measure",
+   "tps": 45187.4,
+   "p999_ms": 38.737,
+   "mean_ms": 5.664030064964663,
+   "seconds": 40,
+   "failures": 0,
+   "acks": 1807752
+  }
+ ],
+ "audit": {
+  "rows_checked": 262144,
+  "acknowledged_write_increments": 4719366,
+  "uncertain_attempts": 0,
+  "observed_increments": 4719366
+ },
+ "raw_sha256": "c83aa3f3cc5654c5e15be75a0ddbf2cf3921a165026859487d46e5035ab0b066",
+ "measured_resources": [
+  {
+   "regions": 8,
+   "seconds": 40,
+   "tps": 45443.15,
+   "resources": {
+    "covered_s": [
+     0,
+     40
+    ],
+    "keeper_cores": 27.02303043980014,
+    "compute_cores": 11.298671005278345,
+    "write_iops": 47134.002005741,
+    "write_mib_s": 803.0940289156512,
+    "mean_queue_per_disk": 0.4921283188839754,
+    "keeper_cpu_ms_per_success_approx": 0.594655749872096,
+    "keeper_peak_sum_rss_gib": 7.140117645263672,
+    "compute_cpu_ms_per_success_approx": 0.2486330944328979,
+    "compute_peak_sum_rss_gib": 2.2751617431640625
+   },
+   "region_tps": [
+    6427.375,
+    6445.025,
+    6389.175,
+    6386.025,
+    3630.45,
+    3629.9,
+    6256.4,
+    6278.8
+   ],
+   "resource_interval_seconds": [
+    0,
+    40
+   ],
+   "phase": {
+    "payload_sync": {
+     "calls_s": 16446.171596753855,
+     "mean_ms": 0.13251286575405924
+    },
+    "admission_wait": {
+     "calls_s": 0.0,
+     "mean_ms": 0
+    },
+    "raft_wait": {
+     "calls_s": 6046.582217556251,
+     "mean_ms": 1.301100411725794
+    },
+    "apply": {
+     "calls_s": 18138.101043398594,
+     "mean_ms": 0.26025428325321215
+    },
+    "raft_reclaim": {
+     "calls_s": 2.1,
+     "mean_ms": 27.02747420238095
+    },
+    "archive_upload": {
+     "calls_s": 6.792576444108699,
+     "mean_ms": 221.5294222946469
+    }
+   },
+   "max_region_backlog_mib": 29.94925308227539,
+   "object_operations_s": 30.093414510604553,
+   "bytes_per_tx": {
+    "wal_wire_kib_per_tx": 1.909981533284643,
+    "wal_logical_kib_per_tx": 10.780519736704228,
+    "checkpoint_publish_kib_per_tx": 1.896734919305598,
+    "archive_upload_kib_per_tx": 2.6559140769118277
+   }
+  },
+  {
+   "regions": 8,
+   "seconds": 40,
+   "tps": 45187.4,
+   "resources": {
+    "covered_s": [
+     0,
+     31
+    ],
+    "keeper_cores": 26.8704927754457,
+    "compute_cores": 11.556623149099375,
+    "write_iops": 46409.38817461844,
+    "write_mib_s": 862.8852210871635,
+    "mean_queue_per_disk": 8.057398357263176,
+    "keeper_cpu_ms_per_success_approx": 0.5946456927250893,
+    "keeper_peak_sum_rss_gib": 7.7548675537109375,
+    "compute_cpu_ms_per_success_approx": 0.2557487961046525,
+    "compute_peak_sum_rss_gib": 2.2818756103515625
+   },
+   "region_tps": [
+    6461.825,
+    6436.225,
+    6480.525,
+    6473.95,
+    3364.625,
+    3373.25,
+    6261.05,
+    6335.95
+   ],
+   "resource_interval_seconds": [
+    0,
+    40
+   ],
+   "phase": {
+    "payload_sync": {
+     "calls_s": 15998.573248838326,
+     "mean_ms": 0.15239646808203408
+    },
+    "admission_wait": {
+     "calls_s": 0.0,
+     "mean_ms": 0
+    },
+    "raft_wait": {
+     "calls_s": 6026.085384668982,
+     "mean_ms": 1.317033544433366
+    },
+    "apply": {
+     "calls_s": 18079.400216728995,
+     "mean_ms": 0.2648002249032516
+    },
+    "raft_reclaim": {
+     "calls_s": 2.25,
+     "mean_ms": 23.290331488888892
+    },
+    "archive_upload": {
+     "calls_s": 6.953516791991076,
+     "mean_ms": 201.41369004715918
+    }
+   },
+   "max_region_backlog_mib": 22.5430965423584,
+   "object_operations_s": 34.62850336271995,
+   "bytes_per_tx": {
+    "wal_wire_kib_per_tx": 1.7024251280549134,
+    "wal_logical_kib_per_tx": 9.987221269657127,
+    "checkpoint_publish_kib_per_tx": 1.9573372062225518,
+    "archive_upload_kib_per_tx": 2.4603241230414583
+   }
+  }
+ ]
+}
