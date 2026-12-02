@@ -26,6 +26,10 @@ struct RemoteFile {
     flags: c_int,
     main_handle: *mut MainHandle,
     temp_size: u64,
+    // SQLite serializes access to each pager. Its MAIN file outlives its WAL.
+    // Ownership belongs to that pager even during a handoff between connections.
+    holds_wal_write_lock: bool,
+    main_file: *const RemoteFile,
     wal_header_only: bool,
     // Successful writes since the last capture, not the physical WAL length:
     // SQLite restarts a WAL by overwriting its header without truncating it.
@@ -698,12 +702,10 @@ unsafe extern "C" fn remote_sync(file: *mut ffi::sqlite3_file, flags: c_int) -> 
             if file.wal_header_only {
                 return ffi::SQLITE_OK;
             }
-            let owns_write_lock = *unsafe { file.runtime() }
-                .wal_write_owner
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                == Some(std::thread::current().id());
-            return if owns_write_lock {
+            let Some(main) = (unsafe { file.main_file.as_ref() }) else {
+                return ffi::SQLITE_IOERR_FSYNC;
+            };
+            return if main.holds_wal_write_lock {
                 unsafe { capture_commits(file) }
             } else {
                 ffi::SQLITE_OK
@@ -876,15 +878,7 @@ unsafe extern "C" fn remote_shm_lock(
             && count > 0
             && flags & ffi::SQLITE_SHM_EXCLUSIVE != 0
         {
-            let mut owner = unsafe { file.runtime() }
-                .wal_write_owner
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if flags & ffi::SQLITE_SHM_LOCK != 0 {
-                *owner = Some(std::thread::current().id());
-            } else if flags & ffi::SQLITE_SHM_UNLOCK != 0 {
-                *owner = None;
-            }
+            file.holds_wal_write_lock = flags & ffi::SQLITE_SHM_LOCK != 0;
         }
         rc
     })
@@ -1181,6 +1175,14 @@ unsafe extern "C" fn vfs_open(
         unsafe {
             (*file).context = context;
             (*file).flags = flags;
+        }
+        if flags & ffi::SQLITE_OPEN_WAL != 0 {
+            // Only SQLite's original WAL filename may be passed to this API.
+            let main = unsafe { ffi::sqlite3_database_file_object(name) };
+            if main.is_null() || !ptr::eq(unsafe { (*main).pMethods }, &IO_METHODS) {
+                return ffi::SQLITE_CANTOPEN;
+            }
+            unsafe { (*file).main_file = main.cast::<RemoteFile>() };
         }
         let real = unsafe { ffi::sqlite3_malloc64((*context.parent).szOsFile as u64) }
             .cast::<ffi::sqlite3_file>();
