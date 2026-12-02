@@ -59,6 +59,8 @@ curl "$GRANATUM_HTTP_URL/client/v4/accounts/$TENANT_ID/d1/database/$DB_ID/query"
 
 库首次打开时由 Keeper 验证放置身份并授予写会话。同一 Compute 的后续请求可复用身份完全匹配的常驻实例，SQLite 操作继续检查会话有效性，Keeper 在提交时校验写者 epoch 和前序 LSN。实例淘汰后，下次访问重新执行打开流程。
 
+Compute 同时跟踪 SQLite 原生 WAL 文件和当前 WAL generation 累计的逻辑字节。后台到达轮转阈值时尝试 checkpoint。若复用的 D1 连接遇到任一预算已达 75%，会在开始下一条语句前尝试一次 PASSIVE checkpoint，能够立即重置时才截断 WAL。长读事务仍可固定旧快照，写入实际触及硬上限时可能返回 `SQLITE_FULL`。若超出逻辑预算的提交尚未送达 Keeper，Compute 会在 SQLite 写锁内丢弃该次未提交的本地尾帧，之后重开连接可从最后确认帧继续。
+
 ## 验证
 
 在远程开发机运行：

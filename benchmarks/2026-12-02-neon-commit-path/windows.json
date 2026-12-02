@@ -1,0 +1,6870 @@
+[
+  {
+    "mode": "direct",
+    "seconds": 40,
+    "session_counts": {
+      "writer_lease_expired": 0,
+      "writer_renewal": 305,
+      "writer_renewal_streams": 11261
+    },
+    "acks": 1383693,
+    "in_window": 1383437,
+    "tps": 34585.925,
+    "failures": 0,
+    "p999_ms": 62.296,
+    "mean_ms": 7.400689848832075,
+    "phase": "measure",
+    "label": "as294001-0-direct-measure",
+    "keepers": 3,
+    "regions": 4,
+    "computes": 4,
+    "databases": 256,
+    "resources": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "keeper_cores": 17.953132131753183,
+      "compute_cores": 10.625845948452863,
+      "write_iops": 20324.961457681657,
+      "write_mib_s": 444.54197989366946,
+      "mean_queue_per_disk": 0.570404384581248,
+      "keeper_cpu_ms_per_success_approx": 0.5190878119279211,
+      "keeper_peak_sum_rss_gib": 6.783588409423828,
+      "compute_cpu_ms_per_success_approx": 0.3072303530541069,
+      "compute_peak_sum_rss_gib": 1.8686256408691406
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 6367.647375257968,
+          "mean_ms": 0.11804751384590347
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 2346.7025009136732,
+          "mean_ms": 2.346033019316423
+        },
+        "apply": {
+          "calls_s": 7039.795034720373,
+          "mean_ms": 0.4475546818731798
+        },
+        "raft_reclaim": {
+          "calls_s": 0.9261346728367348,
+          "mean_ms": 45.11959732321905
+        },
+        "archive_upload": {
+          "calls_s": 6.1331962536963225,
+          "mean_ms": 209.6734008085627
+        }
+      },
+      "archive_mib_s": 94.58560756800088,
+      "s3_by_method_s": {
+        "get": 10.313324648001394,
+        "head": 6.7081962536963236,
+        "put": 13.02156099268718,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 13.02156099268718,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 2.0,
+      "pending_mib": {
+        "1": {
+          "begin": 6.996619472579023,
+          "end": 19.267178465992806,
+          "peak": 29.92978286743164
+        },
+        "2": {
+          "begin": 7.112438206615607,
+          "end": 10.495981201809462,
+          "peak": 37.710927963256836
+        },
+        "3": {
+          "begin": 4.382502968738614,
+          "end": 3.7107544597425774,
+          "peak": 38.126888275146484
+        },
+        "4": {
+          "begin": 7.267461712781645,
+          "end": 5.064223539306024,
+          "peak": 39.866830825805664
+        }
+      },
+      "net_host_rx_mib_s": 243.505402549915,
+      "net_host_tx_mib_s": 277.0225952738896,
+      "acks_per_replica_sync": 16.294522746840475,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1992.8665823688566
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 994.5136333953105
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 796.0440869558679
+        }
+      },
+      "acks_per_replica_sync_approx": 16.294522746840475,
+      "acks_per_proposal_approx": 14.73809525772193,
+      "peak_region_pending_mib": 39.866830825805664
+    },
+    "region_tps": [
+      9253.5,
+      9293.825,
+      6912.525,
+      9126.075
+    ],
+    "max_start_lag_ms": 1.956,
+    "point": "as294001",
+    "variant": "A",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 1
+  },
+  {
+    "mode": "direct",
+    "seconds": 40,
+    "session_counts": {
+      "writer_lease_expired": 0,
+      "writer_renewal": 305,
+      "writer_renewal_streams": 11261
+    },
+    "acks": 1350425,
+    "in_window": 1350169,
+    "tps": 33754.225,
+    "failures": 0,
+    "p999_ms": 61.647,
+    "mean_ms": 7.582675725049521,
+    "phase": "measure",
+    "label": "as294001-1-direct-measure",
+    "keepers": 3,
+    "regions": 4,
+    "computes": 4,
+    "databases": 256,
+    "resources": {
+      "covered_s": [
+        0,
+        26
+      ],
+      "keeper_cores": 17.994887456944518,
+      "compute_cores": 10.551625770963499,
+      "write_iops": 19443.175524844573,
+      "write_mib_s": 416.98557756783873,
+      "mean_queue_per_disk": 0.8282086843680113,
+      "keeper_cpu_ms_per_success_approx": 0.5331151124620553,
+      "keeper_peak_sum_rss_gib": 7.4579010009765625,
+      "compute_cpu_ms_per_success_approx": 0.31260163049110146,
+      "compute_peak_sum_rss_gib": 1.95123291015625
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 6138.994364206139,
+          "mean_ms": 0.12260617463129997
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 2255.8077360856037,
+          "mean_ms": 2.459448314741835
+        },
+        "apply": {
+          "calls_s": 6767.353872525482,
+          "mean_ms": 0.46563731517140916
+        },
+        "raft_reclaim": {
+          "calls_s": 0.7597556869910267,
+          "mean_ms": 43.04903771429833
+        },
+        "archive_upload": {
+          "calls_s": 6.011509161969731,
+          "mean_ms": 202.9117128164119
+        }
+      },
+      "archive_mib_s": 90.7487074152522,
+      "s3_by_method_s": {
+        "get": 17.714786394833897,
+        "head": 6.736509161969733,
+        "put": 12.519738658950143,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 12.519738658950143,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 3.0,
+      "pending_mib": {
+        "1": {
+          "begin": 2.7971588259790416,
+          "end": 19.755550699687554,
+          "peak": 44.19011211395264
+        },
+        "2": {
+          "begin": 4.028847110225182,
+          "end": 13.197690915005701,
+          "peak": 33.81390857696533
+        },
+        "3": {
+          "begin": 1.7610041016003173,
+          "end": 12.785828648352991,
+          "peak": 26.683974266052246
+        },
+        "4": {
+          "begin": 2.83546372058603,
+          "end": 4.631662906614604,
+          "peak": 28.180094718933105
+        }
+      },
+      "net_host_rx_mib_s": 237.0377421383746,
+      "net_host_tx_mib_s": 266.526596392924,
+      "acks_per_replica_sync": 16.494993966832666,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1927.392624284415
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 972.5975581355417
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 729.958114190131
+        }
+      },
+      "acks_per_replica_sync_approx": 16.494993966832663,
+      "acks_per_proposal_approx": 14.963254385576365,
+      "peak_region_pending_mib": 44.19011211395264
+    },
+    "region_tps": [
+      8975.525,
+      8962.325,
+      6882.625,
+      8933.75
+    ],
+    "max_start_lag_ms": 1.859,
+    "point": "as294001",
+    "variant": "A",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 1
+  },
+  {
+    "mode": "direct",
+    "seconds": 40,
+    "session_counts": {
+      "writer_lease_expired": 0,
+      "writer_renewal": 317,
+      "writer_renewal_streams": 11389
+    },
+    "acks": 1492839,
+    "in_window": 1492583,
+    "tps": 37314.575,
+    "failures": 0,
+    "p999_ms": 66.957,
+    "mean_ms": 6.859066896028305,
+    "phase": "measure",
+    "label": "as294002-0-direct-measure",
+    "keepers": 3,
+    "regions": 4,
+    "computes": 4,
+    "databases": 256,
+    "resources": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "keeper_cores": 14.4778696152642,
+      "compute_cores": 9.370346538238438,
+      "write_iops": 15364.327388498186,
+      "write_mib_s": 471.8895362868905,
+      "mean_queue_per_disk": 6.760218519349893,
+      "keeper_cpu_ms_per_success_approx": 0.38799502916123796,
+      "keeper_peak_sum_rss_gib": 8.15460205078125,
+      "compute_cpu_ms_per_success_approx": 0.2511176005150384,
+      "compute_peak_sum_rss_gib": 1.9713897705078125
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 4584.731032868685,
+          "mean_ms": 0.16463334569619156
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 2480.6101351581233,
+          "mean_ms": 3.0335722556411473
+        },
+        "apply": {
+          "calls_s": 7442.0427864524845,
+          "mean_ms": 0.4461332621283525
+        },
+        "raft_reclaim": {
+          "calls_s": 0.9,
+          "mean_ms": 43.725913000000006
+        },
+        "archive_upload": {
+          "calls_s": 6.604085753427012,
+          "mean_ms": 229.803629203219
+        }
+      },
+      "archive_mib_s": 98.49953407293617,
+      "s3_by_method_s": {
+        "get": 7.0874739961849,
+        "head": 6.937122944748832,
+        "put": 13.474957101209043,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 13.474957101209043,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 1.7146607055661143,
+      "pending_mib": {
+        "1": {
+          "begin": 9.18998742062802,
+          "end": 23.505331018766444,
+          "peak": 34.20319366455078
+        },
+        "2": {
+          "begin": 6.245699549511121,
+          "end": 25.086776957611093,
+          "peak": 38.54328918457031
+        },
+        "3": {
+          "begin": 6.350323883921213,
+          "end": 4.984771063113345,
+          "peak": 43.0794792175293
+        },
+        "4": {
+          "begin": 9.373483292122936,
+          "end": 32.97537272378708,
+          "peak": 36.41327476501465
+        }
+      },
+      "net_host_rx_mib_s": 237.98553799344228,
+      "net_host_tx_mib_s": 265.2271965330932,
+      "acks_per_replica_sync": 24.416639536203355,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 2080.2592221327923
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1031.8025985567713
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 827.9195422278833
+        }
+      },
+      "acks_per_replica_sync_approx": 24.416639536203355,
+      "acks_per_proposal_approx": 15.042498807504641,
+      "peak_region_pending_mib": 43.0794792175293
+    },
+    "region_tps": [
+      10003.675,
+      9975.525,
+      7326.85,
+      10008.525
+    ],
+    "max_start_lag_ms": 2.294,
+    "point": "as294002",
+    "variant": "B",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 1
+  },
+  {
+    "mode": "direct",
+    "seconds": 40,
+    "session_counts": {
+      "writer_lease_expired": 0,
+      "writer_renewal": 308,
+      "writer_renewal_streams": 11264
+    },
+    "acks": 1503540,
+    "in_window": 1503284,
+    "tps": 37582.1,
+    "failures": 0,
+    "p999_ms": 60.106,
+    "mean_ms": 6.810189199489206,
+    "phase": "measure",
+    "label": "as294002-1-direct-measure",
+    "keepers": 3,
+    "regions": 4,
+    "computes": 4,
+    "databases": 256,
+    "resources": {
+      "covered_s": [
+        0,
+        31
+      ],
+      "keeper_cores": 15.019176532139795,
+      "compute_cores": 9.87007115314505,
+      "write_iops": 15008.842264486897,
+      "write_mib_s": 408.93425115245964,
+      "mean_queue_per_disk": 1.096021505376344,
+      "keeper_cpu_ms_per_success_approx": 0.3996364368180542,
+      "keeper_peak_sum_rss_gib": 8.495155334472656,
+      "compute_cpu_ms_per_success_approx": 0.26262691954800427,
+      "compute_peak_sum_rss_gib": 1.9640235900878906
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 4603.4469191868575,
+          "mean_ms": 0.1458188197426238
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 2441.2410052630357,
+          "mean_ms": 2.9987505050770027
+        },
+        "apply": {
+          "calls_s": 7323.657501143794,
+          "mean_ms": 0.4606217747433593
+        },
+        "raft_reclaim": {
+          "calls_s": 0.9,
+          "mean_ms": 41.17919394444445
+        },
+        "archive_upload": {
+          "calls_s": 6.662390382980246,
+          "mean_ms": 198.1840525977958
+        }
+      },
+      "archive_mib_s": 97.96606218979416,
+      "s3_by_method_s": {
+        "get": 11.206273380898503,
+        "head": 7.0987454165609964,
+        "put": 13.650016349930997,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 13.650016349930997,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 1.606022371470003,
+      "pending_mib": {
+        "1": {
+          "begin": 9.838712235241665,
+          "end": 18.386859909971697,
+          "peak": 37.91231155395508
+        },
+        "2": {
+          "begin": 10.14410860847754,
+          "end": 6.470724661581265,
+          "peak": 35.23585796356201
+        },
+        "3": {
+          "begin": 7.179455897621868,
+          "end": 5.267207810553003,
+          "peak": 28.10883903503418
+        },
+        "4": {
+          "begin": 10.077523849699263,
+          "end": 9.398497928875587,
+          "peak": 37.33596611022949
+        }
+      },
+      "net_host_rx_mib_s": 232.24349070908502,
+      "net_host_tx_mib_s": 260.5766041753348,
+      "acks_per_replica_sync": 24.49171283589282,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 2041.4259848238835
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1021.981708475384
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 855.2347942924989
+        }
+      },
+      "acks_per_replica_sync_approx": 24.491712835892816,
+      "acks_per_proposal_approx": 15.394670136613836,
+      "peak_region_pending_mib": 37.91231155395508
+    },
+    "region_tps": [
+      9994.175,
+      9974.275,
+      7610.675,
+      10002.975
+    ],
+    "max_start_lag_ms": 2.297,
+    "point": "as294002",
+    "variant": "B",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 1
+  },
+  {
+    "mode": "direct",
+    "seconds": 40,
+    "session_counts": {
+      "commit_rpc": 30175,
+      "commit_rpc_items": 965421,
+      "writer_lease_expired": 0,
+      "writer_renewal": 263,
+      "writer_renewal_streams": 11263
+    },
+    "acks": 936159,
+    "in_window": 935903,
+    "tps": 23397.575,
+    "failures": 0,
+    "p999_ms": 57.242,
+    "mean_ms": 10.938650810385843,
+    "phase": "measure",
+    "label": "as294003-0-direct-measure",
+    "keepers": 3,
+    "regions": 4,
+    "computes": 4,
+    "databases": 256,
+    "resources": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "keeper_cores": 8.511717583375859,
+      "compute_cores": 6.1710097216642,
+      "write_iops": 16890.11969308555,
+      "write_mib_s": 346.395573380962,
+      "mean_queue_per_disk": 0.6040697664817174,
+      "keeper_cpu_ms_per_success_approx": 0.3637863147516723,
+      "keeper_peak_sum_rss_gib": 4.264427185058594,
+      "compute_cpu_ms_per_success_approx": 0.26374569679397114,
+      "compute_peak_sum_rss_gib": 1.9006576538085938
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 5369.730717966837,
+          "mean_ms": 0.12048910316612958
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 2211.3255465826014,
+          "mean_ms": 1.8575833696583575
+        },
+        "apply": {
+          "calls_s": 6634.0362623403,
+          "mean_ms": 0.2910221469882156
+        },
+        "raft_reclaim": {
+          "calls_s": 0.8160767798666072,
+          "mean_ms": 35.23348074367919
+        },
+        "archive_upload": {
+          "calls_s": 4.085547306102611,
+          "mean_ms": 217.21379849963597
+        }
+      },
+      "archive_mib_s": 65.50346750153966,
+      "s3_by_method_s": {
+        "get": 4.310547306102611,
+        "head": 4.28554730610261,
+        "put": 8.369585073201044,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 8.369585073201044,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 1.0,
+      "pending_mib": {
+        "1": {
+          "begin": 0.42415083878771803,
+          "end": 14.450049749631003,
+          "peak": 39.02341175079346
+        },
+        "2": {
+          "begin": 0.4901110625692244,
+          "end": 10.014962811295531,
+          "peak": 37.03538227081299
+        },
+        "3": {
+          "begin": 0.5020528390214957,
+          "end": 5.134137703687395,
+          "peak": 19.068448066711426
+        },
+        "4": {
+          "begin": 0.4256723611213233,
+          "end": 14.883829008130617,
+          "peak": 41.456313133239746
+        }
+      },
+      "net_host_rx_mib_s": 164.29087475165724,
+      "net_host_tx_mib_s": 180.66827564206906,
+      "acks_per_replica_sync": 13.07192644970796,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1441.7984173207801
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 710.203994192339
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 468.1362885484672
+        }
+      },
+      "acks_per_replica_sync_approx": 13.07192644970796,
+      "acks_per_proposal_approx": 10.580791704848155,
+      "peak_region_pending_mib": 41.456313133239746
+    },
+    "region_tps": [
+      6265.6,
+      6273.525,
+      4304.025,
+      6554.425
+    ],
+    "max_start_lag_ms": 2.11,
+    "point": "as294003",
+    "variant": "C",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 31.994067937033968
+  },
+  {
+    "mode": "direct",
+    "seconds": 40,
+    "session_counts": {
+      "commit_rpc": 28602,
+      "commit_rpc_items": 915092,
+      "writer_lease_expired": 0,
+      "writer_renewal": 239,
+      "writer_renewal_streams": 11457
+    },
+    "acks": 887380,
+    "in_window": 887124,
+    "tps": 22178.1,
+    "failures": 0,
+    "p999_ms": 66.075,
+    "mean_ms": 11.54063702134373,
+    "phase": "measure",
+    "label": "as294003-1-direct-measure",
+    "keepers": 3,
+    "regions": 4,
+    "computes": 4,
+    "databases": 256,
+    "resources": {
+      "covered_s": [
+        0,
+        32
+      ],
+      "keeper_cores": 9.098153537023636,
+      "compute_cores": 5.75485176300819,
+      "write_iops": 15890.468373268843,
+      "write_mib_s": 419.6163105259184,
+      "mean_queue_per_disk": 8.935690434016287,
+      "keeper_cpu_ms_per_success_approx": 0.41023142365773607,
+      "keeper_peak_sum_rss_gib": 5.905872344970703,
+      "compute_cpu_ms_per_success_approx": 0.259483533891911,
+      "compute_peak_sum_rss_gib": 2.0074615478515625
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 4937.0829214327405,
+          "mean_ms": 0.170815268329576
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 2089.46773118302,
+          "mean_ms": 2.0128477714803075
+        },
+        "apply": {
+          "calls_s": 6266.967446822886,
+          "mean_ms": 0.31802306694178595
+        },
+        "raft_reclaim": {
+          "calls_s": 0.825,
+          "mean_ms": 29.047257030303033
+        },
+        "archive_upload": {
+          "calls_s": 4.293396904635047,
+          "mean_ms": 191.93956620879487
+        }
+      },
+      "archive_mib_s": 58.888322248374905,
+      "s3_by_method_s": {
+        "get": 5.418396904635047,
+        "head": 4.518396904635048,
+        "put": 8.745314906052961,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 8.745314906052961,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 1.0,
+      "pending_mib": {
+        "1": {
+          "begin": 1.5325919400268766,
+          "end": 12.384151327802845,
+          "peak": 20.700854301452637
+        },
+        "2": {
+          "begin": 2.2429254041714324,
+          "end": 14.580567748787882,
+          "peak": 20.91286849975586
+        },
+        "3": {
+          "begin": 1.5234496613311128,
+          "end": 3.300641489586761,
+          "peak": 9.471933364868164
+        },
+        "4": {
+          "begin": 1.4803307961903476,
+          "end": 10.850582788657986,
+          "peak": 25.72295570373535
+        }
+      },
+      "net_host_rx_mib_s": 139.52701117079704,
+      "net_host_tx_mib_s": 156.14602665705607,
+      "acks_per_replica_sync": 13.476439642357022,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1309.2718747804429
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 606.1026401291681
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 440.1583750253851
+        }
+      },
+      "acks_per_replica_sync_approx": 13.476439642357018,
+      "acks_per_proposal_approx": 10.614234270774379,
+      "peak_region_pending_mib": 25.72295570373535
+    },
+    "region_tps": [
+      6166.275,
+      5996.575,
+      3938.425,
+      6076.825
+    ],
+    "max_start_lag_ms": 2.194,
+    "point": "as294003",
+    "variant": "C",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 31.99398643451507
+  },
+  {
+    "mode": "direct",
+    "seconds": 40,
+    "session_counts": {
+      "writer_lease_expired": 0,
+      "writer_renewal": 390,
+      "writer_renewal_streams": 11076
+    },
+    "acks": 1461651,
+    "in_window": 1461395,
+    "tps": 36534.875,
+    "failures": 0,
+    "p999_ms": 93.34,
+    "mean_ms": 7.005982079853536,
+    "phase": "measure",
+    "label": "as294004-0-direct-measure",
+    "keepers": 3,
+    "regions": 4,
+    "computes": 4,
+    "databases": 256,
+    "resources": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "keeper_cores": 14.297983454990703,
+      "compute_cores": 9.239012565458962,
+      "write_iops": 15448.696135285496,
+      "write_mib_s": 516.5558975037187,
+      "mean_queue_per_disk": 7.1000250000000005,
+      "keeper_cpu_ms_per_success_approx": 0.3913516456533847,
+      "keeper_peak_sum_rss_gib": 7.787960052490234,
+      "compute_cpu_ms_per_success_approx": 0.25288200836759295,
+      "compute_peak_sum_rss_gib": 1.9214706420898438
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 4461.002929348945,
+          "mean_ms": 0.19103644247453402
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 2412.4133884043245,
+          "mean_ms": 3.1110856636775464
+        },
+        "apply": {
+          "calls_s": 7237.362258269148,
+          "mean_ms": 0.4396795840609132
+        },
+        "raft_reclaim": {
+          "calls_s": 0.8803384706628797,
+          "mean_ms": 49.09543532056472
+        },
+        "archive_upload": {
+          "calls_s": 6.771734710252855,
+          "mean_ms": 199.25033802011316
+        }
+      },
+      "archive_mib_s": 100.05258271084968,
+      "s3_by_method_s": {
+        "get": 7.348883834040298,
+        "head": 6.9988838340402975,
+        "put": 13.783167046398432,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 13.783167046398432,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 1.0,
+      "pending_mib": {
+        "1": {
+          "begin": 8.504779268617948,
+          "end": 13.854657518096872,
+          "peak": 41.364502906799316
+        },
+        "2": {
+          "begin": 8.545765772742046,
+          "end": 5.943249111647199,
+          "peak": 36.659146308898926
+        },
+        "3": {
+          "begin": 5.866004210113656,
+          "end": 11.205292006000116,
+          "peak": 33.62989616394043
+        },
+        "4": {
+          "begin": 8.604106418675194,
+          "end": 10.376728326034478,
+          "peak": 42.45896244049072
+        }
+      },
+      "net_host_rx_mib_s": 244.1514709209092,
+      "net_host_tx_mib_s": 264.56903260382825,
+      "acks_per_replica_sync": 24.56950303235871,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 2095.280883780853
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1050.5338815211257
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 856.2885431320083
+        }
+      },
+      "acks_per_replica_sync_approx": 24.56950303235871,
+      "acks_per_proposal_approx": 15.144533343916551,
+      "peak_region_pending_mib": 42.45896244049072
+    },
+    "region_tps": [
+      9699.425,
+      9736.075,
+      7351.625,
+      9747.75
+    ],
+    "max_start_lag_ms": 2.119,
+    "point": "as294004",
+    "variant": "B",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 1
+  },
+  {
+    "mode": "direct",
+    "seconds": 40,
+    "session_counts": {
+      "writer_lease_expired": 0,
+      "writer_renewal": 308,
+      "writer_renewal_streams": 11348
+    },
+    "acks": 1486433,
+    "in_window": 1486177,
+    "tps": 37154.425,
+    "failures": 0,
+    "p999_ms": 59.615,
+    "mean_ms": 6.905246683167018,
+    "phase": "measure",
+    "label": "as294004-1-direct-measure",
+    "keepers": 3,
+    "regions": 4,
+    "computes": 4,
+    "databases": 256,
+    "resources": {
+      "covered_s": [
+        0,
+        34
+      ],
+      "keeper_cores": 15.105244266668205,
+      "compute_cores": 9.616387149026096,
+      "write_iops": 15117.149138008846,
+      "write_mib_s": 396.70618078945313,
+      "mean_queue_per_disk": 0.9043031722260457,
+      "keeper_cpu_ms_per_success_approx": 0.40655303551779376,
+      "keeper_peak_sum_rss_gib": 7.480915069580078,
+      "compute_cpu_ms_per_success_approx": 0.2588221227761187,
+      "compute_peak_sum_rss_gib": 1.9789772033691406
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 4624.697520140898,
+          "mean_ms": 0.1519209187483338
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 2436.313331611913,
+          "mean_ms": 3.017752209515089
+        },
+        "apply": {
+          "calls_s": 7283.483153719375,
+          "mean_ms": 0.46184321629354813
+        },
+        "raft_reclaim": {
+          "calls_s": 0.9,
+          "mean_ms": 41.931326083333325
+        },
+        "archive_upload": {
+          "calls_s": 6.869505471855189,
+          "mean_ms": 199.00793441023507
+        }
+      },
+      "archive_mib_s": 98.2995852488464,
+      "s3_by_method_s": {
+        "get": 11.728326716589812,
+        "head": 7.153326716589812,
+        "put": 14.005826841484852,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 14.005826841484852,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 1.0,
+      "pending_mib": {
+        "1": {
+          "begin": 8.8070584546068,
+          "end": 3.2058986730253114,
+          "peak": 35.908562660217285
+        },
+        "2": {
+          "begin": 8.949389054056297,
+          "end": 3.5016149542876054,
+          "peak": 29.432251930236816
+        },
+        "3": {
+          "begin": 6.092695374334496,
+          "end": 17.34416611058282,
+          "peak": 28.756467819213867
+        },
+        "4": {
+          "begin": 9.060815873746385,
+          "end": 12.879910470043225,
+          "peak": 32.766268730163574
+        }
+      },
+      "net_host_rx_mib_s": 227.77903920123353,
+      "net_host_tx_mib_s": 257.9052228410263,
+      "acks_per_replica_sync": 24.101743846936852,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 2040.8140270679414
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1038.4092877164444
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 852.7600951694703
+        }
+      },
+      "acks_per_replica_sync_approx": 24.101743846936856,
+      "acks_per_proposal_approx": 15.250265439141156,
+      "peak_region_pending_mib": 35.908562660217285
+    },
+    "region_tps": [
+      9894.8,
+      9960.1,
+      7445.425,
+      9854.1
+    ],
+    "max_start_lag_ms": 1.901,
+    "point": "as294004",
+    "variant": "B",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 1
+  },
+  {
+    "mode": "direct",
+    "seconds": 40,
+    "session_counts": {
+      "commit_rpc": 29847,
+      "commit_rpc_items": 954857,
+      "writer_lease_expired": 0,
+      "writer_renewal": 304,
+      "writer_renewal_streams": 11197
+    },
+    "acks": 926032,
+    "in_window": 925776,
+    "tps": 23144.4,
+    "failures": 0,
+    "p999_ms": 57.415,
+    "mean_ms": 11.05880250034556,
+    "phase": "measure",
+    "label": "as294005-0-direct-measure",
+    "keepers": 3,
+    "regions": 4,
+    "computes": 4,
+    "databases": 256,
+    "resources": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "keeper_cores": 8.58468913087611,
+      "compute_cores": 5.919114980758332,
+      "write_iops": 16987.1852737993,
+      "write_mib_s": 347.159675078094,
+      "mean_queue_per_disk": 0.5827307787855466,
+      "keeper_cpu_ms_per_success_approx": 0.37091862959835253,
+      "keeper_peak_sum_rss_gib": 4.174060821533203,
+      "compute_cpu_ms_per_success_approx": 0.25574717775178146,
+      "compute_peak_sum_rss_gib": 1.8044166564941406
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 5395.332442020505,
+          "mean_ms": 0.12187567568116307
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 2186.3397545307403,
+          "mean_ms": 1.8927172932584284
+        },
+        "apply": {
+          "calls_s": 6559.065747246312,
+          "mean_ms": 0.3073546741317017
+        },
+        "raft_reclaim": {
+          "calls_s": 0.7746412793640909,
+          "mean_ms": 36.37093611683609
+        },
+        "archive_upload": {
+          "calls_s": 3.9901200276443634,
+          "mean_ms": 241.1379391623831
+        }
+      },
+      "archive_mib_s": 65.52657968246967,
+      "s3_by_method_s": {
+        "get": 4.265120027644363,
+        "head": 4.240120027644363,
+        "put": 8.303081136571878,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 8.303081136571878,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 1.0,
+      "pending_mib": {
+        "1": {
+          "begin": 3.424376038704269,
+          "end": 11.649700749232363,
+          "peak": 35.40815353393555
+        },
+        "2": {
+          "begin": 3.5881304008673767,
+          "end": 12.832617753527833,
+          "peak": 23.289657592773438
+        },
+        "3": {
+          "begin": 4.404089932077476,
+          "end": 11.322626298103136,
+          "peak": 15.955467224121094
+        },
+        "4": {
+          "begin": 3.403295616810324,
+          "end": 15.258193243311183,
+          "peak": 36.93974304199219
+        }
+      },
+      "net_host_rx_mib_s": 164.87436421616002,
+      "net_host_tx_mib_s": 180.66817034855484,
+      "acks_per_replica_sync": 12.869123588980898,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1456.2973691100283
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 710.4394775811193
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 454.3263406076393
+        }
+      },
+      "acks_per_replica_sync_approx": 12.8691235889809,
+      "acks_per_proposal_approx": 10.585911888597362,
+      "peak_region_pending_mib": 36.93974304199219
+    },
+    "region_tps": [
+      6437.55,
+      6243.175,
+      4265.8,
+      6197.875
+    ],
+    "max_start_lag_ms": 2.214,
+    "point": "as294005",
+    "variant": "C",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 31.99172446141991
+  },
+  {
+    "mode": "direct",
+    "seconds": 40,
+    "session_counts": {
+      "commit_rpc": 29116,
+      "commit_rpc_items": 931497,
+      "writer_lease_expired": 0,
+      "writer_renewal": 275,
+      "writer_renewal_streams": 11455
+    },
+    "acks": 903390,
+    "in_window": 903134,
+    "tps": 22578.35,
+    "failures": 0,
+    "p999_ms": 65.491,
+    "mean_ms": 11.33564986993436,
+    "phase": "measure",
+    "label": "as294005-1-direct-measure",
+    "keepers": 3,
+    "regions": 4,
+    "computes": 4,
+    "databases": 256,
+    "resources": {
+      "covered_s": [
+        0,
+        29
+      ],
+      "keeper_cores": 9.035656824622349,
+      "compute_cores": 5.889175185362938,
+      "write_iops": 16254.442663061207,
+      "write_mib_s": 421.74334831073367,
+      "mean_queue_per_disk": 9.822691600385754,
+      "keeper_cpu_ms_per_success_approx": 0.40019119309525936,
+      "keeper_peak_sum_rss_gib": 5.453300476074219,
+      "compute_cpu_ms_per_success_approx": 0.2608328414327415,
+      "compute_peak_sum_rss_gib": 10.387321472167969
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 5077.4634588546105,
+          "mean_ms": 0.16467675023135053
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 2135.467841976872,
+          "mean_ms": 1.976987837197447
+        },
+        "apply": {
+          "calls_s": 6405.527138707501,
+          "mean_ms": 0.30804114007632544
+        },
+        "raft_reclaim": {
+          "calls_s": 0.825,
+          "mean_ms": 29.653690030303032
+        },
+        "archive_upload": {
+          "calls_s": 4.384958426686694,
+          "mean_ms": 214.2228070370667
+        }
+      },
+      "archive_mib_s": 59.7928778195696,
+      "s3_by_method_s": {
+        "get": 5.464370373639017,
+        "head": 4.589370373639018,
+        "put": 8.928617747782342,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 8.928617747782342,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 1.0,
+      "pending_mib": {
+        "1": {
+          "begin": 2.981875911344005,
+          "end": 7.954347636234072,
+          "peak": 20.307315826416016
+        },
+        "2": {
+          "begin": 2.710835179676515,
+          "end": 13.809861726940852,
+          "peak": 22.76534366607666
+        },
+        "3": {
+          "begin": 2.486476249518243,
+          "end": 13.16923430775964,
+          "peak": 17.180977821350098
+        },
+        "4": {
+          "begin": 2.6540153423429986,
+          "end": 12.071866995963834,
+          "peak": 22.78188705444336
+        }
+      },
+      "net_host_rx_mib_s": 141.2236762800254,
+      "net_host_tx_mib_s": 158.28123818296007,
+      "acks_per_replica_sync": 13.340332342889942,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1306.187534765294
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 637.0117599286887
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 448.5158180888013
+        }
+      },
+      "acks_per_replica_sync_approx": 13.34033234288994,
+      "acks_per_proposal_approx": 10.573022714825097,
+      "peak_region_pending_mib": 22.78188705444336
+    },
+    "region_tps": [
+      6086.425,
+      6211.45,
+      4097.15,
+      6183.325
+    ],
+    "max_start_lag_ms": 2.117,
+    "point": "as294005",
+    "variant": "C",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 31.99261574392087
+  },
+  {
+    "mode": "direct",
+    "seconds": 40,
+    "session_counts": {
+      "writer_lease_expired": 0,
+      "writer_renewal": 307,
+      "writer_renewal_streams": 11263
+    },
+    "acks": 1383708,
+    "in_window": 1383452,
+    "tps": 34586.3,
+    "failures": 0,
+    "p999_ms": 63.932,
+    "mean_ms": 7.4025464223665685,
+    "phase": "measure",
+    "label": "as294006-0-direct-measure",
+    "keepers": 3,
+    "regions": 4,
+    "computes": 4,
+    "databases": 256,
+    "resources": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "keeper_cores": 17.709242055601795,
+      "compute_cores": 10.899386613650194,
+      "write_iops": 20258.198431271314,
+      "write_mib_s": 434.5442234462127,
+      "mean_queue_per_disk": 0.6883728039741517,
+      "keeper_cpu_ms_per_success_approx": 0.5120305454934986,
+      "keeper_peak_sum_rss_gib": 5.539710998535156,
+      "compute_cpu_ms_per_success_approx": 0.31513595306957354,
+      "compute_peak_sum_rss_gib": 1.9051742553710938
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 6376.12688065117,
+          "mean_ms": 0.12200860734144163
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 2345.734752703115,
+          "mean_ms": 2.343038612639554
+        },
+        "apply": {
+          "calls_s": 7037.31128492981,
+          "mean_ms": 0.4389713547840368
+        },
+        "raft_reclaim": {
+          "calls_s": 0.8772431438362691,
+          "mean_ms": 47.20305066668842
+        },
+        "archive_upload": {
+          "calls_s": 6.063559689406569,
+          "mean_ms": 219.01683657609888
+        }
+      },
+      "archive_mib_s": 93.3206773150909,
+      "s3_by_method_s": {
+        "get": 6.472120197895566,
+        "head": 6.4267245858412325,
+        "put": 12.390270110816148,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 12.390270110816148,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 1.8158244821733187,
+      "pending_mib": {
+        "1": {
+          "begin": 1.9809959255500682,
+          "end": 10.387250491076093,
+          "peak": 42.47969627380371
+        },
+        "2": {
+          "begin": 1.9801469446026563,
+          "end": 13.701348978657146,
+          "peak": 42.50041961669922
+        },
+        "3": {
+          "begin": 2.525562981784031,
+          "end": 12.060501627256311,
+          "peak": 34.869431495666504
+        },
+        "4": {
+          "begin": 2.0228107430620796,
+          "end": 13.398421561281733,
+          "peak": 32.54276657104492
+        }
+      },
+      "net_host_rx_mib_s": 244.5548384005204,
+      "net_host_tx_mib_s": 274.413982710056,
+      "acks_per_replica_sync": 16.27302937067706,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1962.865758419582
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 976.9453871053947
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 793.0159470786593
+        }
+      },
+      "acks_per_replica_sync_approx": 16.27302937067706,
+      "acks_per_proposal_approx": 14.744335419912403,
+      "peak_region_pending_mib": 42.50041961669922
+    },
+    "region_tps": [
+      9253.575,
+      9240.15,
+      6931.6,
+      9160.975
+    ],
+    "max_start_lag_ms": 1.656,
+    "point": "as294006",
+    "variant": "A",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 1
+  },
+  {
+    "mode": "direct",
+    "seconds": 40,
+    "session_counts": {
+      "writer_lease_expired": 0,
+      "writer_renewal": 307,
+      "writer_renewal_streams": 11200
+    },
+    "acks": 1361500,
+    "in_window": 1361244,
+    "tps": 34031.1,
+    "failures": 0,
+    "p999_ms": 62.285,
+    "mean_ms": 7.522004088872567,
+    "phase": "measure",
+    "label": "as294006-1-direct-measure",
+    "keepers": 3,
+    "regions": 4,
+    "computes": 4,
+    "databases": 256,
+    "resources": {
+      "covered_s": [
+        0,
+        32
+      ],
+      "keeper_cores": 18.212788696469186,
+      "compute_cores": 10.771415627136742,
+      "write_iops": 19772.14244909212,
+      "write_mib_s": 450.25496332603507,
+      "mean_queue_per_disk": 1.2049466097801924,
+      "keeper_cpu_ms_per_success_approx": 0.5351807228232172,
+      "keeper_peak_sum_rss_gib": 8.277908325195312,
+      "compute_cpu_ms_per_success_approx": 0.3165168221755025,
+      "compute_peak_sum_rss_gib": 2.000255584716797
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 6175.898710441781,
+          "mean_ms": 0.13202659368806133
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 2285.391428815364,
+          "mean_ms": 2.445758648260109
+        },
+        "apply": {
+          "calls_s": 6857.130031961075,
+          "mean_ms": 0.4597492834348866
+        },
+        "raft_reclaim": {
+          "calls_s": 0.7949486726020799,
+          "mean_ms": 44.68329985641697
+        },
+        "archive_upload": {
+          "calls_s": 6.19095288190582,
+          "mean_ms": 202.54816452790868
+        }
+      },
+      "archive_mib_s": 92.95965565885783,
+      "s3_by_method_s": {
+        "get": 10.968567210332202,
+        "head": 6.642260046119011,
+        "put": 12.658212928024831,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 12.658212928024831,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 2.0,
+      "pending_mib": {
+        "1": {
+          "begin": 3.6677539500895007,
+          "end": 10.362003639508831,
+          "peak": 33.41491508483887
+        },
+        "2": {
+          "begin": 3.64639778015693,
+          "end": 10.659618062998698,
+          "peak": 34.58591175079346
+        },
+        "3": {
+          "begin": 1.721813779973184,
+          "end": 2.6141420749448665,
+          "peak": 22.440089225769043
+        },
+        "4": {
+          "begin": 3.361636274981906,
+          "end": 11.450085482581137,
+          "peak": 29.248879432678223
+        }
+      },
+      "net_host_rx_mib_s": 239.66242699669675,
+      "net_host_tx_mib_s": 270.53618332864716,
+      "acks_per_replica_sync": 16.530922022310328,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1971.2453470673736
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 999.5829913777243
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 747.5578879092154
+        }
+      },
+      "acks_per_replica_sync_approx": 16.530922022310328,
+      "acks_per_proposal_approx": 14.890709561136346,
+      "peak_region_pending_mib": 34.58591175079346
+    },
+    "region_tps": [
+      9051.025,
+      9034.825,
+      6915.575,
+      9029.675
+    ],
+    "max_start_lag_ms": 1.873,
+    "point": "as294006",
+    "variant": "A",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 1
+  },
+  {
+    "mode": "direct",
+    "seconds": 40,
+    "session_counts": {
+      "commit_rpc": 122998,
+      "commit_rpc_items": 1267123,
+      "writer_lease_expired": 0,
+      "writer_renewal": 328,
+      "writer_renewal_streams": 11390
+    },
+    "acks": 1228665,
+    "in_window": 1228409,
+    "tps": 30710.225,
+    "failures": 0,
+    "p999_ms": 64.923,
+    "mean_ms": 8.334129342009417,
+    "phase": "measure",
+    "label": "as294007-0-direct-measure",
+    "keepers": 3,
+    "regions": 4,
+    "computes": 4,
+    "databases": 256,
+    "resources": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "keeper_cores": 12.00468537857085,
+      "compute_cores": 7.375777606350584,
+      "write_iops": 19900.339712160825,
+      "write_mib_s": 511.2055602213368,
+      "mean_queue_per_disk": 6.533725,
+      "keeper_cpu_ms_per_success_approx": 0.39090190249569484,
+      "keeper_peak_sum_rss_gib": 7.753501892089844,
+      "compute_cpu_ms_per_success_approx": 0.24017334963682568,
+      "compute_peak_sum_rss_gib": 1.9776496887207031
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 6135.793706368879,
+          "mean_ms": 0.15638657363416997
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 2518.4444756808894,
+          "mean_ms": 2.1597302055649914
+        },
+        "apply": {
+          "calls_s": 7554.821664890353,
+          "mean_ms": 0.36352344450593344
+        },
+        "raft_reclaim": {
+          "calls_s": 0.825,
+          "mean_ms": 45.421405121212125
+        },
+        "archive_upload": {
+          "calls_s": 5.5019364376694675,
+          "mean_ms": 253.54781881966528
+        }
+      },
+      "archive_mib_s": 91.0117993582989,
+      "s3_by_method_s": {
+        "get": 6.007336294984292,
+        "head": 5.882336294984292,
+        "put": 11.303866232802903,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 11.303866232802903,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 2.0,
+      "pending_mib": {
+        "1": {
+          "begin": 8.102550509324796,
+          "end": 7.460992099051557,
+          "peak": 32.9349479675293
+        },
+        "2": {
+          "begin": 6.741109347300459,
+          "end": 28.577870567936976,
+          "peak": 47.00507926940918
+        },
+        "3": {
+          "begin": 3.7265041989152516,
+          "end": 9.789367991157278,
+          "peak": 42.01546382904053
+        },
+        "4": {
+          "begin": 7.951085873336413,
+          "end": 14.627226181458107,
+          "peak": 53.43483638763428
+        }
+      },
+      "net_host_rx_mib_s": 219.54835880789906,
+      "net_host_tx_mib_s": 244.47216296396218,
+      "acks_per_replica_sync": 15.015282359374222,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 2006.052924989443
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 970.2657468859773
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 664.1533024565357
+        }
+      },
+      "acks_per_replica_sync_approx": 15.01528235937422,
+      "acks_per_proposal_approx": 12.194124308298338,
+      "peak_region_pending_mib": 53.43483638763428
+    },
+    "region_tps": [
+      8350.9,
+      8222.55,
+      5863.5,
+      8273.275
+    ],
+    "max_start_lag_ms": 2.103,
+    "point": "as294007",
+    "variant": "D",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 10.301980520008456
+  },
+  {
+    "mode": "direct",
+    "seconds": 40,
+    "session_counts": {
+      "commit_rpc": 122888,
+      "commit_rpc_items": 1266431,
+      "writer_lease_expired": 0,
+      "writer_renewal": 307,
+      "writer_renewal_streams": 11263
+    },
+    "acks": 1228049,
+    "in_window": 1227793,
+    "tps": 30694.825,
+    "failures": 0,
+    "p999_ms": 59.708,
+    "mean_ms": 8.343615322352772,
+    "phase": "measure",
+    "label": "as294007-1-direct-measure",
+    "keepers": 3,
+    "regions": 4,
+    "computes": 4,
+    "databases": 256,
+    "resources": {
+      "covered_s": [
+        0,
+        29
+      ],
+      "keeper_cores": 13.018052609486897,
+      "compute_cores": 7.657073208618687,
+      "write_iops": 20110.94969276313,
+      "write_mib_s": 454.7373187665282,
+      "mean_queue_per_disk": 1.4284148901879101,
+      "keeper_cpu_ms_per_success_approx": 0.4241122928534988,
+      "keeper_peak_sum_rss_gib": 8.23812484741211,
+      "compute_cpu_ms_per_success_approx": 0.24945811577745391,
+      "compute_peak_sum_rss_gib": 2.0692901611328125
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 6320.398894464274,
+          "mean_ms": 0.12690442286569553
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 2522.960613056167,
+          "mean_ms": 2.138202603736026
+        },
+        "apply": {
+          "calls_s": 7568.401612272961,
+          "mean_ms": 0.38995285116995154
+        },
+        "raft_reclaim": {
+          "calls_s": 0.9904125075709487,
+          "mean_ms": 41.094689300134625
+        },
+        "archive_upload": {
+          "calls_s": 5.858889084472567,
+          "mean_ms": 208.4435987326487
+        }
+      },
+      "archive_mib_s": 88.33256192359815,
+      "s3_by_method_s": {
+        "get": 9.833980940363812,
+        "head": 6.333980940363813,
+        "put": 12.042790885305129,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 12.042790885305129,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 2.0,
+      "pending_mib": {
+        "1": {
+          "begin": 5.8905470839892775,
+          "end": 14.210535939047361,
+          "peak": 37.52399253845215
+        },
+        "2": {
+          "begin": 5.7889009454138325,
+          "end": 12.061676228993573,
+          "peak": 32.52781581878662
+        },
+        "3": {
+          "begin": 3.2788141994353177,
+          "end": 16.897533873399347,
+          "peak": 26.577360153198242
+        },
+        "4": {
+          "begin": 5.8687402361938075,
+          "end": 5.8526914066459135,
+          "peak": 32.585805892944336
+        }
+      },
+      "net_host_rx_mib_s": 206.74516676450148,
+      "net_host_tx_mib_s": 232.45622207573615,
+      "acks_per_replica_sync": 14.569408756882774,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1904.1792503775696
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 935.9672732945469
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 693.1559532718095
+        }
+      },
+      "acks_per_replica_sync_approx": 14.569408756882774,
+      "acks_per_proposal_approx": 12.166192702793756,
+      "peak_region_pending_mib": 37.52399253845215
+    },
+    "region_tps": [
+      8280.55,
+      8129.525,
+      6022.45,
+      8262.3
+    ],
+    "max_start_lag_ms": 1.896,
+    "point": "as294007",
+    "variant": "D",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 10.305570926371981
+  },
+  {
+    "mode": "direct",
+    "seconds": 40,
+    "session_counts": {
+      "writer_lease_expired": 0,
+      "writer_renewal": 305,
+      "writer_renewal_streams": 11198
+    },
+    "acks": 1533590,
+    "in_window": 1533334,
+    "tps": 38333.35,
+    "failures": 0,
+    "p999_ms": 57.714,
+    "mean_ms": 6.677010842532881,
+    "phase": "measure",
+    "label": "as294008-0-direct-measure",
+    "keepers": 6,
+    "regions": 4,
+    "computes": 4,
+    "databases": 256,
+    "resources": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "keeper_cores": 14.821417202912949,
+      "compute_cores": 9.536001416906618,
+      "write_iops": 16519.62967131436,
+      "write_mib_s": 425.2328418312594,
+      "mean_queue_per_disk": 0.4623319561262926,
+      "keeper_cpu_ms_per_success_approx": 0.38664549805620824,
+      "keeper_peak_sum_rss_gib": 11.149188995361328,
+      "compute_cpu_ms_per_success_approx": 0.24876514619532647,
+      "compute_peak_sum_rss_gib": 1.9039535522460938
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 4888.883613130168,
+          "mean_ms": 0.12212221705865604
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 2560.2843568601606,
+          "mean_ms": 2.9225315799372433
+        },
+        "apply": {
+          "calls_s": 7681.1018865722635,
+          "mean_ms": 0.4180272280792059
+        },
+        "raft_reclaim": {
+          "calls_s": 0.9,
+          "mean_ms": 41.428836305555556
+        },
+        "archive_upload": {
+          "calls_s": 6.994230586953568,
+          "mean_ms": 237.585210595218
+        }
+      },
+      "archive_mib_s": 104.91954159741545,
+      "s3_by_method_s": {
+        "get": 7.919230586953569,
+        "head": 7.294230586953569,
+        "put": 14.406281175789108,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 14.406281175789108,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 1.0,
+      "pending_mib": {
+        "1": {
+          "begin": 10.986688997581627,
+          "end": 20.612097234519215,
+          "peak": 36.3678035736084
+        },
+        "2": {
+          "begin": 10.511179027380855,
+          "end": 23.500454812720058,
+          "peak": 42.78990650177002
+        },
+        "3": {
+          "begin": 7.8927761282938595,
+          "end": 14.44194702279309,
+          "peak": 40.07697010040283
+        },
+        "4": {
+          "begin": 10.011337740889097,
+          "end": 8.812998499251588,
+          "peak": 38.6587495803833
+        }
+      },
+      "net_host_rx_mib_s": 249.7240143715404,
+      "net_host_tx_mib_s": 281.1407060786616,
+      "acks_per_replica_sync": 23.52276288417711,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1115.0374816794952
+        },
+        "5": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1103.222134689188
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 896.8580353807467
+        },
+        "4": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1081.6640121471885
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 0.0
+        },
+        "6": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 0.0
+        }
+      },
+      "acks_per_replica_sync_approx": 23.52276288417711,
+      "acks_per_proposal_approx": 14.972301766906321,
+      "peak_region_pending_mib": 42.78990650177002
+    },
+    "region_tps": [
+      10147.15,
+      10248.525,
+      7813.25,
+      10124.425
+    ],
+    "max_start_lag_ms": 2.18,
+    "point": "as294008",
+    "variant": "B",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 1
+  },
+  {
+    "mode": "direct",
+    "seconds": 40,
+    "session_counts": {
+      "writer_lease_expired": 0,
+      "writer_renewal": 285,
+      "writer_renewal_streams": 11327
+    },
+    "acks": 1517587,
+    "in_window": 1517331,
+    "tps": 37933.275,
+    "failures": 0,
+    "p999_ms": 60.309,
+    "mean_ms": 6.747190065544841,
+    "phase": "measure",
+    "label": "as294008-1-direct-measure",
+    "keepers": 6,
+    "regions": 4,
+    "computes": 4,
+    "databases": 256,
+    "resources": {
+      "covered_s": [
+        0,
+        30
+      ],
+      "keeper_cores": 14.558240043115214,
+      "compute_cores": 9.851291301332846,
+      "write_iops": 15650.268603622913,
+      "write_mib_s": 504.4380023777485,
+      "mean_queue_per_disk": 4.434362134084436,
+      "keeper_cpu_ms_per_success_approx": 0.3837854770808799,
+      "keeper_peak_sum_rss_gib": 12.18341064453125,
+      "compute_cpu_ms_per_success_approx": 0.25970052154296847,
+      "compute_peak_sum_rss_gib": 2.0109710693359375
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 4607.954523905522,
+          "mean_ms": 0.14931927141551918
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 2446.5360821567024,
+          "mean_ms": 2.989259113884584
+        },
+        "apply": {
+          "calls_s": 7339.114083084222,
+          "mean_ms": 0.4475683630131256
+        },
+        "raft_reclaim": {
+          "calls_s": 0.825,
+          "mean_ms": 37.86227472727273
+        },
+        "archive_upload": {
+          "calls_s": 6.57400292160491,
+          "mean_ms": 216.40556466902146
+        }
+      },
+      "archive_mib_s": 98.8531567113655,
+      "s3_by_method_s": {
+        "get": 12.552492839436582,
+        "head": 6.87749283943658,
+        "put": 13.533475596704829,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 13.533475596704829,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 1.0,
+      "pending_mib": {
+        "1": {
+          "begin": 8.493118612364597,
+          "end": 5.698092627784097,
+          "peak": 40.17792892456055
+        },
+        "2": {
+          "begin": 9.484029587087278,
+          "end": 8.645867486669365,
+          "peak": 35.08407783508301
+        },
+        "3": {
+          "begin": 6.791164005056478,
+          "end": 9.205455159699323,
+          "peak": 35.36784267425537
+        },
+        "4": {
+          "begin": 8.987129836635564,
+          "end": 9.571328616620624,
+          "peak": 35.56399345397949
+        }
+      },
+      "net_host_rx_mib_s": 237.67046175794675,
+      "net_host_tx_mib_s": 265.03580446969715,
+      "acks_per_replica_sync": 24.696386305381267,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1040.500181030517
+        },
+        "5": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1096.0990274720266
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 747.2746535250212
+        },
+        "4": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1070.2524064270551
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 0.0
+        },
+        "6": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 0.0
+        }
+      },
+      "acks_per_replica_sync_approx": 24.69638630538127,
+      "acks_per_proposal_approx": 15.504890884977494,
+      "peak_region_pending_mib": 40.17792892456055
+    },
+    "region_tps": [
+      10022.55,
+      10240.025,
+      7465.1,
+      10205.6
+    ],
+    "max_start_lag_ms": 1.996,
+    "point": "as294008",
+    "variant": "B",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 1
+  },
+  {
+    "mode": "direct",
+    "seconds": 40,
+    "session_counts": {
+      "writer_lease_expired": 0,
+      "writer_renewal": 526,
+      "writer_renewal_streams": 11262
+    },
+    "acks": 2596402,
+    "in_window": 2596147,
+    "tps": 64903.675,
+    "failures": 1,
+    "p999_ms": 39.307,
+    "mean_ms": 3.941593493226396,
+    "phase": "measure",
+    "label": "as294009-0-direct-measure",
+    "keepers": 6,
+    "regions": 8,
+    "computes": 4,
+    "databases": 256,
+    "resources": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "keeper_cores": 27.833677127256635,
+      "compute_cores": 14.591316792437164,
+      "write_iops": 41602.18200538754,
+      "write_mib_s": 863.5282447454986,
+      "mean_queue_per_disk": 0.4246880927483241,
+      "keeper_cpu_ms_per_success_approx": 0.42884593402849125,
+      "keeper_peak_sum_rss_gib": 10.476753234863281,
+      "compute_cpu_ms_per_success_approx": 0.224814955276988,
+      "compute_peak_sum_rss_gib": 2.1300506591796875
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 13452.119653155092,
+          "mean_ms": 0.1227983169520233
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 4859.960887734066,
+          "mean_ms": 2.1016024367350794
+        },
+        "apply": {
+          "calls_s": 14580.154078550448,
+          "mean_ms": 0.39505174670416504
+        },
+        "raft_reclaim": {
+          "calls_s": 2.0292238095288893,
+          "mean_ms": 43.95734596648686
+        },
+        "archive_upload": {
+          "calls_s": 9.202313479510378,
+          "mean_ms": 254.11493904328617
+        }
+      },
+      "archive_mib_s": 176.21142575108806,
+      "s3_by_method_s": {
+        "get": 12.464471888301166,
+        "head": 10.084066046633723,
+        "put": 19.225739619957153,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 19.225739619957153,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 4.1323971703169775,
+      "pending_mib": {
+        "1": {
+          "begin": 3.649551491543764,
+          "end": 5.504145803477949,
+          "peak": 32.65374755859375
+        },
+        "2": {
+          "begin": 4.787342878056666,
+          "end": 29.05102373909167,
+          "peak": 36.210747718811035
+        },
+        "3": {
+          "begin": 4.6588970920793304,
+          "end": 16.517244520486543,
+          "peak": 25.667430877685547
+        },
+        "4": {
+          "begin": 3.5907731093258053,
+          "end": 19.705501946289296,
+          "peak": 39.93030643463135
+        },
+        "5": {
+          "begin": 5.720970162733094,
+          "end": 10.877498188384763,
+          "peak": 39.23726940155029
+        },
+        "6": {
+          "begin": 6.26116582056169,
+          "end": 9.391543406559332,
+          "peak": 42.6596622467041
+        },
+        "7": {
+          "begin": 5.176631471962551,
+          "end": 12.624949763878885,
+          "peak": 27.229360580444336
+        },
+        "8": {
+          "begin": 5.933606525392214,
+          "end": 5.72884592119236,
+          "peak": 31.68294334411621
+        }
+      },
+      "net_host_rx_mib_s": 448.24545923918487,
+      "net_host_tx_mib_s": 493.50315453424116,
+      "acks_per_replica_sync": 14.47437504425795,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1773.4626378639227
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 881.7255894719133
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 742.316482667988
+        },
+        "4": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1828.854690803772
+        },
+        "5": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1051.2812460176087
+        },
+        "6": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 770.8163832183179
+        }
+      },
+      "acks_per_replica_sync_approx": 14.474375044257954,
+      "acks_per_proposal_approx": 13.354773114287559,
+      "peak_region_pending_mib": 42.6596622467041
+    },
+    "region_tps": [
+      8285.075,
+      8421.35,
+      6648.675,
+      8341.525,
+      9137.575,
+      9271.85,
+      6834.475,
+      7963.15
+    ],
+    "max_start_lag_ms": 2.097,
+    "point": "as294009",
+    "variant": "B",
+    "failed_database_requests": [
+      {
+        "database_index": 191,
+        "error": "D1 400 Bad Request {\"errors\":[{\"code\":7500,\"message\":\"execute SQL: rc=13: database or disk is full\"}],\"messages\":[],\"result\":null,\"success\":false}"
+      }
+    ],
+    "requests_per_commit_rpc": 1
+  },
+  {
+    "mode": "direct",
+    "seconds": 40,
+    "session_counts": {
+      "writer_lease_expired": 0,
+      "writer_renewal": 521,
+      "writer_renewal_streams": 11296
+    },
+    "acks": 2620434,
+    "in_window": 2620181,
+    "tps": 65504.525,
+    "failures": 3,
+    "p999_ms": 39.949,
+    "mean_ms": 3.8910830537994854,
+    "phase": "measure",
+    "label": "as294009-1-direct-measure",
+    "keepers": 6,
+    "regions": 8,
+    "computes": 4,
+    "databases": 256,
+    "resources": {
+      "covered_s": [
+        0,
+        25
+      ],
+      "keeper_cores": 27.756287237978064,
+      "compute_cores": 15.320494428274369,
+      "write_iops": 41553.99476775646,
+      "write_mib_s": 878.767342735231,
+      "mean_queue_per_disk": 0.873614277251164,
+      "keeper_cpu_ms_per_success_approx": 0.4237308374952427,
+      "keeper_peak_sum_rss_gib": 10.469989776611328,
+      "compute_cpu_ms_per_success_approx": 0.23388452062318396,
+      "compute_peak_sum_rss_gib": 2.0892715454101562
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 13430.504948056408,
+          "mean_ms": 0.1333014280944656
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 4919.139865720273,
+          "mean_ms": 2.110606525920309
+        },
+        "apply": {
+          "calls_s": 14757.297467206216,
+          "mean_ms": 0.39806930465850526
+        },
+        "raft_reclaim": {
+          "calls_s": 1.78712797966704,
+          "mean_ms": 38.7703194721436
+        },
+        "archive_upload": {
+          "calls_s": 8.982225210007316,
+          "mean_ms": 245.16849430879373
+        }
+      },
+      "archive_mib_s": 167.63385302602705,
+      "s3_by_method_s": {
+        "get": 20.986860061999604,
+        "head": 10.222398897003242,
+        "put": 18.87211136510028,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 18.87211136510028,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 4.872318409120406,
+      "pending_mib": {
+        "1": {
+          "begin": 1.0308452761001883,
+          "end": 24.348765205078596,
+          "peak": 39.469099044799805
+        },
+        "2": {
+          "begin": 1.2521102001098736,
+          "end": 10.008200478730373,
+          "peak": 35.84751033782959
+        },
+        "3": {
+          "begin": 0.5208207035541208,
+          "end": 10.381682009364285,
+          "peak": 30.472546577453613
+        },
+        "4": {
+          "begin": 1.1724604575845976,
+          "end": 16.276332991380645,
+          "peak": 28.65702247619629
+        },
+        "5": {
+          "begin": 1.2284831609907307,
+          "end": 3.333360449864408,
+          "peak": 40.076964378356934
+        },
+        "6": {
+          "begin": 1.3293179444525847,
+          "end": 6.5710567460679,
+          "peak": 30.004318237304688
+        },
+        "7": {
+          "begin": 0.4951427451791314,
+          "end": 5.409676163055498,
+          "peak": 28.270854949951172
+        },
+        "8": {
+          "begin": 0.947377609815265,
+          "end": 8.449099292803984,
+          "peak": 34.565059661865234
+        }
+      },
+      "net_host_rx_mib_s": 428.2708756427281,
+      "net_host_tx_mib_s": 468.43777786898426,
+      "acks_per_replica_sync": 14.631882848785846,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1727.3224314689878
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 878.7472931189691
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 651.5922234988241
+        },
+        "4": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1812.5742095643654
+        },
+        "5": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 916.3268117349703
+        },
+        "6": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 718.7911516549652
+        }
+      },
+      "acks_per_replica_sync_approx": 14.631882848785846,
+      "acks_per_proposal_approx": 13.316255847181257,
+      "peak_region_pending_mib": 40.076964378356934
+    },
+    "region_tps": [
+      8206.85,
+      8495.575,
+      6215.05,
+      8338.875,
+      9357.5,
+      9767.275,
+      6974.5,
+      8148.9
+    ],
+    "max_start_lag_ms": 2.084,
+    "point": "as294009",
+    "variant": "B",
+    "failed_database_requests": [
+      {
+        "database_index": 130,
+        "error": "D1 400 Bad Request {\"errors\":[{\"code\":7500,\"message\":\"execute SQL: rc=13: database or disk is full\"}],\"messages\":[],\"result\":null,\"success\":false}"
+      },
+      {
+        "database_index": 142,
+        "error": "D1 400 Bad Request {\"errors\":[{\"code\":7500,\"message\":\"execute SQL: rc=13: database or disk is full\"}],\"messages\":[],\"result\":null,\"success\":false}"
+      },
+      {
+        "database_index": 191,
+        "error": "D1 503 Service Unavailable {\"errors\":[{\"code\":7500,\"message\":\"native WAL checkpoint: rc=10: disk I/O error\"}],\"messages\":[],\"result\":null,\"success\":false}"
+      }
+    ],
+    "requests_per_commit_rpc": 1
+  },
+  {
+    "mode": "direct",
+    "seconds": 40,
+    "session_counts": {
+      "writer_lease_expired": 0,
+      "writer_renewal": 612,
+      "writer_renewal_streams": 11198
+    },
+    "acks": 2481758,
+    "in_window": 2481502,
+    "tps": 62037.55,
+    "failures": 0,
+    "p999_ms": 36.639,
+    "mean_ms": 4.125510381350639,
+    "phase": "measure",
+    "label": "as294010-0-direct-measure",
+    "keepers": 6,
+    "regions": 8,
+    "computes": 8,
+    "databases": 256,
+    "resources": {
+      "covered_s": [
+        0,
+        32
+      ],
+      "keeper_cores": 26.442258806858582,
+      "compute_cores": 15.159460518047563,
+      "write_iops": 41933.505881376565,
+      "write_mib_s": 833.8172004327644,
+      "mean_queue_per_disk": 0.3366551275771732,
+      "keeper_cpu_ms_per_success_approx": 0.4262299011946568,
+      "keeper_peak_sum_rss_gib": 9.653324127197266,
+      "compute_cpu_ms_per_success_approx": 0.24435943260247323,
+      "compute_peak_sum_rss_gib": 2.451404571533203
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 13578.721427312305,
+          "mean_ms": 0.11792500763623816
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 4800.114225115142,
+          "mean_ms": 1.8978889009334192
+        },
+        "apply": {
+          "calls_s": 14400.595912712926,
+          "mean_ms": 0.3842761946104942
+        },
+        "raft_reclaim": {
+          "calls_s": 1.8335742343809407,
+          "mean_ms": 41.74277337877527
+        },
+        "archive_upload": {
+          "calls_s": 8.622714030270936,
+          "mean_ms": 257.46527259471134
+        }
+      },
+      "archive_mib_s": 164.3511957472844,
+      "s3_by_method_s": {
+        "get": 12.524229857946091,
+        "head": 9.894662171846146,
+        "put": 18.35162119307755,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 18.35162119307755,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 6.0,
+      "pending_mib": {
+        "1": {
+          "begin": 2.0249135290369416,
+          "end": 24.111491148815247,
+          "peak": 38.654680252075195
+        },
+        "2": {
+          "begin": 2.230830793133445,
+          "end": 12.973965907252497,
+          "peak": 36.17205238342285
+        },
+        "3": {
+          "begin": 0.7322363804008195,
+          "end": 11.598317572704195,
+          "peak": 28.355462074279785
+        },
+        "4": {
+          "begin": 4.604255937126208,
+          "end": 8.137278326296517,
+          "peak": 36.10731887817383
+        },
+        "5": {
+          "begin": 5.167617703403942,
+          "end": 22.67809615482351,
+          "peak": 35.87183856964111
+        },
+        "6": {
+          "begin": 4.59096133350052,
+          "end": 13.48703579424134,
+          "peak": 32.84719753265381
+        },
+        "7": {
+          "begin": 3.0001947905612116,
+          "end": 17.744675043063943,
+          "peak": 20.449410438537598
+        },
+        "8": {
+          "begin": 5.071103601018995,
+          "end": 22.53702830842231,
+          "peak": 38.624996185302734
+        }
+      },
+      "net_host_rx_mib_s": 424.77287827562543,
+      "net_host_tx_mib_s": 463.39435022263785,
+      "acks_per_replica_sync": 13.706198407285397,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1777.9416381899737
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 903.8852837826443
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 655.8822226494316
+        },
+        "4": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1731.541780514676
+        },
+        "5": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 880.2030363713452
+        },
+        "6": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 624.5938683833062
+        }
+      },
+      "acks_per_replica_sync_approx": 13.706198407285399,
+      "acks_per_proposal_approx": 12.924182027879114,
+      "peak_region_pending_mib": 38.654680252075195
+    },
+    "region_tps": [
+      8496.3,
+      8440.075,
+      6278.35,
+      8191.4,
+      8444.4,
+      8200.025,
+      5928.25,
+      8058.75
+    ],
+    "max_start_lag_ms": 1.738,
+    "point": "as294010",
+    "variant": "B",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 1
+  },
+  {
+    "mode": "direct",
+    "seconds": 40,
+    "session_counts": {
+      "writer_lease_expired": 0,
+      "writer_renewal": 569,
+      "writer_renewal_streams": 22525
+    },
+    "acks": 2943349,
+    "in_window": 2942837,
+    "tps": 73570.925,
+    "failures": 0,
+    "p999_ms": 66.262,
+    "mean_ms": 6.9583987335514745,
+    "phase": "measure",
+    "label": "as294011-0-direct-measure",
+    "keepers": 6,
+    "regions": 8,
+    "computes": 8,
+    "databases": 512,
+    "resources": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "keeper_cores": 28.583415596541936,
+      "compute_cores": 19.458402014843223,
+      "write_iops": 29579.682680389284,
+      "write_mib_s": 814.3579576193355,
+      "mean_queue_per_disk": 2.2874709272096556,
+      "keeper_cpu_ms_per_success_approx": 0.3885151042554098,
+      "keeper_peak_sum_rss_gib": 13.81979751586914,
+      "compute_cpu_ms_per_success_approx": 0.2644849444919066,
+      "compute_peak_sum_rss_gib": 3.7454490661621094
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 9336.612368571876,
+          "mean_ms": 0.1628449065800126
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 4885.48840847549,
+          "mean_ms": 3.0838738083029873
+        },
+        "apply": {
+          "calls_s": 14611.383064799442,
+          "mean_ms": 0.4528117795075281
+        },
+        "raft_reclaim": {
+          "calls_s": 2.025,
+          "mean_ms": 48.65085643209877
+        },
+        "archive_upload": {
+          "calls_s": 13.2520759754837,
+          "mean_ms": 204.3850962608719
+        }
+      },
+      "archive_mib_s": 196.2027517342428,
+      "s3_by_method_s": {
+        "get": 18.952510529090677,
+        "head": 14.277510529090677,
+        "put": 27.73813276707507,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 27.73813276707507,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 4.0,
+      "pending_mib": {
+        "1": {
+          "begin": 2.8501935501881595,
+          "end": 10.27576537656605,
+          "peak": 43.88752365112305
+        },
+        "2": {
+          "begin": 3.3061518111877177,
+          "end": 18.108087356700825,
+          "peak": 39.42570686340332
+        },
+        "3": {
+          "begin": 2.195954231164097,
+          "end": 6.4379556406067415,
+          "peak": 42.82138633728027
+        },
+        "4": {
+          "begin": 2.988016020134622,
+          "end": 20.124420079664713,
+          "peak": 41.16929340362549
+        },
+        "5": {
+          "begin": 3.0798924787221393,
+          "end": 5.693291619515218,
+          "peak": 33.43350791931152
+        },
+        "6": {
+          "begin": 3.0234340202677354,
+          "end": 14.87407690919178,
+          "peak": 34.58585166931152
+        },
+        "7": {
+          "begin": 2.211926737345642,
+          "end": 7.171399911898275,
+          "peak": 44.1015625
+        },
+        "8": {
+          "begin": 3.404601269880349,
+          "end": 2.4920667904694858,
+          "peak": 38.92080783843994
+        }
+      },
+      "net_host_rx_mib_s": 467.47591758221387,
+      "net_host_tx_mib_s": 526.1053937426302,
+      "acks_per_replica_sync": 23.639492172015718,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 2060.781821755432
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1024.4025565586371
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 867.2752812288115
+        },
+        "4": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 2039.45687873602
+        },
+        "5": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1001.7243436368399
+        },
+        "6": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 854.4691874539726
+        }
+      },
+      "acks_per_replica_sync_approx": 23.63949217201572,
+      "acks_per_proposal_approx": 15.059072675797772,
+      "peak_region_pending_mib": 44.1015625
+    },
+    "region_tps": [
+      9774.05,
+      9791.95,
+      7618.75,
+      9828.0,
+      9637.975,
+      9680.675,
+      7522.525,
+      9717.0
+    ],
+    "max_start_lag_ms": 2.454,
+    "point": "as294011",
+    "variant": "B",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 1
+  },
+  {
+    "mode": "direct",
+    "seconds": 40,
+    "session_counts": {
+      "writer_lease_expired": 0,
+      "writer_renewal": 566,
+      "writer_renewal_streams": 22332
+    },
+    "acks": 2898016,
+    "in_window": 2897504,
+    "tps": 72437.6,
+    "failures": 0,
+    "p999_ms": 62.849,
+    "mean_ms": 7.066624735336175,
+    "phase": "measure",
+    "label": "as294011-1-direct-measure",
+    "keepers": 6,
+    "regions": 8,
+    "computes": 8,
+    "databases": 512,
+    "resources": {
+      "covered_s": [
+        0,
+        30
+      ],
+      "keeper_cores": 29.825082229970274,
+      "compute_cores": 19.87930377110428,
+      "write_iops": 28919.354045705,
+      "write_mib_s": 799.0654247559607,
+      "mean_queue_per_disk": 2.423977777777778,
+      "keeper_cpu_ms_per_success_approx": 0.41173482045195137,
+      "keeper_peak_sum_rss_gib": 16.62997817993164,
+      "compute_cpu_ms_per_success_approx": 0.27443349546512136,
+      "compute_peak_sum_rss_gib": 3.9251556396484375
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 8855.4444059213,
+          "mean_ms": 0.15577368426300633
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 4655.488367267662,
+          "mean_ms": 3.1276806742324808
+        },
+        "apply": {
+          "calls_s": 13961.731437060236,
+          "mean_ms": 0.4809103186638056
+        },
+        "raft_reclaim": {
+          "calls_s": 1.6669505577765258,
+          "mean_ms": 42.09445887784144
+        },
+        "archive_upload": {
+          "calls_s": 13.060102460614289,
+          "mean_ms": 212.1872878432275
+        }
+      },
+      "archive_mib_s": 186.24645904907499,
+      "s3_by_method_s": {
+        "get": 32.280468042391576,
+        "head": 14.548236155245473,
+        "put": 27.112425248957965,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 27.112425248957965,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 6.0,
+      "pending_mib": {
+        "1": {
+          "begin": 8.064542660487907,
+          "end": 9.84571160785337,
+          "peak": 38.24636936187744
+        },
+        "2": {
+          "begin": 7.626299431194993,
+          "end": 13.839376613107662,
+          "peak": 34.99985980987549
+        },
+        "3": {
+          "begin": 5.721153138160075,
+          "end": 7.292718939468756,
+          "peak": 23.05628204345703
+        },
+        "4": {
+          "begin": 7.810139711485937,
+          "end": 14.307843726301687,
+          "peak": 33.894652366638184
+        },
+        "5": {
+          "begin": 5.048835772931363,
+          "end": 7.067610253834188,
+          "peak": 34.283348083496094
+        },
+        "6": {
+          "begin": 4.567124560938619,
+          "end": 6.815068173147118,
+          "peak": 29.624926567077637
+        },
+        "7": {
+          "begin": 5.517795151153656,
+          "end": 15.629348003120601,
+          "peak": 33.93186950683594
+        },
+        "8": {
+          "begin": 5.0465412188196765,
+          "end": 9.25742429670224,
+          "peak": 37.025620460510254
+        }
+      },
+      "net_host_rx_mib_s": 436.7020965481177,
+      "net_host_tx_mib_s": 493.32069066111,
+      "acks_per_replica_sync": 24.540021938897972,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1957.1551848504705
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 965.8103621619493
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 773.4175179203851
+        },
+        "4": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1954.7945825092065
+        },
+        "5": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 971.9916827900834
+        },
+        "6": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 826.6890317309037
+        }
+      },
+      "acks_per_replica_sync_approx": 24.540021938897972,
+      "acks_per_proposal_approx": 15.559613575517131,
+      "peak_region_pending_mib": 38.24636936187744
+    },
+    "region_tps": [
+      9421.175,
+      9398.775,
+      8079.95,
+      9480.975,
+      9426.975,
+      9456.55,
+      7756.575,
+      9416.625
+    ],
+    "max_start_lag_ms": 2.355,
+    "point": "as294011",
+    "variant": "B",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 1
+  },
+  {
+    "mode": "direct",
+    "seconds": 8,
+    "session_counts": {
+      "commit_rpc": 6205,
+      "commit_rpc_items": 198396,
+      "writer_lease_expired": 0,
+      "writer_renewal": 84,
+      "writer_renewal_streams": 3072
+    },
+    "acks": 192488,
+    "in_window": 192232,
+    "tps": 24029.0,
+    "failures": 0,
+    "p999_ms": 33.022,
+    "mean_ms": 10.645798699139686,
+    "phase": "measure",
+    "label": "as294012-0-direct-measure",
+    "keepers": 3,
+    "regions": 4,
+    "computes": 4,
+    "databases": 256,
+    "resources": {
+      "covered_s": [
+        0,
+        8
+      ],
+      "keeper_cores": 7.186387792560362,
+      "compute_cores": 2.986497888548289,
+      "write_iops": 15649.58955295384,
+      "write_mib_s": 288.51935626752675,
+      "mean_queue_per_disk": 0.0,
+      "keeper_cpu_ms_per_success_approx": 0.299071446691929,
+      "keeper_peak_sum_rss_gib": 2.222553253173828,
+      "compute_cpu_ms_per_success_approx": 0.12428723161797367,
+      "compute_peak_sum_rss_gib": 1.6472740173339844
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        8
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 5080.576016670315,
+          "mean_ms": 0.10097263522853712
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 2096.434354218183,
+          "mean_ms": 1.7609490640402181
+        },
+        "apply": {
+          "calls_s": 6290.011285114833,
+          "mean_ms": 0.27054867104790276
+        },
+        "raft_reclaim": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "archive_upload": {
+          "calls_s": 2.8939456840249216,
+          "mean_ms": 354.3921653275046
+        }
+      },
+      "archive_mib_s": 59.89987968782168,
+      "s3_by_method_s": {
+        "get": 5.031401694254886,
+        "head": 4.781401694254885,
+        "put": 7.6232134801948455,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 7.6232134801948455,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 2.0,
+      "pending_mib": {
+        "1": {
+          "begin": 10.478950764516338,
+          "end": 27.490075035401247,
+          "peak": 30.532588958740234
+        },
+        "2": {
+          "begin": 11.309049834587233,
+          "end": 18.631720206267545,
+          "peak": 20.62470054626465
+        },
+        "3": {
+          "begin": 6.330431760803572,
+          "end": 17.878326157934072,
+          "peak": 20.342731475830078
+        },
+        "4": {
+          "begin": 9.46910488850904,
+          "end": 9.695565424513017,
+          "peak": 17.69764518737793
+        }
+      },
+      "net_host_rx_mib_s": 170.87081774510443,
+      "net_host_tx_mib_s": 184.85339800920337,
+      "acks_per_replica_sync": 14.188745481510196,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 269.5033232211405
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 129.1710559843131
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 80.52465829711986
+        }
+      },
+      "acks_per_replica_sync_approx": 14.188745481510196,
+      "acks_per_proposal_approx": 11.461842318912515,
+      "peak_region_pending_mib": 30.532588958740234
+    },
+    "region_tps": [
+      6536.25,
+      6540.5,
+      4616.125,
+      6336.125
+    ],
+    "max_start_lag_ms": 1.759,
+    "point": "as294012",
+    "variant": "T",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 31.973569701853343
+  },
+  {
+    "mode": "direct",
+    "seconds": 40,
+    "session_counts": {
+      "writer_lease_expired": 0,
+      "writer_renewal": 472,
+      "writer_renewal_streams": 11425
+    },
+    "acks": 2485625,
+    "in_window": 2485371,
+    "tps": 62134.275,
+    "failures": 2,
+    "p999_ms": 49.76,
+    "mean_ms": 4.117152143223535,
+    "phase": "measure",
+    "label": "as294013-0-direct-measure",
+    "keepers": 3,
+    "regions": 8,
+    "computes": 4,
+    "databases": 256,
+    "resources": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "keeper_cores": 27.078672295881205,
+      "compute_cores": 14.493633400462755,
+      "write_iops": 37314.507578548786,
+      "write_mib_s": 878.8324041176587,
+      "mean_queue_per_disk": 5.809807220363617,
+      "keeper_cpu_ms_per_success_approx": 0.4358089363057862,
+      "keeper_peak_sum_rss_gib": 9.55630111694336,
+      "compute_cpu_ms_per_success_approx": 0.2332630967443131,
+      "compute_peak_sum_rss_gib": 2.0835609436035156
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 12351.267456107362,
+          "mean_ms": 0.1628906328972056
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 4594.1907949987535,
+          "mean_ms": 2.3750462860783137
+        },
+        "apply": {
+          "calls_s": 13780.67760596616,
+          "mean_ms": 0.41928995625024584
+        },
+        "raft_reclaim": {
+          "calls_s": 1.713153982621521,
+          "mean_ms": 47.493368855075246
+        },
+        "archive_upload": {
+          "calls_s": 8.524036057371756,
+          "mean_ms": 349.8619167516622
+        }
+      },
+      "archive_mib_s": 167.0877690969922,
+      "s3_by_method_s": {
+        "get": 16.90917901801428,
+        "head": 10.018868391508287,
+        "put": 18.39261781884312,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 18.39261781884312,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 6.974161670682652,
+      "pending_mib": {
+        "1": {
+          "begin": 1.1182303059970458,
+          "end": 9.919867692885973,
+          "peak": 50.509352684020996
+        },
+        "2": {
+          "begin": 0.6714211225869426,
+          "end": 19.08967692035239,
+          "peak": 45.756163597106934
+        },
+        "3": {
+          "begin": 0.8289819909560808,
+          "end": 17.96704814261221,
+          "peak": 28.465697288513184
+        },
+        "4": {
+          "begin": 1.095792664399473,
+          "end": 11.908413565181696,
+          "peak": 47.688302993774414
+        },
+        "5": {
+          "begin": 1.4138086142166724,
+          "end": 21.154138403925273,
+          "peak": 53.58723545074463
+        },
+        "6": {
+          "begin": 0.9246544628198414,
+          "end": 33.86936692824821,
+          "peak": 41.76388740539551
+        },
+        "7": {
+          "begin": 0.5994271399692515,
+          "end": 21.58166367427085,
+          "peak": 42.02452564239502
+        },
+        "8": {
+          "begin": 1.3668382156101355,
+          "end": 26.586427909296862,
+          "peak": 55.743120193481445
+        }
+      },
+      "net_host_rx_mib_s": 431.46811287710443,
+      "net_host_tx_mib_s": 470.8903661365621,
+      "acks_per_replica_sync": 15.091797312495968,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 3519.2064663691613
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1847.2532127815862
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1317.0510847289409
+        }
+      },
+      "acks_per_replica_sync_approx": 15.09179731249597,
+      "acks_per_proposal_approx": 13.524530820017208,
+      "peak_region_pending_mib": 55.743120193481445
+    },
+    "region_tps": [
+      8030.125,
+      8119.55,
+      6097.725,
+      8036.225,
+      8913.775,
+      8947.425,
+      6221.925,
+      7767.525
+    ],
+    "max_start_lag_ms": 2.39,
+    "point": "as294013",
+    "variant": "B",
+    "failed_database_requests": [
+      {
+        "database_index": 138,
+        "error": "D1 400 Bad Request {\"errors\":[{\"code\":7500,\"message\":\"execute SQL: rc=13: database or disk is full\"}],\"messages\":[],\"result\":null,\"success\":false}"
+      },
+      {
+        "database_index": 158,
+        "error": "D1 400 Bad Request {\"errors\":[{\"code\":7500,\"message\":\"execute SQL: rc=13: database or disk is full\"}],\"messages\":[],\"result\":null,\"success\":false}"
+      }
+    ],
+    "requests_per_commit_rpc": 1
+  },
+  {
+    "mode": "direct",
+    "seconds": 40,
+    "session_counts": {
+      "writer_lease_expired": 0,
+      "writer_renewal": 390,
+      "writer_renewal_streams": 11103
+    },
+    "acks": 2575005,
+    "in_window": 2574756,
+    "tps": 64368.9,
+    "failures": 7,
+    "p999_ms": 37.016,
+    "mean_ms": 3.940258320663455,
+    "phase": "measure",
+    "label": "as294013-1-direct-measure",
+    "keepers": 3,
+    "regions": 8,
+    "computes": 4,
+    "databases": 256,
+    "resources": {
+      "covered_s": [
+        0,
+        25
+      ],
+      "keeper_cores": 27.708638903382962,
+      "compute_cores": 14.269578744364239,
+      "write_iops": 39321.788588314055,
+      "write_mib_s": 814.8793623998761,
+      "mean_queue_per_disk": 0.4801820754718781,
+      "keeper_cpu_ms_per_success_approx": 0.43046624850483634,
+      "keeper_peak_sum_rss_gib": 9.220619201660156,
+      "compute_cpu_ms_per_success_approx": 0.221684365343578,
+      "compute_peak_sum_rss_gib": 2.064434051513672
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 13209.784005752677,
+          "mean_ms": 0.13707854161888045
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 4788.682941419824,
+          "mean_ms": 2.1132658830449915
+        },
+        "apply": {
+          "calls_s": 14365.621144551998,
+          "mean_ms": 0.4131123171113725
+        },
+        "raft_reclaim": {
+          "calls_s": 1.8612070864616386,
+          "mean_ms": 41.72456092411019
+        },
+        "archive_upload": {
+          "calls_s": 8.876711097146503,
+          "mean_ms": 261.93615694757386
+        }
+      },
+      "archive_mib_s": 161.87772548082214,
+      "s3_by_method_s": {
+        "get": 26.68150074825568,
+        "head": 10.528752894662116,
+        "put": 18.941565557000576,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 18.941565557000576,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 6.352038123767834,
+      "pending_mib": {
+        "1": {
+          "begin": 4.729466173283056,
+          "end": 17.526940275325064,
+          "peak": 38.061604499816895
+        },
+        "2": {
+          "begin": 6.233338178130747,
+          "end": 10.271295257750866,
+          "peak": 30.112099647521973
+        },
+        "3": {
+          "begin": 4.83748402197417,
+          "end": 9.310781857148537,
+          "peak": 29.16512107849121
+        },
+        "4": {
+          "begin": 4.566325923912271,
+          "end": 13.219003063768659,
+          "peak": 34.642330169677734
+        },
+        "5": {
+          "begin": 8.226996878079548,
+          "end": 7.895648629404226,
+          "peak": 43.17375659942627
+        },
+        "6": {
+          "begin": 7.657012949069033,
+          "end": 12.570628016090739,
+          "peak": 35.228219985961914
+        },
+        "7": {
+          "begin": 6.092915385810349,
+          "end": 16.152008652885744,
+          "peak": 35.78505229949951
+        },
+        "8": {
+          "begin": 5.960755552925537,
+          "end": 7.370120970632043,
+          "peak": 33.47510242462158
+        }
+      },
+      "net_host_rx_mib_s": 407.3812002202496,
+      "net_host_tx_mib_s": 448.9916800842155,
+      "acks_per_replica_sync": 14.618460068378463,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 3277.7504199296654
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1797.7179799203086
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1399.6406193829116
+        }
+      },
+      "acks_per_replica_sync_approx": 14.618460068378463,
+      "acks_per_proposal_approx": 13.441879695821937,
+      "peak_region_pending_mib": 43.17375659942627
+    },
+    "region_tps": [
+      8353.825,
+      8312.275,
+      6654.25,
+      8211.3,
+      8597.75,
+      9597.7,
+      6744.225,
+      7897.575
+    ],
+    "max_start_lag_ms": 2.136,
+    "point": "as294013",
+    "variant": "B",
+    "failed_database_requests": [
+      {
+        "database_index": 138,
+        "error": "D1 503 Service Unavailable {\"errors\":[{\"code\":7500,\"message\":\"native WAL checkpoint: rc=10: disk I/O error\"}],\"messages\":[],\"result\":null,\"success\":false}"
+      },
+      {
+        "database_index": 146,
+        "error": "D1 400 Bad Request {\"errors\":[{\"code\":7500,\"message\":\"execute SQL: rc=13: database or disk is full\"}],\"messages\":[],\"result\":null,\"success\":false}"
+      },
+      {
+        "database_index": 148,
+        "error": "D1 400 Bad Request {\"errors\":[{\"code\":7500,\"message\":\"execute SQL: rc=13: database or disk is full\"}],\"messages\":[],\"result\":null,\"success\":false}"
+      },
+      {
+        "database_index": 149,
+        "error": "D1 400 Bad Request {\"errors\":[{\"code\":7500,\"message\":\"execute SQL: rc=13: database or disk is full\"}],\"messages\":[],\"result\":null,\"success\":false}"
+      },
+      {
+        "database_index": 152,
+        "error": "D1 400 Bad Request {\"errors\":[{\"code\":7500,\"message\":\"execute SQL: rc=13: database or disk is full\"}],\"messages\":[],\"result\":null,\"success\":false}"
+      },
+      {
+        "database_index": 158,
+        "error": "D1 503 Service Unavailable {\"errors\":[{\"code\":7500,\"message\":\"native WAL checkpoint: rc=10: disk I/O error\"}],\"messages\":[],\"result\":null,\"success\":false}"
+      },
+      {
+        "database_index": 159,
+        "error": "D1 400 Bad Request {\"errors\":[{\"code\":7500,\"message\":\"execute SQL: rc=13: database or disk is full\"}],\"messages\":[],\"result\":null,\"success\":false}"
+      }
+    ],
+    "requests_per_commit_rpc": 1
+  },
+  {
+    "mode": "external",
+    "seconds": 40,
+    "acks": 820074,
+    "in_window": 819948,
+    "tps": 20498.7,
+    "failures": 0,
+    "p999_ms": 43.61972212791443,
+    "mean_ms": 6.178540195702513,
+    "phase": "measure",
+    "label": "as294016-0-external-measure",
+    "keepers": 3,
+    "regions": 4,
+    "computes": 4,
+    "databases": 256,
+    "resources": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "keeper_cores": 12.969084410551933,
+      "compute_cores": 4.990937983375019,
+      "write_iops": 26954.83610599935,
+      "write_mib_s": 453.84950599167496,
+      "mean_queue_per_disk": 0.862781829090913,
+      "keeper_cpu_ms_per_success_approx": 0.6326783849976795,
+      "keeper_peak_sum_rss_gib": 4.783050537109375,
+      "compute_cpu_ms_per_success_approx": 0.24347582936357032,
+      "compute_peak_sum_rss_gib": 1.4266395568847656
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 8735.385869674155,
+          "mean_ms": 0.11410334626455979
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 3236.81455990587,
+          "mean_ms": 1.187034105845776
+        },
+        "apply": {
+          "calls_s": 9710.608541902177,
+          "mean_ms": 0.22884207929366915
+        },
+        "raft_reclaim": {
+          "calls_s": 1.2,
+          "mean_ms": 21.524883875
+        },
+        "archive_upload": {
+          "calls_s": 3.6373102824867445,
+          "mean_ms": 242.42653067355423
+        }
+      },
+      "archive_mib_s": 60.348383162629865,
+      "s3_by_method_s": {
+        "get": 3.8123102824867443,
+        "head": 3.8033023871379625,
+        "put": 7.399567765246681,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 7.399567765246681,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 1.0,
+      "pending_mib": {
+        "1": {
+          "begin": 2.9272771049671276,
+          "end": 1.906453854238015,
+          "peak": 34.887574195861816
+        },
+        "2": {
+          "begin": 3.031514974349381,
+          "end": 14.860667576565461,
+          "peak": 27.928424835205078
+        },
+        "3": {
+          "begin": 3.6043589354710215,
+          "end": 1.2437013557490966,
+          "peak": 14.160401344299316
+        },
+        "4": {
+          "begin": 3.1375046165546796,
+          "end": 14.932670247088478,
+          "peak": 38.566646575927734
+        }
+      },
+      "net_host_rx_mib_s": 168.29770324267446,
+      "net_host_tx_mib_s": 185.88871700144372,
+      "acks_per_replica_sync": 7.0398836316424696,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1352.8910347397461
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 660.1289003418956
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 400.9153914235528
+        }
+      },
+      "acks_per_replica_sync_approx": 7.0398836316424696,
+      "acks_per_proposal_approx": 6.332985600693827,
+      "peak_region_pending_mib": 38.566646575927734
+    },
+    "point": "as294016",
+    "variant": "Q",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 1
+  },
+  {
+    "mode": "external",
+    "seconds": 40,
+    "acks": 817793,
+    "in_window": 817668,
+    "tps": 20441.7,
+    "failures": 0,
+    "p999_ms": 49.21477288007736,
+    "mean_ms": 6.1954319802384195,
+    "phase": "measure",
+    "label": "as294016-1-external-measure",
+    "keepers": 3,
+    "regions": 4,
+    "computes": 4,
+    "databases": 256,
+    "resources": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "keeper_cores": 14.018590943711757,
+      "compute_cores": 5.194601511671618,
+      "write_iops": 26573.869065773488,
+      "write_mib_s": 452.92818538229915,
+      "mean_queue_per_disk": 1.3465153764386972,
+      "keeper_cpu_ms_per_success_approx": 0.6857840073825443,
+      "keeper_peak_sum_rss_gib": 6.116268157958984,
+      "compute_cpu_ms_per_success_approx": 0.25411788215616204,
+      "compute_peak_sum_rss_gib": 1.4874725341796875
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 8769.382753674683,
+          "mean_ms": 0.11465143665892408
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 3249.8721997177413,
+          "mean_ms": 1.1947679531145834
+        },
+        "apply": {
+          "calls_s": 9751.26731784741,
+          "mean_ms": 0.24763097376301102
+        },
+        "raft_reclaim": {
+          "calls_s": 1.197110916304372,
+          "mean_ms": 20.488431730275362
+        },
+        "archive_upload": {
+          "calls_s": 3.9784955236475907,
+          "mean_ms": 223.20742300120548
+        }
+      },
+      "archive_mib_s": 58.2673831041899,
+      "s3_by_method_s": {
+        "get": 11.604347433937113,
+        "head": 4.904347433937113,
+        "put": 8.661381066593822,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 8.661381066593822,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 3.0,
+      "pending_mib": {
+        "1": {
+          "begin": 0.833892275884845,
+          "end": 1.390665054579423,
+          "peak": 20.08843994140625
+        },
+        "2": {
+          "begin": 0.7534207995125939,
+          "end": 0.45397851852872284,
+          "peak": 21.549757957458496
+        },
+        "3": {
+          "begin": 0.38269296817974113,
+          "end": 2.3419467762370303,
+          "peak": 12.587614059448242
+        },
+        "4": {
+          "begin": 0.705981689478364,
+          "end": 8.923651081696095,
+          "peak": 20.205713272094727
+        }
+      },
+      "net_host_rx_mib_s": 159.10673545049502,
+      "net_host_tx_mib_s": 177.24788352842444,
+      "acks_per_replica_sync": 6.993091956706143,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1318.7141135885768
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 628.9827080728692
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 382.99850250615
+        }
+      },
+      "acks_per_replica_sync_approx": 6.993091956706144,
+      "acks_per_proposal_approx": 6.290001188900723,
+      "peak_region_pending_mib": 21.549757957458496
+    },
+    "point": "as294016",
+    "variant": "Q",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 1
+  },
+  {
+    "mode": "external",
+    "seconds": 40,
+    "acks": 1066787,
+    "in_window": 1066659,
+    "tps": 26666.475,
+    "failures": 0,
+    "p999_ms": 45.454204082489014,
+    "mean_ms": 4.734144219713492,
+    "phase": "measure",
+    "label": "as294017-0-external-measure",
+    "keepers": 3,
+    "regions": 4,
+    "computes": 4,
+    "databases": 256,
+    "resources": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "keeper_cores": 11.628664363574668,
+      "compute_cores": 5.772252251854886,
+      "write_iops": 23045.06043895483,
+      "write_mib_s": 443.2772597797215,
+      "mean_queue_per_disk": 0.930338674491644,
+      "keeper_cpu_ms_per_success_approx": 0.43607804794501964,
+      "keeper_peak_sum_rss_gib": 5.649085998535156,
+      "compute_cpu_ms_per_success_approx": 0.2164610152581054,
+      "compute_peak_sum_rss_gib": 1.4612617492675781
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 7334.32040957609,
+          "mean_ms": 0.12004467044412426
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 2627.9482999440797,
+          "mean_ms": 1.521809018108967
+        },
+        "apply": {
+          "calls_s": 7883.604999092551,
+          "mean_ms": 0.31782416404246006
+        },
+        "raft_reclaim": {
+          "calls_s": 0.9267491242788702,
+          "mean_ms": 32.20663672605998
+        },
+        "archive_upload": {
+          "calls_s": 4.661067412812785,
+          "mean_ms": 227.53981220172278
+        }
+      },
+      "archive_mib_s": 74.5583451866558,
+      "s3_by_method_s": {
+        "get": 7.699354648725415,
+        "head": 5.195080555491306,
+        "put": 9.847725798745918,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 9.847725798745918,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 2.0,
+      "pending_mib": {
+        "1": {
+          "begin": 10.441778601939038,
+          "end": 3.566414511546016,
+          "peak": 36.95471954345703
+        },
+        "2": {
+          "begin": 10.447059993634683,
+          "end": 6.925502602869759,
+          "peak": 51.6972017288208
+        },
+        "3": {
+          "begin": 10.803429134690758,
+          "end": 3.4270849849058163,
+          "peak": 20.612855911254883
+        },
+        "4": {
+          "begin": 12.029995215408524,
+          "end": 4.834482283595076,
+          "peak": 34.02008247375488
+        }
+      },
+      "net_host_rx_mib_s": 186.08846975704654,
+      "net_host_tx_mib_s": 205.24570842748508,
+      "acks_per_replica_sync": 10.90754433028974,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1680.8725149742045
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 816.0748374074933
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 485.3864550845342
+        }
+      },
+      "acks_per_replica_sync_approx": 10.907544330289738,
+      "acks_per_proposal_approx": 10.147260127060886,
+      "peak_region_pending_mib": 51.6972017288208
+    },
+    "point": "as294017",
+    "variant": "P",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 1
+  },
+  {
+    "mode": "external",
+    "seconds": 40,
+    "acks": 1071455,
+    "in_window": 1071328,
+    "tps": 26783.2,
+    "failures": 0,
+    "p999_ms": 48.07514697313309,
+    "mean_ms": 4.713748626361555,
+    "phase": "measure",
+    "label": "as294017-1-external-measure",
+    "keepers": 3,
+    "regions": 4,
+    "computes": 4,
+    "databases": 256,
+    "resources": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "keeper_cores": 12.393436486530328,
+      "compute_cores": 5.721504686200743,
+      "write_iops": 23071.639432021977,
+      "write_mib_s": 438.9592885427177,
+      "mean_queue_per_disk": 1.2546718359410762,
+      "keeper_cpu_ms_per_success_approx": 0.46273173058224293,
+      "keeper_peak_sum_rss_gib": 6.60784912109375,
+      "compute_cpu_ms_per_success_approx": 0.21362289368711515,
+      "compute_peak_sum_rss_gib": 1.5120735168457031
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 7428.782561145735,
+          "mean_ms": 0.1220965867672527
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 2644.999102601818,
+          "mean_ms": 1.5435037269423961
+        },
+        "apply": {
+          "calls_s": 7934.837042513888,
+          "mean_ms": 0.3330614783986291
+        },
+        "raft_reclaim": {
+          "calls_s": 0.9082106259715715,
+          "mean_ms": 28.49356511450992
+        },
+        "archive_upload": {
+          "calls_s": 4.821804036014859,
+          "mean_ms": 218.1478067438698
+        }
+      },
+      "archive_mib_s": 70.45939467228996,
+      "s3_by_method_s": {
+        "get": 13.84680403601486,
+        "head": 5.696804036014859,
+        "put": 10.264016538926745,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 10.264016538926745,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 3.0,
+      "pending_mib": {
+        "1": {
+          "begin": 5.828544604928573,
+          "end": 14.770197911828486,
+          "peak": 26.384708404541016
+        },
+        "2": {
+          "begin": 5.8517696675765345,
+          "end": 13.561998931817156,
+          "peak": 31.137337684631348
+        },
+        "3": {
+          "begin": 3.71274966528084,
+          "end": 9.951419362291034,
+          "peak": 13.5482177734375
+        },
+        "4": {
+          "begin": 6.4922826706762375,
+          "end": 11.933219063668366,
+          "peak": 23.80263328552246
+        }
+      },
+      "net_host_rx_mib_s": 175.9598037992604,
+      "net_host_tx_mib_s": 193.97122273631393,
+      "acks_per_replica_sync": 10.815984899093312,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1549.2418691987068
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 798.0758115128983
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 471.0581061799935
+        }
+      },
+      "acks_per_replica_sync_approx": 10.815984899093312,
+      "acks_per_proposal_approx": 10.125976970522997,
+      "peak_region_pending_mib": 31.137337684631348
+    },
+    "point": "as294017",
+    "variant": "P",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 1
+  },
+  {
+    "mode": "direct",
+    "seconds": 40,
+    "session_counts": {
+      "writer_lease_expired": 0,
+      "writer_renewal": 587,
+      "writer_renewal_streams": 22399
+    },
+    "acks": 2939386,
+    "in_window": 2938874,
+    "tps": 73471.85,
+    "failures": 0,
+    "p999_ms": 60.03,
+    "mean_ms": 6.9671288568428915,
+    "phase": "measure",
+    "label": "as294018-0-direct-measure",
+    "keepers": 8,
+    "regions": 8,
+    "computes": 8,
+    "databases": 512,
+    "resources": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "keeper_cores": 29.99341506727321,
+      "compute_cores": 19.758445465492823,
+      "write_iops": 29886.859116920084,
+      "write_mib_s": 842.0350836774102,
+      "mean_queue_per_disk": 1.8929173342552035,
+      "keeper_cpu_ms_per_success_approx": 0.40823002370667416,
+      "keeper_peak_sum_rss_gib": 18.029144287109375,
+      "compute_cpu_ms_per_success_approx": 0.26892538387821757,
+      "compute_peak_sum_rss_gib": 4.040264129638672
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 9137.522332088969,
+          "mean_ms": 0.1415350201042744
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 4827.11405529492,
+          "mean_ms": 3.072548828024689
+        },
+        "apply": {
+          "calls_s": 14479.82226349946,
+          "mean_ms": 0.4636497536996877
+        },
+        "raft_reclaim": {
+          "calls_s": 1.7180288326200739,
+          "mean_ms": 43.44157876154767
+        },
+        "archive_upload": {
+          "calls_s": 13.211890036263082,
+          "mean_ms": 291.470637629583
+        }
+      },
+      "archive_mib_s": 198.2908267469099,
+      "s3_by_method_s": {
+        "get": 19.01853286643468,
+        "head": 14.070831434302656,
+        "put": 27.447772780497644,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 27.447772780497644,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 3.1362068263157936,
+      "pending_mib": {
+        "1": {
+          "begin": 7.361407185291682,
+          "end": 4.309409604927227,
+          "peak": 36.140092849731445
+        },
+        "2": {
+          "begin": 5.626040147898471,
+          "end": 18.62735682343809,
+          "peak": 55.48707675933838
+        },
+        "3": {
+          "begin": 5.239359961037837,
+          "end": 20.92281864761451,
+          "peak": 31.5622501373291
+        },
+        "4": {
+          "begin": 6.026994341337949,
+          "end": 7.231923734427045,
+          "peak": 37.82587814331055
+        },
+        "5": {
+          "begin": 6.692813838918638,
+          "end": 19.361361671413565,
+          "peak": 39.96002674102783
+        },
+        "6": {
+          "begin": 6.673519695586254,
+          "end": 25.011202734507563,
+          "peak": 69.63457870483398
+        },
+        "7": {
+          "begin": 4.7742052471492284,
+          "end": 3.6193034498400696,
+          "peak": 45.44282913208008
+        },
+        "8": {
+          "begin": 6.5240490581460575,
+          "end": 12.24753348916288,
+          "peak": 50.79485607147217
+        }
+      },
+      "net_host_rx_mib_s": 472.0869240317494,
+      "net_host_tx_mib_s": 532.3597081986721,
+      "acks_per_replica_sync": 24.1220258609874,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1061.1907412464348
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1005.5187804680143
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 848.0271978378296
+        },
+        "4": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1015.5104950295902
+        },
+        "5": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1055.7764128300973
+        },
+        "6": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 974.2647810176816
+        },
+        "7": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 892.3638651587355
+        },
+        "8": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1078.9807962880122
+        }
+      },
+      "acks_per_replica_sync_approx": 24.1220258609874,
+      "acks_per_proposal_approx": 15.220657551981363,
+      "peak_region_pending_mib": 69.63457870483398
+    },
+    "region_tps": [
+      9802.0,
+      9663.35,
+      7666.5,
+      9538.2,
+      9971.425,
+      9314.325,
+      7630.6,
+      9885.45
+    ],
+    "max_start_lag_ms": 2.147,
+    "point": "as294018",
+    "variant": "B",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 1
+  },
+  {
+    "mode": "direct",
+    "seconds": 40,
+    "session_counts": {
+      "writer_lease_expired": 0,
+      "writer_renewal": 564,
+      "writer_renewal_streams": 22270
+    },
+    "acks": 2946901,
+    "in_window": 2946389,
+    "tps": 73659.725,
+    "failures": 0,
+    "p999_ms": 60.728,
+    "mean_ms": 6.9493380615772296,
+    "phase": "measure",
+    "label": "as294018-1-direct-measure",
+    "keepers": 8,
+    "regions": 8,
+    "computes": 8,
+    "databases": 512,
+    "resources": {
+      "covered_s": [
+        0,
+        28
+      ],
+      "keeper_cores": 30.038713961940783,
+      "compute_cores": 20.213853753857375,
+      "write_iops": 28959.69734749943,
+      "write_mib_s": 826.2580963048885,
+      "mean_queue_per_disk": 2.829949523642659,
+      "keeper_cpu_ms_per_success_approx": 0.40780377556311515,
+      "keeper_peak_sum_rss_gib": 17.6641845703125,
+      "compute_cpu_ms_per_success_approx": 0.2744220638056601,
+      "compute_peak_sum_rss_gib": 4.082202911376953
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 9080.352881963849,
+          "mean_ms": 0.14619598400799355
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 4796.2709110699,
+          "mean_ms": 3.0759682781293947
+        },
+        "apply": {
+          "calls_s": 14388.510838975792,
+          "mean_ms": 0.480691324695297
+        },
+        "raft_reclaim": {
+          "calls_s": 1.5621394238445299,
+          "mean_ms": 39.115119247857635
+        },
+        "archive_upload": {
+          "calls_s": 12.946360503484362,
+          "mean_ms": 248.33812213179917
+        }
+      },
+      "archive_mib_s": 186.70371926030992,
+      "s3_by_method_s": {
+        "get": 29.798275369144797,
+        "head": 13.821258541123333,
+        "put": 26.743304343052422,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 26.743304343052422,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 3.0995921505558917,
+      "pending_mib": {
+        "1": {
+          "begin": 6.0535085655254735,
+          "end": 9.27760621769316,
+          "peak": 34.1449089050293
+        },
+        "2": {
+          "begin": 6.253571226273748,
+          "end": 25.86288061790858,
+          "peak": 30.681350708007812
+        },
+        "3": {
+          "begin": 4.33312432977822,
+          "end": 9.018784710014732,
+          "peak": 28.824532508850098
+        },
+        "4": {
+          "begin": 6.626814984751252,
+          "end": 11.821834703217005,
+          "peak": 31.725666999816895
+        },
+        "5": {
+          "begin": 3.8419724205381462,
+          "end": 20.23805056677643,
+          "peak": 38.32773303985596
+        },
+        "6": {
+          "begin": 6.169201707584411,
+          "end": 31.253901976436474,
+          "peak": 36.442206382751465
+        },
+        "7": {
+          "begin": 3.9573012808841432,
+          "end": 7.539359605125638,
+          "peak": 27.280137062072754
+        },
+        "8": {
+          "begin": 5.275358064269964,
+          "end": 14.796290551501468,
+          "peak": 33.999624252319336
+        }
+      },
+      "net_host_rx_mib_s": 444.5025119230151,
+      "net_host_tx_mib_s": 499.2178922870662,
+      "acks_per_replica_sync": 24.33596776166345,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1002.401315571502
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 959.0181085862162
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 751.0849650789951
+        },
+        "4": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 971.3990909910285
+        },
+        "5": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 970.0931242154097
+        },
+        "6": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1016.0409001746332
+        },
+        "7": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 779.1257762162422
+        },
+        "8": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1018.9854895783697
+        }
+      },
+      "acks_per_replica_sync_approx": 24.33596776166345,
+      "acks_per_proposal_approx": 15.357707345094232,
+      "peak_region_pending_mib": 38.32773303985596
+    },
+    "region_tps": [
+      9769.45,
+      9443.975,
+      7965.55,
+      9455.425,
+      9500.625,
+      9380.375,
+      8204.675,
+      9939.65
+    ],
+    "max_start_lag_ms": 2.023,
+    "point": "as294018",
+    "variant": "B",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 1
+  },
+  {
+    "mode": "direct",
+    "seconds": 40,
+    "session_counts": {
+      "writer_lease_expired": 0,
+      "writer_renewal": 975,
+      "writer_renewal_streams": 22621
+    },
+    "acks": 4706272,
+    "in_window": 4705760,
+    "tps": 117644.0,
+    "failures": 0,
+    "p999_ms": 59.596,
+    "mean_ms": 4.351066044843987,
+    "phase": "measure",
+    "label": "as294019-0-direct-measure",
+    "keepers": 8,
+    "regions": 16,
+    "computes": 8,
+    "databases": 512,
+    "resources": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "keeper_cores": 53.974548013857216,
+      "compute_cores": 27.395445305077182,
+      "write_iops": 77545.12398963049,
+      "write_mib_s": 1640.7991172526497,
+      "mean_queue_per_disk": 2.7015999021889643,
+      "keeper_cpu_ms_per_success_approx": 0.4587955868030432,
+      "keeper_peak_sum_rss_gib": 19.175048828125,
+      "compute_cpu_ms_per_success_approx": 0.2328673396439868,
+      "compute_peak_sum_rss_gib": 4.286174774169922
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 25706.671477380878,
+          "mean_ms": 0.1408601210987051
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 9037.32775075873,
+          "mean_ms": 2.004899402630576
+        },
+        "apply": {
+          "calls_s": 27113.123239039815,
+          "mean_ms": 0.4098007050847542
+        },
+        "raft_reclaim": {
+          "calls_s": 3.1734951244500786,
+          "mean_ms": 48.31812781987192
+        },
+        "archive_upload": {
+          "calls_s": 16.512825679577265,
+          "mean_ms": 378.8311043853198
+        }
+      },
+      "archive_mib_s": 308.97746276937124,
+      "s3_by_method_s": {
+        "get": 25.46564425267196,
+        "head": 18.65811219124413,
+        "put": 35.12357456779556,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 35.12357456779556,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 9.0,
+      "pending_mib": {
+        "1": {
+          "begin": 7.008667694560106,
+          "end": 13.369501331520475,
+          "peak": 43.44193649291992
+        },
+        "2": {
+          "begin": 5.252986124843772,
+          "end": 13.579684701180897,
+          "peak": 60.136481285095215
+        },
+        "3": {
+          "begin": 7.308722517544082,
+          "end": 15.910626853163055,
+          "peak": 37.720147132873535
+        },
+        "4": {
+          "begin": 7.062038791488524,
+          "end": 5.9929526234688115,
+          "peak": 34.862749099731445
+        },
+        "5": {
+          "begin": 4.197912777347877,
+          "end": 6.6693071542286155,
+          "peak": 26.680241584777832
+        },
+        "6": {
+          "begin": 4.321787014436471,
+          "end": 21.660019035978166,
+          "peak": 32.69194030761719
+        },
+        "7": {
+          "begin": 7.913054985715813,
+          "end": 9.114387992356548,
+          "peak": 30.014609336853027
+        },
+        "8": {
+          "begin": 3.8308006507916708,
+          "end": 22.53621332215841,
+          "peak": 36.40981674194336
+        },
+        "9": {
+          "begin": 5.648744960087683,
+          "end": 12.226164028246636,
+          "peak": 52.218069076538086
+        },
+        "10": {
+          "begin": 8.829326052183427,
+          "end": 15.080705859630712,
+          "peak": 55.876502990722656
+        },
+        "11": {
+          "begin": 5.358759832536904,
+          "end": 8.333169544620374,
+          "peak": 54.689839363098145
+        },
+        "12": {
+          "begin": 5.886849885355052,
+          "end": 12.242761933205113,
+          "peak": 46.884206771850586
+        },
+        "13": {
+          "begin": 4.846506037959012,
+          "end": 10.421512919782352,
+          "peak": 25.353598594665527
+        },
+        "14": {
+          "begin": 4.726732987879531,
+          "end": 19.334886777902295,
+          "peak": 33.986427307128906
+        },
+        "15": {
+          "begin": 8.992000674294323,
+          "end": 7.604568828594656,
+          "peak": 35.249022483825684
+        },
+        "16": {
+          "begin": 9.787762700982874,
+          "end": 13.492270876693881,
+          "peak": 29.035114288330078
+        }
+      },
+      "net_host_rx_mib_s": 779.4446168988012,
+      "net_host_tx_mib_s": 861.1367636058479,
+      "acks_per_replica_sync": 13.729198675547801,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1719.0771483515505
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1702.38652246684
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1163.1349110637548
+        },
+        "4": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1596.6117765850126
+        },
+        "5": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1683.5036019234708
+        },
+        "6": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1705.4623965228518
+        },
+        "7": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1227.278061939722
+        },
+        "8": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1561.6440919216475
+        }
+      },
+      "acks_per_replica_sync_approx": 13.729198675547801,
+      "acks_per_proposal_approx": 13.017564842674117,
+      "peak_region_pending_mib": 60.136481285095215
+    },
+    "region_tps": [
+      7964.35,
+      8087.875,
+      7926.875,
+      7954.0,
+      5488.85,
+      5501.45,
+      7757.8,
+      7891.625,
+      7877.4,
+      7933.825,
+      7954.55,
+      8018.175,
+      5788.875,
+      5793.35,
+      7795.275,
+      7909.725
+    ],
+    "max_start_lag_ms": 1.918,
+    "point": "as294019",
+    "variant": "B",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 1
+  },
+  {
+    "mode": "direct",
+    "seconds": 40,
+    "session_counts": {
+      "writer_lease_expired": 0,
+      "writer_renewal": 919,
+      "writer_renewal_streams": 22304
+    },
+    "acks": 4745967,
+    "in_window": 4745455,
+    "tps": 118636.375,
+    "failures": 0,
+    "p999_ms": 45.13,
+    "mean_ms": 4.314628176934227,
+    "phase": "measure",
+    "label": "as294019-1-direct-measure",
+    "keepers": 8,
+    "regions": 16,
+    "computes": 8,
+    "databases": 512,
+    "resources": {
+      "covered_s": [
+        0,
+        25
+      ],
+      "keeper_cores": 54.342094216696644,
+      "compute_cores": 27.729823543420217,
+      "write_iops": 77237.37407162189,
+      "write_mib_s": 1603.295845300965,
+      "mean_queue_per_disk": 2.5130908029139043,
+      "keeper_cpu_ms_per_success_approx": 0.45805592270243123,
+      "keeper_peak_sum_rss_gib": 20.646724700927734,
+      "compute_cpu_ms_per_success_approx": 0.23373795383937024,
+      "compute_peak_sum_rss_gib": 4.196765899658203
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 26354.53534589766,
+          "mean_ms": 0.1362617399195451
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 9207.937343204074,
+          "mean_ms": 1.9606045439574615
+        },
+        "apply": {
+          "calls_s": 27629.977233556645,
+          "mean_ms": 0.4112887100925901
+        },
+        "raft_reclaim": {
+          "calls_s": 3.3185673495159866,
+          "mean_ms": 40.98201632116123
+        },
+        "archive_upload": {
+          "calls_s": 16.589608124841778,
+          "mean_ms": 362.2525928217003
+        }
+      },
+      "archive_mib_s": 300.1699162712477,
+      "s3_by_method_s": {
+        "get": 41.20843072742571,
+        "head": 18.916271875954223,
+        "put": 35.07559327913616,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 35.07559327913616,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 8.673201879006745,
+      "pending_mib": {
+        "1": {
+          "begin": 6.456647853592465,
+          "end": 10.399711355841873,
+          "peak": 29.93894863128662
+        },
+        "2": {
+          "begin": 2.9657747711146856,
+          "end": 4.472308806077724,
+          "peak": 32.31362533569336
+        },
+        "3": {
+          "begin": 4.562209652547046,
+          "end": 13.818405501261328,
+          "peak": 46.47531318664551
+        },
+        "4": {
+          "begin": 4.1894525631965935,
+          "end": 4.279872555976615,
+          "peak": 36.230523109436035
+        },
+        "5": {
+          "begin": 1.4838603437890778,
+          "end": 14.784079470285024,
+          "peak": 44.53958225250244
+        },
+        "6": {
+          "begin": 3.8800384854340066,
+          "end": 17.77435806058741,
+          "peak": 34.55342483520508
+        },
+        "7": {
+          "begin": 0.4236005537584749,
+          "end": 3.432277379654378,
+          "peak": 31.75623607635498
+        },
+        "8": {
+          "begin": 0.4764560677367361,
+          "end": 16.905122909153583,
+          "peak": 32.01549530029297
+        },
+        "9": {
+          "begin": 6.443824180827544,
+          "end": 7.380059662167579,
+          "peak": 37.71324348449707
+        },
+        "10": {
+          "begin": 4.95831253406677,
+          "end": 11.258698647915471,
+          "peak": 37.964213371276855
+        },
+        "11": {
+          "begin": 2.6862381337916594,
+          "end": 12.810437061371339,
+          "peak": 36.36300086975098
+        },
+        "12": {
+          "begin": 2.74280127245513,
+          "end": 5.7088477585599025,
+          "peak": 53.40255355834961
+        },
+        "13": {
+          "begin": 1.6201472135110322,
+          "end": 4.346038763097873,
+          "peak": 25.738884925842285
+        },
+        "14": {
+          "begin": 1.6243143670053235,
+          "end": 2.272880353803907,
+          "peak": 40.74470901489258
+        },
+        "15": {
+          "begin": 2.0065718786508127,
+          "end": 14.752487143650445,
+          "peak": 32.823689460754395
+        },
+        "16": {
+          "begin": 2.1832655768950895,
+          "end": 10.058538902976792,
+          "peak": 37.25750255584717
+        }
+      },
+      "net_host_rx_mib_s": 752.9448637659661,
+      "net_host_tx_mib_s": 830.6327705984004,
+      "acks_per_replica_sync": 13.504663251647907,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1644.7496001246668
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1613.8652884231997
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1170.297614325198
+        },
+        "4": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1571.7494453755799
+        },
+        "5": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1646.12134834584
+        },
+        "6": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1578.4986813698806
+        },
+        "7": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1229.3003302851907
+        },
+        "8": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1552.2143426003536
+        }
+      },
+      "acks_per_replica_sync_approx": 13.504663251647907,
+      "acks_per_proposal_approx": 12.884142297901242,
+      "peak_region_pending_mib": 53.40255355834961
+    },
+    "region_tps": [
+      8304.65,
+      8239.075,
+      7946.6,
+      8007.725,
+      5986.35,
+      5965.675,
+      7438.325,
+      7426.225,
+      8002.075,
+      7995.375,
+      8052.125,
+      8084.75,
+      5742.2,
+      5768.75,
+      7830.125,
+      7846.35
+    ],
+    "max_start_lag_ms": 2.183,
+    "point": "as294019",
+    "variant": "B",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 1
+  },
+  {
+    "mode": "direct",
+    "seconds": 40,
+    "session_counts": {
+      "writer_lease_expired": 0,
+      "writer_renewal": 431,
+      "writer_renewal_streams": 11009
+    },
+    "acks": 2577604,
+    "in_window": 2577348,
+    "tps": 64433.7,
+    "failures": 0,
+    "p999_ms": 37.781,
+    "mean_ms": 3.972073944252104,
+    "phase": "measure",
+    "label": "as294021-0-direct-measure",
+    "keepers": 6,
+    "regions": 8,
+    "computes": 4,
+    "databases": 256,
+    "resources": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "keeper_cores": 27.724902973945603,
+      "compute_cores": 15.08184790236425,
+      "write_iops": 41026.16889520288,
+      "write_mib_s": 847.3298651242628,
+      "mean_queue_per_disk": 0.32090135511333745,
+      "keeper_cpu_ms_per_success_approx": 0.4302857506855202,
+      "keeper_peak_sum_rss_gib": 10.199851989746094,
+      "compute_cpu_ms_per_success_approx": 0.23406769908237848,
+      "compute_peak_sum_rss_gib": 2.1986465454101562
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 13111.82340797346,
+          "mean_ms": 0.12094450310920711
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 4728.278872786564,
+          "mean_ms": 2.121812502673733
+        },
+        "apply": {
+          "calls_s": 14182.51664720951,
+          "mean_ms": 0.40046251675688865
+        },
+        "raft_reclaim": {
+          "calls_s": 1.7964176866354713,
+          "mean_ms": 44.32266393314864
+        },
+        "archive_upload": {
+          "calls_s": 9.099674694576603,
+          "mean_ms": 284.23781581103793
+        }
+      },
+      "archive_mib_s": 175.58858218709685,
+      "s3_by_method_s": {
+        "get": 12.159226526386009,
+        "head": 9.8103934048623,
+        "put": 18.949753640508284,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 18.949753640508284,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 3.0,
+      "pending_mib": {
+        "1": {
+          "begin": 8.657272584777447,
+          "end": 18.604341213519945,
+          "peak": 40.824965476989746
+        },
+        "2": {
+          "begin": 9.785721827849324,
+          "end": 13.35456932946073,
+          "peak": 37.437039375305176
+        },
+        "3": {
+          "begin": 7.859932644239487,
+          "end": 7.141323578334423,
+          "peak": 20.03802490234375
+        },
+        "4": {
+          "begin": 8.921450966340498,
+          "end": 9.081770812528777,
+          "peak": 32.37370681762695
+        },
+        "5": {
+          "begin": 10.821665301267016,
+          "end": 9.726033927905519,
+          "peak": 36.06811237335205
+        },
+        "6": {
+          "begin": 11.206246846099344,
+          "end": 16.080652095963593,
+          "peak": 43.95791053771973
+        },
+        "7": {
+          "begin": 7.90877588912101,
+          "end": 15.837427887273348,
+          "peak": 32.18140506744385
+        },
+        "8": {
+          "begin": 10.279932224574063,
+          "end": 7.637110329260751,
+          "peak": 26.06286334991455
+        }
+      },
+      "net_host_rx_mib_s": 441.61854208232836,
+      "net_host_tx_mib_s": 486.5938184726518,
+      "acks_per_replica_sync": 14.742503310596087,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1754.3771406558155
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 881.7761725724347
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 762.4650585883579
+        },
+        "4": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1842.0423153114884
+        },
+        "5": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1017.3609415669837
+        },
+        "6": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 765.5216587887944
+        }
+      },
+      "acks_per_replica_sync_approx": 14.742503310596085,
+      "acks_per_proposal_approx": 13.627305354353316,
+      "peak_region_pending_mib": 43.95791053771973
+    },
+    "region_tps": [
+      8234.05,
+      8285.4,
+      6764.5,
+      8274.175,
+      9086.35,
+      9124.15,
+      6820.05,
+      7845.025
+    ],
+    "max_start_lag_ms": 1.973,
+    "point": "as294021",
+    "variant": "I",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 1
+  },
+  {
+    "mode": "direct",
+    "seconds": 40,
+    "session_counts": {
+      "writer_lease_expired": 0,
+      "writer_renewal": 437,
+      "writer_renewal_streams": 11200
+    },
+    "acks": 2622067,
+    "in_window": 2621811,
+    "tps": 65545.275,
+    "failures": 0,
+    "p999_ms": 35.232,
+    "mean_ms": 3.9046996438306114,
+    "phase": "measure",
+    "label": "as294021-1-direct-measure",
+    "keepers": 6,
+    "regions": 8,
+    "computes": 4,
+    "databases": 256,
+    "resources": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "keeper_cores": 28.147383181972685,
+      "compute_cores": 14.953155058109385,
+      "write_iops": 41797.24273354411,
+      "write_mib_s": 867.3254459226504,
+      "mean_queue_per_disk": 0.530381905314823,
+      "keeper_cpu_ms_per_success_approx": 0.42943420684363115,
+      "keeper_peak_sum_rss_gib": 10.818347930908203,
+      "compute_cpu_ms_per_success_approx": 0.22813475201849998,
+      "compute_peak_sum_rss_gib": 2.1621170043945312
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 13326.951685893571,
+          "mean_ms": 0.12124425211327557
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 4816.424536059945,
+          "mean_ms": 2.081693402948901
+        },
+        "apply": {
+          "calls_s": 14448.579412387795,
+          "mean_ms": 0.40226365782175927
+        },
+        "raft_reclaim": {
+          "calls_s": 1.8629001314784013,
+          "mean_ms": 41.637158685217265
+        },
+        "archive_upload": {
+          "calls_s": 8.850259618725737,
+          "mean_ms": 303.8917731988314
+        }
+      },
+      "archive_mib_s": 170.62370099333003,
+      "s3_by_method_s": {
+        "get": 18.270225816900346,
+        "head": 9.906183991286238,
+        "put": 18.404343092770155,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 18.404343092770155,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 4.0,
+      "pending_mib": {
+        "1": {
+          "begin": 5.035114978330374,
+          "end": 19.03812844969587,
+          "peak": 44.309597969055176
+        },
+        "2": {
+          "begin": 5.284245324749992,
+          "end": 17.01734077063948,
+          "peak": 28.203453063964844
+        },
+        "3": {
+          "begin": 1.2911033629398019,
+          "end": 16.63364555991836,
+          "peak": 30.821929931640625
+        },
+        "4": {
+          "begin": 4.920665977455473,
+          "end": 16.94177948811987,
+          "peak": 47.28098773956299
+        },
+        "5": {
+          "begin": 2.704055397744975,
+          "end": 12.794271978722591,
+          "peak": 42.151893615722656
+        },
+        "6": {
+          "begin": 6.255705512579116,
+          "end": 5.097155287080019,
+          "peak": 37.25077247619629
+        },
+        "7": {
+          "begin": 1.2829976192009558,
+          "end": 9.03916321561398,
+          "peak": 27.739837646484375
+        },
+        "8": {
+          "begin": 5.411793188200637,
+          "end": 24.654130652495695,
+          "peak": 31.715787887573242
+        }
+      },
+      "net_host_rx_mib_s": 434.31444037286565,
+      "net_host_tx_mib_s": 475.86860377760604,
+      "acks_per_replica_sync": 14.754748845389514,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1720.2824315474354
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 860.0053027325309
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 718.2867706500135
+        },
+        "4": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1793.7811544483516
+        },
+        "5": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1017.3550515459638
+        },
+        "6": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 715.2373288089068
+        }
+      },
+      "acks_per_replica_sync_approx": 14.754748845389512,
+      "acks_per_proposal_approx": 13.608699671150463,
+      "peak_region_pending_mib": 47.28098773956299
+    },
+    "region_tps": [
+      8130.675,
+      8200.25,
+      6749.6,
+      8295.95,
+      9685.975,
+      9446.075,
+      7050.35,
+      7986.4
+    ],
+    "max_start_lag_ms": 2.009,
+    "point": "as294021",
+    "variant": "I",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 1
+  },
+  {
+    "mode": "direct",
+    "seconds": 40,
+    "session_counts": {
+      "writer_lease_expired": 0,
+      "writer_renewal": 434,
+      "writer_renewal_streams": 11135
+    },
+    "acks": 2655399,
+    "in_window": 2655144,
+    "tps": 66378.6,
+    "failures": 1,
+    "p999_ms": 35.888,
+    "mean_ms": 3.8551667214606917,
+    "phase": "measure",
+    "label": "as294021-2-direct-measure",
+    "keepers": 6,
+    "regions": 8,
+    "computes": 4,
+    "databases": 256,
+    "resources": {
+      "covered_s": [
+        0,
+        33
+      ],
+      "keeper_cores": 28.16415774836168,
+      "compute_cores": 15.849479388015652,
+      "write_iops": 42663.965251467445,
+      "write_mib_s": 858.4433509980639,
+      "mean_queue_per_disk": 0.5628811081482304,
+      "keeper_cpu_ms_per_success_approx": 0.42429574815319515,
+      "keeper_peak_sum_rss_gib": 11.763797760009766,
+      "compute_cpu_ms_per_success_approx": 0.23877393298466149,
+      "compute_peak_sum_rss_gib": 2.119586944580078
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 13594.67925961196,
+          "mean_ms": 0.12199018123044174
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 4925.259192512964,
+          "mean_ms": 2.04511101236339
+        },
+        "apply": {
+          "calls_s": 14774.554793291993,
+          "mean_ms": 0.4036463625146856
+        },
+        "raft_reclaim": {
+          "calls_s": 1.8972332809492425,
+          "mean_ms": 38.67426018635934
+        },
+        "archive_upload": {
+          "calls_s": 8.910169638944762,
+          "mean_ms": 290.6160951118849
+        }
+      },
+      "archive_mib_s": 164.49811413943357,
+      "s3_by_method_s": {
+        "get": 24.671445445287777,
+        "head": 10.098252718172935,
+        "put": 18.488423888665018,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 18.488423888665018,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 4.0,
+      "pending_mib": {
+        "1": {
+          "begin": 1.477552885538005,
+          "end": 10.197689888473725,
+          "peak": 35.76729106903076
+        },
+        "2": {
+          "begin": 2.2527871638244297,
+          "end": 21.35600306700545,
+          "peak": 42.94972801208496
+        },
+        "3": {
+          "begin": 0.8617143303021124,
+          "end": 8.098992999661924,
+          "peak": 27.908024787902832
+        },
+        "4": {
+          "begin": 1.489131289122658,
+          "end": 15.515588802523858,
+          "peak": 38.92729949951172
+        },
+        "5": {
+          "begin": 1.9037240436483545,
+          "end": 5.3604808248957845,
+          "peak": 32.48441123962402
+        },
+        "6": {
+          "begin": 1.813993847241797,
+          "end": 9.579588138019918,
+          "peak": 42.666669845581055
+        },
+        "7": {
+          "begin": 0.8771639247732396,
+          "end": 6.454444414119658,
+          "peak": 31.12534523010254
+        },
+        "8": {
+          "begin": 1.5782967148037095,
+          "end": 5.875764016584626,
+          "peak": 29.510929107666016
+        }
+      },
+      "net_host_rx_mib_s": 418.9226564145647,
+      "net_host_tx_mib_s": 458.60478446329944,
+      "acks_per_replica_sync": 14.648069012676658,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1701.9295450931068
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 850.5542504375017
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 695.4357153908472
+        },
+        "4": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1661.5671250081132
+        },
+        "5": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 964.9701815539361
+        },
+        "6": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 705.4677480938385
+        }
+      },
+      "acks_per_replica_sync_approx": 14.64806901267666,
+      "acks_per_proposal_approx": 13.477179048953229,
+      "peak_region_pending_mib": 42.94972801208496
+    },
+    "region_tps": [
+      8309.225,
+      8226.3,
+      6705.8,
+      8358.175,
+      10206.3,
+      9484.875,
+      6960.775,
+      8127.15
+    ],
+    "max_start_lag_ms": 2.129,
+    "point": "as294021",
+    "variant": "I",
+    "failed_database_requests": [
+      {
+        "database_index": 176,
+        "error": "D1 400 Bad Request {\"errors\":[{\"code\":7500,\"message\":\"execute SQL: rc=13: database or disk is full\"}],\"messages\":[],\"result\":null,\"success\":false}"
+      }
+    ],
+    "requests_per_commit_rpc": 1
+  },
+  {
+    "mode": "direct",
+    "seconds": 40,
+    "session_counts": {
+      "writer_lease_expired": 0,
+      "writer_renewal": 526,
+      "writer_renewal_streams": 11262
+    },
+    "acks": 2571015,
+    "in_window": 2570759,
+    "tps": 64268.975,
+    "failures": 0,
+    "p999_ms": 37.431,
+    "mean_ms": 3.982285519143218,
+    "phase": "measure",
+    "label": "as294022-0-direct-measure",
+    "keepers": 6,
+    "regions": 8,
+    "computes": 4,
+    "databases": 256,
+    "resources": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "keeper_cores": 28.213252902047998,
+      "compute_cores": 14.564638601231945,
+      "write_iops": 41991.420510414246,
+      "write_mib_s": 867.1250067629851,
+      "mean_queue_per_disk": 0.35268972625285383,
+      "keeper_cpu_ms_per_success_approx": 0.4389871302918399,
+      "keeper_peak_sum_rss_gib": 10.387958526611328,
+      "compute_cpu_ms_per_success_approx": 0.22662005425217915,
+      "compute_peak_sum_rss_gib": 2.1454010009765625
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 13335.785565682676,
+          "mean_ms": 0.12018990904031207
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 4810.014136347154,
+          "mean_ms": 2.0868620956032613
+        },
+        "apply": {
+          "calls_s": 14429.126287581452,
+          "mean_ms": 0.3965129985763668
+        },
+        "raft_reclaim": {
+          "calls_s": 1.9501680738897444,
+          "mean_ms": 42.76363168997255
+        },
+        "archive_upload": {
+          "calls_s": 8.980899488998435,
+          "mean_ms": 314.7583705928751
+        }
+      },
+      "archive_mib_s": 173.01388691073075,
+      "s3_by_method_s": {
+        "get": 12.727070527118421,
+        "head": 10.277070527118422,
+        "put": 19.045591579218325,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 19.045591579218325,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 6.0,
+      "pending_mib": {
+        "1": {
+          "begin": 4.413033635077218,
+          "end": 5.486879509969947,
+          "peak": 36.68367862701416
+        },
+        "2": {
+          "begin": 4.519611843915417,
+          "end": 13.252612575105946,
+          "peak": 39.72978496551514
+        },
+        "3": {
+          "begin": 1.0644570909668594,
+          "end": 16.18573008499103,
+          "peak": 30.168731689453125
+        },
+        "4": {
+          "begin": 2.062276639434852,
+          "end": 19.576524561595765,
+          "peak": 37.39175510406494
+        },
+        "5": {
+          "begin": 5.054945976061601,
+          "end": 9.903034029753139,
+          "peak": 39.573397636413574
+        },
+        "6": {
+          "begin": 2.6525654077305614,
+          "end": 15.591329821810309,
+          "peak": 43.65288734436035
+        },
+        "7": {
+          "begin": 1.4646144962715828,
+          "end": 5.973333938372068,
+          "peak": 30.54842472076416
+        },
+        "8": {
+          "begin": 4.5388895902071775,
+          "end": 3.752932932758756,
+          "peak": 61.140432357788086
+        }
+      },
+      "net_host_rx_mib_s": 438.72328426474706,
+      "net_host_tx_mib_s": 482.32235402520746,
+      "acks_per_replica_sync": 14.45786032254111,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1720.7350626825664
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 871.3265431480163
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 699.7293236495257
+        },
+        "4": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1871.2897396930762
+        },
+        "5": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1011.5582047770854
+        },
+        "6": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 745.9166024789598
+        }
+      },
+      "acks_per_replica_sync_approx": 14.457860322541109,
+      "acks_per_proposal_approx": 13.361493995277003,
+      "peak_region_pending_mib": 61.140432357788086
+    },
+    "region_tps": [
+      8028.125,
+      8204.675,
+      6585.625,
+      8248.8,
+      9180.3,
+      9148.55,
+      7012.7,
+      7860.2
+    ],
+    "max_start_lag_ms": 2.107,
+    "point": "as294022",
+    "variant": "W3",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 1
+  },
+  {
+    "mode": "direct",
+    "seconds": 40,
+    "session_counts": {
+      "writer_lease_expired": 0,
+      "writer_renewal": 525,
+      "writer_renewal_streams": 11200
+    },
+    "acks": 2569016,
+    "in_window": 2568760,
+    "tps": 64219.0,
+    "failures": 0,
+    "p999_ms": 38.543,
+    "mean_ms": 3.9853478631507158,
+    "phase": "measure",
+    "label": "as294022-1-direct-measure",
+    "keepers": 6,
+    "regions": 8,
+    "computes": 4,
+    "databases": 256,
+    "resources": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "keeper_cores": 28.315601822403085,
+      "compute_cores": 14.499803194320666,
+      "write_iops": 41556.855760774015,
+      "write_mib_s": 865.5113399581053,
+      "mean_queue_per_disk": 0.6245842918197314,
+      "keeper_cpu_ms_per_success_approx": 0.4409224968062892,
+      "keeper_peak_sum_rss_gib": 12.883705139160156,
+      "compute_cpu_ms_per_success_approx": 0.22578681066850412,
+      "compute_peak_sum_rss_gib": 2.1956939697265625
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 13215.5442038203,
+          "mean_ms": 0.12489187249381033
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 4769.079354284988,
+          "mean_ms": 2.0967622456051775
+        },
+        "apply": {
+          "calls_s": 14307.523521289555,
+          "mean_ms": 0.4086150805195956
+        },
+        "raft_reclaim": {
+          "calls_s": 1.810822542502277,
+          "mean_ms": 40.43142623154757
+        },
+        "archive_upload": {
+          "calls_s": 8.763001539300571,
+          "mean_ms": 337.3725214342663
+        }
+      },
+      "archive_mib_s": 167.9884486122507,
+      "s3_by_method_s": {
+        "get": 21.738265371741097,
+        "head": 10.188265371741096,
+        "put": 18.536952873945914,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 18.536952873945914,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 6.0,
+      "pending_mib": {
+        "1": {
+          "begin": 2.3992701932137055,
+          "end": 19.842973801787224,
+          "peak": 34.30944538116455
+        },
+        "2": {
+          "begin": 6.173175252354418,
+          "end": 11.363010417025018,
+          "peak": 39.503357887268066
+        },
+        "3": {
+          "begin": 4.3067381644309854,
+          "end": 5.819093116611644,
+          "peak": 39.96261787414551
+        },
+        "4": {
+          "begin": 6.047320446438304,
+          "end": 7.477166204297739,
+          "peak": 52.820682525634766
+        },
+        "5": {
+          "begin": 6.450370860675942,
+          "end": 13.340206969300965,
+          "peak": 50.24932670593262
+        },
+        "6": {
+          "begin": 6.549300702121693,
+          "end": 17.50617824011789,
+          "peak": 47.56803894042969
+        },
+        "7": {
+          "begin": 4.846403174333305,
+          "end": 12.366084514857313,
+          "peak": 33.111252784729004
+        },
+        "8": {
+          "begin": 5.57164418714717,
+          "end": 6.159961677116176,
+          "peak": 40.84084987640381
+        }
+      },
+      "net_host_rx_mib_s": 427.3096277105622,
+      "net_host_tx_mib_s": 467.20471205092036,
+      "acks_per_replica_sync": 14.578060277253465,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1630.5894305562701
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 880.4208189918741
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 703.3566343503917
+        },
+        "4": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1830.4493320187867
+        },
+        "5": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 978.1779417420644
+        },
+        "6": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 696.5437868306412
+        }
+      },
+      "acks_per_replica_sync_approx": 14.578060277253465,
+      "acks_per_proposal_approx": 13.46570170661967,
+      "peak_region_pending_mib": 52.820682525634766
+    },
+    "region_tps": [
+      8187.675,
+      8292.4,
+      6499.4,
+      8147.3,
+      9187.475,
+      9319.3,
+      6886.4,
+      7699.05
+    ],
+    "max_start_lag_ms": 1.961,
+    "point": "as294022",
+    "variant": "W3",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 1
+  },
+  {
+    "mode": "direct",
+    "seconds": 40,
+    "session_counts": {
+      "writer_lease_expired": 0,
+      "writer_renewal": 522,
+      "writer_renewal_streams": 11136
+    },
+    "acks": 2652841,
+    "in_window": 2652585,
+    "tps": 66314.625,
+    "failures": 0,
+    "p999_ms": 36.731,
+    "mean_ms": 3.859369103538433,
+    "phase": "measure",
+    "label": "as294022-2-direct-measure",
+    "keepers": 6,
+    "regions": 8,
+    "computes": 4,
+    "databases": 256,
+    "resources": {
+      "covered_s": [
+        0,
+        31
+      ],
+      "keeper_cores": 27.998096384600824,
+      "compute_cores": 15.380979781340342,
+      "write_iops": 42427.920419062335,
+      "write_mib_s": 858.0701862431822,
+      "mean_queue_per_disk": 0.7307887964992114,
+      "keeper_cpu_ms_per_success_approx": 0.4222009305579399,
+      "keeper_peak_sum_rss_gib": 13.297134399414062,
+      "compute_cpu_ms_per_success_approx": 0.23193948214802304,
+      "compute_peak_sum_rss_gib": 2.1602935791015625
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 13621.784344592645,
+          "mean_ms": 0.12542194084520866
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 4948.202130739302,
+          "mean_ms": 2.0409862941298385
+        },
+        "apply": {
+          "calls_s": 14844.377952012033,
+          "mean_ms": 0.40667013685251263
+        },
+        "raft_reclaim": {
+          "calls_s": 1.7903393275203956,
+          "mean_ms": 37.75752797019747
+        },
+        "archive_upload": {
+          "calls_s": 8.707236530404646,
+          "mean_ms": 292.192187015491
+        }
+      },
+      "archive_mib_s": 160.07688681097576,
+      "s3_by_method_s": {
+        "get": 30.39239812152731,
+        "head": 10.267398121527313,
+        "put": 18.376182921098216,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 18.376182921098216,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 6.0,
+      "pending_mib": {
+        "1": {
+          "begin": 1.549716259853107,
+          "end": 15.605363221485971,
+          "peak": 30.153860092163086
+        },
+        "2": {
+          "begin": 1.9904286983074488,
+          "end": 13.28532004378402,
+          "peak": 36.700571060180664
+        },
+        "3": {
+          "begin": 2.483703348189781,
+          "end": 14.559470683662292,
+          "peak": 32.48485851287842
+        },
+        "4": {
+          "begin": 1.7540871429986105,
+          "end": 14.576233030890023,
+          "peak": 31.755515098571777
+        },
+        "5": {
+          "begin": 1.6891385427533745,
+          "end": 14.625903734572791,
+          "peak": 40.589293479919434
+        },
+        "6": {
+          "begin": 3.471431602098922,
+          "end": 9.618850973520157,
+          "peak": 33.09593486785889
+        },
+        "7": {
+          "begin": 2.673777434628235,
+          "end": 12.76006463913783,
+          "peak": 28.215041160583496
+        },
+        "8": {
+          "begin": 1.3150869073297404,
+          "end": 13.047645323286226,
+          "peak": 30.474828720092773
+        }
+      },
+      "net_host_rx_mib_s": 410.42304634442553,
+      "net_host_tx_mib_s": 447.24654723685234,
+      "acks_per_replica_sync": 14.604832228090112,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1608.9881432260936
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 870.6565919994796
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 662.3812359749586
+        },
+        "4": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1724.0999788421486
+        },
+        "5": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 887.6955143367409
+        },
+        "6": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 649.2540080596095
+        }
+      },
+      "acks_per_replica_sync_approx": 14.604832228090112,
+      "acks_per_proposal_approx": 13.401761538405879,
+      "peak_region_pending_mib": 40.589293479919434
+    },
+    "region_tps": [
+      8239.05,
+      8296.05,
+      6568.25,
+      8279.5,
+      9661.85,
+      10297.075,
+      7118.35,
+      7854.5
+    ],
+    "max_start_lag_ms": 2.092,
+    "point": "as294022",
+    "variant": "W3",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 1
+  },
+  {
+    "mode": "direct",
+    "seconds": 40,
+    "session_counts": {
+      "writer_lease_expired": 0,
+      "writer_renewal": 349,
+      "writer_renewal_streams": 11199
+    },
+    "acks": 1495028,
+    "in_window": 1494772,
+    "tps": 37369.3,
+    "failures": 0,
+    "p999_ms": 69.09,
+    "mean_ms": 6.849063220889509,
+    "phase": "measure",
+    "label": "as294023-0-direct-measure",
+    "keepers": 3,
+    "regions": 4,
+    "computes": 4,
+    "databases": 256,
+    "resources": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "keeper_cores": 14.883421730497858,
+      "compute_cores": 9.297915027591227,
+      "write_iops": 15471.70620123744,
+      "write_mib_s": 411.23148443531244,
+      "mean_queue_per_disk": 1.0859078352868556,
+      "keeper_cpu_ms_per_success_approx": 0.3982793825546065,
+      "keeper_peak_sum_rss_gib": 8.315399169921875,
+      "compute_cpu_ms_per_success_approx": 0.248811592071332,
+      "compute_peak_sum_rss_gib": 1.9288253784179688
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 4679.078281036872,
+          "mean_ms": 0.14380126570414692
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 2482.3661131547306,
+          "mean_ms": 3.0133331839578528
+        },
+        "apply": {
+          "calls_s": 7447.121763579189,
+          "mean_ms": 0.44842201175828034
+        },
+        "raft_reclaim": {
+          "calls_s": 0.9546183450597084,
+          "mean_ms": 46.040699449097175
+        },
+        "archive_upload": {
+          "calls_s": 6.746982936731328,
+          "mean_ms": 270.55046574839633
+        }
+      },
+      "archive_mib_s": 99.77846666162252,
+      "s3_by_method_s": {
+        "get": 7.534763168065441,
+        "head": 7.056504031813041,
+        "put": 13.697621656235032,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 13.697621656235032,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 1.7296083823023567,
+      "pending_mib": {
+        "1": {
+          "begin": 7.471256702347828,
+          "end": 15.629031822269875,
+          "peak": 46.22948455810547
+        },
+        "2": {
+          "begin": 4.9628257957244,
+          "end": 18.520009839632124,
+          "peak": 54.128668785095215
+        },
+        "3": {
+          "begin": 6.01647815156592,
+          "end": 3.3661056759458834,
+          "peak": 45.107282638549805
+        },
+        "4": {
+          "begin": 7.744473614483745,
+          "end": 16.627978576491486,
+          "peak": 42.34842586517334
+        }
+      },
+      "net_host_rx_mib_s": 235.5011311161332,
+      "net_host_tx_mib_s": 264.8540310494136,
+      "acks_per_replica_sync": 23.959398254640263,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 2078.5029883351267
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1042.759923700034
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 869.87575442974
+        }
+      },
+      "acks_per_replica_sync_approx": 23.959398254640266,
+      "acks_per_proposal_approx": 15.053903532589313,
+      "peak_region_pending_mib": 54.128668785095215
+    },
+    "region_tps": [
+      9962.775,
+      9950.925,
+      7562.575,
+      9893.025
+    ],
+    "max_start_lag_ms": 2.118,
+    "point": "as294023",
+    "variant": "W3",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 1
+  },
+  {
+    "mode": "direct",
+    "seconds": 40,
+    "session_counts": {
+      "writer_lease_expired": 0,
+      "writer_renewal": 349,
+      "writer_renewal_streams": 11199
+    },
+    "acks": 1506176,
+    "in_window": 1505920,
+    "tps": 37648.0,
+    "failures": 0,
+    "p999_ms": 59.93,
+    "mean_ms": 6.79828691932417,
+    "phase": "measure",
+    "label": "as294023-1-direct-measure",
+    "keepers": 3,
+    "regions": 4,
+    "computes": 4,
+    "databases": 256,
+    "resources": {
+      "covered_s": [
+        0,
+        31
+      ],
+      "keeper_cores": 15.142954698184557,
+      "compute_cores": 9.570121287460731,
+      "write_iops": 14790.78572095594,
+      "write_mib_s": 403.2095448850624,
+      "mean_queue_per_disk": 1.3243968978851073,
+      "keeper_cpu_ms_per_success_approx": 0.4022246785535634,
+      "keeper_peak_sum_rss_gib": 9.489437103271484,
+      "compute_cpu_ms_per_success_approx": 0.25419999169838325,
+      "compute_peak_sum_rss_gib": 1.9702568054199219
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 4593.983252448887,
+          "mean_ms": 0.14675894005715057
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 2470.645713830964,
+          "mean_ms": 2.9916594997457615
+        },
+        "apply": {
+          "calls_s": 7412.160524055507,
+          "mean_ms": 0.4554909337038849
+        },
+        "raft_reclaim": {
+          "calls_s": 0.9,
+          "mean_ms": 41.77448561111111
+        },
+        "archive_upload": {
+          "calls_s": 6.710751777409254,
+          "mean_ms": 252.0816312206031
+        }
+      },
+      "archive_mib_s": 98.02823428424365,
+      "s3_by_method_s": {
+        "get": 12.348344572885164,
+        "head": 7.088561746969839,
+        "put": 13.695153539910644,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 13.695153539910644,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 1.3913130366130466,
+      "pending_mib": {
+        "1": {
+          "begin": 9.774680335133946,
+          "end": 3.184946961276168,
+          "peak": 36.12656879425049
+        },
+        "2": {
+          "begin": 8.658050426652846,
+          "end": 19.034870212361312,
+          "peak": 38.704158782958984
+        },
+        "3": {
+          "begin": 5.914639947728428,
+          "end": 8.30979888156283,
+          "peak": 30.274039268493652
+        },
+        "4": {
+          "begin": 9.500478192301234,
+          "end": 6.995490427507238,
+          "peak": 37.58927249908447
+        }
+      },
+      "net_host_rx_mib_s": 232.49403412928805,
+      "net_host_tx_mib_s": 260.1704145343974,
+      "acks_per_replica_sync": 24.585200640379703,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 2098.6265500494455
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1000.9218441404646
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 821.5809771798358
+        }
+      },
+      "acks_per_replica_sync_approx": 24.585200640379703,
+      "acks_per_proposal_approx": 15.238121673715536,
+      "peak_region_pending_mib": 38.704158782958984
+    },
+    "region_tps": [
+      10025.325,
+      9874.325,
+      7696.1,
+      10052.25
+    ],
+    "max_start_lag_ms": 2.767,
+    "point": "as294023",
+    "variant": "W3",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 1
+  },
+  {
+    "mode": "direct",
+    "seconds": 40,
+    "session_counts": {
+      "writer_lease_expired": 0,
+      "writer_renewal": 917,
+      "writer_renewal_streams": 22304
+    },
+    "acks": 4711454,
+    "in_window": 4710942,
+    "tps": 117773.55,
+    "failures": 0,
+    "p999_ms": 48.94,
+    "mean_ms": 4.346425605131664,
+    "phase": "measure",
+    "label": "as294024-0-direct-measure",
+    "keepers": 8,
+    "regions": 16,
+    "computes": 8,
+    "databases": 512,
+    "resources": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "keeper_cores": 53.22175078490159,
+      "compute_cores": 27.76185187767785,
+      "write_iops": 76656.21491688638,
+      "write_mib_s": 1589.873953576153,
+      "mean_queue_per_disk": 1.7070423767633736,
+      "keeper_cpu_ms_per_success_approx": 0.45189901115234776,
+      "keeper_peak_sum_rss_gib": 20.244884490966797,
+      "compute_cpu_ms_per_success_approx": 0.23572229823825339,
+      "compute_peak_sum_rss_gib": 4.266742706298828
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 26193.104497310873,
+          "mean_ms": 0.13832550799635024
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 9154.091061373698,
+          "mean_ms": 2.000403363983119
+        },
+        "apply": {
+          "calls_s": 27468.354550575594,
+          "mean_ms": 0.40586384827053884
+        },
+        "raft_reclaim": {
+          "calls_s": 3.130061080127437,
+          "mean_ms": 43.669186555170754
+        },
+        "archive_upload": {
+          "calls_s": 16.458523093729845,
+          "mean_ms": 372.5131403608102
+        }
+      },
+      "archive_mib_s": 309.2657800652891,
+      "s3_by_method_s": {
+        "get": 27.043767259842316,
+        "head": 18.83152539859673,
+        "put": 34.9703543451794,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 34.9703543451794,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 11.0,
+      "pending_mib": {
+        "1": {
+          "begin": 1.307611000259064,
+          "end": 27.11973377583917,
+          "peak": 40.43546772003174
+        },
+        "2": {
+          "begin": 1.3556491288689587,
+          "end": 38.698357644804275,
+          "peak": 41.35391044616699
+        },
+        "3": {
+          "begin": 2.0756470978767476,
+          "end": 19.232533344522228,
+          "peak": 37.79582214355469
+        },
+        "4": {
+          "begin": 2.047557757299314,
+          "end": 19.909140708133137,
+          "peak": 34.79118633270264
+        },
+        "5": {
+          "begin": 1.2436877523285685,
+          "end": 14.569209237507911,
+          "peak": 26.727252960205078
+        },
+        "6": {
+          "begin": 1.7756843941374774,
+          "end": 17.809474146541532,
+          "peak": 28.494006156921387
+        },
+        "7": {
+          "begin": 1.971465254287064,
+          "end": 52.51083354909583,
+          "peak": 56.34333801269531
+        },
+        "8": {
+          "begin": 2.191889096973,
+          "end": 14.758652108773992,
+          "peak": 58.48319721221924
+        },
+        "9": {
+          "begin": 1.0074901003358927,
+          "end": 21.919719508538183,
+          "peak": 64.37387561798096
+        },
+        "10": {
+          "begin": 2.1458829105321486,
+          "end": 22.379489027905713,
+          "peak": 63.69974231719971
+        },
+        "11": {
+          "begin": 3.447482847065357,
+          "end": 14.71989220434596,
+          "peak": 51.579834938049316
+        },
+        "12": {
+          "begin": 1.8401989820028934,
+          "end": 32.58147951939199,
+          "peak": 70.49148845672607
+        },
+        "13": {
+          "begin": 1.1004387717065967,
+          "end": 0.6418776938327913,
+          "peak": 19.68461036682129
+        },
+        "14": {
+          "begin": 2.2742046365341095,
+          "end": 18.76163887549885,
+          "peak": 27.294075965881348
+        },
+        "15": {
+          "begin": 4.644114902068158,
+          "end": 9.315499021114295,
+          "peak": 40.488454818725586
+        },
+        "16": {
+          "begin": 4.72532784575244,
+          "end": 23.19124427256712,
+          "peak": 38.19945812225342
+        }
+      },
+      "net_host_rx_mib_s": 798.8059953615069,
+      "net_host_tx_mib_s": 875.8182261685375,
+      "acks_per_replica_sync": 13.489071142226528,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1696.3435600150356
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1669.2886588668987
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1271.053341793878
+        },
+        "4": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1529.8029608462466
+        },
+        "5": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1689.9975706675245
+        },
+        "6": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1648.512433408258
+        },
+        "7": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1265.573811249602
+        },
+        "8": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1600.0588657641213
+        }
+      },
+      "acks_per_replica_sync_approx": 13.48907114222653,
+      "acks_per_proposal_approx": 12.865673851219746,
+      "peak_region_pending_mib": 70.49148845672607
+    },
+    "region_tps": [
+      8053.475,
+      8105.7,
+      7874.1,
+      7862.85,
+      5974.175,
+      5966.1,
+      7414.1,
+      7453.975,
+      8035.525,
+      8000.625,
+      7879.05,
+      7879.825,
+      5833.125,
+      5863.1,
+      7814.475,
+      7763.35
+    ],
+    "max_start_lag_ms": 2.019,
+    "point": "as294024",
+    "variant": "W3",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 1
+  },
+  {
+    "mode": "direct",
+    "seconds": 40,
+    "session_counts": {
+      "writer_lease_expired": 0,
+      "writer_renewal": 902,
+      "writer_renewal_streams": 22495
+    },
+    "acks": 4682432,
+    "in_window": 4681920,
+    "tps": 117048.0,
+    "failures": 0,
+    "p999_ms": 48.076,
+    "mean_ms": 4.373501724531184,
+    "phase": "measure",
+    "label": "as294024-1-direct-measure",
+    "keepers": 8,
+    "regions": 16,
+    "computes": 8,
+    "databases": 512,
+    "resources": {
+      "covered_s": [
+        0,
+        34
+      ],
+      "keeper_cores": 55.10139372327573,
+      "compute_cores": 28.35706475908273,
+      "write_iops": 77391.10133686487,
+      "write_mib_s": 1617.136241093552,
+      "mean_queue_per_disk": 1.9638757109068992,
+      "keeper_cpu_ms_per_success_approx": 0.4707589512274941,
+      "keeper_peak_sum_rss_gib": 23.960926055908203,
+      "compute_cpu_ms_per_success_approx": 0.2422686825839205,
+      "compute_peak_sum_rss_gib": 4.192539215087891
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        40
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 25766.275890210374,
+          "mean_ms": 0.1366739699712212
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 9012.628547618322,
+          "mean_ms": 2.0301098153542996
+        },
+        "apply": {
+          "calls_s": 27032.662479453556,
+          "mean_ms": 0.4243061442118721
+        },
+        "raft_reclaim": {
+          "calls_s": 3.3183691931371433,
+          "mean_ms": 42.098491748837404
+        },
+        "archive_upload": {
+          "calls_s": 16.234252234029466,
+          "mean_ms": 445.47473863896323
+        }
+      },
+      "archive_mib_s": 297.01687861732887,
+      "s3_by_method_s": {
+        "get": 41.9016719108195,
+        "head": 18.556254812500477,
+        "put": 34.358725500151685,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 34.358725500151685,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 9.115400822529903,
+      "pending_mib": {
+        "1": {
+          "begin": 4.301844764991887,
+          "end": 10.853961155075545,
+          "peak": 49.1022834777832
+        },
+        "2": {
+          "begin": 3.767480886330948,
+          "end": 16.900042473370252,
+          "peak": 35.32926082611084
+        },
+        "3": {
+          "begin": 3.721672110012779,
+          "end": 25.356526570979284,
+          "peak": 47.16355037689209
+        },
+        "4": {
+          "begin": 2.6756976676448945,
+          "end": 25.946566279369236,
+          "peak": 43.25082588195801
+        },
+        "5": {
+          "begin": 2.366879526742277,
+          "end": 3.455804237226639,
+          "peak": 26.94758892059326
+        },
+        "6": {
+          "begin": 2.2191136459126763,
+          "end": 12.619973534457012,
+          "peak": 23.644923210144043
+        },
+        "7": {
+          "begin": 4.2350770375452305,
+          "end": 19.77021056987789,
+          "peak": 45.923065185546875
+        },
+        "8": {
+          "begin": 3.185341684654968,
+          "end": 14.04583590699047,
+          "peak": 46.946282386779785
+        },
+        "9": {
+          "begin": 2.8388908971591458,
+          "end": 21.994328100028916,
+          "peak": 32.24586486816406
+        },
+        "10": {
+          "begin": 4.388705869668804,
+          "end": 19.957777730074827,
+          "peak": 42.505563735961914
+        },
+        "11": {
+          "begin": 4.675816247376655,
+          "end": 60.76179150268071,
+          "peak": 73.99767780303955
+        },
+        "12": {
+          "begin": 3.9469884166587725,
+          "end": 19.571588461572677,
+          "peak": 65.01173114776611
+        },
+        "13": {
+          "begin": 3.652953504346521,
+          "end": 3.2107944395758565,
+          "peak": 23.11976432800293
+        },
+        "14": {
+          "begin": 3.971066213784219,
+          "end": 18.413288887403336,
+          "peak": 24.614542961120605
+        },
+        "15": {
+          "begin": 7.387207027929594,
+          "end": 14.270108061960165,
+          "peak": 48.35100078582764
+        },
+        "16": {
+          "begin": 7.0953672950814175,
+          "end": 15.871886771731646,
+          "peak": 45.71479892730713
+        }
+      },
+      "net_host_rx_mib_s": 758.3197168774902,
+      "net_host_tx_mib_s": 834.478430982586,
+      "acks_per_replica_sync": 13.62804626854956,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1575.6673335172782
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1663.1200327972447
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1220.3721977007117
+        },
+        "4": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1471.0220053407497
+        },
+        "5": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1568.2408130133476
+        },
+        "6": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1605.1434598091105
+        },
+        "7": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1225.12356425881
+        },
+        "8": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 1551.985738255903
+        }
+      },
+      "acks_per_replica_sync_approx": 13.62804626854956,
+      "acks_per_proposal_approx": 12.987110184512277,
+      "peak_region_pending_mib": 73.99767780303955
+    },
+    "region_tps": [
+      8149.25,
+      7988.4,
+      7755.375,
+      7724.25,
+      5931.625,
+      5915.675,
+      7332.6,
+      7554.025,
+      8255.125,
+      8212.75,
+      7659.75,
+      7565.5,
+      5747.125,
+      5789.1,
+      7707.275,
+      7760.175
+    ],
+    "max_start_lag_ms": 1.989,
+    "point": "as294024",
+    "variant": "W3",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 1
+  },
+  {
+    "mode": "direct",
+    "seconds": 8,
+    "session_counts": {
+      "writer_lease_expired": 0,
+      "writer_renewal": 84,
+      "writer_renewal_streams": 3072
+    },
+    "acks": 315656,
+    "in_window": 315400,
+    "tps": 39425.0,
+    "failures": 0,
+    "p999_ms": 94.098,
+    "mean_ms": 6.49115543503054,
+    "phase": "measure",
+    "label": "as294025-0-direct-measure",
+    "keepers": 3,
+    "regions": 4,
+    "computes": 4,
+    "databases": 256,
+    "resources": {
+      "covered_s": [
+        0,
+        8
+      ],
+      "keeper_cores": 13.314516438522666,
+      "compute_cores": 7.169902842268131,
+      "write_iops": 15031.164000883698,
+      "write_mib_s": 397.2393417786807,
+      "mean_queue_per_disk": 0.15198336043953894,
+      "keeper_cpu_ms_per_success_approx": 0.337717601484405,
+      "keeper_peak_sum_rss_gib": 3.2761497497558594,
+      "compute_cpu_ms_per_success_approx": 0.18186183493387778,
+      "compute_peak_sum_rss_gib": 1.2785835266113281
+    },
+    "storage": {
+      "covered_s": [
+        0,
+        8
+      ],
+      "phase": {
+        "payload_sync": {
+          "calls_s": 4510.48642587579,
+          "mean_ms": 0.12240146230040089
+        },
+        "admission_wait": {
+          "calls_s": 0.0,
+          "mean_ms": 0
+        },
+        "raft_wait": {
+          "calls_s": 2371.9528078528438,
+          "mean_ms": 2.8729773750057057
+        },
+        "apply": {
+          "calls_s": 7108.407419475265,
+          "mean_ms": 0.4187757713512778
+        },
+        "raft_reclaim": {
+          "calls_s": 0.11155170954454674,
+          "mean_ms": 50.64178927842748
+        },
+        "archive_upload": {
+          "calls_s": 5.1469767144242065,
+          "mean_ms": 262.96848713997736
+        }
+      },
+      "archive_mib_s": 107.44337724623708,
+      "s3_by_method_s": {
+        "get": 5.499358622966585,
+        "head": 5.458870564054888,
+        "put": 10.6498711606557,
+        "post": 0.0,
+        "delete": 0.0,
+        "other": 0.0
+      },
+      "s3_put_s": 10.6498711606557,
+      "s3_transport_errors": 0.0,
+      "s3_http_errors": 0.32390447129357547,
+      "pending_mib": {
+        "1": {
+          "begin": 16.95338542993232,
+          "end": 7.063094220612768,
+          "peak": 26.609238624572754
+        },
+        "2": {
+          "begin": 17.62578379127592,
+          "end": 4.983836981095607,
+          "peak": 26.069960594177246
+        },
+        "3": {
+          "begin": 14.338154015633796,
+          "end": 16.5199396694706,
+          "peak": 34.995792388916016
+        },
+        "4": {
+          "begin": 17.494056280120187,
+          "end": 16.74820912451717,
+          "peak": 27.01517391204834
+        }
+      },
+      "net_host_rx_mib_s": 272.12681676540524,
+      "net_host_tx_mib_s": 300.16831752099097,
+      "acks_per_replica_sync": 26.222227235066967,
+      "per_keeper": {
+        "1": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 451.9295921355689
+        },
+        "2": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 233.5765484027571
+        },
+        "3": {
+          "admission_wait_calls": 0.0,
+          "admission_wait_ms": 0.0,
+          "successful_archive_mib": 174.04087743157066
+        }
+      },
+      "acks_per_replica_sync_approx": 26.222227235066967,
+      "acks_per_proposal_approx": 16.621325630710412,
+      "peak_region_pending_mib": 34.995792388916016
+    },
+    "region_tps": [
+      10516.25,
+      10375.875,
+      7932.125,
+      10600.75
+    ],
+    "max_start_lag_ms": 1.884,
+    "point": "as294025",
+    "variant": "TW",
+    "failed_database_requests": [],
+    "requests_per_commit_rpc": 1
+  }
+]
