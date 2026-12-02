@@ -1917,3 +1917,27 @@ fn reused_d1_checkpoints_preserve_pinned_reader_and_resume_after_release() {
         Some((successes + 1).to_string())
     );
 }
+
+#[test]
+fn reused_d1_rotates_when_command_accounting_fills_before_the_native_file() {
+    use crate::model::protocol::MAX_CHECKPOINT_GENERATION_BYTES;
+    let root = TestRoot::new();
+    let id = identity("pressure-command-budget");
+    let manager = RuntimeManager::open(&root.0, config(1), id.clone()).unwrap();
+    let lease = manager.acquire(id).unwrap();
+    let db = lease.take_d1().unwrap();
+    db.exec("CREATE TABLE t(n); INSERT INTO t VALUES(0)")
+        .unwrap();
+    lease.park_d1(db);
+    // Exercise the accounting boundary without allocating a full generation.
+    let runtime = lease.runtime();
+    assert!(!runtime.wal_headroom_is_low());
+    runtime.lock_state().generation_command_bytes = MAX_CHECKPOINT_GENERATION_BYTES - 1;
+    let db = lease.take_d1().unwrap();
+    db.exec("UPDATE t SET n=n+1").unwrap();
+    assert_eq!(
+        db.query_text("SELECT n FROM t").unwrap().as_deref(),
+        Some("1")
+    );
+    assert!(runtime.lock_state().generation_command_bytes < MAX_CHECKPOINT_GENERATION_BYTES / 2);
+}

@@ -3,25 +3,30 @@ use super::*;
 #[cfg(feature = "benchmarks")]
 use crate::support::commit_trace::{self, RequestPhase};
 impl Runtime {
-    /// Reserve one quarter of the native WAL budget for writes that arrive while
-    /// a busy Compute is checkpointing other databases.
+    /// The local SQLite WAL and the logical bytes charged to this Keeper
+    /// generation have independent limits. Leave room for an incoming write
+    /// when the background worker is busy with other databases.
     pub(crate) fn wal_headroom_is_low(&self) -> bool {
-        let last_frame = self.lock_state().last_frame;
-        let bytes = 32 + u64::from(last_frame) * (4096 + 24);
-        bytes >= self.max_compute_wal_bytes - self.max_compute_wal_bytes / 4
+        let state = self.lock_state();
+        self.low_wal_headroom(&state, native_wal_bytes(state.last_frame))
+    }
+
+    fn low_wal_headroom(&self, state: &RuntimeState, native_bytes: u64) -> bool {
+        native_bytes >= self.max_compute_wal_bytes - self.max_compute_wal_bytes / 4
+            || state.generation_command_bytes >= MAX_CHECKPOINT_GENERATION_BYTES * 3 / 4
     }
 
     /// The threshold is checked only against committed bytes, never in xWrite.
     pub(crate) fn wal_rotation_due(&self, idle_for: std::time::Duration) -> Option<(u64, bool)> {
         let state = self.lock_state();
-        if state.last_frame <= state.checkpointed_frame {
+        let native_bytes = native_wal_bytes(state.last_frame);
+        if state.last_frame == 0
+            || (state.last_frame <= state.checkpointed_frame
+                && !self.low_wal_headroom(&state, native_bytes))
+        {
             return None;
         }
-        let bytes = if state.last_frame == 0 {
-            0
-        } else {
-            32 + u64::from(state.last_frame) * (4096 + 24)
-        };
+        let bytes = native_bytes.max(state.generation_command_bytes);
         if bytes >= self.wal_session_rotation_bytes {
             Some((self.wal_session_rotation_bytes, true))
         } else if bytes >= self.wal_idle_rotation_bytes
@@ -267,5 +272,13 @@ impl Runtime {
             None,
         );
         Ok(())
+    }
+}
+
+fn native_wal_bytes(last_frame: u32) -> u64 {
+    if last_frame == 0 {
+        0
+    } else {
+        32 + u64::from(last_frame) * (4096 + 24)
     }
 }

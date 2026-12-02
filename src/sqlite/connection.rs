@@ -705,7 +705,7 @@ impl Database {
                 self.try_reset_wal()?;
             }
             Ok(_) => {}
-            Err(_) if unsafe { ffi::sqlite3_errcode(self.raw) } == ffi::SQLITE_BUSY => {}
+            Err(_) if unsafe { ffi::sqlite3_errcode(self.raw) } & 0xff == ffi::SQLITE_BUSY => {}
             Err(error) => return Err(error),
         }
         Ok(())
