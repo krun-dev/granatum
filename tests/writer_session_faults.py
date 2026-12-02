@@ -11,6 +11,7 @@ import socket
 import socketserver
 import struct
 import subprocess
+import tempfile
 import threading
 import time
 from urllib.error import HTTPError
@@ -120,9 +121,18 @@ def main():
     parser.add_argument("binary", type=Path)
     parser.add_argument("--hosts", nargs=3, default=["127.0.0.1"] * 3,
                         help="first address is local, remaining addresses require root SSH")
-    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--output", type=Path, help="retain diagnostics in a new directory")
     args = parser.parse_args()
-    root = args.output.resolve()
+    if args.output:
+        exercise(args, args.output.resolve())
+    elif len(set(args.hosts)) == 1:
+        with tempfile.TemporaryDirectory(prefix="granatum-session-faults-") as temporary:
+            exercise(args, (Path(temporary) / "cluster").resolve())
+    else:
+        parser.error("--output must name the shared test path on all three hosts")
+
+
+def exercise(args, root):
     root.mkdir(parents=True)
     binary = str(args.binary.resolve())
     local = args.hosts[0]
