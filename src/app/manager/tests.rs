@@ -1941,3 +1941,33 @@ fn reused_d1_rotates_when_command_accounting_fills_before_the_native_file() {
     );
     assert!(runtime.lock_state().generation_command_bytes < MAX_CHECKPOINT_GENERATION_BYTES / 2);
 }
+
+#[test]
+fn a_generation_rejection_cannot_enter_a_reopened_sqlite_wal() {
+    use crate::model::protocol::MAX_CHECKPOINT_GENERATION_BYTES;
+    let root = TestRoot::new();
+    let id = identity("pressure-reject");
+    let manager = RuntimeManager::open(&root.0, config(1), id.clone()).unwrap();
+    let lease = manager.acquire(id).unwrap();
+    let writer = lease.take_d1().unwrap();
+    writer
+        .exec("CREATE TABLE t(n); INSERT INTO t VALUES(17)")
+        .unwrap();
+    // A larger request can exhaust the reserve even after checkout.
+    lease.runtime().lock_state().generation_command_bytes = MAX_CHECKPOINT_GENERATION_BYTES - 1;
+    assert!(writer
+        .exec("UPDATE t SET n=42")
+        .unwrap_err()
+        .contains("rc=13"));
+    drop(writer);
+    let next = lease.take_d1().unwrap();
+    assert_eq!(
+        next.query_text("SELECT n FROM t").unwrap().as_deref(),
+        Some("17")
+    );
+    next.exec("UPDATE t SET n=18").unwrap();
+    assert_eq!(
+        next.query_text("SELECT n FROM t").unwrap().as_deref(),
+        Some("18")
+    );
+}

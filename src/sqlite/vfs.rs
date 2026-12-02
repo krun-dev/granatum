@@ -364,6 +364,20 @@ unsafe fn capture_commits(file: &mut RemoteFile) -> c_int {
                 "granatum: durable WAL append needs a management checkpoint for frames {}..={}: {error}",
                 captured.start_frame, captured.end_frame
             );
+            // This rejection is decided before submission to Keeper. SQLite has
+            // already written a locally valid commit marker. With its writer lock
+            // held, remove only the unsubmitted tail so WAL-index reconstruction
+            // cannot rediscover that marker after the last connection closes.
+            let rc = methods
+                .xTruncate
+                .map_or(ffi::SQLITE_IOERR_TRUNCATE, |truncate| unsafe {
+                    truncate(file.real, tail_offset)
+                });
+            if rc != ffi::SQLITE_OK {
+                runtime.lock_state().poisoned = true;
+                return ffi::SQLITE_IOERR_TRUNCATE;
+            }
+            file.wal_written_end = 0;
             ffi::SQLITE_FULL
         }
         Err(error @ AppendRecordError::Fatal(_)) => {
