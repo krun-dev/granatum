@@ -374,7 +374,7 @@ fn real_main() -> Result<(), String> {
             let lease = manager
                 .acquire(runtime.identity)
                 .map_err(|e| e.to_string())?;
-            super::sql_http::serve(lease, listen, token)
+            super::sql_http::serve(manager, lease, listen, token)
         }
         Some("remote-run") if args.len() == 5 => {
             let seeds: Vec<String> =

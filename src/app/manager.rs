@@ -514,6 +514,45 @@ impl RuntimeManager {
         self.inner.connection.hosted_regions()
     }
 
+    /// Acquire the configured owner for a routed D1 request. Each SQLite
+    /// operation still checks its writer session and Keeper fences the commit.
+    pub(crate) fn acquire_owner(
+        &self,
+        identity: WalIdentityV1,
+    ) -> Result<RuntimeLease, RuntimeManagerError> {
+        identity.validate().map_err(RuntimeManagerError::Invalid)?;
+        let key = StreamKeyV1::from(&identity);
+        {
+            let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(lease) = self.resident(&mut state, &key, &identity)? {
+                return Ok(lease);
+            }
+        }
+        self.acquire(identity)
+    }
+
+    fn resident(
+        &self,
+        state: &mut ManagerState,
+        key: &StreamKeyV1,
+        identity: &WalIdentityV1,
+    ) -> Result<Option<RuntimeLease>, RuntimeManagerError> {
+        let now = state.tick();
+        let Some(entry) = state.entries.get_mut(key) else {
+            return Ok(None);
+        };
+        if entry.runtime.identity != *identity {
+            return Err(RuntimeManagerError::IdentityConflict(
+                "routing fields changed while the logical stream is active".into(),
+            ));
+        }
+        entry.last_used = now;
+        Ok(Some(RuntimeLease {
+            inner: entry.runtime.clone(),
+            _owner: self.inner.clone(),
+        }))
+    }
+
     pub fn acquire(&self, identity: WalIdentityV1) -> Result<RuntimeLease, RuntimeManagerError> {
         self.acquire_with_purge(identity, purge_disposable_scratch)
     }
@@ -535,19 +574,8 @@ impl RuntimeManager {
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if state.entries.contains_key(&key) {
-                let now = state.tick();
-                let entry = state.entries.get_mut(&key).expect("entry was checked");
-                if entry.runtime.identity != identity {
-                    return Err(RuntimeManagerError::IdentityConflict(
-                        "routing fields changed while the logical stream is active".to_string(),
-                    ));
-                }
-                entry.last_used = now;
-                return Ok(RuntimeLease {
-                    inner: entry.runtime.clone(),
-                    _owner: self.inner.clone(),
-                });
+            if let Some(lease) = self.resident(&mut state, &key, &identity)? {
+                return Ok(lease);
             }
             if state.opening.contains(&key) || state.retiring.contains(&key) {
                 drop(
@@ -633,6 +661,21 @@ impl RuntimeManager {
         };
         self.inner.changed.notify_all();
         result
+    }
+
+    /// Snapshot residents without acquiring new database owners or doing a Region RPC.
+    pub(crate) fn resident_leases(&self) -> Vec<RuntimeLease> {
+        self.inner
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .entries
+            .values()
+            .map(|entry| RuntimeLease {
+                inner: entry.runtime.clone(),
+                _owner: self.inner.clone(),
+            })
+            .collect()
     }
 
     pub fn active_runtimes(&self) -> usize {

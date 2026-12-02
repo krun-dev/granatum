@@ -1,7 +1,8 @@
 mod d1;
 mod hrana;
+mod routes;
 
-use super::manager::RuntimeLease;
+use super::manager::{RuntimeLease, RuntimeManager};
 use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
@@ -18,6 +19,8 @@ use tokio::sync::Semaphore;
 const MAX_REQUEST_BYTES: usize = 4 * 1024 * 1024;
 
 struct Service {
+    routes: routes::Routes,
+    manager: RuntimeManager,
     lease: RuntimeLease,
     token: String,
     sessions: hrana::Sessions,
@@ -25,12 +28,19 @@ struct Service {
     last_activity: Mutex<Instant>,
 }
 
-pub(super) fn serve(lease: RuntimeLease, listen: SocketAddr, token: String) -> Result<(), String> {
+pub(super) fn serve(
+    manager: RuntimeManager,
+    lease: RuntimeLease,
+    listen: SocketAddr,
+    token: String,
+) -> Result<(), String> {
     if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
         return Err("GRANATUM_HTTP_TOKEN must contain a nonempty bearer token".into());
     }
     // Keeper and the Compute lease are initialized on the caller's thread.
     let service = Arc::new(Service {
+        manager,
+        routes: routes::load()?,
         lease,
         token,
         sessions: hrana::Sessions::new(),
@@ -70,15 +80,28 @@ pub(super) fn serve(lease: RuntimeLease, listen: SocketAddr, token: String) -> R
             std::thread::Builder::new()
                 .name("granatum-sql-wal".into())
                 .spawn(move || {
-                    let mut db = None;
+                    let mut bootstrap_db = None;
                     loop {
                         std::thread::sleep(Duration::from_millis(250));
                         let Some(service) = maintenance.upgrade() else {
                             break;
                         };
                         let idle_for = service.last_activity.lock().unwrap().elapsed();
-                        if let Err(error) = service.lease.maintain_wal(&mut db, idle_for) {
+                        if let Err(error) = service.lease.maintain_wal(&mut bootstrap_db, idle_for)
+                        {
                             eprintln!("SQL HTTP WAL maintenance: {error}");
+                        }
+                        if !service.routes.is_empty() {
+                            for lease in service.manager.resident_leases() {
+                                if !service.lease.same_instance(&lease) {
+                                    if let Err(error) = lease.maintain_wal(&mut None, idle_for) {
+                                        eprintln!(
+                                            "SQL HTTP WAL maintenance {}: {error}",
+                                            lease.identity().db_id
+                                        );
+                                    }
+                                }
+                            }
                         }
                     }
                 })

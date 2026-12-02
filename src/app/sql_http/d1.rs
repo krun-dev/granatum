@@ -43,9 +43,13 @@ async fn run(
     raw: bool,
 ) -> Response {
     let identity = service.lease.identity();
-    if account != identity.tenant_id || database != identity.db_id {
+    let routed = if account == identity.tenant_id && database == identity.db_id {
+        None
+    } else if let Some(id) = service.routes.get(&(account, database)) {
+        Some(id.clone())
+    } else {
         return failure(StatusCode::NOT_FOUND, 7404, "Database not found".into());
-    }
+    };
     let inputs = match parse(&bytes) {
         Ok(inputs) => inputs,
         Err(error) => return failure(StatusCode::BAD_REQUEST, 7500, error),
@@ -59,7 +63,14 @@ async fn run(
     };
     let result = tokio::task::spawn_blocking(move || {
         let _slot = slot;
-        let results = execute_d1(&service.lease, &inputs, !raw)?;
+        let lease = match routed {
+            Some(identity) => service
+                .manager
+                .acquire_owner(identity)
+                .map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e.to_string()))?,
+            None => service.lease.clone(),
+        };
+        let results = execute_d1(&lease, &inputs, !raw)?;
         Ok::<_, (StatusCode, String)>(
             results
                 .into_iter()

@@ -204,6 +204,101 @@ fn region_incarnation_and_database_placement_cannot_be_changed_by_acquire() {
 }
 
 #[test]
+fn cached_remote_runtime_needs_no_keeper_round_trip_but_writes_still_need_durability() {
+    let keeper_root = TestRoot::new();
+    let compute_root = TestRoot::new();
+    let id = identity("cached-remote");
+    let host = crate::keeper::node::KeeperHost::start(
+        &keeper_root.0,
+        "manager-test-cluster".into(),
+        id.clone(),
+        KeeperInitialization::New,
+    )
+    .unwrap();
+    let manager = RuntimeManager::open_remote(
+        &compute_root.0,
+        config(2),
+        id.clone(),
+        vec![host.endpoint().to_string()],
+    )
+    .unwrap();
+    let first = manager.acquire_owner(id.clone()).unwrap();
+    let database = first.open_database().unwrap();
+    database
+        .exec("CREATE TABLE data(value); INSERT INTO data VALUES(1)")
+        .unwrap();
+    drop(host);
+
+    let cached = manager.acquire_owner(id.clone()).unwrap();
+    assert!(cached.same_instance(&first));
+    let mut changed = id;
+    changed.placement_epoch += 1;
+    assert!(matches!(
+        manager.acquire_owner(changed),
+        Err(RuntimeManagerError::IdentityConflict(_))
+    ));
+    assert!(database.exec("INSERT INTO data VALUES(2)").is_err());
+}
+
+#[test]
+fn cached_remote_runtime_cannot_bypass_keeper_writer_fencing() {
+    let keeper_root = TestRoot::new();
+    let old_root = TestRoot::new();
+    let new_root = TestRoot::new();
+    let id = identity("cached-fencing");
+    let host = crate::keeper::node::KeeperHost::start(
+        &keeper_root.0,
+        "manager-test-cluster".into(),
+        id.clone(),
+        KeeperInitialization::New,
+    )
+    .unwrap();
+    let seeds = vec![host.endpoint().to_string()];
+    let old =
+        RuntimeManager::open_remote(&old_root.0, config(2), id.clone(), seeds.clone()).unwrap();
+    let lease = old.acquire_owner(id.clone()).unwrap();
+    let database = lease.open_database().unwrap();
+    database
+        .exec("CREATE TABLE data(value); INSERT INTO data VALUES(1)")
+        .unwrap();
+    let head = lease.runtime().region_view().unwrap();
+    crate::keeper::rpc::RpcClient::default()
+        .call(
+            host.endpoint(),
+            crate::keeper::rpc::RpcRequest::WriterSession {
+                identity: id.clone(),
+                owner: head.writer_owner,
+                release: true,
+                expected_epoch: Some(head.writer_epoch),
+            },
+        )
+        .unwrap();
+    let next = RuntimeManager::open_remote(&new_root.0, config(2), id.clone(), seeds).unwrap();
+    assert!(
+        next.acquire_owner(id.clone())
+            .unwrap()
+            .runtime()
+            .region_view()
+            .unwrap()
+            .writer_epoch
+            > head.writer_epoch
+    );
+    let next_database = next
+        .acquire_owner(id.clone())
+        .unwrap()
+        .open_database()
+        .unwrap();
+    next_database.exec("UPDATE data SET value=2").unwrap();
+
+    assert!(old.acquire_owner(id).unwrap().same_instance(&lease));
+    assert!(database.exec("UPDATE data SET value=3").is_err());
+    assert_eq!(
+        next_database.query_text("SELECT value FROM data").unwrap(),
+        Some("2".into())
+    );
+}
+
+#[test]
 fn missing_registered_region_store_is_not_recreated_on_restart() {
     let root = TestRoot::new();
     let first = identity("missing-first");
