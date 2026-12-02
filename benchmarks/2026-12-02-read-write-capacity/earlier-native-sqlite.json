@@ -1,0 +1,47 @@
+{
+ "study": "2026-11-27-epoch-writer, historical single NVMe multi-process native SQLite",
+ "raw_sha256": "7c9af7a4faa7ed3158ef8177e41f11204cbd27af095524f51d1d8b2e65bfa102",
+ "source_window_seconds": 120,
+ "native": [
+  {
+   "key": "native-same-day-128-8proc-1disk-333b04d9",
+   "total_db": 128,
+   "processes": 8,
+   "valid": true,
+   "disks": {
+    "nvme0n1": {
+     "write_mib_s": 999.7715975580948,
+     "write_iops": 61813.56770197679,
+     "read_mib_s": 0.0016896188033600486,
+     "read_iops": 0.43254241366017243,
+     "busy_pct": 100.0275534648642,
+     "flush_iops": null
+    }
+   },
+   "txns": 6035187,
+   "tps": 50292.64938931189,
+   "p999_ms": 8.803993,
+   "sqlite_sourceid": "2026-10-07 23:07:55 eaec2f7f3744d4cdf0cdafce22e1909208f93734bf55263a042938919bd81310"
+  },
+  {
+   "key": "native-same-day-256-32proc-1disk-6c44cb50",
+   "total_db": 256,
+   "processes": 32,
+   "valid": true,
+   "disks": {
+    "nvme0n1": {
+     "write_mib_s": 895.1883940003664,
+     "write_iops": 51825.59199961838,
+     "read_mib_s": 0.004306479357156578,
+     "read_iops": 1.102458715432084,
+     "busy_pct": 99.9819809025357,
+     "flush_iops": null
+    }
+   },
+   "txns": 5182132,
+   "tps": 43183.641880818395,
+   "p999_ms": 18.725621,
+   "sqlite_sourceid": "2026-10-07 23:07:55 eaec2f7f3744d4cdf0cdafce22e1909208f93734bf55263a042938919bd81310"
+  }
+ ]
+}

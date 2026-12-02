@@ -1,0 +1,3 @@
+<granatum::storage::page_cache::Pool>::flush_mode 2
+[unknown];<granatum::storage::page_cache::Pool>::flush_mode;readdir64 1
+mi_free_block_delayed_mt 1
