@@ -40,7 +40,7 @@ pub(super) fn serve(
     // Keeper and the Compute lease are initialized on the caller's thread.
     let service = Arc::new(Service {
         manager,
-        routes: routes::load()?,
+        routes: routes::load(lease.identity())?,
         lease,
         token,
         sessions: hrana::Sessions::new(),
