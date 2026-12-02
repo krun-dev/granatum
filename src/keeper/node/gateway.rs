@@ -222,6 +222,7 @@ mod tests {
                     .into_iter()
                     .map(|request| {
                         Ok(CommitReceipt {
+                            region_seq: 1,
                             region_id: request.region_id,
                             commit_lsn: request.commit_lsn,
                             request_id: request.request_id,

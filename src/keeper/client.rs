@@ -248,9 +248,9 @@ impl AppendCommitRequest {
         self.check_command_envelope(&record)?;
         Ok(record)
     }
-    fn check_command_envelope(
+    fn check_command_envelope<P: AsRef<[u8]>>(
         &self,
-        record: &crate::model::protocol::WalTxnRecordV1<&[u8]>,
+        record: &crate::model::protocol::WalTxnRecordV1<P>,
     ) -> Result<(), String> {
         if record.identity.storage_shard_id != self.region_id
             || record.identity.placement_epoch != self.placement_epoch
@@ -268,6 +268,7 @@ impl AppendCommitRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CommitReceipt {
+    pub region_seq: u64,
     pub region_id: RegionId,
     pub commit_lsn: u64,
     pub request_id: RequestId,
@@ -278,7 +279,8 @@ pub struct CommitReceipt {
 
 impl CommitReceipt {
     pub(crate) fn validate_for(&self, request: &AppendCommitRequest) -> Result<(), ClientError> {
-        if self.region_id != request.region_id
+        if self.region_seq == 0
+            || self.region_id != request.region_id
             || self.commit_lsn != request.commit_lsn
             || self.request_id != request.request_id
             || self.request_digest != request.request_digest
@@ -522,6 +524,23 @@ impl KeeperClient {
     }
 
     fn refresh_cluster_map_at_least(&self, minimum_revision: u64) -> Result<u64, ClientError> {
+        self.refresh_cluster_map_from(minimum_revision, |endpoint, cluster_id| {
+            self.transport.get_cluster_map(endpoint, cluster_id)
+        })
+    }
+
+    pub(crate) fn refresh_cluster_map_with(
+        &self,
+        fetch: impl Fn(&str, &str) -> Result<ClusterMap, RpcError>,
+    ) -> Result<u64, ClientError> {
+        self.refresh_cluster_map_from(self.cached_meta_revision().unwrap_or(0), fetch)
+    }
+
+    fn refresh_cluster_map_from(
+        &self,
+        minimum_revision: u64,
+        fetch: impl Fn(&str, &str) -> Result<ClusterMap, RpcError>,
+    ) -> Result<u64, ClientError> {
         let mut candidates = self.config.seed_keepers.clone();
         if let Some(map) = self.lock_state().cluster_map.as_ref() {
             for node in &map.keepers {
@@ -533,10 +552,7 @@ impl KeeperClient {
 
         let mut errors = Vec::new();
         for endpoint in candidates {
-            let map = match self
-                .transport
-                .get_cluster_map(&endpoint, &self.config.cluster_id)
-            {
+            let map = match fetch(&endpoint, &self.config.cluster_id) {
                 Ok(map) => map,
                 Err(error) => {
                     errors.push(format!("{endpoint}: {error}"));
@@ -1067,6 +1083,7 @@ impl KeeperTransport for EmbeddedKeeperTransport {
         }
         (self.handler)(request)?;
         let receipt = CommitReceipt {
+            region_seq: 1,
             region_id: request.region_id,
             commit_lsn: request.commit_lsn,
             request_id: request.request_id,

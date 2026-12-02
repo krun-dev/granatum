@@ -95,6 +95,11 @@ impl IndexKey<ArchiveExtent, WalIdentityV1> {
             + identity_bytes(&self.1)
             + std::mem::size_of::<StreamPageIndex>()
             + identity_bytes(&index.identity)
+            + index
+                .anchors
+                .values()
+                .map(|b| b.capacity() + 48)
+                .sum::<usize>()
             + index.transactions.capacity() * std::mem::size_of::<journal::IndexedTxn>()
             + index
                 .transactions
@@ -419,7 +424,19 @@ impl ArchiveReader {
                             let block = crate::model::page_codec::PageBlock::parse(
                                 &bytes[offset..offset + frame.length as usize],
                             )?;
-                            let page = block.decode()?;
+                            let base = if block.base_seq == 0 {
+                                None
+                            } else {
+                                let encoded = index
+                                    .anchors
+                                    .get(&(block.base_seq, frame.page_no))
+                                    .ok_or("indexed page delta base missing")?;
+                                Some(
+                                    crate::model::page_codec::PageBlock::parse(encoded)?
+                                        .decode_image()?,
+                                )
+                            };
+                            let page = block.decode(base.as_deref())?;
                             if crate::model::objects::checksum(&page) != frame.digest {
                                 return Err("indexed page digest disagrees with range bytes".into());
                             }

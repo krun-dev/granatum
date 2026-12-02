@@ -319,6 +319,8 @@ fn wal_sync_captures_without_parent_fsync_and_temp_still_delegates() {
     methods.xSync = Some(failed_sync);
     methods.xFileSize = Some(failed_size);
     let mut real = ffi::sqlite3_file { pMethods: &methods };
+    let mut main: RemoteFile = unsafe { std::mem::zeroed() };
+    main.holds_wal_write_lock = true;
     let mut file = RemoteFile {
         base: ffi::sqlite3_file {
             pMethods: ptr::null(),
@@ -328,11 +330,12 @@ fn wal_sync_captures_without_parent_fsync_and_temp_still_delegates() {
         flags: ffi::SQLITE_OPEN_WAL,
         main_handle: ptr::null_mut(),
         temp_size: 0,
+        main_file: &raw const main,
+        holds_wal_write_lock: false,
         wal_header_only: false,
         mmap_limit: 0,
         wal_written_end: 32 + 4120,
     };
-    *runtime.wal_write_owner.lock().unwrap() = Some(std::thread::current().id());
     // FSTAT is emitted by capture_commits. Delegating xSync would return FSYNC
     // first, and bypassing the commit hook would incorrectly return OK.
     assert_eq!(
@@ -408,6 +411,8 @@ fn reused_physical_wal_does_not_amplify_capture_reads() {
         bytes: vec![0xa5; 64 * 1024 * 1024],
         read_bytes: 0,
     };
+    let mut main: RemoteFile = unsafe { std::mem::zeroed() };
+    main.holds_wal_write_lock = true;
     let mut file = RemoteFile {
         base: ffi::sqlite3_file {
             pMethods: ptr::null(),
@@ -417,11 +422,12 @@ fn reused_physical_wal_does_not_amplify_capture_reads() {
         flags: ffi::SQLITE_OPEN_WAL,
         main_handle: ptr::null_mut(),
         temp_size: 0,
+        main_file: &raw const main,
+        holds_wal_write_lock: false,
         wal_header_only: false,
         mmap_limit: 0,
         wal_written_end: 0,
     };
-    *runtime.wal_write_owner.lock().unwrap() = Some(std::thread::current().id());
     let (header_bytes, header) = wal_header(4096);
     let mut checksum = header.checksum;
     // A new header must also discard the high-water mark of abandoned writes.
@@ -458,5 +464,86 @@ fn reused_physical_wal_does_not_amplify_capture_reads() {
     assert_eq!(real.bytes.len(), 64 * 1024 * 1024);
     drop(vfs);
     drop(runtime);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn wal_lock_handoff_captures_the_new_writers_commit() {
+    // Simulate the OS releasing A and scheduling B before A's xShmLock returns.
+    // The two MAIN files share one runtime, as concurrent D1 connections do.
+    #[repr(C)]
+    struct ParentFile {
+        base: ffi::sqlite3_file,
+        next_main: *mut ffi::sqlite3_file,
+    }
+    unsafe extern "C" fn handoff(
+        real: *mut ffi::sqlite3_file,
+        offset: c_int,
+        count: c_int,
+        flags: c_int,
+    ) -> c_int {
+        let next = unsafe { (*real.cast::<ParentFile>()).next_main };
+        if flags & ffi::SQLITE_SHM_UNLOCK != 0 && !next.is_null() {
+            return unsafe {
+                remote_shm_lock(
+                    next,
+                    offset,
+                    count,
+                    ffi::SQLITE_SHM_EXCLUSIVE | ffi::SQLITE_SHM_LOCK,
+                )
+            };
+        }
+        ffi::SQLITE_OK
+    }
+    unsafe extern "C" fn failed_size(_: *mut ffi::sqlite3_file, _: *mut i64) -> c_int {
+        ffi::SQLITE_IOERR_FSTAT
+    }
+    let root = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(format!("granatum-lock-handoff-{}", std::process::id()));
+    let config = crate::runtime::engine::RuntimeConfig::new_unsafe_local(
+        crate::model::protocol::tests::record(0, 1, 1).identity,
+        "lock-handoff".into(),
+    )
+    .unwrap();
+    let runtime = Arc::new(Runtime::open(&root, config).unwrap());
+    let vfs = RegisteredVfs::new(runtime).unwrap();
+    let mut methods: ffi::sqlite3_io_methods = unsafe { std::mem::zeroed() };
+    methods.xShmLock = Some(handoff);
+    methods.xFileSize = Some(failed_size);
+    let parent = || ParentFile {
+        base: ffi::sqlite3_file { pMethods: &methods },
+        next_main: ptr::null_mut(),
+    };
+    let mut pb = parent();
+    let main = |real: *mut ffi::sqlite3_file| {
+        let mut f: RemoteFile = unsafe { std::mem::zeroed() };
+        f.context = &*vfs.context;
+        f.real = real;
+        f.flags = ffi::SQLITE_OPEN_MAIN_DB;
+        f
+    };
+    let mut b = main(&raw mut pb.base);
+    let mut pa = ParentFile {
+        next_main: &raw mut b.base,
+        ..parent()
+    };
+    let mut a = main(&raw mut pa.base);
+    let mut wal = main(&raw mut pb.base);
+    wal.main_file = &raw const b;
+    wal.flags = ffi::SQLITE_OPEN_WAL;
+    wal.wal_written_end = 32 + 4120;
+    let lock = ffi::SQLITE_SHM_EXCLUSIVE | ffi::SQLITE_SHM_LOCK;
+    let unlock = ffi::SQLITE_SHM_EXCLUSIVE | ffi::SQLITE_SHM_UNLOCK;
+    unsafe {
+        assert_eq!(remote_shm_lock(&mut a.base, 0, 1, lock), ffi::SQLITE_OK);
+        assert_eq!(remote_shm_lock(&mut a.base, 0, 1, unlock), ffi::SQLITE_OK);
+        // The new writer must enter capture and propagate its failure to SQLite.
+        assert_eq!(remote_sync(&mut wal.base, 0), ffi::SQLITE_IOERR_FSTAT);
+        assert_eq!(remote_shm_lock(&mut b.base, 0, 1, unlock), ffi::SQLITE_OK);
+        assert_eq!(remote_sync(&mut wal.base, 0), ffi::SQLITE_OK);
+    }
+    drop(vfs);
     std::fs::remove_dir_all(root).unwrap();
 }

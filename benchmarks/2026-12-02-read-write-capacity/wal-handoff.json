@@ -1,0 +1,145 @@
+{
+ "original_audit": {
+  "point": "as293007",
+  "per_row_ack_lower_bound_verified": false,
+  "payload_fixture_bytes_verified": true,
+  "rows_checked": 1280000,
+  "acknowledged_write_increments": 2765,
+  "observed_increments": 2753,
+  "uncertain_attempts": 25254,
+  "violations": [
+   {
+    "db": "5000",
+    "observed": 25,
+    "ack": 37,
+    "unknown": 25069
+   }
+  ]
+ },
+ "original_raw_sha256": "7e545f95020de6d865155ea44b8bf17b77f3d32d7d61774061601e649a652935",
+ "same_database_before_patch": {
+  "before": 129,
+  "successful_writes": 97,
+  "highest_confirmed_counter": 226,
+  "read_before_restart": 233,
+  "read_after_restart": 225,
+  "errors_by_kind": {
+   "[{'code': 7500, 'message': 'execute SQL: rc=10: disk I/O error'}]": 415
+  }
+ },
+ "fixed_same_database": {
+  "initial": 225,
+  "after_restart": 3297,
+  "rounds": [
+   {
+    "concurrency": 4,
+    "acks": 512,
+    "end": 737,
+    "errors": {}
+   },
+   {
+    "concurrency": 48,
+    "acks": 512,
+    "end": 1249,
+    "errors": {}
+   },
+   {
+    "concurrency": 96,
+    "acks": 512,
+    "end": 1761,
+    "errors": {}
+   },
+   {
+    "concurrency": 128,
+    "acks": 512,
+    "end": 2273,
+    "errors": {}
+   },
+   {
+    "concurrency": 48,
+    "acks": 512,
+    "end": 2785,
+    "errors": {}
+   },
+   {
+    "concurrency": 128,
+    "acks": 512,
+    "end": 3297,
+    "errors": {}
+   }
+  ],
+  "compute_fixture": "aafcc47e"
+ },
+ "repaired_full_single_hot_audit": {
+  "rows_checked": 1280000,
+  "acknowledged_write_increments": 6300,
+  "observed_increments": 6300,
+  "uncertain_attempts": 21799,
+  "per_row_ack_lower_bound_verified": true,
+  "payload_fixture_bytes_verified": true
+ },
+ "repaired_extreme_hot_key": {
+  "acknowledged": 3548,
+  "observed_after_restart": 3548
+ },
+ "failed_cohort_disk_archives": {
+  "point": "as293007",
+  "original_audit_passed": false,
+  "archived_disks": [
+   {
+    "node": 1,
+    "name": "as293007-failed-state-node-1.tgz",
+    "sha256": "a92dbfe64bba5218427a70eeea81351675de4d2b9050a10864bd6e30f0fb603d",
+    "bytes": 24297295
+   },
+   {
+    "node": 2,
+    "name": "as293007-failed-state-node-2.tgz",
+    "sha256": "1d9bbdaa6332a15510efd418ed1e4b0e12a1173a51491c06ee186b31f6470404",
+    "bytes": 23418999
+   },
+   {
+    "node": 3,
+    "name": "as293007-failed-state-node-3.tgz",
+    "sha256": "8f969c4e44c83d1b68592fcd6ebce1430b75b7c22569fafba9c0ff01b94aa7f3",
+    "bytes": 23417028
+   },
+   {
+    "node": 4,
+    "name": "as293007-failed-state-node-4.tgz",
+    "sha256": "dbbc82498ee00c073873c59fd43794f4ef222ed27dae8326295890b432672fbd",
+    "bytes": 24064513
+   },
+   {
+    "node": 5,
+    "name": "as293007-failed-state-node-5.tgz",
+    "sha256": "1ebf2152f97e349f5a0ac6be1d8f5ee7110c3b457ad134e4283124556fb4c8d7",
+    "bytes": 24068163
+   },
+   {
+    "node": 6,
+    "name": "as293007-failed-state-node-6.tgz",
+    "sha256": "a1affbf80c03f4e8d4b45eba94dda4f34deddd7e0cd682134b5c6139c104a17c",
+    "bytes": 22044721
+   },
+   {
+    "node": 7,
+    "name": "as293007-failed-state-node-7.tgz",
+    "sha256": "d56a6b62de897a27b5a2dc16b7670d8a56b3171bcd48e543c7f75ee129c6684e",
+    "bytes": 22810962
+   },
+   {
+    "node": 8,
+    "name": "as293007-failed-state-node-8.tgz",
+    "sha256": "d8f5b10877bc2b6f567eb5d5654c762dc4b1d0475fecd7b9d69da3a7eee67851",
+    "bytes": 24057803
+   }
+  ],
+  "verified_empty": true
+ },
+ "test_log_sha256": {
+  "handoff-before.log": "d7834cd310848b7f0032af3cb8f3c7c5ecfaf2e2c1808253c6bc087a38031837",
+  "handoff-after.log": "73fb54698213f923fb0315e74b69c78072959983666bc5f4c5fe25e764ba7c6f",
+  "handoff-gates.log": "14e69ade2378bf7fe0cdb688be55af315f79ac16c364b54a92266968673dd7bb"
+ }
+}

@@ -1,0 +1,16 @@
+__lll_lock_wait;entry_SYSCALL_64_after_hwframe;do_syscall_64;__x64_sys_futex;do_futex;futex_wait;futex_wait_queue_me;schedule;__sched_text_start;__sched_text_start 5600
+__libc_recv;entry_SYSCALL_64_after_hwframe;do_syscall_64;__x64_sys_recvfrom;__sys_recvfrom;inet_recvmsg;tcp_recvmsg;sk_wait_data;wait_woken;schedule_timeout;schedule;__sched_text_start;__sched_text_start 5127
+[unknown];std::sys::backtrace::__rust_begin_short_backtrace::<<tokio::runtime::blocking::pool::Spawner>::spawn_thread::{closure#0}, ()>;syscall;entry_SYSCALL_64_after_hwframe;do_syscall_64;__x64_sys_futex;do_futex;futex_wait;futex_wait_queue_me;schedule;__sched_text_start;__sched_text_start 4810
+[unknown];__lll_lock_wait;entry_SYSCALL_64_after_hwframe;do_syscall_64;__x64_sys_futex;do_futex;futex_wait;futex_wait_queue_me;schedule;__sched_text_start;__sched_text_start 2709
+[unknown];[unknown];__lll_lock_wait;entry_SYSCALL_64_after_hwframe;do_syscall_64;__x64_sys_futex;do_futex;futex_wait;futex_wait_queue_me;schedule;__sched_text_start;__sched_text_start 2169
+unixClose;[unknown];__lll_lock_wait;entry_SYSCALL_64_after_hwframe;do_syscall_64;__x64_sys_futex;do_futex;futex_wait;futex_wait_queue_me;schedule;__sched_text_start;__sched_text_start 940
+__nanosleep;entry_SYSCALL_64_after_hwframe;do_syscall_64;__x64_sys_nanosleep;hrtimer_nanosleep;do_nanosleep;schedule;__sched_text_start;__sched_text_start 420
+[unknown];[unknown];[unknown];__lll_lock_wait;entry_SYSCALL_64_after_hwframe;do_syscall_64;__x64_sys_futex;do_futex;futex_wait;futex_wait_queue_me;schedule;__sched_text_start;__sched_text_start 205
+fts5CreateTokenizer;__lll_lock_wait;entry_SYSCALL_64_after_hwframe;do_syscall_64;__x64_sys_futex;do_futex;futex_wait;futex_wait_queue_me;schedule;__sched_text_start;__sched_text_start 62
+__mmap;entry_SYSCALL_64_after_hwframe;do_syscall_64;ksys_mmap_pgoff;vm_mmap_pgoff;down_write_killable;rwsem_down_write_slowpath;schedule;__sched_text_start;__sched_text_start 38
+fts5CreateTokenizer;[unknown];__lll_lock_wait;entry_SYSCALL_64_after_hwframe;do_syscall_64;__x64_sys_futex;do_futex;futex_wait;futex_wait_queue_me;schedule;__sched_text_start;__sched_text_start 16
+[unknown];std::sys::backtrace::__rust_begin_short_backtrace::<<tokio::runtime::blocking::pool::Spawner>::spawn_thread::{closure#0}, ()>;<std::sys::sync::condvar::futex::Condvar>::wait_optional_timeout (.llvm.4795996092214488023);syscall;entry_SYSCALL_64_after_hwframe;do_syscall_64;__x64_sys_futex;do_futex;futex_wait;futex_wait_queue_me;schedule;__sched_text_start;__sched_text_start 9
+[unknown];[unknown];walIndexTryHdr;asm_exc_page_fault;exc_page_fault;do_user_addr_fault;rwsem_down_read_slowpath;schedule;__sched_text_start;__sched_text_start 7
+__poll;entry_SYSCALL_64_after_hwframe;do_syscall_64;__x64_sys_poll;do_sys_poll;poll_schedule_timeout.constprop.20;schedule_hrtimeout_range_clock;schedule;__sched_text_start;__sched_text_start 6
+[unknown];syscall;entry_SYSCALL_64_after_hwframe;do_syscall_64;__x64_sys_futex;do_futex;futex_wait;futex_wait_queue_me;schedule;__sched_text_start;__sched_text_start 4
+<tokio::runtime::scheduler::multi_thread::handle::Handle>::push_remote_task;syscall;entry_SYSCALL_64_after_hwframe;do_syscall_64;__x64_sys_futex;do_futex;futex_wait;futex_wait_queue_me;schedule;__sched_text_start;__sched_text_start 1

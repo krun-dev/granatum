@@ -9,9 +9,11 @@ struct LoopbackHandler {
 impl RpcHandler for LoopbackHandler {
     fn handle(&self, request: RpcRequest) -> Result<RpcResponse, RpcError> {
         match request {
-            RpcRequest::RetainView { .. } | RpcRequest::WriterSession { .. } => Err(
-                RpcError::Protocol("mock does not grant writer leases".into()),
-            ),
+            RpcRequest::RetainView { .. }
+            | RpcRequest::WriterSession { .. }
+            | RpcRequest::RenewWriterSessions { .. } => Err(RpcError::Protocol(
+                "mock does not grant writer leases".into(),
+            )),
             RpcRequest::RaftPeer { .. }
             | RpcRequest::RaftAdmin { .. }
             | RpcRequest::Diagnostic { .. } => Err(RpcError::Protocol(
@@ -32,6 +34,7 @@ impl RpcHandler for LoopbackHandler {
             }
             RpcRequest::AppendCommit { request, .. } => {
                 Ok(RpcResponse::CommitReceipt(CommitReceipt {
+                    region_seq: 1,
                     region_id: request.region_id,
                     commit_lsn: request.commit_lsn,
                     request_id: request.request_id,
@@ -42,6 +45,7 @@ impl RpcHandler for LoopbackHandler {
             }
             RpcRequest::GetCommitStatus { request, .. } => Ok(RpcResponse::CommitStatus(
                 CommitStatus::Committed(CommitReceipt {
+                    region_seq: 1,
                     region_id: request.region_id,
                     commit_lsn: request.commit_lsn,
                     request_id: request.request_id,

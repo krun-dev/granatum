@@ -180,7 +180,7 @@ fn wal_record_and_command_round_trip_are_stable() {
     let encoded = record.encode().unwrap();
     assert_eq!(
         hex::encode(Fingerprint::digest(&encoded)),
-        "c756dcef8bf20e13b5f992fdf2f6a94547522d585848332d3132382d56310000"
+        "1b53cd99109a49c7243edeb085aca55a47522d585848332d3132382d56310000"
     );
     assert_eq!(WalTxnRecordV1::decode(&encoded).unwrap(), record);
     assert_eq!(
@@ -220,7 +220,7 @@ fn wal_envelope_rejects_corruption_and_preserves_page_offsets() {
         assert_eq!(
             crate::model::page_codec::PageBlock::parse(block)
                 .unwrap()
-                .decode()
+                .decode_image()
                 .unwrap(),
             frame.page_bytes
         );
@@ -438,7 +438,9 @@ fn validated_wal_reuses_exact_wire_bytes_and_rejects_corruption() {
             assert_eq!(WalTxnRecordV1::decode(&bytes).unwrap(), record);
             let digest = WalTxnRecordV1::encoded_position(&bytes).unwrap().1;
             let checked = ValidatedWalTxn::decode(&bytes, digest).unwrap();
-            checked.validate_pages().unwrap();
+            checked
+                .validate_pages(|_, _| Err("unexpected delta".into()))
+                .unwrap();
             assert_eq!(checked.record().commit_lsn, record.commit_lsn);
             assert_eq!(checked.encoded().as_ptr(), bytes.as_ptr());
             let event = RegionEvent {
@@ -496,6 +498,7 @@ fn prepare_record<'a>(
         record.checksum_start,
         capture,
         record.client_request.clone(),
+        &std::collections::BTreeMap::new(),
     )
 }
 
@@ -569,7 +572,7 @@ fn prepared_and_borrowed_paths_reject_corruption_without_trusting_outer_digest()
             let (_, bytes) = prepared.into_parts();
             assert!(
                 ValidatedWalTxn::from_bytes(&bytes)
-                    .and_then(|wal| wal.validate_pages())
+                    .and_then(|wal| wal.validate_pages(|_, _| Err("unexpected delta".into())))
                     .is_err(),
                 "offset {offset}"
             );

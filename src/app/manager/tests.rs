@@ -317,6 +317,54 @@ fn streams_share_keeper_but_keep_sqlite_state_isolated() {
 }
 
 #[test]
+fn reopen_waits_for_eviction_to_finish_purging_its_scratch() {
+    use std::time::Duration;
+
+    let root = TestRoot::new();
+    let first = identity("first");
+    let manager = RuntimeManager::open(&root.0, config(2), first.clone()).unwrap();
+    let db = manager
+        .acquire(first.clone())
+        .unwrap()
+        .open_database()
+        .unwrap();
+    db.exec("CREATE TABLE retained(v); INSERT INTO retained VALUES (41)")
+        .unwrap();
+    drop(db);
+    drop(manager.acquire(identity("spare")).unwrap());
+
+    let (purging, started) = mpsc::channel();
+    let (resume, paused) = mpsc::channel();
+    let (reopened, result) = mpsc::channel();
+    thread::scope(|scope| {
+        let eviction = manager.clone();
+        scope.spawn(move || {
+            eviction
+                .acquire_with_purge(identity("replacement"), |scratch| {
+                    purging.send(()).unwrap();
+                    paused.recv_timeout(Duration::from_secs(10)).unwrap();
+                    purge_disposable_scratch(scratch)
+                })
+                .unwrap();
+        });
+        started.recv_timeout(Duration::from_secs(10)).unwrap();
+        scope.spawn(|| reopened.send(manager.acquire(first)).unwrap());
+        let premature = result.recv_timeout(Duration::from_millis(250));
+        resume.send(()).unwrap();
+        assert!(matches!(premature, Err(mpsc::RecvTimeoutError::Timeout)));
+        let lease = result
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        let db = lease.open_database().unwrap();
+        assert_eq!(
+            db.query_text("SELECT v FROM retained").unwrap(),
+            Some("41".into())
+        );
+    });
+}
+
+#[test]
 fn capacity_evicts_only_idle_runtime_and_lease_blocks_eviction() {
     let root = TestRoot::new();
     let first = identity("first");

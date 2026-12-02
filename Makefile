@@ -15,6 +15,7 @@ test: check-structure
 	./scripts/test-failpoints.sh
 	./scripts/test-native-checkpoint-failpoints.sh
 	python3 tests/multinode_process.py target/debug/granatum
+	python3 tests/writer_session_faults.py target/debug/granatum
 	$(MAKE) test-chaos
 
 test-all: test fmt clippy
@@ -78,3 +79,4 @@ test-recovery-failpoints:
 test-multinode:
 	$(CARGO) build --locked
 	python3 tests/multinode_process.py target/debug/granatum
+	python3 tests/writer_session_faults.py target/debug/granatum

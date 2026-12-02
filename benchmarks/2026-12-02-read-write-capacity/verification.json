@@ -1,0 +1,257 @@
+[
+ {
+  "point": "as292230",
+  "raw_sha256": "7bfb9308b64c0828f6f730281fdf810f40583d07cf785186c35a0f9f5a6b89db",
+  "audit": {
+   "rows_checked": 1048576,
+   "acknowledged_write_increments": 8694908,
+   "observed_increments": 8694908,
+   "uncertain_attempts": 0,
+   "net_extra_not_acked": 0,
+   "payload_fixture_bytes_verified": true
+  }
+ },
+ {
+  "point": "as292231",
+  "raw_sha256": "a95b0718ce843e79597d030b67a4d85b8a93f2ba22e5f426e7fe70bb17ef5b34",
+  "audit": {
+   "rows_checked": 1048576,
+   "acknowledged_write_increments": 13453665,
+   "observed_increments": 13453665,
+   "uncertain_attempts": 0,
+   "net_extra_not_acked": 0,
+   "payload_fixture_bytes_verified": true
+  }
+ },
+ {
+  "point": "as292232",
+  "raw_sha256": "6be70d8bce8beb4f51b4f459aa2870dbd12900dda9b299dcef68c0da5d6a9f3e",
+  "audit": {
+   "rows_checked": 393216,
+   "acknowledged_write_increments": 2627434,
+   "observed_increments": 2627434,
+   "uncertain_attempts": 0,
+   "net_extra_not_acked": 0,
+   "payload_fixture_bytes_verified": true
+  }
+ },
+ {
+  "point": "as292233",
+  "raw_sha256": "67eda4664db283d4077e39794b217721541224cc4fd4de559ddc0419244a0681",
+  "audit": {
+   "rows_checked": 786432,
+   "acknowledged_write_increments": 5097971,
+   "observed_increments": 5097971,
+   "uncertain_attempts": 0,
+   "net_extra_not_acked": 0,
+   "payload_fixture_bytes_verified": true
+  }
+ },
+ {
+  "point": "as292234",
+  "raw_sha256": "12c741f05c9c99b8de1b36d6c53c7f190877e7db5980996ea85f42d40ec6c3fa",
+  "audit": {
+   "rows_checked": 1048576,
+   "acknowledged_write_increments": 6622043,
+   "observed_increments": 6622043,
+   "uncertain_attempts": 0,
+   "net_extra_not_acked": 0,
+   "payload_fixture_bytes_verified": true
+  }
+ },
+ {
+  "point": "as293001",
+  "raw_sha256": "adea65cefb19513aa664dbb74120a247071bf711d7dc59d6f8227f3138102971",
+  "audit": {
+   "rows_checked": 128000,
+   "acknowledged_write_increments": 147497,
+   "observed_increments": 147497,
+   "uncertain_attempts": 443,
+   "payload_fixture_bytes_verified": true
+  }
+ },
+ {
+  "point": "as293002",
+  "raw_sha256": "79ffb0c632690436de02380d83986fc5ddc783700b667cf9bb1c120c151864e8",
+  "audit": {
+   "rows_checked": 1280000,
+   "acknowledged_write_increments": 147882,
+   "observed_increments": 147882,
+   "uncertain_attempts": 24,
+   "payload_fixture_bytes_verified": true
+  }
+ },
+ {
+  "point": "as293003",
+  "raw_sha256": "51d8ae5f888370d43e6a9bf8c58cb7acdfef4acc8f9f4708455208d34c1e3002",
+  "audit": {
+   "rows_checked": 128000,
+   "acknowledged_write_increments": 0,
+   "observed_increments": 0,
+   "uncertain_attempts": 0,
+   "payload_fixture_bytes_verified": true
+  }
+ },
+ {
+  "point": "as293004",
+  "raw_sha256": "2a606028327aa85fb277a9cc111a1eb66e4d01d4cd7c00505c1ec0cff7468f71",
+  "audit": {
+   "rows_checked": 128000,
+   "acknowledged_write_increments": 0,
+   "observed_increments": 0,
+   "uncertain_attempts": 0,
+   "payload_fixture_bytes_verified": true
+  }
+ },
+ {
+  "point": "as293005",
+  "raw_sha256": "664287185ef53eaa2ce3d6d9d01163c31274911dcab0458a2b93d24cd5041143",
+  "audit": {
+   "rows_checked": 128000,
+   "acknowledged_write_increments": 0,
+   "observed_increments": 0,
+   "uncertain_attempts": 0,
+   "payload_fixture_bytes_verified": true
+  }
+ },
+ {
+  "point": "as293006",
+  "raw_sha256": "f6c4f2ac83d218d83eeeb679dd52de02d5b15f2545665575316a45268e7f6e6e",
+  "audit": {
+   "rows_checked": 1280000,
+   "acknowledged_write_increments": 27849,
+   "observed_increments": 27849,
+   "uncertain_attempts": 57,
+   "payload_fixture_bytes_verified": true
+  }
+ },
+ {
+  "point": "as293008",
+  "raw_sha256": "6733b53503449fc281ec429ac8cd0473d4453cd971bc4afbf16fe95b193e4657",
+  "audit": {
+   "rows_checked": 1280000,
+   "acknowledged_write_increments": 27906,
+   "observed_increments": 27906,
+   "uncertain_attempts": 0,
+   "payload_fixture_bytes_verified": true
+  }
+ },
+ {
+  "point": "as293009",
+  "raw_sha256": "d3ffbf2835fa194b1e4109f8dbcfa2e6355a7df781d5dd3ff2953c885dbf4cbc",
+  "audit": {
+   "rows_checked": 1280000,
+   "acknowledged_write_increments": 6300,
+   "observed_increments": 6300,
+   "uncertain_attempts": 21799,
+   "payload_fixture_bytes_verified": true
+  }
+ },
+ {
+  "point": "as293010",
+  "raw_sha256": "cf3aaa9f9fb6297c7c0d084896941496cdca004eddbd8cf402c68353618b34e3",
+  "audit": {
+   "rows_checked": 1280000,
+   "acknowledged_write_increments": 27809,
+   "observed_increments": 27809,
+   "uncertain_attempts": 97,
+   "payload_fixture_bytes_verified": true
+  }
+ },
+ {
+  "point": "as293014",
+  "raw_sha256": "5f1f593ba342108104e92b840608e29002f272d89a5774ca2bf49096a5345a73",
+  "audit": {
+   "rows_checked": 262144,
+   "acknowledged_write_increments": 3570862,
+   "observed_increments": 3570862,
+   "uncertain_attempts": 0,
+   "net_extra_not_acked": 0,
+   "payload_fixture_bytes_verified": true
+  }
+ },
+ {
+  "point": "as293015",
+  "raw_sha256": "9e1c99cc25c7d8f2dcb897e330d0caca4f35f88a8bb1cc8f9ba5a4cc4297948a",
+  "audit": {
+   "rows_checked": 262144,
+   "acknowledged_write_increments": 3600457,
+   "observed_increments": 3600457,
+   "uncertain_attempts": 0,
+   "net_extra_not_acked": 0,
+   "payload_fixture_bytes_verified": true
+  }
+ },
+ {
+  "point": "as293011",
+  "raw_sha256": "83f94ca0b3be61707f6a806341b8d21e2f02f4efbca4d56d25034a84c9297481",
+  "audit": {
+   "rows_checked": 1048576,
+   "acknowledged_write_increments": 5592450,
+   "observed_increments": 5592450,
+   "uncertain_attempts": 0,
+   "net_extra_not_acked": 0,
+   "payload_fixture_bytes_verified": true
+  }
+ },
+ {
+  "point": "as293012",
+  "raw_sha256": "d5b25dba89682a49da107952596a99ab11ce002d46d6b6bca43d4d2ce1bc9dd7",
+  "audit": {
+   "rows_checked": 1048576,
+   "acknowledged_write_increments": 10697982,
+   "observed_increments": 10697982,
+   "uncertain_attempts": 0,
+   "net_extra_not_acked": 0,
+   "payload_fixture_bytes_verified": true
+  }
+ },
+ {
+  "point": "as293013",
+  "raw_sha256": "51cb0b30af468da51c91d5f804074e291bca037a69cdffddc8dd76a425594521",
+  "audit": {
+   "rows_checked": 2097152,
+   "acknowledged_write_increments": 9271689,
+   "observed_increments": 9271689,
+   "uncertain_attempts": 3925,
+   "net_extra_not_acked": 0,
+   "payload_fixture_bytes_verified": true
+  }
+ },
+ {
+  "point": "as293016",
+  "raw_sha256": "51f217acbf67188ffbd404252d6653352f6791c773111225fe99d5346bce1d66",
+  "audit": {
+   "rows_checked": 2097152,
+   "acknowledged_write_increments": 8916329,
+   "observed_increments": 8916329,
+   "uncertain_attempts": 0,
+   "net_extra_not_acked": 0,
+   "payload_fixture_bytes_verified": true
+  }
+ },
+ {
+  "point": "as293017",
+  "raw_sha256": "34bea29f5b3f3221e959aac04747ee1e683e52410c11fd81a652b7b9f9bf5ae0",
+  "audit": {
+   "rows_checked": 2097152,
+   "acknowledged_write_increments": 12835096,
+   "observed_increments": 12835096,
+   "uncertain_attempts": 0,
+   "net_extra_not_acked": 0,
+   "payload_fixture_bytes_verified": true
+  }
+ },
+ {
+  "point": "as293019",
+  "raw_sha256": "70dd01489bb5684fb9e9e2aa1a6e1e3160ac6c624e6cc47757306c6904d8bd9c",
+  "audit": {
+   "rows_checked": 2097152,
+   "acknowledged_write_increments": 8844687,
+   "observed_increments": 8844687,
+   "uncertain_attempts": 0,
+   "net_extra_not_acked": 0,
+   "payload_fixture_bytes_verified": true
+  }
+ }
+]

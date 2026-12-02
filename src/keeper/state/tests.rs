@@ -1,5 +1,6 @@
 mod checkpoint;
 mod commits;
+mod deltas;
 use super::*;
 use crate::keeper::client::AppendCommitRequest;
 use crate::keeper::log::CommittedLeaderId;
@@ -931,6 +932,7 @@ fn dropping_last_state_machine_joins_gc_before_immediate_reopen() {
             for lsn in 1..=4096_u64 {
                 let key = stream_record_key(&stream, lsn).unwrap();
                 let receipt = CommitReceipt {
+                    region_seq: 1,
                     region_id: 7,
                     term: 1,
                     leader_id: 1,
@@ -1238,7 +1240,13 @@ fn journal_archive_command(batch: &JournalBatch) -> Vec<u8> {
         region_id: id.storage_shard_id,
         incarnation: id.shard_incarnation,
     };
-    let segment = journal::build_segment(&ns, batch.state.segment_digest, &batch.events).unwrap();
+    let segment = journal::build_segment_with_anchors(
+        &ns,
+        batch.state.segment_digest,
+        &batch.events,
+        &batch.anchors,
+    )
+    .unwrap();
     let hash = crate::model::objects::digest(&segment);
     let first = batch.state.archived_seq + 1;
     let last = first + batch.events.len() as u64 - 1;
@@ -1334,10 +1342,10 @@ fn confirmed_journal_pruning_preserves_live_tail_and_replays_an_older_snapshot()
         pending.events[0].len() as u64
     );
     let before = state.journal_local_bytes().unwrap();
-    assert!(before > pending.state.unarchived_bytes);
+    assert!(before > pending.events[0].len() as u64);
     assert!(PersistentStateMachine::prune_journal_batch_on(&state.database, 1, 1).unwrap());
     let partial = state.journal_local_bytes().unwrap();
-    assert!(partial < before && partial > pending.state.unarchived_bytes);
+    assert!(partial < before && partial > pending.events[0].len() as u64);
     // Snapshot omits the adopted prefix even while its physical deletion is incomplete.
     let compact = runtime.block_on(state.build_snapshot()).unwrap();
     let payload = decode_snapshot_payload(compact.snapshot.get_ref()).unwrap();
@@ -1355,7 +1363,7 @@ fn confirmed_journal_pruning_preserves_live_tail_and_replays_an_older_snapshot()
     runtime.block_on(wait_for_gc(&state));
     assert_eq!(
         state.journal_local_bytes().unwrap(),
-        pending.state.unarchived_bytes
+        pending.events[0].len() as u64
     );
     assert_eq!(
         runtime.block_on(state.journal_batch()).unwrap().events,
@@ -1388,7 +1396,7 @@ fn confirmed_journal_pruning_preserves_live_tail_and_replays_an_older_snapshot()
     );
     assert_eq!(
         target.journal_local_bytes().unwrap(),
-        pending.state.unarchived_bytes
+        pending.events[0].len() as u64
     );
     let next = journal_archive_command(&pending);
     let hash = crate::model::objects::digest(&next);
@@ -1588,7 +1596,8 @@ fn journal_cumulative_archived_bytes_can_exceed_backlog_budget() {
         .enable_all()
         .build()
         .unwrap();
-    let template = crate::model::protocol::tests::record_with_page_size(0, 1, 1, 65536);
+    use crate::model::protocol::tests::{randomize_record, record_with_page_size};
+    let template = randomize_record(record_with_page_size(0, 1, 1, 65536));
     let identity = template.identity.clone();
     let mut state = PersistentStateMachine::create(
         Arc::new(LocalStore::open(&path).unwrap()),
@@ -1627,7 +1636,6 @@ fn journal_cumulative_archived_bytes_can_exceed_backlog_budget() {
             record.assign_request_identity().unwrap();
             head = record.digest().unwrap();
             let commit = request(record);
-            total += commit.command.len() as u64;
             entries.push(entry(index, RaftAppRequest::Commit { request: commit }));
             index += 1;
             lsn += 1;
@@ -1644,6 +1652,12 @@ fn journal_cumulative_archived_bytes_can_exceed_backlog_budget() {
             );
         }
         let batch = runtime.block_on(state.journal_batch()).unwrap();
+        assert!(batch.exhausted);
+        total += batch
+            .events
+            .iter()
+            .map(|event| event.len() as u64)
+            .sum::<u64>();
         let bytes = journal_archive_command(&batch);
         let decision = crate::model::objects::digest(&bytes);
         runtime
@@ -1673,7 +1687,7 @@ fn journal_cumulative_archived_bytes_can_exceed_backlog_budget() {
         );
         assert_eq!(state.journal_local_bytes().unwrap(), 0);
         eprintln!(
-            "journal round {}: cumulative WAL {} bytes, local Journal 0",
+            "journal round {}: cumulative archived Journal {} bytes, local Journal 0",
             round + 1,
             total
         );

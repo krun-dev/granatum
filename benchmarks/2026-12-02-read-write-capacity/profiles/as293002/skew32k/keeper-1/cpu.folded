@@ -1,0 +1,84 @@
+[unknown] 7
+[unknown];<openraft::core::raft_core::RaftCore<granatum::keeper::log::RaftTypeConfig, granatum::keeper::node::network::PeerNetworkFactory, granatum::keeper::log::FileLogStore, granatum::keeper::state::PersistentStateMachine>>::handle_api_msg 5
+[unknown];syscall 5
+[unknown];[unknown];syscall 5
+[unknown];[unknown];<openraft::core::raft_core::RaftCore<granatum::keeper::log::RaftTypeConfig, granatum::keeper::node::network::PeerNetworkFactory, granatum::keeper::log::FileLogStore, granatum::keeper::state::PersistentStateMachine>>::runtime_loop::{closure#0}::{closure#0} 4
+[unknown];<tokio::runtime::scheduler::multi_thread::worker::Context>::park_internal 3
+[unknown];<openraft::core::raft_core::RaftCore<granatum::keeper::log::RaftTypeConfig, granatum::keeper::node::network::PeerNetworkFactory, granatum::keeper::log::FileLogStore, granatum::keeper::state::PersistentStateMachine>>::runtime_loop::{closure#0}::{closure#0} 3
+[unknown];<tokio::sync::notify::NotifyGuard>::notify_waiters 3
+<redb::tree_store::page_store::page_manager::TransactionalMemory>::get_page (.llvm.6591234450882616165) 3
+_mi_page_free_collect 3
+[unknown];[unknown] 2
+<openraft_rt_tokio::watch::TokioWatchSender<openraft::metrics::raft_metrics::RaftMetrics<granatum::keeper::log::RaftTypeConfig>> as openraft_rt::watch::WatchSender<openraft_rt_tokio::watch::TokioWatch, openraft::metrics::raft_metrics::RaftMetrics<granatum::keeper::log::RaftTypeConfig>>>::send 2
+tokio::runtime::task::raw::poll::<tracing::instrument::Instrumented<<openraft::core::raft_core::RaftCore<granatum::keeper::log::RaftTypeConfig, granatum::keeper::node::network::PeerNetworkFactory, granatum::keeper::log::FileLogStore, granatum::keeper::state::PersistentStateMachine>>::main::{closure#0}>, alloc::sync::Arc<tokio::runtime::scheduler::multi_thread::handle::Handle>> 2
+tokio::runtime::task::raw::poll::<tokio::runtime::blocking::task::BlockingTask<<tokio::runtime::scheduler::multi_thread::worker::Launch>::launch::{closure#0}>, tokio::runtime::blocking::schedule::BlockingSchedule> 2
+<tokio::runtime::scheduler::multi_thread::worker::Context>::run_task 2
+[unknown];<tokio::sync::notify::NotifiedProject>::poll_notified (.llvm.5046683222423807889) 2
+<tokio::sync::watch::big_notify::BigNotify>::notify_waiters 2
+[unknown];<redb::tree_store::page_store::page_manager::TransactionalMemory>::get_page (.llvm.6591234450882616165) 2
+[unknown];<openraft::proposer::leader::Leader<granatum::keeper::log::RaftTypeConfig, alloc::sync::Arc<alloc::vec::Vec<alloc::collections::btree::set::BTreeSet<u64>>>>>::is_replication_stream_valid 1
+<tokio::sync::mpsc::bounded::Receiver<openraft::core::raft_msg::RaftMsg<granatum::keeper::log::RaftTypeConfig>>>::recv::{closure#0} 1
+[unknown];[unknown];<openraft::core::raft_core::RaftCore<granatum::keeper::log::RaftTypeConfig, granatum::keeper::node::network::PeerNetworkFactory, granatum::keeper::log::FileLogStore, granatum::keeper::state::PersistentStateMachine>>::do_main::{closure#0}::{closure#0} 1
+<openraft_rt_tokio::watch::TokioWatchReceiver<core::option::Option<openraft_rt_tokio::instant::TokioInstant>> as openraft_rt::watch::WatchReceiver<openraft_rt_tokio::watch::TokioWatch, core::option::Option<openraft_rt_tokio::instant::TokioInstant>>>::changed::{closure#0} 1
+[unknown];<granatum::keeper::log::durable::DurableLog>::read_entry 1
+tokio::runtime::task::raw::try_read_output::<tokio::runtime::blocking::task::BlockingTask<<granatum::keeper::node::network::PeerNetwork>::send<openraft::raft::message::append_entries_response::AppendEntriesResponse<granatum::keeper::log::RaftTypeConfig>, openraft::errors::Infallible>::{closure#0}::{closure#1}>, tokio::runtime::blocking::schedule::BlockingSchedule> 1
+<openraft_rt_tokio::watch::TokioWatchSender<core::option::Option<openraft_rt_tokio::instant::TokioInstant>> as openraft_rt::watch::WatchSender<openraft_rt_tokio::watch::TokioWatch, core::option::Option<openraft_rt_tokio::instant::TokioInstant>>>::send_if_different 1
+<redb::tree_store::table_tree_base::InternalTableDefinition as redb::types::Value>::from_bytes 1
+<tokio::sync::notify::NotifyGuard>::notify_waiters 1
+<tokio::runtime::scheduler::multi_thread::park::Unparker>::unpark (.llvm.5046683222423807889) 1
+_mi_page_retire 1
+[unknown];_mi_page_ptr_unalign 1
+[unknown];[unknown];<granatum::keeper::state::PersistentStateMachine>::apply_request 1
+[unknown];<openraft_rt_tokio::mpsc::TokioMpscReceiver<openraft::core::notification::Notification<granatum::keeper::log::RaftTypeConfig>> as openraft_rt::mpsc::MpscReceiver<openraft::core::notification::Notification<granatum::keeper::log::RaftTypeConfig>>>::try_recv 1
+[unknown];<openraft::core::raft_core::RaftCore<granatum::keeper::log::RaftTypeConfig, granatum::keeper::node::network::PeerNetworkFactory, granatum::keeper::log::FileLogStore, granatum::keeper::state::PersistentStateMachine>>::run_engine_commands::{closure#0}::{closure#0};<openraft_rt_tokio::watch::TokioWatchSender<core::option::Option<openraft_rt_tokio::instant::TokioInstant>> as openraft_rt::watch::WatchSender<openraft_rt_tokio::watch::TokioWatch, core::option::Option<openraft_rt_tokio::instant::TokioInstant>>>::send_if_different 1
+<tokio::runtime::time::entry::TimerEntry as core::ops::drop::Drop>::drop 1
+<granatum::formats::journal::RegionEvent>::encode 1
+<futures_util::future::try_future::MapErr<<tokio::sync::mpsc::bounded::Sender<openraft::core::notification::Notification<granatum::keeper::log::RaftTypeConfig>>>::send::{closure#0}, <openraft_rt_tokio::mpsc::TokioMpscSender<openraft::core::notification::Notification<granatum::keeper::log::RaftTypeConfig>> as openraft_rt::mpsc::MpscSender<openraft_rt_tokio::mpsc::TokioMpsc, openraft::core::notification::Notification<granatum::keeper::log::RaftTypeConfig>>>::send::{closure#0}> as core::future::future::Future>::poll 1
+<redb::tree_store::btree_base::LeafAccessor>::entry 1
+<openraft::core::raft_core::RaftCore<granatum::keeper::log::RaftTypeConfig, granatum::keeper::node::network::PeerNetworkFactory, granatum::keeper::log::FileLogStore, granatum::keeper::state::PersistentStateMachine>>::handle_api_msg 1
+<tokio::sync::mpsc::list::Tx<openraft::core::raft_msg::RaftMsg<granatum::keeper::log::RaftTypeConfig>>>::find_block 1
+<tokio::runtime::time::wheel::Wheel>::remove (.llvm.5046683222423807889) 1
+[unknown];core::ptr::drop_glue::<redb::tree_store::btree::Btree<redb::transactions::AllocatorStateKey, &[u8]>> 1
+<redb::tree_store::page_store::page_manager::TransactionalMemory>::write_header 1
+<redb::tree_store::btree::Btree<&str, redb::tree_store::table_tree_base::InternalTableDefinition>>::new (.llvm.6591234450882616165) 1
+<redb::tree_store::btree_base::LeafMutator>::replace 1
+[unknown];<tokio::sync::mpsc::list::Rx<openraft::core::notification::Notification<granatum::keeper::log::RaftTypeConfig>>>::pop 1
+<redb::tree_store::table_tree::TableTree>::get_table::<redb::transactions::TransactionIdWithPagination, redb::transactions::PageList> 1
+[unknown];core::ptr::drop_glue::<<openraft::core::raft_core::RaftCore<granatum::keeper::log::RaftTypeConfig, granatum::keeper::node::network::PeerNetworkFactory, granatum::keeper::log::FileLogStore, granatum::keeper::state::PersistentStateMachine>>::process_raft_msg::{closure#0}> 1
+<redb::transactions::WriteTransaction>::store_system_freed_pages 1
+[unknown];<redb::tree_store::page_store::backends::InMemoryBackend as redb::db::StorageBackend>::write 1
+<futures_util::stream::unfold::Unfold<core::option::Option<(&mut openraft_legacy::network_v1::adapter::Adapter<granatum::keeper::log::RaftTypeConfig, granatum::keeper::node::network::PeerNetwork, core::io::cursor::Cursor<alloc::vec::Vec<u8>>>, core::pin::Pin<alloc::boxed::Box<futures_util::stream::once::Once<<openraft::core::heartbeat::worker::HeartbeatWorker<granatum::keeper::log::RaftTypeConfig, openraft_legacy::network_v1::adapter::Adapter<granatum::keeper::log::RaftTypeConfig, granatum::keeper::node::network::PeerNetwork, core::io::cursor::Cursor<alloc::vec::Vec<u8>>>>>::do_run::{closure#0}::{closure#0}>>>)>, openraft::network::stream_append_trait::stream_append_sequential<granatum::keeper::log::RaftTypeConfig, openraft_legacy::network_v1::adapter::Adapter<granatum::keeper::log::RaftTypeConfig, granatum::keeper::node::network::PeerNetwork, core::io::cursor::Cursor<alloc::vec::Vec<u8>>>, core::pin::Pin<alloc::boxed::Box<futures_util::stream::once::Once<<openraft::core::heartbeat::worker::HeartbeatWorker<granatum::keeper::log::RaftTypeConfig, openraft_legacy::network_v1::adapter::Adapter<granatum::keeper::log::RaftTypeConfig, granatum::keeper::node::network::PeerNetwork, core::io::cursor::Cursor<alloc::vec::Vec<u8>>>>>::do_run::{closure#0}::{closure#0}>>>>::{closure#0}::{closure#0}, openraft::network::stream_append_trait::stream_append_sequential<granatum::keeper::log::RaftTypeConfig, openraft_legacy::network_v1::adapter::Adapter<granatum::keeper::log::RaftTypeConfig, granatum::keeper::node::network::PeerNetwork, core::io::cursor::Cursor<alloc::vec::Vec<u8>>>, core::pin::Pin<alloc::boxed::Box<futures_util::stream::once::Once<<openraft::core::heartbeat::worker::HeartbeatWorker<granatum::keeper::log::RaftTypeConfig, openraft_legacy::network_v1::adapter::Adapter<granatum::keeper::log::RaftTypeConfig, granatum::keeper::node::network::PeerNetwork, core::io::cursor::Cursor<alloc::vec::Vec<u8>>>>>::do_run::{closure#0}::{closure#0}>>>>::{closure#0}::{closure#0}::{closure#0}> as futures_core::stream::Stream>::poll_next 1
+<openraft::core::linearizable_read::pending_read_deadline_notifier::PendingReadDeadlineNotifier<granatum::keeper::log::RaftTypeConfig>>::run::{closure#0} 1
+[unknown];[unknown];<redb::transaction_tracker::TransactionTracker>::oldest_local_referenced_transaction 1
+<std::sys::pal::unix::time::Timespec>::now (.llvm.4795996092214488023) 1
+[unknown];[unknown];<openraft_rt_tokio::watch::TokioWatchReceiver<()> as openraft_rt::watch::WatchReceiver<openraft_rt_tokio::watch::TokioWatch, ()>>::changed::{closure#0} 1
+[unknown];core::ptr::drop_glue::<tracing::span::Span> 1
+<redb::tree_store::btree_base::LeafBuilder>::push_all_except_indexes 1
+[unknown];<tracing::instrument::Instrumented<<openraft::core::heartbeat::worker::HeartbeatWorker<granatum::keeper::log::RaftTypeConfig, openraft_legacy::network_v1::adapter::Adapter<granatum::keeper::log::RaftTypeConfig, granatum::keeper::node::network::PeerNetwork, core::io::cursor::Cursor<alloc::vec::Vec<u8>>>>>::run::{closure#0}> as core::future::future::Future>::poll 1
+<tokio::sync::mpsc::list::Rx<openraft::core::raft_msg::RaftMsg<granatum::keeper::log::RaftTypeConfig>>>::pop 1
+<redb::transactions::WriteTransaction>::open_table::<&[u8], &[u8]> 1
+[unknown];[unknown];<tokio::runtime::scheduler::multi_thread::worker::Context>::park_internal 1
+<openraft::core::raft_core::RaftCore<granatum::keeper::log::RaftTypeConfig, granatum::keeper::node::network::PeerNetworkFactory, granatum::keeper::log::FileLogStore, granatum::keeper::state::PersistentStateMachine>>::runtime_loop::{closure#0}::{closure#0} 1
+<redb::tree_store::page_store::page_manager::PageAllocator>::allocate 1
+[unknown];__clock_gettime;__vdso_clock_gettime 1
+redb::tree_store::page_store::page_manager::xxh3_checksum 1
+[unknown];tokio::runtime::task::waker::wake_by_val;[unknown];<tokio::sync::mpsc::bounded::Receiver<openraft::core::raft_msg::RaftMsg<granatum::keeper::log::RaftTypeConfig>>>::recv::{closure#0} 1
+mi_heap_malloc_aligned_at 1
+[unknown];<redb::tree_store::page_store::page_manager::UncommittedPages>::insert 1
+[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];<openraft::core::raft_core::RaftCore<granatum::keeper::log::RaftTypeConfig, granatum::keeper::node::network::PeerNetworkFactory, granatum::keeper::log::FileLogStore, granatum::keeper::state::PersistentStateMachine>>::flush_metrics 1
+[unknown];<redb::tree_store::btree_base::LeafAccessor>::entry 1
+[unknown];[unknown];[unknown];[unknown];<futures_util::stream::unfold::Unfold<core::option::Option<(&mut openraft_legacy::network_v1::adapter::Adapter<granatum::keeper::log::RaftTypeConfig, granatum::keeper::node::network::PeerNetwork, core::io::cursor::Cursor<alloc::vec::Vec<u8>>>, core::pin::Pin<alloc::boxed::Box<dyn futures_core::stream::Stream<Item = openraft::raft::message::append_entries_request::AppendEntriesRequest<granatum::keeper::log::RaftTypeConfig>> + core::marker::Send>>)>, openraft::network::stream_append_trait::stream_append_sequential<granatum::keeper::log::RaftTypeConfig, openraft_legacy::network_v1::adapter::Adapter<granatum::keeper::log::RaftTypeConfig, granatum::keeper::node::network::PeerNetwork, core::io::cursor::Cursor<alloc::vec::Vec<u8>>>, core::pin::Pin<alloc::boxed::Box<dyn futures_core::stream::Stream<Item = openraft::raft::message::append_entries_request::AppendEntriesRequest<granatum::keeper::log::RaftTypeConfig>> + core::marker::Send>>>::{closure#0}::{closure#0}, openraft::network::stream_append_trait::stream_append_sequential<granatum::keeper::log::RaftTypeConfig, openraft_legacy::network_v1::adapter::Adapter<granatum::keeper::log::RaftTypeConfig, granatum::keeper::node::network::PeerNetwork, core::io::cursor::Cursor<alloc::vec::Vec<u8>>>, core::pin::Pin<alloc::boxed::Box<dyn futures_core::stream::Stream<Item = openraft::raft::message::append_entries_request::AppendEntriesRequest<granatum::keeper::log::RaftTypeConfig>> + core::marker::Send>>>::{closure#0}::{closure#0}::{closure#0}> as futures_core::stream::Stream>::poll_next 1
+[unknown];mi_free_block_delayed_mt 1
+[unknown];[unknown];[unknown];<tokio::sync::mpsc::list::Rx<openraft::core::raft_msg::install_full_snapshot_request::InstallFullSnapshotRequest<granatum::keeper::log::RaftTypeConfig, granatum::keeper::state::PersistentStateMachine>>>::pop 1
+[unknown];<tokio::runtime::park::Inner>::unpark 1
+core::ptr::drop_glue::<<openraft::replication::stream_state::StreamState<granatum::keeper::log::RaftTypeConfig, granatum::keeper::log::FileLogStore>>::read_log_entries::{closure#0}> 1
+<redb::tree_store::page_store::page_manager::PageAllocator>::take_allocated_since_commit 1
+<tokio::runtime::scheduler::multi_thread::handle::Handle>::schedule_task (.llvm.5046683222423807889) 1
+[unknown];[unknown];<tracing::instrument::Instrumented<<openraft::core::raft_core::RaftCore<granatum::keeper::log::RaftTypeConfig, granatum::keeper::node::network::PeerNetworkFactory, granatum::keeper::log::FileLogStore, granatum::keeper::state::PersistentStateMachine>>::main::{closure#0}> as core::future::future::Future>::poll 1
+[unknown];<granatum::keeper::state::PersistentStateMachine>::apply_request;xxhash_rust::xxh3::xxh3_stateful_consume_stripes (.llvm.9212882387888017712) 1
+[unknown];<openraft::core::raft_core::RaftCore<granatum::keeper::log::RaftTypeConfig, granatum::keeper::node::network::PeerNetworkFactory, granatum::keeper::log::FileLogStore, granatum::keeper::state::PersistentStateMachine>>::write_entries 1
+[unknown];bincode::internal::deserialize_seed::<core::marker::PhantomData<granatum::keeper::log::durable::Mutation>, bincode::config::WithOtherTrailing<bincode::config::WithOtherIntEncoding<bincode::config::DefaultOptions, bincode::config::int::FixintEncoding>, bincode::config::trailing::AllowTrailing>> 1
+[unknown];<redb::transactions::WriteTransaction>::store_data_freed_pages_for 1
+mi_malloc_aligned 1
+[unknown];<alloc::collections::btree::map::BTreeMap<[u8, 32], granatum::model::read_view::RetainedView>>::insert 1
+<redb::tree_store::page_store::backends::InMemoryBackend as redb::db::StorageBackend>::write 1

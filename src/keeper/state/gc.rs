@@ -226,6 +226,8 @@ impl PersistentStateMachine {
                 metadata |= Self::gc_history_batch_on(database, marker, max_records, max_bytes)?;
             }
             metadata |= Self::gc_receipts_batch_on(database, max_records, max_bytes)?;
+            metadata |= Self::prune_anchors_on(database, max_records)
+                .map_err(|e| storage_error(ErrorSubject::StateMachine, ErrorVerb::Delete, e))?;
             if !metadata {
                 break;
             }

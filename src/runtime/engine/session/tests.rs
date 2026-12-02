@@ -21,6 +21,14 @@ fn expired_compute_cannot_read_hot_pages_and_takeover_starts_at_lazy_head() {
     let old_epoch = a.lock_state().writer_epoch;
     let old_head = a.lock_state().commit_lsn;
     let connection = a._keeper_connection.clone();
+    let mut other_db = identity.clone();
+    other_db.db_id.push_str("-other");
+    let wrapper = connection.for_region(&other_db).unwrap();
+    assert!(!Arc::ptr_eq(&connection, &wrapper));
+    assert_eq!(
+        scheduler::RegionKey::for_stream(&connection.client, &identity),
+        scheduler::RegionKey::for_stream(&wrapper.client, &other_db),
+    );
     // Stop renewal without releasing ownership, as a suspended Compute.
     a.session
         .as_ref()
@@ -80,5 +88,28 @@ fn expired_compute_cannot_read_hot_pages_and_takeover_starts_at_lazy_head() {
     drop(bdb);
     drop(bv);
     drop(b);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn scheduled_renewal_does_not_pin_the_embedded_keeper_after_close() {
+    let root = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(format!("granatum-renewal-close-{}", std::process::id()));
+    let identity = crate::model::protocol::tests::record(0, 1, 1).identity;
+    let config = RuntimeConfig::new_unsafe_local(identity, "renewal-close".into()).unwrap();
+    let runtime = Runtime::open(&root, config.clone()).unwrap();
+    // Keep the same reference a scheduler worker takes while inspecting a batch.
+    let pending = runtime.session.as_ref().unwrap().renewal.clone();
+    let host = Arc::downgrade(runtime._keeper_connection._host.as_ref().unwrap());
+    drop(runtime);
+    assert!(
+        host.upgrade().is_none(),
+        "background renewal retained the local Keeper"
+    );
+    let reopened = Runtime::open(&root, config).unwrap();
+    assert!(pending.clock.stopped.load(Ordering::Acquire));
+    drop(reopened);
     std::fs::remove_dir_all(root).unwrap();
 }

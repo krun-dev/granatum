@@ -275,7 +275,7 @@ impl BaseReader {
             )?;
             let blocks = batch.chunk.blocks(&bytes)?;
             for (i, page) in batch.pages {
-                out[i] = Some(blocks[(page - batch.chunk.first) as usize].decode()?);
+                out[i] = Some(blocks[(page - batch.chunk.first) as usize].decode_image()?);
             }
         }
         Ok(out)

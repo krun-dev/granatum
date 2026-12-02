@@ -181,6 +181,10 @@ fn archive_confirmation_releases_active_session_payloads_and_preserves_old_views
     let compact = runtime.block_on(state.build_snapshot()).unwrap();
     let compact_payload = decode_snapshot_payload(compact.snapshot.get_ref()).unwrap();
     assert!(compact_payload.journal.is_empty());
+    assert_eq!(compact_payload.anchors.len(), 1);
+    assert!(
+        compact_payload.anchors[0].block.len() <= 65536 + crate::model::page_codec::HEADER_BYTES
+    );
     assert!(!decode_snapshot_payload(unarchived.snapshot.get_ref())
         .unwrap()
         .journal

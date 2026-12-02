@@ -27,6 +27,14 @@ pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 // Build features never change normal request/response layouts. Optional
 // diagnostics have their own payload and are rejected by non-benchmark nodes.
 const RPC_PROTOCOL_VERSION: u16 = 35;
+pub(crate) const MAX_WRITER_RENEWALS: usize = 256;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WriterRenewal {
+    pub identity: WalIdentityV1,
+    pub owner: [u8; 32],
+    pub epoch: u64,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RpcRequest<C = AppendCommitRequest> {
@@ -104,10 +112,16 @@ pub enum RpcRequest<C = AppendCommitRequest> {
         group: crate::keeper::node::RaftGroup,
         operation: String,
     },
+    RenewWriterSessions {
+        region_id: u64,
+        incarnation: u64,
+        sessions: Vec<WriterRenewal>,
+    },
 }
 
 impl<C> RpcRequest<C> {
     fn may_have_mutated_remote_state(&self) -> bool {
+        // RenewWriterSessions can be retried: it only extends a matching owner and epoch.
         if let Self::Diagnostic { operation, .. } = self {
             return !matches!(operation.as_str(), "stats" | "journal");
         }
@@ -222,6 +236,7 @@ pub enum RpcResponse {
     },
     Pages(Vec<ReadPageEntry>),
     Diagnostic(String),
+    WriterSessionsRenewed(Vec<Result<(), RpcError>>),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -296,6 +311,7 @@ impl RpcClient {
                 | RpcRequest::GetClusterMap { .. } => None,
                 RpcRequest::AppendCommit { request, .. }
                 | RpcRequest::GetCommitStatus { request, .. } => Some(request.borrow().region_id),
+                RpcRequest::RenewWriterSessions { region_id, .. } => Some(*region_id),
                 RpcRequest::CheckRequest { identity, .. }
                 | RpcRequest::CompleteRequest { identity, .. }
                 | RpcRequest::ExpireRequests { identity }
@@ -313,18 +329,34 @@ impl RpcClient {
                     pool: self.pool.clone(),
                     router: None,
                 };
+                let renewal = matches!(request, RpcRequest::RenewWriterSessions { .. });
+                let refresh = || {
+                    if renewal {
+                        router.refresh_cluster_map_with(|target, cluster_id| {
+                            match plain.call(
+                                target,
+                                RpcRequest::GetClusterMap {
+                                    cluster_id: cluster_id.to_owned(),
+                                },
+                            )? {
+                                RpcResponse::ClusterMap(map) => Ok(map),
+                                _ => Err(RpcError::Protocol("invalid ClusterMap response".into())),
+                            }
+                        })
+                    } else {
+                        router.refresh_cluster_map()
+                    }
+                };
                 let mut last = RpcError::Unavailable("no reachable Region leader".into());
                 if router.cached_meta_revision().is_none() {
-                    router
-                        .refresh_cluster_map()
-                        .map_err(|e| RpcError::Unavailable(e.to_string()))?;
+                    refresh().map_err(|e| RpcError::Unavailable(e.to_string()))?;
                 }
-                for _ in 0..3 {
+                for _ in 0..if renewal { 1 } else { 3 } {
                     let (route, endpoints) = match router.route_endpoints(region) {
                         Ok(route) => route,
                         Err(error) => {
                             last = RpcError::Unavailable(error.to_string());
-                            let _ = router.refresh_cluster_map();
+                            let _ = refresh();
                             continue;
                         }
                     };
@@ -343,7 +375,7 @@ impl RpcClient {
                             Err(error) => return Err(error),
                         }
                     }
-                    let _ = router.refresh_cluster_map();
+                    let _ = refresh();
                 }
                 return Err(last);
             }

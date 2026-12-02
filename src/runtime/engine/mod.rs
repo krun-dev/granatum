@@ -200,9 +200,9 @@ pub struct Runtime {
     page_rpc_calls: Arc<std::sync::atomic::AtomicU64>,
     main: Arc<RwLock<virtual_main::MainDirectory>>,
     frames: Mutex<virtual_main::FrameDirectory>,
-    pub(crate) wal_write_owner: Mutex<Option<std::thread::ThreadId>>,
     state: Mutex<RuntimeState>,
     commit_guard: Mutex<()>,
+    delta_bases: Mutex<crate::model::page_codec::Encoder>,
     pub(crate) request_gate: Mutex<()>,
     pub(crate) request_context:
         Mutex<Option<(std::thread::ThreadId, crate::model::request::RequestToken)>>,
@@ -663,9 +663,9 @@ impl Runtime {
             page_rpc_calls: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             main: Arc::new(RwLock::new(virtual_main::MainDirectory::new(directory))),
             frames: Mutex::default(),
-            wal_write_owner: Mutex::default(),
             state: Mutex::new(state),
             commit_guard: Mutex::new(()),
+            delta_bases: Mutex::default(),
             request_gate: Mutex::new(()),
             request_context: Mutex::new(None),
             keeper,
@@ -691,8 +691,7 @@ impl Runtime {
             Err(error) => return Err(format!("read Region state: {error}")),
         }
         runtime.session = Some(session::WriterSession::acquire(
-            runtime.keeper_rpc.clone(),
-            runtime.keeper_endpoint.clone(),
+            &runtime._keeper_connection,
             runtime.identity.clone(),
         )?);
         runtime.synchronize_from_region()?;

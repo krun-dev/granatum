@@ -55,6 +55,7 @@ impl PersistentStateMachine {
         }
         if after.is_none() && journal_state.pending.is_some() {
             return Ok(JournalBatch {
+                anchors: BTreeMap::new(),
                 state: journal_state,
                 events: Vec::new(),
                 exhausted: true,
@@ -77,6 +78,8 @@ impl PersistentStateMachine {
         let mut events = Vec::new();
         let mut budget = journal::SegmentBudget::new();
         let mut exhausted = true;
+        let mut anchors = journal::AnchorMap::new();
+        let mut anchor_bytes = 0;
         if first <= journal_state.region_seq {
             let lower = first.to_be_bytes();
             let upper = journal_state.region_seq.to_be_bytes();
@@ -103,7 +106,22 @@ impl PersistentStateMachine {
                     .files
                     .read(value.value())
                     .map_err(RpcError::Protocol)?;
-                if !budget.push(&event).map_err(RpcError::Protocol)? {
+                let extra = self
+                    .archive_anchors_on(&tx, std::slice::from_ref(&event))
+                    .map_err(RpcError::Protocol)?;
+                let mut added = 0;
+                let mut footer = 0;
+                for (key, (_, bytes)) in &extra {
+                    if !anchors.contains_key(key) {
+                        added += bytes.len();
+                        footer += 16 + bytes.len();
+                    }
+                }
+                if anchor_bytes + added > journal::MAX_ARCHIVE_ANCHOR_BYTES
+                    || !budget
+                        .push_with_anchors(&event, footer)
+                        .map_err(RpcError::Protocol)?
+                {
                     if events.is_empty() {
                         return Err(RpcError::Protocol(
                             "single event exceeds Segment format limits".into(),
@@ -112,10 +130,13 @@ impl PersistentStateMachine {
                     exhausted = false;
                     break;
                 }
+                anchor_bytes += added;
+                anchors.extend(extra);
                 events.push(event);
             }
         }
         Ok(JournalBatch {
+            anchors,
             state: journal_state,
             events,
             exhausted,
@@ -237,8 +258,14 @@ impl PersistentStateMachine {
                 let events = (commit.first_seq..=commit.last_seq)
                     .map(read_event)
                     .collect::<ApplyResult<Vec<_>>>()?;
-                let (extents, (range, last, watermarks)) =
-                    journal::analyze_segment(&commit, &events).map_err(RpcError::Protocol)?;
+                let (extents, (range, last, watermarks)) = journal::analyze_segment_with_anchors(
+                    &commit,
+                    &events,
+                    &self
+                        .archive_anchors_on(&tx, &events)
+                        .map_err(RpcError::Protocol)?,
+                )
+                .map_err(RpcError::Protocol)?;
                 if range != commit.event_range_digest
                     || last != commit.last_event_digest
                     || journal::summary_digest(&watermarks) != commit.stream_summary_digest
@@ -248,7 +275,7 @@ impl PersistentStateMachine {
                     )
                     .into());
                 }
-                let bytes = events.iter().map(|event| event.len() as u64).sum();
+                let bytes = events.iter().map(|e| e.len() as u64).sum();
                 (
                     journal::ArchiveProjection {
                         watermarks,

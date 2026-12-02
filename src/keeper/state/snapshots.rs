@@ -172,7 +172,8 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
         validate_region_registry(cluster_map.as_ref(), regions)?;
     }
     let GroupState::Region(region) = &payload.state.group else {
-        if !payload.heads.is_empty()
+        if !payload.anchors.is_empty()
+            || !payload.heads.is_empty()
             || !payload.receipt_floors.is_empty()
             || !payload.receipts.is_empty()
             || !payload.journal.is_empty()
@@ -194,12 +195,63 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
         return Err("snapshot duplicated per-stream state inside Region metadata".to_string());
     }
 
+    let mut anchor_images = BTreeMap::new();
+    for anchor in &payload.anchors {
+        let seq = u64::from_be_bytes(anchor.key[..8].try_into().unwrap());
+        let page = u32::from_be_bytes(anchor.key[8..].try_into().unwrap());
+        if seq == 0 || page == 0 || seq > region.journal.region_seq {
+            return Err("snapshot page anchor is outside its Region cut".into());
+        }
+        let image = crate::model::page_codec::PageBlock::parse(&anchor.block)?.decode_image()?;
+        if anchor_images
+            .insert(anchor.key, (anchor.stream, image))
+            .is_some()
+        {
+            return Err("duplicate snapshot page anchor".into());
+        }
+    }
+    for (key, event) in &payload.journal {
+        let event_seq = u64::from_be_bytes(
+            key.as_slice()
+                .try_into()
+                .map_err(|_| "invalid Journal key")?,
+        );
+        if let Some(range) = RegionEvent::encoded_wal_range(event)? {
+            let wal = crate::model::protocol::ValidatedWalTxn::from_bytes(&event[range])?;
+            let stream = StreamKeyV1::from(&wal.record().identity).digest();
+            wal.validate_pages(|seq, page| {
+                if seq >= event_seq || event_seq - seq > crate::model::page_codec::ANCHOR_SPAN {
+                    return Err("snapshot page delta base outside its reference window".into());
+                }
+                let (owner, image) = anchor_images
+                    .get(&anchors::key(seq, page))
+                    .ok_or("snapshot delta base missing")?;
+                if *owner != stream {
+                    return Err("snapshot delta base belongs to another stream".into());
+                }
+                Ok(image.clone())
+            })?;
+        }
+    }
     validate_journal_rows(
         &region.journal,
         &payload.journal,
         region.region_id,
         region.shard_incarnation,
         payload.archive_projection.as_ref(),
+        &payload
+            .anchors
+            .iter()
+            .map(|a| {
+                (
+                    (
+                        u64::from_be_bytes(a.key[..8].try_into().unwrap()),
+                        u32::from_be_bytes(a.key[8..].try_into().unwrap()),
+                    ),
+                    (a.stream, a.block.clone()),
+                )
+            })
+            .collect(),
     )?;
     let mut heads = BTreeMap::<Vec<u8>, ShardStateV1>::new();
     for (key, value) in &payload.heads {
@@ -363,7 +415,6 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
         let value = &event[range];
         let validated = crate::model::protocol::ValidatedWalTxn::from_bytes(value)
             .map_err(|error| format!("decode snapshot Region record: {error}"))?;
-        validated.validate_pages()?;
         let record = validated.record();
         let stream = StreamKeyV1::from(&record.identity);
         let head_key = encode_stream_key(&stream)?;
@@ -471,7 +522,9 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
             .get(head_key)
             .ok_or_else(|| "snapshot receipt has no database head".to_string())?;
         let floor = floors.get(head_key).copied().unwrap_or(0);
-        if receipt.region_id != region.region_id
+        if receipt.region_seq == 0
+            || receipt.region_seq > region.journal.region_seq
+            || receipt.region_id != region.region_id
             || receipt.commit_lsn <= floor
             || receipt.commit_lsn > head.commit_lsn
             || receipt.request_id == [0; 16]
@@ -631,7 +684,22 @@ impl PersistentStateMachine {
             }
             rows
         };
+        let anchors = {
+            let table = r!(transaction.open_table(PAGE_ANCHOR_TABLE));
+            let mut rows = Vec::new();
+            for row in r!(table.iter()) {
+                let (key, value) = r!(row);
+                let anchor: anchors::Anchor = r!(bincode::deserialize(value.value()));
+                rows.push(anchors::SnapshotAnchor {
+                    key: r!(key.value().try_into().map_err(|_| "invalid anchor key")),
+                    stream: anchor.stream,
+                    block: r!(self.database.files.read(&anchor.reference)),
+                });
+            }
+            rows
+        };
         let payload = StateMachineSnapshot {
+            anchors,
             magic: STATE_MACHINE_SNAPSHOT_MAGIC,
             format_version: STATE_MACHINE_SNAPSHOT_VERSION,
             state: state.clone(),
@@ -696,6 +764,28 @@ impl PersistentStateMachine {
                     w!(table.insert(key.as_slice(), bytes));
                 }
             }};
+        }
+        w!(transaction.delete_table(PAGE_ANCHOR_TABLE));
+        {
+            let mut table = w!(transaction.open_table(PAGE_ANCHOR_TABLE));
+            for anchor in &payload.anchors {
+                let reference = w!(files.append(&anchor.block));
+                let value = anchors::Anchor {
+                    stream: anchor.stream,
+                    reference: reference.to_vec(),
+                };
+                let bytes = w!(bincode::serialize(&value));
+                w!(table.insert(anchor.key.as_slice(), bytes.as_slice()));
+            }
+        }
+        {
+            let mut table = w!(transaction.open_table(STATE_TABLE));
+            if let GroupState::Region(region) = &payload.state.group {
+                let watermark = region.journal.archived_seq.to_be_bytes();
+                w!(table.insert(ANCHOR_WATERMARK_KEY, watermark.as_slice()));
+            } else {
+                w!(table.remove(ANCHOR_WATERMARK_KEY));
+            }
         }
         replace_bytes!(JOURNAL_TABLE, &payload.journal);
         replace_bytes!(ARCHIVE_EXTENT_TABLE, &payload.archive_extents);

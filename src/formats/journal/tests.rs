@@ -37,7 +37,7 @@ fn compressed_archive_batches_stop_before_the_page_index_overflows() {
     assert!(build_segment(&namespace, [0; 32], &events)
         .unwrap_err()
         .contains("limit"));
-    let layout = segment_layout(&namespace, [0; 32], &events[..prefix]).unwrap();
+    let layout = segment_layout(&namespace, [0; 32], &events[..prefix], &AnchorMap::new()).unwrap();
     assert!(layout.total - layout.event_end <= budget.footer_bytes as u64);
     assert!(layout.total - layout.event_end <= MAX_FOOTER_BYTES as u64);
     build_segment(&namespace, [0; 32], &events[..prefix]).unwrap();
@@ -62,6 +62,7 @@ fn page_summaries_never_exclude_written_pages_or_truncation_fences() {
             })
             .collect::<Vec<_>>();
         let mut index = StreamPageIndex {
+            anchors: BTreeMap::new(),
             identity: identity.clone(),
             page_size: 4096,
             transactions: vec![IndexedTxn {

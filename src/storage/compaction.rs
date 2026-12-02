@@ -124,7 +124,7 @@ impl LocalExecutor<'_> {
                     }
                     let mut encoded = crate::model::codec::Writer(Vec::new());
                     for page in bytes.as_chunks::<PAGE_BYTES>().0 {
-                        encoded.blob(&crate::model::page_codec::encode(page)?)?;
+                        encoded.blob(&crate::model::page_codec::encode(page, None)?)?;
                     }
                     let bytes = encoded.0.as_slice();
                     if bundle.len() + bytes.len() > BUNDLE_TARGET + HEADER_BYTES {

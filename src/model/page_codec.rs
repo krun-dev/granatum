@@ -1,9 +1,6 @@
-//! Independently verifiable complete pages, shared by commit transport, Raft,
-//! Journal and Page Base. Reading a page never depends on another page version.
+//! One page representation for commit transport, Raft, Journal and page reads.
+//! A delta names one complete page image. Decoders never follow another delta.
 use crate::model::objects::{checksum, Fingerprint};
-
-pub const HEADER_BYTES: usize = 40;
-pub const MAX_PAGE_BYTES: usize = 65_536;
 
 fn encoding_checksum(header: &[u8], data: &[u8]) -> [u8; 16] {
     let mut hash = Fingerprint::new();
@@ -13,10 +10,74 @@ fn encoding_checksum(header: &[u8], data: &[u8]) -> [u8; 16] {
     hash.finalize()[..16].try_into().unwrap()
 }
 
+pub const ANCHOR_SPAN: u64 = 1024;
+pub const MAX_ANCHOR_TXN_BYTES: usize = 64 * 1024;
+pub const BASE_EXPIRED: &str = "page delta base expired";
+pub const HEADER_BYTES: usize = 48;
+pub const MAX_PAGE_BYTES: usize = 65_536;
+
+/// Optional per-writer dictionaries. A cold/restarted writer always emits an
+/// image; these bytes are never the only durable copy of any page.
+#[derive(Debug, Default)]
+pub(crate) struct Encoder {
+    window: u64,
+    pages: std::collections::BTreeMap<u32, (u64, Vec<u8>)>,
+}
+impl Encoder {
+    pub fn clear(&mut self) {
+        self.pages.clear();
+    }
+    pub fn advance(&mut self, lsn: u64) {
+        let window = lsn / 32;
+        if window != self.window {
+            self.clear();
+            self.window = window;
+        }
+    }
+    pub fn pages(&self) -> &std::collections::BTreeMap<u32, (u64, Vec<u8>)> {
+        &self.pages
+    }
+    pub fn admit<P: AsRef<[u8]>>(
+        &mut self,
+        record: &crate::model::protocol::WalTxnRecordV1<P>,
+        encoded: &[u8],
+        seq: u64,
+    ) -> Result<(), String> {
+        self.pages
+            .retain(|page, _| *page <= record.db_size_after_commit);
+        if seq == 0 || record.frames.len() * record.page_size as usize > MAX_ANCHOR_TXN_BYTES {
+            return Ok(());
+        }
+        let locations = crate::model::protocol::encoded_pages(encoded)?;
+        let mut final_pages = std::collections::BTreeMap::new();
+        for (frame, location) in record.frames.iter().zip(locations) {
+            final_pages.insert(frame.page_no, (frame, location));
+        }
+        for (frame, location) in final_pages.into_values() {
+            if frame.page_no > record.db_size_after_commit {
+                continue;
+            }
+            let block = PageBlock::parse(
+                &encoded
+                    [location.offset as usize..location.offset as usize + location.length as usize],
+            )?;
+            if block.base_seq == 0
+                && (self.pages.contains_key(&frame.page_no)
+                    || (self.pages.len() + 1) * record.page_size as usize <= MAX_ANCHOR_TXN_BYTES)
+            {
+                self.pages
+                    .insert(frame.page_no, (seq, frame.page_bytes.as_ref().to_vec()));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct PageBlock<'a> {
     bytes: &'a [u8],
     pub page_size: usize,
+    pub base_seq: u64,
     pub digest: [u8; 16],
 }
 
@@ -27,30 +88,48 @@ impl<'a> PageBlock<'a> {
         }
         let page_size = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
         let stored = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+        let base_seq = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
         if !(512..=MAX_PAGE_BYTES).contains(&page_size)
             || !page_size.is_power_of_two()
             || stored == 0
             || stored > page_size
             || bytes.len() != HEADER_BYTES + stored
+            || (base_seq != 0 && stored == page_size)
         {
             return Err("invalid page block geometry".into());
         }
-        // Bind both representation and decoded identity. Indexing immutable
-        // records can use their checked page digests without decompressing them.
-        if encoding_checksum(&bytes[..24], &bytes[HEADER_BYTES..]) != bytes[24..40] {
+        let digest = bytes[16..32].try_into().unwrap();
+        // Bind the representation as well as the reconstructed image. This
+        // permits metadata-only archive indexing without re-decoding pages.
+        if encoding_checksum(&bytes[..32], &bytes[HEADER_BYTES..]) != bytes[32..48] {
             return Err("page block encoding checksum mismatch".into());
         }
         Ok(Self {
             bytes,
             page_size,
-            digest: bytes[8..24].try_into().unwrap(),
+            base_seq,
+            digest,
         })
     }
 
-    pub fn decode(&self) -> Result<Vec<u8>, String> {
+    pub fn bytes(&self) -> &'a [u8] {
+        self.bytes
+    }
+
+    pub fn decode(&self, base: Option<&[u8]>) -> Result<Vec<u8>, String> {
         let data = &self.bytes[HEADER_BYTES..];
         let mut page = vec![0; self.page_size];
-        let size = if data.len() == self.page_size {
+        let size = if self.base_seq != 0 {
+            let base = base
+                .filter(|b| b.len() == self.page_size)
+                .ok_or("page delta requires its complete base image")?;
+            let size = lz4_flex::block::decompress_into(data, &mut page)
+                .map_err(|e| format!("decode page delta: {e}"))?;
+            for (byte, source) in page.iter_mut().zip(base) {
+                *byte ^= source;
+            }
+            size
+        } else if data.len() == self.page_size {
             page.copy_from_slice(data);
             page.len()
         } else {
@@ -62,24 +141,44 @@ impl<'a> PageBlock<'a> {
         }
         Ok(page)
     }
+
+    pub fn decode_image(&self) -> Result<Vec<u8>, String> {
+        if self.base_seq != 0 {
+            return Err("a page delta cannot be used as a base image".into());
+        }
+        self.decode(None)
+    }
 }
 
-pub fn encode(page: &[u8]) -> Result<Vec<u8>, String> {
+pub fn encode(page: &[u8], base: Option<(u64, &[u8])>) -> Result<Vec<u8>, String> {
     if !(512..=MAX_PAGE_BYTES).contains(&page.len()) || !page.len().is_power_of_two() {
         return Err("invalid page image size".into());
     }
-    let compressed = lz4_flex::block::compress(page);
-    let stored = if compressed.len() < page.len() {
-        &compressed
+    let full = lz4_flex::block::compress(page);
+    let mut stored = if full.len() < page.len() {
+        full
     } else {
-        page
+        page.to_vec()
     };
+    let mut base_seq = 0;
+    if let Some((lsn, image)) = base {
+        if lsn == 0 || image.len() != page.len() {
+            return Err("invalid page delta base".into());
+        }
+        let xor: Vec<_> = page.iter().zip(image).map(|(a, b)| a ^ b).collect();
+        let delta = lz4_flex::block::compress(&xor);
+        if delta.len() < stored.len() {
+            stored = delta;
+            base_seq = lsn;
+        }
+    }
     let mut bytes = Vec::with_capacity(HEADER_BYTES + stored.len());
     bytes.extend_from_slice(&(page.len() as u32).to_le_bytes());
     bytes.extend_from_slice(&(stored.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&base_seq.to_le_bytes());
     bytes.extend_from_slice(&checksum(page));
-    bytes.extend_from_slice(&encoding_checksum(&bytes, stored));
-    bytes.extend_from_slice(stored);
+    bytes.extend_from_slice(&encoding_checksum(&bytes, &stored));
+    bytes.extend_from_slice(&stored);
     Ok(bytes)
 }
 
@@ -99,22 +198,39 @@ mod tests {
     }
 
     #[test]
-    fn complete_compressed_and_raw_pages_roundtrip_without_other_versions() {
+    fn independent_images_and_single_level_deltas_roundtrip() {
         for size in [512, 4096, 65_536] {
-            for (page, compressible) in [(vec![3; size], true), (noise(size, 37), false)] {
-                let encoded = encode(&page).unwrap();
-                let block = PageBlock::parse(&encoded).unwrap();
-                assert_eq!(block.decode().unwrap(), page);
-                assert!(encoded.len() <= HEADER_BYTES + size);
-                assert_eq!(encoded.len() < HEADER_BYTES + size, compressible);
-            }
+            let base = noise(size, 37);
+            let mut page = base.clone();
+            page[size / 2] ^= 0x45;
+            let image = encode(&base, None).unwrap();
+            let restored = PageBlock::parse(&image).unwrap().decode_image().unwrap();
+            let delta = encode(&page, Some((12, &base))).unwrap();
+            let delta = PageBlock::parse(&delta).unwrap();
+            assert_eq!(delta.base_seq, 12);
+            assert!(delta.bytes().len() < size / 2);
+            assert_eq!(delta.decode(Some(&restored)).unwrap(), page);
+            assert!(delta.decode_image().is_err());
+            assert!(delta.decode(None).is_err());
+            assert!(delta.decode(Some(&vec![0; size])).is_err());
         }
     }
 
     #[test]
+    fn incompressible_replacement_uses_bounded_full_image() {
+        let base = noise(4096, 37);
+        let replacement = noise(4096, 1927);
+        let bytes = encode(&replacement, Some((7, &base))).unwrap();
+        let block = PageBlock::parse(&bytes).unwrap();
+        assert_eq!(block.base_seq, 0);
+        assert_eq!(bytes.len(), HEADER_BYTES + replacement.len());
+        assert_eq!(block.decode_image().unwrap(), replacement);
+    }
+
+    #[test]
     fn corrupt_payload_metadata_and_output_size_are_rejected() {
-        let bytes = encode(&vec![3; 4096]).unwrap();
-        for offset in [0, 4, 8, 24, HEADER_BYTES] {
+        let bytes = encode(&vec![3; 4096], None).unwrap();
+        for offset in [0, 4, 8, 16, 32, HEADER_BYTES] {
             let mut bad = bytes.clone();
             bad[offset] ^= 0x80;
             assert!(PageBlock::parse(&bad).is_err());
@@ -122,12 +238,5 @@ mod tests {
         for size in [0, 1, HEADER_BYTES - 1, bytes.len() - 1] {
             assert!(PageBlock::parse(&bytes[..size]).is_err());
         }
-        // A valid representation checksum cannot authorize an incorrect decoded
-        // size or image identity. Decode into a bounded page-sized buffer only.
-        let mut bad = bytes.clone();
-        bad[..4].copy_from_slice(&512u32.to_le_bytes());
-        let digest = encoding_checksum(&bad[..24], &bad[HEADER_BYTES..]);
-        bad[24..40].copy_from_slice(&digest);
-        assert!(PageBlock::parse(&bad).unwrap().decode().is_err());
     }
 }

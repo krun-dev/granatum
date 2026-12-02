@@ -1,5 +1,7 @@
 use super::*;
-use crate::keeper::rpc::{RpcRequest, RpcResponse};
+use crate::keeper::rpc::{RpcRequest, RpcResponse, WriterRenewal};
+
+mod scheduler;
 use crate::support::lease_clock::{now, CLIENT_LEASE_NS};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
@@ -24,7 +26,7 @@ impl SessionClock {
     }
 }
 /// A copied MAIN reference or an asynchronous read holds this Arc until its last
-/// remote access completes. The renewal worker releases only unreferenced views.
+/// remote access completes. The retirement worker releases only unreferenced views.
 #[derive(Debug)]
 pub(super) struct ReadView {
     pub token: [u8; 32],
@@ -33,17 +35,25 @@ pub(super) struct ReadView {
 #[derive(Debug)]
 pub(super) struct WriterSession {
     pub clock: Arc<SessionClock>,
+    pub epoch: u64,
+    renewal: Arc<Renewal>,
+}
+#[derive(Debug)]
+struct Renewal {
+    // Workers can outlive a session while finishing an RPC. Keep the routing
+    // client alive for batch identity, without retaining the embedded Keeper.
+    routing_client: Arc<KeeperClient>,
     rpc: RpcClient,
     endpoint: String,
-    identity: WalIdentityV1,
-    owner: [u8; 32],
-    pub epoch: u64,
-    views: Arc<Mutex<Vec<Arc<ReadView>>>>,
+    clock: Arc<SessionClock>,
+    request: WriterRenewal,
+    next: AtomicU64,
+    views: Mutex<Vec<Arc<ReadView>>>,
 }
 impl WriterSession {
     pub(super) fn retain_view(&self, floor: u64, initial: bool) -> Result<Arc<ReadView>, String> {
         self.ensure()?;
-        let mut token = self.owner;
+        let mut token = self.renewal.request.owner;
         if !initial {
             use std::io::Read;
             std::fs::File::open("/dev/urandom")
@@ -52,7 +62,7 @@ impl WriterSession {
         }
         let view = Arc::new(ReadView { token, floor });
         {
-            let mut views = self.views.lock().unwrap_or_else(|e| e.into_inner());
+            let mut views = self.renewal.views.lock().unwrap_or_else(|e| e.into_inner());
             if views.len() >= crate::model::read_view::MAX_READ_VIEWS {
                 return Err("Compute ReadView quota exhausted".into());
             }
@@ -60,12 +70,12 @@ impl WriterSession {
             views.push(view.clone());
         }
         if !initial {
-            match self.rpc.call(
-                &self.endpoint,
+            match self.renewal.rpc.with_timeout(Duration::from_secs(2)).call(
+                &self.renewal.endpoint,
                 RpcRequest::RetainView {
-                    identity: self.identity.clone(),
+                    identity: self.renewal.request.identity.clone(),
                     token,
-                    owner: self.owner,
+                    owner: self.renewal.request.owner,
                     floor: Some(floor),
                 },
             ) {
@@ -82,49 +92,21 @@ impl WriterSession {
         if self.clock.failed.load(Ordering::Acquire) || self.clock.stopped.load(Ordering::Acquire) {
             return Err("WriterSession fenced".into());
         }
-        let sent = now()?;
-        match self.rpc.call(
-            &self.endpoint,
-            RpcRequest::WriterSession {
-                identity: self.identity.clone(),
-                owner: self.owner,
-                release: false,
-                expected_epoch: Some(self.epoch),
-            },
-        ) {
-            Ok(RpcResponse::WriterSession {
-                identity,
-                owner,
-                epoch,
-            }) if identity == self.identity
-                && owner == self.owner
-                && epoch == self.epoch
-                && now()? < sent.saturating_add(CLIENT_LEASE_NS) =>
-            {
-                self.clock
-                    .deadline
-                    .fetch_max(sent + CLIENT_LEASE_NS, Ordering::AcqRel);
-                Ok(())
-            }
-            result => Err(format!("WriterSession unavailable or fenced: {result:?}")),
-        }
+        crate::support::timing::events(crate::support::timing::Phase::WriterLeaseExpired, 1);
+        Err("WriterSession lease expired".into())
     }
-    pub fn acquire(
-        rpc: RpcClient,
-        endpoint: String,
-        identity: WalIdentityV1,
-    ) -> Result<Self, String> {
+    pub fn acquire(connection: &KeeperConnection, identity: WalIdentityV1) -> Result<Self, String> {
         use std::io::Read;
         let mut owner = [0; 32];
         std::fs::File::open("/dev/urandom")
             .and_then(|mut f| f.read_exact(&mut owner))
             .map_err(|e| e.to_string())?;
-        let rpc = rpc.with_timeout(Duration::from_secs(2));
+        let rpc = connection.rpc.with_timeout(Duration::from_secs(2));
         let until = now()?.saturating_add(10_000_000_000);
         let (epoch, deadline) = loop {
             let sent = now()?;
             match rpc.call(
-                &endpoint,
+                &connection.endpoint,
                 RpcRequest::WriterSession {
                     identity: identity.clone(),
                     owner,
@@ -148,105 +130,40 @@ impl WriterSession {
                 result => return Err(format!("acquire WriterSession: {result:?}")),
             }
         };
+        let clock = Arc::new(SessionClock {
+            deadline: AtomicU64::new(deadline),
+            ..Default::default()
+        });
+        let renewal = Arc::new(Renewal {
+            routing_client: connection.client.clone(),
+            rpc: connection.rpc.clone(),
+            endpoint: connection.endpoint.clone(),
+            clock: clock.clone(),
+            request: WriterRenewal {
+                identity,
+                owner,
+                epoch,
+            },
+            next: AtomicU64::new(deadline - CLIENT_LEASE_NS + scheduler::RENEW_INTERVAL_NS),
+            views: Mutex::default(),
+        });
         let session = Self {
-            clock: Arc::new(SessionClock {
-                deadline: AtomicU64::new(deadline),
-                ..Default::default()
-            }),
-            rpc,
-            endpoint,
-            identity,
-            owner,
+            clock,
             epoch,
-            views: Arc::new(Mutex::new(Vec::new())),
+            renewal,
         };
-        let (clock, rpc, endpoint, identity, owner, epoch) = (
-            session.clock.clone(),
-            session.rpc.with_timeout(Duration::from_millis(250)),
-            session.endpoint.clone(),
-            session.identity.clone(),
-            owner,
-            epoch,
-        );
-        let views = session.views.clone();
-        std::thread::Builder::new()
-            .name("writer-renewal".into())
-            .spawn(move || {
-                let mut next = now().unwrap_or(u64::MAX).saturating_add(1_000_000_000);
-                loop {
-                    std::thread::sleep(Duration::from_millis(50));
-                    if clock.stopped.load(Ordering::Acquire) {
-                        break;
-                    }
-                    let Ok(sent) = now() else {
-                        clock.failed.store(true, Ordering::Release);
-                        break;
-                    };
-                    let retired = {
-                        let views = views.lock().unwrap_or_else(|e| e.into_inner());
-                        views
-                            .iter()
-                            .find(|v| Arc::strong_count(v) == 1)
-                            .map(|v| v.token)
-                    };
-                    if let Some(token) = retired {
-                        if matches!(rpc.call(&endpoint, RpcRequest::RetainView {
-                            identity: identity.clone(), token, owner, floor: None,
-                        }), Ok(RpcResponse::ReadViewRetained { token: got }) if got == token)
-                        {
-                            views
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .retain(|v| v.token != token);
-                        }
-                    }
-                    if sent < next {
-                        continue;
-                    }
-                    let result = rpc.call(
-                        &endpoint,
-                        RpcRequest::WriterSession {
-                            identity: identity.clone(),
-                            owner,
-                            release: false,
-                            expected_epoch: Some(epoch),
-                        },
-                    );
-                    match result {
-                        Ok(RpcResponse::WriterSession {
-                            identity: returned,
-                            owner: granted,
-                            epoch: got,
-                        }) if returned == identity && granted == owner && got == epoch => {
-                            clock
-                                .deadline
-                                .fetch_max(sent.saturating_add(CLIENT_LEASE_NS), Ordering::AcqRel);
-                            next = sent.saturating_add(1_000_000_000);
-                        }
-                        Err(RpcError::Fenced { .. }) => {
-                            clock.failed.store(true, Ordering::Release);
-                            break;
-                        }
-                        Err(_) => next = sent.saturating_add(100_000_000),
-                        _ => {
-                            clock.failed.store(true, Ordering::Release);
-                            break;
-                        }
-                    }
-                }
-            })
-            .map_err(|e| e.to_string())?;
+        scheduler::register(&session.renewal)?;
         Ok(session)
     }
 }
 impl Drop for WriterSession {
     fn drop(&mut self) {
         self.clock.stopped.store(true, Ordering::Release);
-        let _ = self.rpc.call(
-            &self.endpoint,
+        let _ = self.renewal.rpc.with_timeout(Duration::from_secs(2)).call(
+            &self.renewal.endpoint,
             RpcRequest::WriterSession {
-                identity: self.identity.clone(),
-                owner: self.owner,
+                identity: self.renewal.request.identity.clone(),
+                owner: self.renewal.request.owner,
                 release: true,
                 expected_epoch: Some(self.epoch),
             },

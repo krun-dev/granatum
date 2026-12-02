@@ -180,6 +180,7 @@ struct RuntimeEntry {
 struct ManagerState {
     entries: HashMap<StreamKeyV1, RuntimeEntry>,
     opening: HashSet<StreamKeyV1>,
+    retiring: HashSet<StreamKeyV1>,
     clock: u64,
 }
 
@@ -514,6 +515,14 @@ impl RuntimeManager {
     }
 
     pub fn acquire(&self, identity: WalIdentityV1) -> Result<RuntimeLease, RuntimeManagerError> {
+        self.acquire_with_purge(identity, purge_disposable_scratch)
+    }
+
+    fn acquire_with_purge(
+        &self,
+        identity: WalIdentityV1,
+        purge: impl FnOnce(&Path) -> Result<(), RuntimeManagerError>,
+    ) -> Result<RuntimeLease, RuntimeManagerError> {
         identity.validate().map_err(RuntimeManagerError::Invalid)?;
         self.inner
             .connection
@@ -540,7 +549,7 @@ impl RuntimeManager {
                     _owner: self.inner.clone(),
                 });
             }
-            if state.opening.contains(&key) {
+            if state.opening.contains(&key) || state.retiring.contains(&key) {
                 drop(
                     self.inner
                         .changed
@@ -563,26 +572,29 @@ impl RuntimeManager {
                 let Some(candidate) = candidate else {
                     return Err(RuntimeManagerError::ResourceExhausted);
                 };
-                evicted = state.entries.remove(&candidate).map(|entry| entry.runtime);
+                let entry = state
+                    .entries
+                    .remove(&candidate)
+                    .expect("selected idle entry");
+                state.retiring.insert(candidate.clone());
+                evicted = Some((candidate, entry.runtime));
             }
             state.opening.insert(key.clone());
             break evicted;
         };
-        // PageCache owns a process lock. It must be dropped before opening a
-        // replacement Runtime, and never while holding the manager mutex.
-        let evicted_scratch = evicted.as_ref().map(|runtime| runtime.scratch_root.clone());
-        drop(evicted);
-        if let Some(scratch) = evicted_scratch {
-            if let Err(error) = purge_disposable_scratch(&scratch) {
-                let mut state = self
-                    .inner
-                    .state
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((retiring, runtime)) = evicted {
+            // The evicted key stays reserved until all of its scratch has been
+            // removed. A concurrent reopen must never race another owner's purge.
+            let scratch = runtime.scratch_root.clone();
+            drop(runtime);
+            let result = purge(&scratch);
+            let mut state = self.inner.state.lock().unwrap_or_else(|p| p.into_inner());
+            state.retiring.remove(&retiring);
+            if result.is_err() {
                 state.opening.remove(&key);
-                self.inner.changed.notify_all();
-                return Err(error);
             }
+            self.inner.changed.notify_all();
+            result?;
         }
 
         let opened = self.open_runtime(identity.clone());
