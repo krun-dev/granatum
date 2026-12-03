@@ -350,6 +350,7 @@ fn real_main() -> Result<(), String> {
             Ok(())
         }
         Some("serve-http") if args.len() == 4 || args.len() == 5 => {
+            crate::sqlite::configure_http_process()?;
             let listen = args[3].parse().map_err(|_| "invalid HTTP listen address")?;
             let token =
                 env::var("GRANATUM_HTTP_TOKEN").map_err(|_| "GRANATUM_HTTP_TOKEN is required")?;
