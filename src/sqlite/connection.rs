@@ -4,7 +4,7 @@ use crate::runtime::engine::Runtime;
 use crate::sqlite::ffi;
 use crate::sqlite::vfs::RegisteredVfs;
 use pragmas::{storage_pragma_authorizer, AuthorizationState};
-pub(crate) use requests::{QueryResult, ResultBudget};
+pub(crate) use requests::{starts_with_dml, QueryResult, ResultBudget};
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
@@ -657,10 +657,7 @@ impl Database {
             .wal_rotation_due(std::time::Duration::ZERO)
             .is_some()
         {
-            let (log, done) = database.checkpoint()?;
-            if log == done {
-                database.try_reset_wal()?;
-            }
+            runtime.try_wal_maintenance(|| database.checkpoint_and_reset())?;
         }
         Ok(database)
     }
@@ -700,18 +697,34 @@ impl Database {
         if !self._runtime.wal_headroom_is_low() {
             return Ok(());
         }
-        match self.checkpoint() {
-            Ok((log, done)) if log >= 0 && log == done => {
-                self.try_reset_wal()?;
-            }
-            Ok(_) => {}
-            Err(_) if unsafe { ffi::sqlite3_errcode(self.raw) } & 0xff == ffi::SQLITE_BUSY => {}
-            Err(error) => return Err(error),
-        }
+        self._runtime
+            .try_wal_maintenance(|| self.checkpoint_and_reset())?;
         Ok(())
     }
 
+    pub(crate) fn checkpoint_and_reset(&self) -> Result<bool, String> {
+        let (rc, log, backfill) = {
+            let _stage =
+                crate::support::rotation::stage(crate::support::rotation::Stage::Checkpoint);
+            self.passive_checkpoint()
+        };
+        if rc & 0xff == ffi::SQLITE_BUSY {
+            return Ok(false);
+        }
+        check(self.raw, rc, "native WAL checkpoint")?;
+        if log < 0 || log != backfill {
+            return Ok(false);
+        }
+        self.try_reset_wal()
+    }
+
     pub fn checkpoint(&self) -> Result<(i32, i32), String> {
+        let (rc, log, backfill) = self.passive_checkpoint();
+        check(self.raw, rc, "native WAL checkpoint")?;
+        Ok((log, backfill))
+    }
+
+    fn passive_checkpoint(&self) -> (c_int, i32, i32) {
         let salt = self._runtime.lock_state().wal_salt;
         let mut log = 0;
         let mut backfill = 0;
@@ -724,9 +737,10 @@ impl Database {
                 &mut backfill,
             )
         };
-        check(self.raw, rc, "native WAL checkpoint")?;
-        self._runtime.checkpoint_progress(salt, log, backfill);
-        Ok((log, backfill))
+        if rc == ffi::SQLITE_OK {
+            self._runtime.checkpoint_progress(salt, log, backfill);
+        }
+        (rc, log, backfill)
     }
 
     /// Try native TRUNCATE without waiting for readers or closing connections.

@@ -43,16 +43,31 @@ async fn run(
     raw: bool,
 ) -> Response {
     let identity = service.lease.identity();
-    let routed = if account == identity.tenant_id && database == identity.db_id {
-        None
-    } else if let Some(id) = service.routes.get(&(account, database)) {
-        Some(id.clone())
+    let (routed, writer) = if account == identity.tenant_id && database == identity.db_id {
+        (None, &service.bootstrap_writer)
+    } else if let Some(route) = service.routes.get(&(account, database)) {
+        (Some(route.identity.clone()), &route.writer)
     } else {
         return failure(StatusCode::NOT_FOUND, 7404, "Database not found".into());
     };
     let inputs = match parse(&bytes) {
         Ok(inputs) => inputs,
         Err(error) => return failure(StatusCode::BAD_REQUEST, 7500, error),
+    };
+    // Multi-statement requests already amortize a commit. Let SQLite schedule
+    // those transactions so the next batch can prepare while its peer finishes.
+    let owner = if matches!(inputs.as_slice(), [s] if crate::sqlite::connection::starts_with_dml(&s.sql))
+    {
+        let Some(owner) = service.queue_write(writer).await else {
+            return failure(
+                StatusCode::SERVICE_UNAVAILABLE,
+                7500,
+                "SQL service is busy".into(),
+            );
+        };
+        Some(owner)
+    } else {
+        None
     };
     let Ok(slot) = service.d1_jobs.clone().try_acquire_owned() else {
         return failure(
@@ -71,6 +86,7 @@ async fn run(
             None => service.lease.clone(),
         };
         let results = execute_d1(&lease, &inputs, !raw)?;
+        drop(owner);
         Ok::<_, (StatusCode, String)>(
             results
                 .into_iter()

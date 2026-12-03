@@ -3,6 +3,20 @@ use super::*;
 #[cfg(feature = "benchmarks")]
 use crate::support::commit_trace::{self, RequestPhase};
 impl Runtime {
+    /// Only one connection drives optional PASSIVE + reset for this WAL.
+    /// A losing opener or maintenance tick can proceed and try again later.
+    pub(crate) fn try_wal_maintenance(
+        &self,
+        run: impl FnOnce() -> Result<bool, String>,
+    ) -> Result<bool, String> {
+        let _owner = match self.checkpoint_owner.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(false),
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        };
+        run()
+    }
+
     /// The local SQLite WAL and the logical bytes charged to this Keeper
     /// generation have independent limits. Leave room for an incoming write
     /// when the background worker is busy with other databases.

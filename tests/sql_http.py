@@ -1,4 +1,5 @@
 """Exercise both SQL wire protocols against one Granatum database."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import json
 import os
@@ -160,4 +161,23 @@ with tempfile.TemporaryDirectory(prefix="granatum-sql-http-") as directory:
         call(D1 + "/query", {"sql": "PRAGMA query_only = ON"})
         update = call(D1 + "/query", {"sql": "UPDATE items SET label='another request' WHERE id=19 RETURNING id"})
         assert update["result"][0]["results"] == [{"id": 19}]
+        # A held Hrana write transaction must be releasable while D1 writes wait.
+        # Reads of the hot database and writes to another database still progress.
+        call(D1 + "/query", {"sql": "CREATE TABLE independently_committed(n INTEGER PRIMARY KEY)"})
+        held = pipeline(execute("BEGIN IMMEDIATE"), execute("INSERT INTO independently_committed VALUES(0)"))
+        assert all(item["type"] == "ok" for item in held["results"]), held
+        def insert(n, status=200):
+            return call(D1 + "/query", {"sql": "INSERT OR ROLLBACK INTO independently_committed VALUES(?)",
+                                         "params": [n]}, status=status)
+        with ThreadPoolExecutor(max_workers=9) as pool:
+            writers = [pool.submit(insert, n) for n in range(1, 9)]
+            conflict = pool.submit(insert, 0, 400)
+            assert call(D1 + "/query", {"sql": "SELECT n FROM independently_committed"})["result"][0]["results"] == []
+            call(routed, {"sql": "UPDATE route_marker SET n=n+1"})
+            committed = pipeline(execute("COMMIT"), close, baton=held["baton"])
+            assert all(item["type"] == "ok" for item in committed["results"]), committed
+            assert all(w.result()["success"] for w in writers)
+            assert not conflict.result()["success"]
+        rows = call(D1 + "/query", {"sql": "SELECT n FROM independently_committed ORDER BY n"})
+        assert rows["result"][0]["results"] == [{"n": n} for n in range(9)]
         print("Passed: Hrana transactions and D1 REST, including isolation, atomic rollback, and foreign keys")

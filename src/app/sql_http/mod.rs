@@ -16,6 +16,9 @@ use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
 use tokio::sync::Semaphore;
 
+const MAX_D1_JOBS: usize = 32;
+type WriteQueue = Arc<tokio::sync::Mutex<()>>;
+
 const MAX_REQUEST_BYTES: usize = 4 * 1024 * 1024;
 
 struct Service {
@@ -25,7 +28,21 @@ struct Service {
     token: String,
     sessions: hrana::Sessions,
     d1_jobs: Arc<Semaphore>,
+    bootstrap_writer: WriteQueue,
+    waiting_writers: Semaphore,
     last_activity: Mutex<Instant>,
+}
+
+impl Service {
+    // Park contenders before taking a blocking worker or an execution permit.
+    // Dropping a waiting HTTP future also removes it from Tokio's FIFO mutex.
+    async fn queue_write(&self, queue: &WriteQueue) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        if let Ok(owner) = queue.clone().try_lock_owned() {
+            return Some(owner);
+        }
+        let _pending = self.waiting_writers.try_acquire().ok()?;
+        Some(queue.clone().lock_owned().await)
+    }
 }
 
 pub(super) fn serve(
@@ -44,7 +61,9 @@ pub(super) fn serve(
         lease,
         token,
         sessions: hrana::Sessions::new(),
-        d1_jobs: Arc::new(Semaphore::new(32)),
+        d1_jobs: Arc::new(Semaphore::new(MAX_D1_JOBS)),
+        bootstrap_writer: Default::default(),
+        waiting_writers: Semaphore::new(MAX_D1_JOBS),
         last_activity: Mutex::new(Instant::now()),
     });
     let app = Router::new()

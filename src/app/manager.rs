@@ -293,24 +293,16 @@ impl RuntimeLease {
                 return Ok(false);
             }
         }
-        let mut trace = crate::support::rotation::begin(threshold, forced);
-        if connection.is_none() {
-            *connection = Some(self.open_database()?);
-        }
-        let (log, backfill) = {
-            let _stage =
-                crate::support::rotation::stage(crate::support::rotation::Stage::Checkpoint);
-            connection.as_ref().unwrap().checkpoint()?
-        };
-        let complete = log >= 0 && log == backfill;
-        if complete {
-            connection.as_ref().unwrap().try_reset_wal()?;
-        }
-        trace.set_rotated(complete);
-        trace.complete();
-        // PASSIVE never disrupts an old reader. The WAL hard limit provides
-        // backpressure if a pinned snapshot prevents further progress.
-        Ok(complete)
+        self.runtime().try_wal_maintenance(|| {
+            let mut trace = crate::support::rotation::begin(threshold, forced);
+            if connection.is_none() {
+                *connection = Some(self.open_database()?);
+            }
+            let rotated = connection.as_ref().unwrap().checkpoint_and_reset()?;
+            trace.set_rotated(rotated);
+            trace.complete();
+            Ok(rotated)
+        })
     }
 }
 

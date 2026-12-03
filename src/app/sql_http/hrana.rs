@@ -48,17 +48,35 @@ impl Sessions {
 
     async fn execute(
         &self,
-        lease: &RuntimeLease,
+        service: &Service,
         baton: Option<String>,
         requests: Vec<StreamRequest>,
     ) -> Result<(Option<String>, Vec<Value>), StreamError> {
+        let lease = &service.lease;
         // Common SDK autocommit calls send execute + close in one request.
         // Reuse the blocking pool when the connection need not outlive the request.
         if baton.is_none() && requests.iter().any(|r| matches!(r, StreamRequest::Close)) {
+            let owner = match requests.as_slice() {
+                [StreamRequest::Execute { stmt }, StreamRequest::Close]
+                    if stmt
+                        .sql
+                        .as_deref()
+                        .is_some_and(crate::sqlite::connection::starts_with_dml) =>
+                {
+                    Some(
+                        service
+                            .queue_write(&service.bootstrap_writer)
+                            .await
+                            .ok_or_else(too_many_streams)?,
+                    )
+                }
+                _ => None,
+            };
             let slot = self.acquire_slot()?;
             let lease = lease.clone();
             let output = tokio::task::spawn_blocking(move || {
                 let _slot = slot;
+                let _owner = owner;
                 let mut stream = Stream::open(&lease)?;
                 Ok::<_, String>(stream.run(requests))
             })
@@ -114,13 +132,10 @@ impl Sessions {
     }
 
     fn acquire_slot(&self) -> Result<OwnedSemaphorePermit, StreamError> {
-        self.slots.clone().try_acquire_owned().map_err(|_| {
-            StreamError(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "STREAM_LIMIT",
-                "Too many SQL streams".into(),
-            )
-        })
+        self.slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| too_many_streams())
     }
 
     fn start(&self, lease: RuntimeLease) -> Result<mpsc::Sender<Job>, StreamError> {
@@ -202,6 +217,14 @@ impl IntoResponse for StreamError {
     fn into_response(self) -> Response {
         failure(self.0, self.1, self.2)
     }
+}
+
+fn too_many_streams() -> StreamError {
+    StreamError(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "STREAM_LIMIT",
+        "Too many SQL streams".into(),
+    )
 }
 
 fn cant_open(error: String) -> StreamError {
@@ -346,7 +369,7 @@ pub(super) async fn pipeline(State(service): State<Arc<Service>>, bytes: Bytes) 
     }
     match service
         .sessions
-        .execute(&service.lease, input.baton, input.requests)
+        .execute(&service, input.baton, input.requests)
         .await
     {
         Ok((baton, results)) => {
@@ -367,7 +390,7 @@ pub(super) async fn cursor(State(service): State<Arc<Service>>, bytes: Bytes) ->
     let (baton, mut results) = match service
         .sessions
         .execute(
-            &service.lease,
+            &service,
             input.baton,
             vec![StreamRequest::Batch { batch: input.batch }],
         )
