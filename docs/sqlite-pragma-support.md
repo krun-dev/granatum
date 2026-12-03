@@ -2,6 +2,8 @@
 
 Granatum 使用未修改的 SQLite，但持久化、缓存预算和维护任务由服务管理。本清单适用于 `Database` 普通 SQL 与 `execute_request` 幂等请求；不是原生 SQLite 的完整能力清单。未列入允许清单的 PRAGMA 明确报错，不能依赖 SQLite 对未知名字的静默忽略。
 
+HTTP Compute (`serve-http`) 在启动时关闭 SQLite 的进程级内存分配统计。该进程中的 SQLite 全局内存计数和 soft/hard heap limit 接口随之停用。运维可通过进程 RSS、cgroup 内存及 Granatum 的缓存用量与预算观察内存。SQL 的堆限额设置仍由服务的 PRAGMA 授权策略管理。
+
 ## 支持矩阵
 
 “查询”包括 `PRAGMA name`；带表名/索引名/检查范围的参数仍属于查询。`pragma_*` 表函数若存在，也经过同一授权策略；其参数形式仍遵循 SQLite，例如检查数量使用 `PRAGMA integrity_check(1)`，表函数可使用 `pragma_integrity_check` 或 `pragma_integrity_check('orders')`。直接 PRAGMA 的设置形式 `=value` 和 `(value)` 等价，名称不区分大小写，可使用 SQLite 支持的引号和 schema 前缀。
