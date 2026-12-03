@@ -13,7 +13,12 @@ struct Route {
     identity: WalIdentityV1,
 }
 
-pub(super) type Routes = BTreeMap<(String, String), WalIdentityV1>;
+pub(super) struct Target {
+    pub identity: WalIdentityV1,
+    pub writer: super::WriteQueue,
+}
+
+pub(super) type Routes = BTreeMap<(String, String), Target>;
 
 pub(super) fn load(bootstrap: &WalIdentityV1) -> Result<Routes, String> {
     let mut routes = Routes::new();
@@ -40,7 +45,16 @@ pub(super) fn load(bootstrap: &WalIdentityV1) -> Result<Routes, String> {
                         route.identity.tenant_id.clone(),
                         route.identity.db_id.clone(),
                     );
-                    if routes.insert(key, route.identity).is_some() {
+                    if routes
+                        .insert(
+                            key,
+                            Target {
+                                identity: route.identity,
+                                writer: Default::default(),
+                            },
+                        )
+                        .is_some()
+                    {
                         return Err("duplicate D1 database route".into());
                     }
                 }

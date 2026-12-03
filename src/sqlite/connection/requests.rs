@@ -553,10 +553,26 @@ impl Database {
 
 // Do not prepare a second statement just to check for trailing SQL: some
 // SQLite PRAGMA setters take effect during preparation.
-fn has_sql_tail(mut tail: &[u8]) -> bool {
+fn has_sql_tail(tail: &[u8]) -> bool {
+    !skip_sql_trivia(tail).is_empty()
+}
+
+// Scheduling hint only. SQLite still parses, authorizes and locks every statement.
+pub(crate) fn starts_with_dml(sql: &str) -> bool {
+    let sql = skip_sql_trivia(sql.as_bytes());
+    let end = sql
+        .iter()
+        .position(|b| !b.is_ascii_alphabetic())
+        .unwrap_or(sql.len());
+    [b"insert".as_slice(), b"update", b"delete", b"replace"]
+        .iter()
+        .any(|word| sql[..end].eq_ignore_ascii_case(word))
+}
+
+fn skip_sql_trivia(mut tail: &[u8]) -> &[u8] {
     loop {
         match tail {
-            [] => return false,
+            [] => return tail,
             [byte, rest @ ..] if byte.is_ascii_whitespace() || *byte == b';' => tail = rest,
             [b'-', b'-', rest @ ..] => {
                 tail = rest
@@ -570,7 +586,7 @@ fn has_sql_tail(mut tail: &[u8]) -> bool {
                     .position(|bytes| bytes == b"*/")
                     .map_or(&[], |i| &rest[i + 2..]);
             }
-            _ => return true,
+            _ => return tail,
         }
     }
 }

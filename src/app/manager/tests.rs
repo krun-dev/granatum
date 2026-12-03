@@ -1403,6 +1403,40 @@ fn region_journal_s3_roundtrip_formal_recovery_pitr_and_request_receipts() {
 }
 
 #[test]
+fn competing_wal_maintenance_leaves_connections_usable_and_retries_after_release() {
+    let root = TestRoot::new();
+    let id = identity("checkpoint-owner");
+    let mut limits = config(1);
+    limits.node_compute_wal_bytes = 1024 * 1024;
+    limits.wal_session_rotation_bytes = 128 * 1024;
+    let manager = RuntimeManager::open(&root.0, limits, id.clone()).unwrap();
+    let lease = manager.acquire(id).unwrap();
+    let db = lease.open_database().unwrap();
+    db.exec("CREATE TABLE t(v); INSERT INTO t VALUES(zeroblob(180000))")
+        .unwrap();
+    let salt = lease.runtime().lock_state().wal_salt;
+    let mut maintenance = None;
+    lease
+        .runtime()
+        .try_wal_maintenance(|| {
+            let other = lease.open_database()?;
+            other.exec("INSERT INTO t VALUES(1)")?;
+            assert!(!lease.maintain_wal(&mut maintenance, std::time::Duration::ZERO)?);
+            assert!(maintenance.is_none());
+            assert_eq!(lease.runtime().lock_state().wal_salt, salt);
+            Ok(true)
+        })
+        .unwrap();
+    assert!(lease
+        .maintain_wal(&mut maintenance, std::time::Duration::ZERO)
+        .unwrap());
+    assert_eq!(
+        db.query_text("SELECT count(*) FROM t").unwrap().as_deref(),
+        Some("2")
+    );
+}
+
+#[test]
 fn wal_maintenance_obeys_idle_and_forced_transaction_boundaries() {
     let root = TestRoot::new();
     let id = identity("maintenance");

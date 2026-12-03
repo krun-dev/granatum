@@ -203,6 +203,7 @@ pub struct Runtime {
     state: Mutex<RuntimeState>,
     commit_guard: Mutex<()>,
     delta_bases: Mutex<crate::model::page_codec::Encoder>,
+    checkpoint_owner: Mutex<()>,
     pub(crate) request_gate: Mutex<()>,
     pub(crate) request_context:
         Mutex<Option<(std::thread::ThreadId, crate::model::request::RequestToken)>>,
@@ -666,6 +667,7 @@ impl Runtime {
             state: Mutex::new(state),
             commit_guard: Mutex::new(()),
             delta_bases: Mutex::default(),
+            checkpoint_owner: Mutex::new(()),
             request_gate: Mutex::new(()),
             request_context: Mutex::new(None),
             keeper,
