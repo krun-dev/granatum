@@ -183,11 +183,6 @@ impl S3Store {
     /// range is still mandatory because an overwriteable object can change
     /// between HEAD and GET, and an S3-compatible server must not be trusted
     /// to allocate on our behalf from metadata alone.
-    pub fn read_bounded(&self, key: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
-        self.read_bounded_inner(key, max_bytes, None, false)?
-            .ok_or_else(|| format!("OpenDAL GET {key}: object disappeared"))
-    }
-
     pub fn read_optional_bounded(
         &self,
         key: &str,

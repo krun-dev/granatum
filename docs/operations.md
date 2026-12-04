@@ -82,8 +82,6 @@
 
 ## 缓存、TEMP 与固定限制
 
-当前使用有界整对象缓存与 Range 缓存。旧 fast-window 实验的 `GRANATUM_BASE_FAST_WINDOW_BYTES` / `GRANATUM_BASE_FAST_GETS_PER_SECOND` 已无生产实现，不能作为当前配置；空统计占位 `archive_reads.fast_cache` 也已删除。
-
 Keeper 默认启用 1 GiB 的 Page Base 不可变对象磁盘缓存，等价于 `GRANATUM_BASE_DISK_CACHE_BYTES=1073741824`。缓存位于每个 Keeper root 的 `object-cache-v1/`，应将 Keeper root 放在数据盘。容量属于整个 Keeper Host，跨 Region 共用，不是每库各一份；最大 4096 个对象。显式设置为 `0` 可关闭磁盘缓存并使用范围读取，但不会自动删除既有缓存文件。
 
 常规正确性、集成和性能测试显式使用同样的 1 GiB Keeper 缓存预算；专项容量或故障测试可以覆盖该值。冷缓存测试保持缓存功能开启，通过新的或安全清空的缓存目录制造未命中。前后性能对照必须使用相同预算与初始缓存状态，并覆盖恢复后首次完整读取。

@@ -251,39 +251,6 @@ impl<'a> PreparedWalTxn<'a> {
 }
 
 impl WalTxnRecordV1 {
-    #[allow(clippy::too_many_arguments)]
-    pub fn from_capture(
-        identity: WalIdentityV1,
-        writer_epoch: u64,
-        wal_generation: u64,
-        previous_lsn: u64,
-        commit_lsn: u64,
-        commit_timestamp_micros: i64,
-        start_frame: u32,
-        end_frame: u32,
-        page_size: u32,
-        db_size_after_commit: u32,
-        checksum_start: [u32; 2],
-        payload: &[u8],
-    ) -> Result<Self, String> {
-        let record = Self::capture_with(
-            identity,
-            writer_epoch,
-            wal_generation,
-            previous_lsn,
-            commit_lsn,
-            commit_timestamp_micros,
-            start_frame,
-            end_frame,
-            page_size,
-            db_size_after_commit,
-            checksum_start,
-            payload,
-            |page| page.to_vec(),
-        )?;
-        record.validate()?;
-        Ok(record)
-    }
     /// Build and validate once, then freeze the record before assigning its
     /// canonical identity and encoding. No unchecked operation is public.
     #[allow(clippy::too_many_arguments)]
@@ -303,72 +270,6 @@ impl WalTxnRecordV1 {
         client_request: Option<crate::model::request::RequestToken>,
         bases: &std::collections::BTreeMap<u32, (u64, Vec<u8>)>,
     ) -> Result<PreparedWalTxn<'a>, String> {
-        let mut record = WalTxnRecordV1::capture_with(
-            identity,
-            writer_epoch,
-            wal_generation,
-            previous_lsn,
-            commit_lsn,
-            commit_timestamp_micros,
-            start_frame,
-            end_frame,
-            page_size,
-            db_size_after_commit,
-            checksum_start,
-            payload,
-            |page| page,
-        )?;
-        record.client_request = client_request;
-        // SQLite already computed frame checksums while producing this capture.
-        record.validate_with_pages(false)?;
-        record.request_id = record.expected_request_id();
-        record.request_digest = record.content_digest()?;
-        let encoded = record.encode_with_bases(bases)?;
-        Ok(PreparedWalTxn { record, encoded })
-    }
-
-    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        Self::decode_with(bytes, |block| {
-            crate::model::page_codec::PageBlock::parse(block)?.decode_image()
-        })
-    }
-    /// Read metadata without allocating/copying frame bodies. The caller validates
-    /// a record at its trust boundary; metadata access must not revalidate all pages.
-    pub fn encoded_identity(bytes: &[u8]) -> Result<WalIdentityV1, String> {
-        read_identity(&mut Cursor::new(decode_envelope(bytes, WAL_RECORD_MAGIC)?))
-    }
-    pub fn encoded_lsn(bytes: &[u8]) -> Result<u64, String> {
-        let mut cursor = Cursor::new(decode_envelope(bytes, WAL_RECORD_MAGIC)?);
-        read_identity(&mut cursor)?;
-        for _ in 0..3 {
-            cursor.u64()?;
-        }
-        cursor.u64()
-    }
-
-    pub fn encoded_position(bytes: &[u8]) -> Result<(u64, [u8; 32]), String> {
-        let record = WalTxnRecordV1::inspect(bytes)?;
-        Ok((record.commit_lsn, record.wire_digest()?))
-    }
-}
-
-impl<P: AsRef<[u8]>> WalTxnRecordV1<P> {
-    #[allow(clippy::too_many_arguments)]
-    fn capture_with<'a>(
-        identity: WalIdentityV1,
-        writer_epoch: u64,
-        wal_generation: u64,
-        previous_lsn: u64,
-        commit_lsn: u64,
-        commit_timestamp_micros: i64,
-        start_frame: u32,
-        end_frame: u32,
-        page_size: u32,
-        db_size_after_commit: u32,
-        checksum_start: [u32; 2],
-        payload: &'a [u8],
-        page: impl Fn(&'a [u8]) -> P,
-    ) -> Result<Self, String> {
         if payload.len() < 32 {
             return Err("captured WAL is missing its header".to_string());
         }
@@ -404,7 +305,7 @@ impl<P: AsRef<[u8]>> WalTxnRecordV1<P> {
                 frame_no: start_frame + index as u32,
                 page_no: u32::from_be_bytes(frame_header[0..4].try_into().unwrap()),
                 frame_header,
-                page_bytes: page(&payload[offset + 24..offset + frame_size]),
+                page_bytes: &payload[offset + 24..offset + frame_size],
             });
         }
         let last = frames
@@ -421,7 +322,7 @@ impl<P: AsRef<[u8]>> WalTxnRecordV1<P> {
                     .ok_or_else(|| "committed WAL offset overflow".to_string())?,
             )
             .ok_or_else(|| "committed WAL offset overflow".to_string())?;
-        let record = Self {
+        let mut record = WalTxnRecordV1 {
             identity,
             writer_epoch,
             wal_generation,
@@ -441,11 +342,42 @@ impl<P: AsRef<[u8]>> WalTxnRecordV1<P> {
             frames,
             request_id: [0; 16],
             request_digest: [0; 32],
-            client_request: None,
+            client_request,
         };
-        Ok(record)
+        // SQLite already computed frame checksums while producing this capture.
+        record.validate_with_pages(false)?;
+        record.request_id = record.expected_request_id();
+        record.request_digest = record.content_digest()?;
+        let encoded = record.encode_with_bases(bases)?;
+        Ok(PreparedWalTxn { record, encoded })
     }
 
+    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+        Self::decode_with(bytes, |block| {
+            crate::model::page_codec::PageBlock::parse(block)?.decode_image()
+        })
+    }
+    /// Read metadata without allocating/copying frame bodies. The caller validates
+    /// a record at its trust boundary; metadata access must not revalidate all pages.
+    pub fn encoded_identity(bytes: &[u8]) -> Result<WalIdentityV1, String> {
+        read_identity(&mut Cursor::new(decode_envelope(bytes, WAL_RECORD_MAGIC)?))
+    }
+    pub fn encoded_lsn(bytes: &[u8]) -> Result<u64, String> {
+        let mut cursor = Cursor::new(decode_envelope(bytes, WAL_RECORD_MAGIC)?);
+        read_identity(&mut cursor)?;
+        for _ in 0..3 {
+            cursor.u64()?;
+        }
+        cursor.u64()
+    }
+
+    pub fn encoded_position(bytes: &[u8]) -> Result<(u64, [u8; 32]), String> {
+        let record = WalTxnRecordV1::inspect(bytes)?;
+        Ok((record.commit_lsn, record.wire_digest()?))
+    }
+}
+
+impl<P: AsRef<[u8]>> WalTxnRecordV1<P> {
     pub fn validate(&self) -> Result<(), String> {
         self.validate_with_pages(true)
     }

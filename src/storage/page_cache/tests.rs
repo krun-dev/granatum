@@ -65,7 +65,7 @@ fn history_identity_and_visible_interval_gate_restart_candidates() {
     let root = Directory::new();
     {
         let a = PageCache::open_scoped(&root.0, config(8), 4096, [1; 32]).unwrap();
-        a.put_page(key(1), &[4; 512]).unwrap();
+        a.try_put(key(1), &[4; 512]).unwrap();
         a.confirm_visible(key(1), 10).unwrap();
         a.drain().unwrap();
     }
@@ -85,7 +85,7 @@ fn history_identity_and_visible_interval_gate_restart_candidates() {
         (vec![8; 512], false)
     );
     assert!(a
-        .put_page(key(1), &[8; 512])
+        .try_put(key(1), &[8; 512])
         .unwrap_err()
         .contains("different content"));
 }
@@ -94,7 +94,7 @@ fn history_identity_and_visible_interval_gate_restart_candidates() {
 fn pins_keep_physical_ram_charged_after_eviction_and_release_exactly_once() {
     let root = Directory::new();
     let cache = PageCache::open(&root.0, config(1)).unwrap();
-    cache.put_page(key(1), &[7; 512]).unwrap();
+    cache.try_put(key(1), &[7; 512]).unwrap();
     cache.drain().unwrap();
     let one = cache.pin(key(1)).unwrap();
     let two = cache.pin(key(1)).unwrap();
@@ -115,7 +115,7 @@ fn pins_keep_physical_ram_charged_after_eviction_and_release_exactly_once() {
 fn ram_disabled_disk_hit_and_corruption_fall_back_to_authority() {
     let root = Directory::new();
     let cache = PageCache::open_with_ram(&root.0, config(4), 0).unwrap();
-    cache.put_page(key(1), &[3; 512]).unwrap();
+    cache.try_put(key(1), &[3; 512]).unwrap();
     cache.confirm_visible(key(1), 8).unwrap();
     cache.drain().unwrap();
     let mut out = [0; 512];
@@ -228,7 +228,7 @@ fn unknown_files_are_preserved_and_symlinks_rejected() {
 fn separate_process_reads_sealed_extent_and_cannot_reclaim_a_pinned_file() {
     let root = Directory::new();
     let cache = PageCache::open(&root.0, config(1)).unwrap();
-    cache.put_page(key(1), &[4; 512]).unwrap();
+    cache.try_put(key(1), &[4; 512]).unwrap();
     cache.confirm_visible(key(1), 7).unwrap();
     cache.drain().unwrap();
     cache.pool.0.budget.reclaim_idle_credits().unwrap();
@@ -339,7 +339,7 @@ fn prefetch_workers_and_queue_are_bounded_and_drain_waits_for_completion() {
 fn background_discovery_does_not_resurrect_evicted_candidates() {
     let root = Directory::new();
     let cache = PageCache::open(&root.0, config(8)).unwrap();
-    cache.put_page(key(1), &[1; 512]).unwrap();
+    cache.try_put(key(1), &[1; 512]).unwrap();
     cache.confirm_visible(key(1), 10).unwrap();
     cache.drain().unwrap();
     {
@@ -374,7 +374,7 @@ fn background_discovery_does_not_resurrect_evicted_candidates() {
 fn metadata_pressure_recycles_a_cold_entry_before_page_count_capacity() {
     let root = Directory::new();
     let cache = PageCache::open(&root.0, config(8)).unwrap();
-    cache.put_page(key(1), &[1; 512]).unwrap();
+    cache.try_put(key(1), &[1; 512]).unwrap();
     cache.drain().unwrap();
     let budget = &cache.pool.0.budget;
     let occupied = budget
@@ -383,7 +383,7 @@ fn metadata_pressure_recycles_a_cold_entry_before_page_count_capacity() {
             budget.limits.metadata - budget.used()[Kind::Metadata as usize],
         )
         .unwrap();
-    assert!(cache.put_page(key(2), &[2; 512]).unwrap());
+    assert!(cache.try_put(key(2), &[2; 512]).unwrap());
     assert!(!cache.contains(key(1)));
     assert!(cache.contains(key(2)));
     drop(occupied);
@@ -395,7 +395,7 @@ fn mandatory_directory_credit_reclaims_more_than_sixteen_entries() {
     let root = Directory::new();
     let cache = PageCache::open(&root.0, config(64)).unwrap();
     for n in 1..=64 {
-        cache.put_page(key(n), &[1; 512]).unwrap();
+        cache.try_put(key(n), &[1; 512]).unwrap();
     }
     cache.drain().unwrap();
     let budget = &cache.pool.0.budget;
@@ -438,7 +438,7 @@ fn vectored_sealed_extent_preserves_every_page_across_multiple_iov_batches() {
     let root = Directory::new();
     let cache = PageCache::open_with_ram(&root.0, config(2048), 64 * 1024 * 1024).unwrap();
     for n in 1..=2048 {
-        cache.put_page(key(n), &[(n % 251) as u8; 512]).unwrap();
+        cache.try_put(key(n), &[(n % 251) as u8; 512]).unwrap();
     }
     cache.drain().unwrap();
     drop(cache);
@@ -462,7 +462,7 @@ fn superseded_versions_preserve_working_set_and_physical_reader_pins() {
     cache.pool.0.stopped.store(true, Ordering::Release);
     std::thread::sleep(Duration::from_millis(20));
     for n in 1..=32 {
-        cache.put_page(key(n), &[n as u8; 512]).unwrap();
+        cache.try_put(key(n), &[n as u8; 512]).unwrap();
         cache.confirm_visible(key(n), 7).unwrap();
     }
     cache.drain().unwrap();
@@ -526,7 +526,7 @@ fn continuous_commit_certificates_persist_unchanged_candidates() {
     let root = Directory::new();
     let cache = PageCache::open(&root.0, config(16)).unwrap();
     for n in 1..=4 {
-        cache.put_page(key(n), &[n as u8; 512]).unwrap();
+        cache.try_put(key(n), &[n as u8; 512]).unwrap();
         cache.confirm_visible(key(n), 7).unwrap();
     }
     cache.begin_view(7, 4);
@@ -534,7 +534,7 @@ fn continuous_commit_certificates_persist_unchanged_candidates() {
         version: 8,
         page_no: 1,
     };
-    cache.put_page(updated, &[9; 512]).unwrap();
+    cache.try_put(updated, &[9; 512]).unwrap();
     cache.confirm_visible(updated, 8).unwrap();
     cache.advance_view(7, 8, 4, [1]);
     assert_eq!(cache.known_at(8, 2).unwrap().0, key(2));
@@ -553,14 +553,14 @@ fn certificates_reject_admission_gaps_late_old_reads_and_truncated_pages() {
     let root = Directory::new();
     let cache = PageCache::open(&root.0, config(16)).unwrap();
     for n in 1..=4 {
-        cache.put_page(key(n), &[n as u8; 512]).unwrap();
+        cache.try_put(key(n), &[n as u8; 512]).unwrap();
         cache.confirm_visible(key(n), 7).unwrap();
     }
     cache.begin_view(7, 4);
     // Page 1 changed but its new bytes were not admitted.
     cache.advance_view(7, 8, 4, [1]);
     assert!(cache.known_at(8, 1).is_none());
-    cache.put_page(key(1), &[1; 512]).unwrap();
+    cache.try_put(key(1), &[1; 512]).unwrap();
     cache.confirm_visible(key(1), 7).unwrap(); // delayed historical reader
     cache.advance_view(8, 9, 4, []);
     assert!(cache.known_at(9, 1).is_none());
@@ -589,7 +589,7 @@ fn l2_evicts_obsolete_extents_before_unchanged_current_pages() {
     let root = Directory::new();
     let cache = PageCache::open(&root.0, config(8)).unwrap();
     for n in 1..=5 {
-        cache.put_page(key(n), &[n as u8; 512]).unwrap();
+        cache.try_put(key(n), &[n as u8; 512]).unwrap();
         cache.confirm_visible(key(n), 7).unwrap();
     }
     cache.begin_view(7, 5);
@@ -599,7 +599,7 @@ fn l2_evicts_obsolete_extents_before_unchanged_current_pages() {
             version,
             page_no: 5,
         };
-        cache.put_page(hot, &[(version % 251) as u8; 512]).unwrap();
+        cache.try_put(hot, &[(version % 251) as u8; 512]).unwrap();
         cache.confirm_visible(hot, version).unwrap();
         cache.advance_view(version - 1, version, 5, [5]);
         cache.drain().unwrap();
@@ -625,7 +625,7 @@ fn packing_small_sealed_files_preserves_candidates_and_bounded_file_count() {
     cache.pool.0.stopped.store(true, Ordering::Release);
     std::thread::sleep(Duration::from_millis(20));
     for n in 1..=300 {
-        cache.put_page(key(n), &[(n % 251) as u8; 512]).unwrap();
+        cache.try_put(key(n), &[(n % 251) as u8; 512]).unwrap();
         cache.confirm_visible(key(n), 7).unwrap();
         cache.drain().unwrap();
     }
@@ -655,7 +655,7 @@ fn proof_file_quota_keeps_the_latest_certificate_and_data_file() {
     let cache = PageCache::open_with_ram(&root.0, config(512), 8 * 1024 * 1024).unwrap();
     cache.pool.0.stopped.store(true, Ordering::Release);
     std::thread::sleep(Duration::from_millis(20));
-    cache.put_page(key(1), &[3; 512]).unwrap();
+    cache.try_put(key(1), &[3; 512]).unwrap();
     cache.confirm_visible(key(1), 7).unwrap();
     cache.drain().unwrap();
     for view in 8..550 {
@@ -699,7 +699,7 @@ fn background_flush_stops_after_one_bounded_batch() {
     cache.pool.0.stopped.store(true, Ordering::Release);
     std::thread::sleep(Duration::from_millis(20));
     for n in 1..=9000 {
-        cache.put_page(key(n), &[3; 512]).unwrap();
+        cache.try_put(key(n), &[3; 512]).unwrap();
     }
     cache.pool.0.flush_mode(false).unwrap();
     assert!(
@@ -722,7 +722,7 @@ fn fragmented_large_extents_retain_the_current_working_set_after_reopen() {
     cache.pool.0.stopped.store(true, Ordering::Release);
     std::thread::sleep(Duration::from_millis(20));
     for n in 1..=2048 {
-        cache.put_page(key(n), &[(n % 251) as u8; 4096]).unwrap();
+        cache.try_put(key(n), &[(n % 251) as u8; 4096]).unwrap();
         cache.confirm_visible(key(n), 7).unwrap();
     }
     cache.begin_view(7, 2048);
@@ -736,7 +736,7 @@ fn fragmented_large_extents_retain_the_current_working_set_after_reopen() {
                 version,
                 page_no: n,
             };
-            cache.put_page(updated, &[(n % 251) as u8; 4096]).unwrap();
+            cache.try_put(updated, &[(n % 251) as u8; 4096]).unwrap();
             cache.confirm_visible(updated, version).unwrap();
             versions[n as usize] = version;
         }
@@ -840,7 +840,7 @@ fn closed_pool_returns_each_released_pin_credit_to_other_owners() {
     let cache = PageCache::open_with_ram(&root.0, config(8), 4096).unwrap();
     let limits = cache.pool.0.budget.limits;
     for n in [1, 2] {
-        cache.put_page(key(n), &[n as u8; 512]).unwrap();
+        cache.try_put(key(n), &[n as u8; 512]).unwrap();
     }
     cache.drain().unwrap();
     let first = cache.pin(key(1)).unwrap();

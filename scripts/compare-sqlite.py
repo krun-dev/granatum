@@ -4,7 +4,6 @@ import argparse
 import csv
 import datetime
 import hashlib
-import gzip
 import importlib.util
 import json
 import os
@@ -99,22 +98,18 @@ def main():
                         help='Keeper immutable Base object cache in MiB; zero disables it')
     parser.add_argument('--cache-reuse-probes', action='store_true',
                         help='clear disk cache per cold stage; repeat with fresh Compute and restarted Keepers')
-    parser.add_argument('--fast-window-mib', type=int, default=0, choices=[0, 1, 2, 4, 8])
-    parser.add_argument('--fast-gets-per-second', type=int, default=32)
     parser.add_argument('--ssh-user', default='root')
     parser.add_argument('--binary', type=Path, default=PROJECT / 'target/release/granatum')
     parser.add_argument('--output', type=Path, default=PROJECT / 'benchmarks/results')
     parser.add_argument('--rows', type=int, default=65536, help='1024-byte payload per row (default: 65536)')
     parser.add_argument('--repeats', type=int, default=3)
     parser.add_argument('--write-batches', type=int, nargs='+', choices=[1, 10, 100], default=[1, 10, 100])
-    parser.add_argument('--raft-append', choices=['serial', 'parallel'], help='set Keeper Raft append mode')
     parser.add_argument('--commit-trace', action='store_true', help='capture Keeper commit timings after write stages')
     parser.add_argument('--writes-only', action='store_true', help='stop after writes; retain load and hot-read preparation')
-    parser.add_argument('--native-baseline', type=Path, help='reuse native samples.jsonl[.gz], never run native with this option')
     parser.add_argument('--rotation-stress', action='store_true', help='extra 100-row write transactions to exercise rotation and background archiving')
     parser.add_argument('--stress-samples', type=int, default=1000, help='transaction count for --rotation-stress')
     parser.add_argument('--archive-interval-ms', type=int, default=10000, help='background archive interval; production default 10000')
-    parser.add_argument('--archive-target-mib', type=int, default=64, help='background archive target; production default 64')
+    parser.add_argument('--archive-target-mib', type=int, default=64, help='benchmark archive trigger in MiB (production default: 32)')
     parser.add_argument('--journal-backlog-mib', type=int, default=128)
     parser.add_argument('--archive-batch-mib', type=int, default=64)
     parser.add_argument('--recovery-interval-ms', type=int, default=250)
@@ -137,10 +132,6 @@ def main():
     args = parser.parse_args()
     if args.base_disk_cache_mib < 0:
         parser.error('--base-disk-cache-mib must be nonnegative')
-    if args.fast_window_mib and args.base_disk_cache_mib * 15 < args.fast_window_mib * 16:
-        parser.error('fast window requires sufficient disk cache budget')
-    if not 1 <= args.fast_gets_per_second <= 1000:
-        parser.error('fast GET rate must be between 1 and 1000')
     if not (1 <= args.archive_interval_ms <= 3600000 and 1 <= args.archive_target_mib <= 64 and args.stress_samples >= 1):
         parser.error('invalid background archive interval/target or stress sample count')
     if not (1 <= args.archive_batch_mib <= 64 and args.archive_batch_mib <= args.journal_backlog_mib <= 128
@@ -151,8 +142,6 @@ def main():
         parser.error('invalid journal admission or independent recovery settings')
     if not (1 <= args.wal_idle_mib <= args.wal_rotate_mib <= 64 and 2 * args.wal_rotate_mib <= args.wal_capacity_mib <= 128 and 0 <= args.wal_idle_ms <= 86400000):
         parser.error('invalid WAL maintenance thresholds/capacity')
-    if args.native_baseline and 'native' in args.topologies:
-        parser.error('--native-baseline requires --topologies one and/or three')
     if args.rows < 1024 or args.repeats < 1:
         parser.error('--rows must be >= 1024; --repeats must be >= 1')
     if bool(args.endpoint) != bool(args.bucket):
@@ -176,8 +165,6 @@ def main():
            if not k.startswith(('BENCH_', 'GRANATUM_', 'S3_', 'AWS_')) and not k.lower().endswith('_proxy')}
     env.update(BENCH_NATIVE_PERSISTENT='true', BENCH_BACKGROUND='true', BENCH_ROTATE_BYTES=str(args.wal_rotate_mib * 1024 * 1024),
                GRANATUM_BASE_DISK_CACHE_BYTES=str(args.base_disk_cache_mib * 1024 * 1024),
-               GRANATUM_BASE_FAST_WINDOW_BYTES=str(args.fast_window_mib * 1024 * 1024),
-               GRANATUM_BASE_FAST_GETS_PER_SECOND=str(args.fast_gets_per_second),
                BENCH_ARCHIVE_INTERVAL_MS=str(args.archive_interval_ms),
                GRANATUM_WAL_IDLE_ROTATION_BYTES=str(args.wal_idle_mib * 1024 * 1024),
                GRANATUM_WAL_IDLE_ROTATION_MS=str(args.wal_idle_ms),
@@ -200,8 +187,6 @@ def main():
 
     if args.commit_trace:
         env['GRANATUM_BENCH_COMMIT_TRACE'] = '1'
-    if args.raft_append:
-        env['GRANATUM_RAFT_PARALLEL_APPEND'] = '1' if args.raft_append == 'parallel' else '0'
 
     def redact(text):
         for secret in secrets:
@@ -215,11 +200,12 @@ def main():
         patch=subprocess.check_output(['git', 'diff', '--', 'src', 'build.rs', 'Cargo.toml', 'Cargo.lock'], cwd=PROJECT, universal_newlines=True))
     metadata = dict(status='running', run_id=run_id, rows=args.rows, repeats=args.repeats, smoke=args.smoke,
                     write_batches=args.write_batches, writes_only=args.writes_only,
-                    raft_append=args.raft_append, commit_trace=args.commit_trace,
+                    commit_trace=args.commit_trace,
                     started_utc=datetime.datetime.now(datetime.timezone.utc).isoformat(),
                     topologies=args.topologies, wal_rotate_mib=args.wal_rotate_mib, wal_idle_mib=args.wal_idle_mib, wal_idle_ms=args.wal_idle_ms, wal_capacity_mib=args.wal_capacity_mib, same_host=not bool(args.remote_keepers), http_layer=False,
                     remote_keepers=args.remote_keepers, keeper_port=args.keeper_port,
-                    topology_hosts={'native':['10.132.0.5'],'one':['10.132.0.5'],'three':args.remote_keepers},
+                    topology_hosts={mode: (args.remote_keepers or [platform.node()]) if mode == 'three' else [platform.node()]
+                                    for mode in args.topologies},
                     background_archive=True, archive_interval_ms=args.archive_interval_ms, archive_target_mib=args.archive_target_mib,
                     journal_backlog_mib=args.journal_backlog_mib, archive_batch_mib=args.archive_batch_mib,
                     recovery_interval_ms=args.recovery_interval_ms, recovery_checkpoint_ms=args.recovery_checkpoint_ms,
@@ -233,8 +219,6 @@ def main():
                     os=platform.platform(), architecture=platform.machine(), logical_cpus=os.cpu_count(),
                     os_page_cache='not flushed', sqlite_pager_kib=2000, granatum_page_cache_bytes=4194304,
                     base_disk_cache_bytes=args.base_disk_cache_mib * 1024 * 1024,
-                    fast_window_bytes=args.fast_window_mib * 1024 * 1024,
-                    fast_gets_per_second=args.fast_gets_per_second,
                     cache_reuse_probes=args.cache_reuse_probes,
                     binary_sha256=os.environ.get('BENCH_BINARY_SHA256', sha256(binary)),
                     sqlite_c_sha256=sha256(PROJECT / 'vendor/sqlite/sqlite3.c'),
@@ -259,29 +243,6 @@ def main():
     print('Results: ' + str(root), flush=True)
     nodes, container = None, None
     records = []
-    if args.native_baseline:
-        aliases = {'hot': 'hot_point', 'pager_cold_point': 'cold_point', 'pager_cold_range_1000': 'cold_range_1000'}
-        aliases.update({'write_batch_' + str(n): 'write_' + str(n) for n in (1, 10, 100)})
-        opener = gzip.open if args.native_baseline.suffix == '.gz' else open
-        with opener(str(args.native_baseline), 'rt') as source:
-            historical = [json.loads(line) for line in source if line.strip()]
-        for record in historical:
-            if record.get('rows') != args.rows or record.get('backend') != 'native':
-                continue
-            if record.get('sqlite_sourceid'):
-                metadata['baseline_sqlite_sourceid'] = record['sqlite_sourceid']
-            if record.get('stage') in aliases and 'latency' in record and record.get('validation'):
-                record.update(topology='native', original_stage=record['stage'], reused_baseline=True)
-                record['stage'] = aliases[record['stage']]
-                records.append(record)
-        if not records:
-            raise RuntimeError('no matching validated native baseline samples')
-        metadata['native_baseline_sha256'] = sha256(args.native_baseline)
-        metadata['native_baseline_samples'] = len(records)
-        shutil.copyfile(args.native_baseline, root / ('native-baseline' + ''.join(args.native_baseline.suffixes)))
-        with (root / 'samples.jsonl').open('w') as out:
-            for record in records:
-                out.write(json.dumps(record) + '\n')
     started = time.monotonic()
     nodes_type = module('keeper-test-cluster.py', 'raft_performance').Nodes
 

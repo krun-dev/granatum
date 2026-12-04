@@ -644,10 +644,6 @@ impl PageCache {
     pub fn try_put(&self, key: PageKey, page: &[u8]) -> Result<bool, String> {
         self.install(key, page, None)
     }
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn put_page(&self, key: PageKey, page: &[u8]) -> Result<bool, String> {
-        self.install(key, page, None)
-    }
     /// Admit a final, in-bounds WAL page after ACK. The caller has already
     /// computed this checksum for FrameRef and follows with advance_view for
     /// the complete changed-page set, including any rejected admissions.

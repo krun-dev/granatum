@@ -246,6 +246,10 @@ impl RangeCache {
             worker: Mutex::new(None),
         }
     }
+    pub(super) fn uses_aligned_windows(&self) -> bool {
+        self.shared.policy.aligned
+    }
+
     /// Random reads fetch exactly the requested range. A caller must establish
     /// a sequential logical batch before enabling bounded physical read-ahead.
     pub fn read(

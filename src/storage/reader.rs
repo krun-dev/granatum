@@ -117,8 +117,7 @@ pub struct ArchiveReader {
     journal_disk: Option<Arc<ObjectCache>>,
     cache: Cache<IndexKey<ArchiveExtent, WalIdentityV1>, Arc<StreamPageIndex>>,
     ranges: Arc<crate::storage::range_cache::RangeStats>,
-    foreground: Arc<crate::storage::range_cache::RangeCache>,
-    prefetch: Option<crate::storage::range_cache::RangeCache>,
+    range_cache: crate::storage::range_cache::RangeCache,
     hits: Arc<AtomicU64>,
     skips: Arc<AtomicU64>,
 }
@@ -153,11 +152,11 @@ impl ArchiveReader {
             capacity,
             journal::MAX_SEGMENT_BYTES as u64,
         )?);
-        self.foreground = Arc::new(crate::storage::range_cache::RangeCache::new(
+        self.range_cache = crate::storage::range_cache::RangeCache::new(
             self.store.clone(),
             self.ranges.clone(),
             Some(disk.clone()),
-        ));
+        );
         self.journal_disk = Some(disk);
         Ok(())
     }
@@ -178,11 +177,11 @@ impl ArchiveReader {
     pub fn new(store: Arc<dyn ObjectStore>) -> Self {
         let ranges = Arc::new(crate::storage::range_cache::RangeStats::default());
         Self {
-            foreground: Arc::new(crate::storage::range_cache::RangeCache::new(
+            range_cache: crate::storage::range_cache::RangeCache::new(
                 store.clone(),
                 ranges.clone(),
                 None,
-            )),
+            ),
             journal_disk: None,
             bases: Arc::new(crate::storage::base_reader::BaseReader::new(store.clone())),
             store,
@@ -196,7 +195,6 @@ impl ArchiveReader {
                 )
                 .build(),
             ranges,
-            prefetch: None,
             hits: Arc::new(AtomicU64::new(0)),
             skips: Arc::new(AtomicU64::new(0)),
         }
@@ -205,7 +203,6 @@ impl ArchiveReader {
     /// Foreground physical ranges remain shared across connections and sessions.
     pub(crate) fn for_compaction(&self) -> Self {
         Self {
-            foreground: self.foreground.clone(),
             store: self.store.clone(),
             bases: self.bases.clone(),
             journal_disk: self.journal_disk.clone(),
@@ -213,11 +210,11 @@ impl ArchiveReader {
             ranges: self.ranges.clone(),
             hits: self.hits.clone(),
             skips: self.skips.clone(),
-            prefetch: Some(crate::storage::range_cache::RangeCache::compaction(
+            range_cache: crate::storage::range_cache::RangeCache::compaction(
                 self.store.clone(),
                 self.ranges.clone(),
                 self.journal_disk.clone(),
-            )),
+            ),
         }
     }
     pub(crate) fn object_store(&self) -> Arc<dyn ObjectStore> {
@@ -251,26 +248,6 @@ impl ArchiveReader {
             summary_skips: self.skips.load(Ordering::Relaxed),
         }
     }
-    fn range(&self, extent: &ArchiveExtent, offset: u64, length: u64) -> Result<Vec<u8>, String> {
-        if let Some(prefetch) = &self.prefetch {
-            return prefetch.read(&extent.segment, offset, length, false);
-        }
-        self.foreground.read(&extent.segment, offset, length, false)
-    }
-    fn page_range(
-        &self,
-        extent: &ArchiveExtent,
-        offset: u64,
-        length: u64,
-        scan: bool,
-    ) -> Result<Vec<u8>, String> {
-        if self.prefetch.is_some() {
-            self.range(extent, offset, length)
-        } else {
-            self.foreground.read(&extent.segment, offset, length, scan)
-        }
-    }
-
     pub(crate) fn index(
         &self,
         extent: &ArchiveExtent,
@@ -284,7 +261,12 @@ impl ArchiveReader {
             .cache
             .entry(IndexKey(extent.clone(), identity.clone()))
             .or_try_insert_with(|| {
-                let bytes = self.range(extent, extent.index.offset, extent.index.length)?;
+                let bytes = self.range_cache.read(
+                    &extent.segment,
+                    extent.index.offset,
+                    extent.index.length,
+                    false,
+                )?;
                 StreamPageIndex::decode(&bytes, extent, identity).map(Arc::new)
             })
             .map_err(Arc::unwrap_or_clone)?;
@@ -391,11 +373,11 @@ impl ArchiveReader {
                     if cancelled() {
                         return Err("page reconstruction cancelled".into());
                     }
-                    let responses = if batch.len() == 1 || self.prefetch.is_some() {
+                    let responses = if batch.len() == 1 || self.range_cache.uses_aligned_windows() {
                         batch
                             .iter()
                             .map(|&(_, _, start, length, scan)| {
-                                self.page_range(extent, start, length, scan)
+                                self.range_cache.read(&extent.segment, start, length, scan)
                             })
                             .collect::<Vec<_>>()
                     } else {
@@ -403,8 +385,9 @@ impl ArchiveReader {
                             let workers = batch
                                 .iter()
                                 .map(|&(_, _, start, length, scan)| {
-                                    scope
-                                        .spawn(move || self.page_range(extent, start, length, scan))
+                                    scope.spawn(move || {
+                                        self.range_cache.read(&extent.segment, start, length, scan)
+                                    })
                                 })
                                 .collect::<Vec<_>>();
                             workers
@@ -476,23 +459,17 @@ impl ArchiveReader {
                 .filter(|(i, _)| plan.local[*i].is_none())
                 .map(|(_, p)| p)
                 .collect();
-            let mut resolved = self.bases.read_pages(&manifest, &missing)?;
-            let slots: Vec<(usize, u32)> = plan
-                .page_nos
-                .iter()
-                .copied()
-                .enumerate()
-                .filter(|(i, _)| plan.local[*i].is_none())
-                .collect();
-            for (slot, (i, page)) in slots.iter().copied().enumerate() {
+            let resolved = self.bases.read_pages(&manifest, &missing)?;
+            let slots = plan.local.iter_mut().filter(|result| result.is_none());
+            for ((slot, page), bytes) in slots.zip(missing).zip(resolved) {
                 if cancelled() {
                     return Err("page reconstruction cancelled".into());
                 }
-                plan.local[i] = Some(if page > manifest.logical_page_count {
+                *slot = Some(if page > manifest.logical_page_count {
                     PageLookup::PageAbsent
                 } else {
                     PageLookup::Found {
-                        page: resolved[slot].take().ok_or("page outside database")?,
+                        page: bytes.ok_or("page outside database")?,
                         source_lsn: self.bases.page_version(&manifest, page)?,
                     }
                 });

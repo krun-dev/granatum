@@ -67,7 +67,6 @@ pub struct FileLogStore {
     database: Arc<LocalStore>,
     log: Arc<Mutex<DurableLog>>,
     write_slot: Arc<tokio::sync::Semaphore>,
-    parallel_append: bool,
 }
 impl Debug for FileLogStore {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -110,7 +109,6 @@ impl FileLogStore {
             database: Arc::new(database),
             log: Arc::new(Mutex::new(log)),
             write_slot: Arc::new(tokio::sync::Semaphore::new(1)),
-            parallel_append: std::env::var("GRANATUM_RAFT_PARALLEL_APPEND").as_deref() != Ok("0"),
         })
     }
     #[cfg(feature = "benchmarks")]
@@ -218,7 +216,7 @@ impl RaftLogStorage<RaftTypeConfig> for FileLogStore {
             commit_trace::record(region, Phase::Append, indexes, slot, end);
         }
         let log = self.log.clone();
-        let worker = tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             let result = flush.sync();
             if result.is_ok() {
                 log.lock()
@@ -226,18 +224,9 @@ impl RaftLogStorage<RaftTypeConfig> for FileLogStore {
                     .finish_append();
             }
             drop(timing);
-            callback.io_completed(
-                result
-                    .as_ref()
-                    .map(|_| ())
-                    .map_err(|e| io::Error::other(e.clone())),
-            );
+            callback.io_completed(result.map_err(io::Error::other));
             drop(slot);
-            result.map_err(io::Error::other)
         });
-        if !self.parallel_append {
-            worker.await.map_err(io::Error::other)??;
-        }
         Ok(())
     }
 
