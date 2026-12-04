@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn range_stream_delivers_first_block_before_http_body_finishes_without_head() {
+fn whole_object_stream_delivers_first_block_before_http_body_finishes_without_head() {
     use std::io::{Read, Write};
     use std::sync::mpsc;
     opendal::install_default();
@@ -21,8 +21,8 @@ fn range_stream_delivers_first_block_before_http_body_finishes_without_head() {
         }
         let request = String::from_utf8(request).unwrap().to_lowercase();
         assert!(request.starts_with("get "));
-        assert!(request.contains("range: bytes=65536-196607"));
-        socket.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 131072\r\nContent-Range: bytes 65536-196607/262144\r\nConnection: close\r\n\r\n").unwrap();
+        assert!(request.contains("range: bytes=0-131071"));
+        socket.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 131072\r\nContent-Range: bytes 0-131071/131072\r\nConnection: close\r\n\r\n").unwrap();
         socket.write_all(&vec![7; 65536]).unwrap();
         wait.recv_timeout(Duration::from_secs(5)).unwrap();
         socket.write_all(&vec![8; 65536]).unwrap();
@@ -59,13 +59,20 @@ fn range_stream_delivers_first_block_before_http_body_finishes_without_head() {
     let worker = thread::spawn(move || {
         let mut bytes = Vec::new();
         store
-            .stream_range("object", 262144, 65536, 131072, &mut |chunk| {
-                bytes.extend_from_slice(chunk);
-                if bytes.len() == 65536 {
-                    first.send(()).unwrap();
-                }
-                Ok(())
-            })
+            .stream_immutable(
+                &crate::model::objects::ObjectRef {
+                    key: "object".into(),
+                    size: 131072,
+                    digest: [0; 32],
+                },
+                &mut |chunk| {
+                    bytes.extend_from_slice(chunk);
+                    if bytes.len() == 65536 {
+                        first.send(()).unwrap();
+                    }
+                    Ok(())
+                },
+            )
             .unwrap();
         bytes
     });
@@ -166,7 +173,7 @@ fn buffered_range_retries_a_partial_http_body_without_replaying_partial_bytes() 
             _runtime: runtime,
         }),
     };
-    let result = store.read_range_exact("object", 8192, 4096, 4096);
+    let result = store.read_range("object", 8192, 4096, 4096);
     server.join().unwrap();
     assert_eq!(result.unwrap(), vec![9; 4096]);
     let denied = opendal::Error::new(ErrorKind::PermissionDenied, "denied");

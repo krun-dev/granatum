@@ -336,7 +336,7 @@ impl Runtime {
         Ok(())
     }
 
-    pub(super) fn read_virtual_main(
+    pub fn read_main_at(
         &self,
         pinned: &MainHandle,
         offset: u64,

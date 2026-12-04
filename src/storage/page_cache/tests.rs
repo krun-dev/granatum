@@ -196,17 +196,9 @@ fn background_queue_is_bounded_and_ram_only_admission_catches_up() {
 }
 
 #[test]
-fn short_read_zero_fills_and_rejects_invalid_pages() {
+fn invalid_pages_are_rejected() {
     let root = Directory::new();
     let cache = PageCache::open(&root.0, config(4)).unwrap();
-    let mut out = [9; 600];
-    let result = cache
-        .read_at(7, 600, 500, &mut out, |k| Ok(vec![k.page_no as u8; 512]))
-        .unwrap();
-    assert!(result.short_read);
-    assert_eq!(&out[..12], &[1; 12]);
-    assert_eq!(&out[12..100], &[2; 88]);
-    assert!(out[100..].iter().all(|x| *x == 0));
     assert!(cache.try_put(key(1), &[0; 511]).is_err());
     assert!(cache.read_through(key(3), |_| Ok(vec![0; 511])).is_err());
 }

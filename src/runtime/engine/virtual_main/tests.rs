@@ -58,6 +58,35 @@ fn sum(db: &Database) -> i64 {
 }
 
 #[test]
+fn main_read_across_pages_returns_the_available_bytes_and_zero_fills_at_eof() {
+    let fixture = Fixture::new();
+    let db = fixture.db();
+    seed(&db);
+    let handle = fixture.runtime.open_main_handle();
+    let size = Runtime::main_handle_size(&handle);
+    let offset = size - 2 * SQLITE_PAGE_SIZE as u64;
+    let mut pages = vec![0; 2 * SQLITE_PAGE_SIZE];
+    assert!(
+        !fixture
+            .runtime
+            .read_main_at(&handle, offset, &mut pages)
+            .unwrap()
+            .short_read
+    );
+    let mut out = vec![0xab; SQLITE_PAGE_SIZE + 32];
+    let result = fixture
+        .runtime
+        .read_main_at(&handle, offset + SQLITE_PAGE_SIZE as u64 - 12, &mut out)
+        .unwrap();
+    assert!(result.short_read);
+    assert_eq!(
+        &out[..SQLITE_PAGE_SIZE + 12],
+        &pages[SQLITE_PAGE_SIZE - 12..]
+    );
+    assert_eq!(&out[SQLITE_PAGE_SIZE + 12..], &[0; 20]);
+}
+
+#[test]
 fn native_checkpoint_keeps_old_readers_and_unmodified_page_versions() {
     let f = Fixture::new();
     let writer = f.db();

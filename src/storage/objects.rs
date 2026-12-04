@@ -7,23 +7,6 @@ pub trait ObjectStore: Send + Sync {
     fn delete(&self, _key: &str) -> Result<(), String> {
         Err("object deletion is unsupported".into())
     }
-    /// Stream one immutable range in order. Consumers may use independently
-    /// verified blocks before EOF; an error must never imply full residency.
-    /// Implementations must not replay bytes on an internal retry.
-    fn stream_range(
-        &self,
-        key: &str,
-        object_size: u64,
-        offset: u64,
-        length: u64,
-        consume: &mut dyn FnMut(&[u8]) -> Result<(), String>,
-    ) -> Result<(), String> {
-        let bytes = self.read_range(key, object_size, offset, length)?;
-        if bytes.len() as u64 != length {
-            return Err("short streamed range".into());
-        }
-        consume(&bytes)
-    }
     /// Stable physical namespace, excluding credentials. Unknown stores opt out
     /// of persistent caching unless their caller supplies an explicit namespace.
     fn cache_namespace(&self) -> Option<String> {
@@ -33,9 +16,8 @@ pub trait ObjectStore: Send + Sync {
     fn read_immutable(&self, object: &crate::model::objects::ObjectRef) -> Result<Vec<u8>, String> {
         self.read_range(&object.key, object.size, 0, object.size)
     }
-    /// Stream one whole immutable object in order. Unlike `stream_range` this
-    /// carries no small-range budget: it exists for whole-object downloads
-    /// where consumers may use independently verified blocks before EOF.
+    /// Stream one whole immutable object in order. A consumer can use verified
+    /// blocks before EOF, so an implementation must never replay bytes on retry.
     fn stream_immutable(
         &self,
         object: &crate::model::objects::ObjectRef,

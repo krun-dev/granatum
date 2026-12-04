@@ -170,15 +170,6 @@ impl Runtime {
         }
         Ok(())
     }
-
-    pub fn read_main_at(
-        &self,
-        pinned: &MainHandle,
-        offset: u64,
-        output: &mut [u8],
-    ) -> Result<ReadOutcome, String> {
-        self.read_virtual_main(pinned, offset, output)
-    }
 }
 
 #[cfg(test)]

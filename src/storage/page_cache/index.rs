@@ -10,6 +10,7 @@ impl Candidates {
     pub(super) fn len(&self) -> usize {
         self.0.len()
     }
+    #[cfg(test)]
     pub(super) fn clear(&mut self) {
         self.0.clear();
     }

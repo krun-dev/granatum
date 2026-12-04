@@ -53,24 +53,6 @@ pub struct StreamKeyV1 {
     pub timeline_id: String,
 }
 
-pub fn stream_object_namespace(identity: &WalIdentityV1) -> String {
-    stream_key_object_namespace(&StreamKeyV1::from(identity))
-}
-
-pub fn stream_key_object_namespace(stream: &StreamKeyV1) -> String {
-    let mut tenant_hasher = Fingerprint::new();
-    tenant_hasher.update(b"granatum-tenant-namespace-v1\0");
-    tenant_hasher.update((stream.tenant_id.len() as u64).to_be_bytes());
-    tenant_hasher.update(stream.tenant_id.as_bytes());
-    let tenant_digest: [u8; 32] = tenant_hasher.finalize();
-    let stream_digest = stream.digest();
-    format!(
-        "tenants/{}/streams/{}",
-        hex::encode(tenant_digest),
-        hex::encode(stream_digest)
-    )
-}
-
 impl StreamKeyV1 {
     pub fn validate(&self) -> Result<(), String> {
         let mut total = 0usize;

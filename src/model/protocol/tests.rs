@@ -388,14 +388,12 @@ fn stream_key_components_are_bounded() {
 }
 
 #[test]
-fn object_namespace_is_fixed_length_and_isolates_every_stream_component() {
+fn stream_digest_isolates_every_stream_component() {
     let mut longest = identity();
     longest.tenant_id = "t".repeat(255);
     longest.db_id = "d".repeat(255);
     longest.timeline_id = "l".repeat(255);
     longest.validate().unwrap();
-    let namespace = stream_object_namespace(&longest);
-    assert!(namespace.len() < 256);
 
     let mut changed_tenant = longest.clone();
     changed_tenant.tenant_id.replace_range(..1, "x");
@@ -403,14 +401,14 @@ fn object_namespace_is_fixed_length_and_isolates_every_stream_component() {
     changed_database.db_id.replace_range(..1, "x");
     let mut changed_timeline = longest.clone();
     changed_timeline.timeline_id.replace_range(..1, "x");
-    let namespaces = [
-        namespace,
-        stream_object_namespace(&changed_tenant),
-        stream_object_namespace(&changed_database),
-        stream_object_namespace(&changed_timeline),
+    let digests = [
+        StreamKeyV1::from(&longest).digest(),
+        StreamKeyV1::from(&changed_tenant).digest(),
+        StreamKeyV1::from(&changed_database).digest(),
+        StreamKeyV1::from(&changed_timeline).digest(),
     ];
-    let unique = namespaces.iter().collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(unique.len(), namespaces.len());
+    let unique = digests.iter().collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(unique.len(), digests.len());
 }
 
 #[test]

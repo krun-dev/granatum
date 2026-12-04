@@ -853,49 +853,6 @@ impl PageCache {
         let _ = self.try_put(key, &data);
         Ok((data, false))
     }
-    pub fn read_at<F>(
-        &self,
-        version: u64,
-        size: u64,
-        offset: u64,
-        out: &mut [u8],
-        mut loader: F,
-    ) -> Result<ReadOutcome, String>
-    where
-        F: FnMut(PageKey) -> Result<Vec<u8>, String>,
-    {
-        let mut result = ReadOutcome {
-            short_read: false,
-            cache_hits: 0,
-            cache_misses: 0,
-        };
-        let mut done = 0;
-        while done < out.len() {
-            let absolute = offset
-                .checked_add(done as u64)
-                .ok_or("read offset overflow")?;
-            if absolute >= size {
-                out[done..].fill(0);
-                result.short_read = true;
-                break;
-            }
-            let start = (absolute % self.page_size() as u64) as usize;
-            let count = (self.page_size() - start)
-                .min(out.len() - done)
-                .min((size - absolute) as usize);
-            let key = PageKey {
-                version,
-                page_no: absolute / self.page_size() as u64 + 1,
-            };
-            if self.read_into(key, start, &mut out[done..done + count], &mut loader)? {
-                result.cache_hits += 1
-            } else {
-                result.cache_misses += 1
-            }
-            done += count;
-        }
-        Ok(result)
-    }
     pub fn drain(&self) -> Result<(), String> {
         let pool = &self.pool.0;
         let mut state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -929,7 +886,8 @@ impl PageCache {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
-    pub fn clear(&self) -> Result<(), String> {
+    #[cfg(test)]
+    pub(crate) fn clear(&self) -> Result<(), String> {
         self.drain()?;
         {
             let mut state = self.pool.0.state.lock().unwrap_or_else(|e| e.into_inner());
