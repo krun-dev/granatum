@@ -2,6 +2,22 @@
 
 本文基于 main a61ec88d 的代码整理。写入和查询的逐步路径见[数据链路](data-flow.md)，部署和可调参数见[运行与配置](operations.md)。
 
+```mermaid
+flowchart LR
+    Client[客户端] --> Compute[Compute: SQLite + VFS]
+    Compute -->|WAL 事务| Gateway[Region 网关]
+    Gateway --> Raft[Raft 日志与多数派]
+    Raft --> Apply[状态机 apply]
+    Apply -->|提交回执| Compute
+    Apply --> Journal[Journal 运行态]
+    Journal --> Archive[后台归档与 compaction]
+    Archive --> S3[对象存储: Segment / Page Base / RecoveryRoot]
+    Compute -->|固定视图取页| KeeperRead[Keeper 页面读取]
+    KeeperRead --> Journal
+    KeeperRead --> S3
+    KeeperRead -->|页面| Compute
+```
+
 ## 组件
 
 Granatum 使用未经修改的 SQLite 执行 SQL。一个 Compute 进程的 RuntimeManager 可以托管多个数据库 Runtime，每个 Runtime 拥有自己的 SQLite 连接、WAL 会话和数据库身份。VFS 把 MAIN 文件读取转换为固定视图的页面访问，把 WAL 提交转换为 Keeper 的事务请求。Compute 使用有界本地缓存及临时 WAL，不持有整个数据库的权威副本。
