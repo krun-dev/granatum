@@ -649,10 +649,23 @@ impl RpcHandler for KeeperService {
         // durable commit receipt. Repeating a quorum read for every batch adds
         // latency without strengthening the visibility of that fixed cut.
         let plan = self.handle.block_on(async {
-            region
+            // A lagging or removed replica can be missing a retained view that
+            // already exists on the leader. Only an up-to-date leader can turn
+            // that local miss into a definitive rejection.
+            match region
                 .region_state
                 .validate_read_view(&identity, &retention_token, at_lsn)
-                .await?;
+                .await
+            {
+                Err(RpcError::StreamNotFound | RpcError::Rejected(_)) => {
+                    region.linearizable_region().await?;
+                    region
+                        .region_state
+                        .validate_read_view(&identity, &retention_token, at_lsn)
+                        .await?;
+                }
+                result => result?,
+            }
 
             region
                 .region_state

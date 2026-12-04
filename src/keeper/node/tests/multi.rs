@@ -502,6 +502,38 @@ fn snapshot_learner_promotion_and_removal_replicate_both_groups() {
     assert!(
         matches!(read_retained_page(&RpcClient::default(), hosts[next].as_ref().unwrap().endpoint(),&identity(),512,0,40).unwrap(),ReadPageResult::Found {page,source_lsn:1} if page==crate::model::protocol::tests::noise_page(0,4096))
     );
+    // A stale discovery route can still point at the removed member. A new
+    // retention token only exists on the current voters.
+    let rpc = RpcClient::default();
+    let current_endpoint = hosts[next].as_ref().unwrap().endpoint();
+    let removed_endpoint = hosts[first].as_ref().unwrap().endpoint();
+    let owner = rpc
+        .region_view(current_endpoint, &identity())
+        .unwrap()
+        .writer_owner;
+    let token = [0x55; 32];
+    let retain = |floor| RpcRequest::RetainView {
+        identity: identity(),
+        token,
+        owner,
+        floor,
+    };
+    rpc.call(current_endpoint, retain(Some(40))).unwrap();
+    assert!(matches!(
+        rpc.read_pages(removed_endpoint, &identity(), vec![512], 0, 40, token),
+        Err(RpcError::NotLeader { .. } | RpcError::Unavailable(_))
+    ));
+    assert!(matches!(
+        &rpc.read_pages(current_endpoint, &identity(), vec![512], 0, 40, token)
+            .unwrap()[0]
+            .result,
+        ReadPageResult::Found { source_lsn: 1, .. }
+    ));
+    rpc.call(current_endpoint, retain(None)).unwrap();
+    assert!(matches!(
+        rpc.read_pages(current_endpoint, &identity(), vec![512], 0, 40, token),
+        Err(RpcError::Rejected(_))
+    ));
     append_indexed(hosts[next].as_ref().unwrap(), &identity(), 40, 1, 65536, 42);
     let meta = leader(&hosts, RaftGroup::Meta);
     let meta_removed = hosts[meta].as_ref().unwrap().node_id();
