@@ -1,4 +1,5 @@
 use super::*;
+use crate::keeper::rpc::ReadPageResult;
 mod admission;
 mod multi;
 use crate::keeper::client::{AppendCommitRequest, CommitStatus, KeeperTransport};
@@ -1592,6 +1593,7 @@ fn tcp_request_traverses_meta_and_region_raft_and_survives_restart() {
     second_identity.timeline_id = "branch-second".into();
     let second_request = commit_request(&second_identity, 0, 1, 1);
 
+    let original;
     {
         let host = KeeperHost::start(
             &root,
@@ -1614,12 +1616,26 @@ fn tcp_request_traverses_meta_and_region_raft_and_survives_restart() {
         client
             .initialize_base(host.endpoint(), &second_identity)
             .unwrap();
+        // Same Region, different stream. Reject a forged envelope before Raft.
+        let region = host.service.region(identity.storage_shard_id).unwrap();
+        let writes = region.client_writes.load(Ordering::Relaxed);
+        assert!(matches!(
+            client.call(
+                host.endpoint(),
+                RpcRequest::AppendCommit {
+                    identity: second_identity.clone(),
+                    request: request.clone(),
+                }
+            ),
+            Err(RpcError::Protocol(_))
+        ));
+        assert_eq!(region.client_writes.load(Ordering::Relaxed), writes);
         let second_receipt = transport
             .append_commit(host.endpoint(), &second_request)
             .unwrap();
         assert_eq!(second_receipt.commit_lsn, 1);
-        let receipt = transport.append_commit(host.endpoint(), &request).unwrap();
-        assert_eq!(receipt.commit_lsn, 1);
+        original = transport.append_commit(host.endpoint(), &request).unwrap();
+        assert_eq!(original.commit_lsn, 1);
 
         let view = client.region_view(host.endpoint(), &identity).unwrap();
         assert_eq!(view.commit_lsn, 1);
@@ -1696,12 +1712,25 @@ fn tcp_request_traverses_meta_and_region_raft_and_survives_restart() {
         .unwrap();
         let transport = TcpKeeperTransport::default();
         assert!(matches!(
-            transport
-                .get_commit_status(host.endpoint(), &request)
-                .unwrap(),
-            CommitStatus::Committed(receipt)
-                if receipt.request_id == request.request_id
+            transport.get_commit_status(host.endpoint(), &request).unwrap(),
+            CommitStatus::Committed(receipt) if receipt.request_id == original.request_id && receipt.region_seq == original.region_seq
         ));
+        // Replaying the identical transaction after restart returns its original
+        // receipt and leaves the advanced stream head and Journal sequence intact.
+        let seq = host
+            .journal_state(identity.storage_shard_id)
+            .unwrap()
+            .region_seq;
+        assert_eq!(
+            transport.append_commit(host.endpoint(), &request).unwrap(),
+            original
+        );
+        assert_eq!(
+            host.journal_state(identity.storage_shard_id)
+                .unwrap()
+                .region_seq,
+            seq
+        );
         assert!(matches!(
             transport
                 .get_commit_status(host.endpoint(), &second_request)

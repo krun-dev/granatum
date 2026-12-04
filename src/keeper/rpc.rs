@@ -119,6 +119,31 @@ pub enum RpcRequest<C = AppendCommitRequest> {
     },
 }
 
+impl<C: Borrow<AppendCommitRequest>> RpcRequest<C> {
+    pub(super) fn region_id(&self) -> Option<u64> {
+        match self {
+            Self::RaftPeer { .. }
+            | Self::RaftAdmin { .. }
+            | Self::Diagnostic { .. }
+            | Self::GetClusterMap { .. } => None,
+            Self::AppendCommit { request, .. } | Self::GetCommitStatus { request, .. } => {
+                Some(request.borrow().region_id)
+            }
+            Self::RenewWriterSessions { region_id, .. } => Some(*region_id),
+            Self::CheckRequest { identity, .. }
+            | Self::CompleteRequest { identity, .. }
+            | Self::ExpireRequests { identity }
+            | Self::ReadPages { identity, .. }
+            | Self::RetainView { identity, .. }
+            | Self::WriterSession { identity, .. }
+            | Self::RegionView { identity }
+            | Self::RotateWalSession { identity, .. }
+            | Self::Metrics { identity }
+            | Self::InitializeBase { identity, .. } => Some(identity.storage_shard_id),
+        }
+    }
+}
+
 impl<C> RpcRequest<C> {
     fn may_have_mutated_remote_state(&self) -> bool {
         // RenewWriterSessions can be retried: it only extends a matching owner and epoch.
@@ -166,16 +191,7 @@ pub struct RegionView {
     pub commit_digest: RequestDigest,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ReadPageResult {
-    Found {
-        #[serde(with = "serde_bytes")]
-        page: Vec<u8>,
-        source_lsn: u64,
-    },
-    PageAbsent,
-    NotInTail,
-}
+pub use crate::storage::reader::PageLookup as ReadPageResult;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadPageEntry {
@@ -304,26 +320,7 @@ impl RpcClient {
         request: &RpcRequest<C>,
     ) -> Result<RpcResponse, RpcError> {
         if let Some(router) = &self.router {
-            let region = match &request {
-                RpcRequest::RaftPeer { .. }
-                | RpcRequest::RaftAdmin { .. }
-                | RpcRequest::Diagnostic { .. }
-                | RpcRequest::GetClusterMap { .. } => None,
-                RpcRequest::AppendCommit { request, .. }
-                | RpcRequest::GetCommitStatus { request, .. } => Some(request.borrow().region_id),
-                RpcRequest::RenewWriterSessions { region_id, .. } => Some(*region_id),
-                RpcRequest::CheckRequest { identity, .. }
-                | RpcRequest::CompleteRequest { identity, .. }
-                | RpcRequest::ExpireRequests { identity }
-                | RpcRequest::ReadPages { identity, .. }
-                | RpcRequest::RetainView { identity, .. }
-                | RpcRequest::WriterSession { identity, .. }
-                | RpcRequest::RegionView { identity }
-                | RpcRequest::RotateWalSession { identity, .. }
-                | RpcRequest::Metrics { identity }
-                | RpcRequest::InitializeBase { identity, .. } => Some(identity.storage_shard_id),
-            };
-            if let Some(region) = region {
+            if let Some(region) = request.region_id() {
                 let plain = Self {
                     timeout: self.timeout,
                     pool: self.pool.clone(),

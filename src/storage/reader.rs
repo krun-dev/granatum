@@ -17,9 +17,10 @@ pub trait ExtentCursor: Send {
     fn next_batch(&mut self) -> Result<Vec<ArchiveExtent>, String>;
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PageLookup {
     Found {
+        #[serde(with = "serde_bytes")]
         page: Vec<u8>,
         source_lsn: u64,
     },

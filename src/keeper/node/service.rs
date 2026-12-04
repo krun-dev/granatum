@@ -53,45 +53,16 @@ impl KeeperService {
                 .ok_or_else(|| RpcError::Unavailable("ClusterMap is not initialized".into()))?;
             return Ok(RpcResponse::ClusterMap(map));
         }
-        let region_id = match &request {
-            RpcRequest::GetClusterMap { .. }
-            | RpcRequest::RaftPeer { .. }
-            | RpcRequest::Diagnostic { .. }
-            | RpcRequest::RaftAdmin { .. } => unreachable!(),
-            RpcRequest::AppendCommit { request, .. }
-            | RpcRequest::GetCommitStatus { request, .. } => request.region_id,
-            RpcRequest::RenewWriterSessions { region_id, .. } => *region_id,
-            RpcRequest::CheckRequest { identity, .. }
-            | RpcRequest::CompleteRequest { identity, .. }
-            | RpcRequest::ExpireRequests { identity }
-            | RpcRequest::ReadPages { identity, .. }
-            | RpcRequest::RetainView { identity, .. }
-            | RpcRequest::WriterSession { identity, .. }
-            | RpcRequest::RegionView { identity }
-            | RpcRequest::RotateWalSession { identity, .. }
-            | RpcRequest::InitializeBase { identity, .. }
-            | RpcRequest::Metrics { identity } => identity.storage_shard_id,
-        };
+        let region_id = request
+            .region_id()
+            .ok_or_else(|| RpcError::Protocol("expected a Region request".into()))?;
         let region = self.region(region_id)?;
         region.rpc_requests.fetch_add(1, Ordering::Relaxed);
-        if let RpcRequest::AppendCommit { request, .. } = request {
-            return region.commit_through_gateway(request).await;
-        }
         region.dispatch(request).await
     }
 }
 
 impl RegionService {
-    pub(super) fn check_region(&self, region_id: u64) -> Result<(), RpcError> {
-        if region_id != self.region_id {
-            return Err(RpcError::Rejected(format!(
-                "unknown Region {region_id}; this Keeper hosts {}",
-                self.region_id
-            )));
-        }
-        Ok(())
-    }
-
     pub(super) async fn linearizable_region(&self) -> Result<(), RpcError> {
         tokio::time::timeout(
             Duration::from_secs(3),
@@ -108,27 +79,12 @@ impl RegionService {
         request: RaftAppRequest,
     ) -> Result<RaftAppResponse, RpcError> {
         self.write_region_until(
-            request,
+            &request,
             tokio::time::Instant::now() + self.journal_maintenance.admission_wait,
         )
         .await
     }
 
-    pub(super) async fn write_region_until(
-        &self,
-        request: RaftAppRequest,
-        deadline: tokio::time::Instant,
-    ) -> Result<RaftAppResponse, RpcError> {
-        let required = match &request {
-            RaftAppRequest::Commit { request } => request.command.len() as u64 + 1024,
-            RaftAppRequest::CommitBatch { requests } => {
-                requests.iter().map(|r| r.command.len() as u64 + 1024).sum()
-            }
-            _ => 0,
-        };
-        self.write_region_with_required(request, required, deadline)
-            .await
-    }
     async fn receipt_during_admission(
         &self,
         request: &AppendCommitRequest,
@@ -153,14 +109,21 @@ impl RegionService {
         }
     }
 
-    async fn write_region_with_required(
+    pub(super) async fn write_region_until(
         &self,
-        request: RaftAppRequest,
-        mut required: u64,
+        request: &RaftAppRequest,
         deadline: tokio::time::Instant,
     ) -> Result<RaftAppResponse, RpcError> {
         #[cfg(feature = "benchmarks")]
         let trace_entry = crate::support::commit_trace::now();
+        let commits = match request {
+            RaftAppRequest::CommitBatch { requests } => requests.as_slice(),
+            _ => &[],
+        };
+        let mut required = commits
+            .iter()
+            .map(|r| r.command.len() as u64 + 1024)
+            .sum::<u64>();
         loop {
             if required > 0 {
                 let mut waiting = None;
@@ -194,44 +157,33 @@ impl RegionService {
                     if !checked_status || tokio::time::Instant::now() >= deadline {
                         self.linearizable_region().await?;
                         let term = self.region_raft.metrics().borrow_watched().current_term;
-                        match &request {
-                            RaftAppRequest::Commit { request } => {
-                                if let Some(receipt) =
-                                    self.receipt_during_admission(request, term).await?
+                        if !commits.is_empty() {
+                            // A retried request may share this new FIFO batch with fresh writes.
+                            // Preserve each known outcome; the flush loop can retry absent entries.
+                            let mut resolved = false;
+                            let mut replies = Vec::with_capacity(commits.len());
+                            for request in commits {
+                                let reply = match self.receipt_during_admission(request, term).await
                                 {
-                                    return Ok(RaftAppResponse::Commit(Ok(receipt)));
-                                }
+                                    Ok(None) => Err(RpcError::ArchiveBackpressure {
+                                        unarchived_bytes: journal.unarchived_bytes,
+                                        attempted_bytes: request.command.len() as u64 + 1024,
+                                        limit_bytes: limit,
+                                    }),
+                                    Ok(Some(receipt)) => {
+                                        resolved = true;
+                                        Ok(receipt)
+                                    }
+                                    Err(error) => {
+                                        resolved = true;
+                                        Err(error)
+                                    }
+                                };
+                                replies.push(reply);
                             }
-                            RaftAppRequest::CommitBatch { requests } => {
-                                // A retried request may share this new FIFO batch with fresh writes.
-                                // Preserve each known outcome; the flush loop can retry absent entries.
-                                let mut resolved = false;
-                                let mut replies = Vec::with_capacity(requests.len());
-                                for request in requests {
-                                    let reply =
-                                        match self.receipt_during_admission(request, term).await {
-                                            Ok(None) => Err(RpcError::ArchiveBackpressure {
-                                                unarchived_bytes: journal.unarchived_bytes,
-                                                attempted_bytes: request.command.len() as u64
-                                                    + 1024,
-                                                limit_bytes: limit,
-                                            }),
-                                            Ok(Some(receipt)) => {
-                                                resolved = true;
-                                                Ok(receipt)
-                                            }
-                                            Err(error) => {
-                                                resolved = true;
-                                                Err(error)
-                                            }
-                                        };
-                                    replies.push(reply);
-                                }
-                                if resolved {
-                                    return Ok(RaftAppResponse::CommitBatch(replies));
-                                }
+                            if resolved {
+                                return Ok(RaftAppResponse::CommitBatch(replies));
                             }
-                            _ => {}
                         }
                         checked_status = true
                     }
@@ -251,7 +203,7 @@ impl RegionService {
             }
             #[cfg(feature = "benchmarks")]
             let admitted_at = crate::support::commit_trace::now();
-            let bytes = encode_request(&request).map_err(RpcError::Protocol)?;
+            let bytes = encode_request(request).map_err(RpcError::Protocol)?;
             #[cfg(feature = "benchmarks")]
             let trace_start = crate::support::commit_trace::now();
             let timing =
@@ -263,17 +215,12 @@ impl RegionService {
             "Region quorum write deadline exceeded; resolve the original request before retrying".into()
         ))?.map_err(map_write_error)?;
             self.client_writes.fetch_add(1, Ordering::Relaxed);
-            let mut result = decode_response(&response.data).map_err(RpcError::Protocol)?;
+            let result = decode_response(&response.data).map_err(RpcError::Protocol)?;
             drop(timing);
             #[cfg(feature = "benchmarks")]
             if let (Some(entered), Some(start)) = (trace_entry, trace_start) {
                 let end = crate::support::commit_trace::now().unwrap_or(start);
-                let requests: &[AppendCommitRequest] = match &request {
-                    RaftAppRequest::Commit { request } => std::slice::from_ref(request),
-                    RaftAppRequest::CommitBatch { requests } => requests,
-                    _ => &[],
-                };
-                for request in requests {
+                for request in commits {
                     use crate::support::commit_trace::{self, RequestPhase};
                     let key = (self.region_id, request.request_id);
                     commit_trace::request(
@@ -299,9 +246,6 @@ impl RegionService {
                     );
                 }
                 let lsns = match &result {
-                    RaftAppResponse::Commit(Ok(receipt)) => {
-                        Some((receipt.commit_lsn, receipt.commit_lsn))
-                    }
                     RaftAppResponse::CommitBatch(results) => {
                         let mut committed = results.iter().filter_map(|r| r.as_ref().ok());
                         committed.next().map(|first| {
@@ -344,20 +288,14 @@ impl RegionService {
                 required = required.max(attempted);
                 continue;
             }
-            if let RaftAppResponse::Commit(Ok(receipt)) = &mut result {
-                receipt.leader_id = self.node_id;
-                receipt.term = self
-                    .region_raft
-                    .metrics()
-                    .borrow_watched()
-                    .current_term
-                    .max(1);
-            }
             return Ok(result);
         }
     }
 
-    pub(super) async fn dispatch(&self, request: RpcRequest) -> Result<RpcResponse, RpcError> {
+    pub(super) async fn dispatch(
+        self: &Arc<Self>,
+        request: RpcRequest,
+    ) -> Result<RpcResponse, RpcError> {
         match request {
             RpcRequest::RetainView {
                 identity,
@@ -457,35 +395,9 @@ impl RegionService {
                 "metadata request routed to a Region".into(),
             )),
             RpcRequest::AppendCommit { identity, request } => {
-                let validation_timer = crate::support::timing::Timer::start(
-                    crate::support::timing::Phase::KeeperValidate,
-                );
-                self.check_region(request.region_id)?;
-                let record = request.inspect_command().map_err(RpcError::Protocol)?;
-                if record.identity != identity {
-                    return Err(RpcError::Protocol(
-                        "AppendCommit stream identity disagrees with its command".to_string(),
-                    ));
-                }
-                if let Some(token) = &record.client_request {
-                    let now = crate::model::request::now_micros().map_err(RpcError::Protocol)?;
-                    token.validate_at(now, 0).map_err(RpcError::Rejected)?;
-                    if record.commit_timestamp_micros.abs_diff(now) > 5_000_000 {
-                        return Err(RpcError::Rejected("commit clock skew".into()));
-                    }
-                }
-                drop(record);
-                drop(validation_timer);
-                match self
-                    .write_region(RaftAppRequest::Commit { request })
-                    .await?
-                {
-                    RaftAppResponse::Commit(result) => result.map(RpcResponse::CommitReceipt),
-                    response => Err(unexpected_raft_response("Commit", response)),
-                }
+                self.commit_through_gateway(identity, request).await
             }
             RpcRequest::GetCommitStatus { identity, request } => {
-                self.check_region(request.region_id)?;
                 self.linearizable_region().await?;
                 let term = self.region_raft.metrics().borrow_watched().current_term;
                 let status = self
@@ -503,7 +415,6 @@ impl RegionService {
                 "page reads must use the synchronous resolver".into(),
             )),
             RpcRequest::RegionView { identity } => {
-                self.check_region(identity.storage_shard_id)?;
                 self.linearizable_region().await?;
                 let state = self.region_state.region_view(&identity).await?;
                 let metrics = self.region_raft.metrics().borrow_watched().clone();
@@ -532,7 +443,6 @@ impl RegionService {
                 expected_head_lsn,
                 expected_head_commit_digest,
             } => {
-                self.check_region(identity.storage_shard_id)?;
                 match self
                     .write_region(RaftAppRequest::RotateWalSession {
                         identity: identity.clone(),
@@ -552,7 +462,6 @@ impl RegionService {
                 }
             }
             RpcRequest::InitializeBase { identity } => {
-                self.check_region(identity.storage_shard_id)?;
                 match self
                     .write_region(RaftAppRequest::InitializeBase {
                         page_size: 4096,
@@ -572,7 +481,6 @@ impl RegionService {
                 }
             }
             RpcRequest::Metrics { identity } => {
-                self.check_region(identity.storage_shard_id)?;
                 let region = self.region_raft.metrics().borrow_watched().clone();
                 let meta_applied = self.meta_state.last_applied_index().await;
                 let committed = self
@@ -692,19 +600,11 @@ impl RpcHandler for KeeperService {
                     .resolve(plan)
                     .map_err(RpcError::Unavailable)?
             };
-        let convert = |result| match result {
-            PageLookup::Found { page, source_lsn } => ReadPageResult::Found { page, source_lsn },
-            PageLookup::PageAbsent => ReadPageResult::PageAbsent,
-            PageLookup::NotInTail => ReadPageResult::NotInTail,
-        };
         Ok(RpcResponse::Pages(
             page_nos
                 .into_iter()
                 .zip(results)
-                .map(|(page_no, result)| ReadPageEntry {
-                    page_no,
-                    result: convert(result),
-                })
+                .map(|(page_no, result)| ReadPageEntry { page_no, result })
                 .collect(),
         ))
     }
@@ -745,55 +645,72 @@ where
 }
 
 impl RegionService {
-    async fn flush_commit_batch(
+    pub(super) async fn flush_commit_batch(
         &self,
         requests: Vec<AppendCommitRequest>,
     ) -> Vec<Result<crate::keeper::client::CommitReceipt, RpcError>> {
         let deadline = tokio::time::Instant::now() + self.journal_maintenance.admission_wait;
-        let mut pending: Vec<_> = requests.into_iter().enumerate().collect();
-        let mut results = vec![None; pending.len()];
+        let mut batch = RaftAppRequest::CommitBatch { requests };
+        let mut results: Vec<Result<CommitReceipt, RpcError>> = Vec::new();
+        let backpressured = |reply: &Result<CommitReceipt, RpcError>| {
+            matches!(reply, Err(RpcError::ArchiveBackpressure { .. }))
+        };
         loop {
-            let batch = RaftAppRequest::CommitBatch {
-                requests: pending.iter().map(|(_, request)| request.clone()).collect(),
+            let response = self.write_region_until(&batch, deadline).await;
+            let RaftAppRequest::CommitBatch { mut requests } = batch else {
+                unreachable!("the gateway only proposes CommitBatch")
             };
-            let response = self.write_region_until(batch, deadline).await;
-            let retry_partial = response.is_ok() && tokio::time::Instant::now() < deadline;
             let replies = match response {
-                Ok(RaftAppResponse::CommitBatch(replies)) if replies.len() == pending.len() => {
+                Ok(RaftAppResponse::CommitBatch(replies)) if replies.len() == requests.len() => {
                     replies
                 }
-                Ok(_) => {
-                    let error = RpcError::OutcomeUnknown("invalid CommitBatch response".into());
-                    vec![Err(error); pending.len()]
-                }
-                Err(error) => vec![Err(error); pending.len()],
+                Err(error) => vec![Err(error); requests.len()],
+                _ => vec![
+                    Err(RpcError::OutcomeUnknown(
+                        "invalid CommitBatch response".into()
+                    ));
+                    requests.len()
+                ],
             };
-            let mut retry = Vec::new();
-            for ((index, request), reply) in pending.into_iter().zip(replies) {
-                if retry_partial && matches!(reply, Err(RpcError::ArchiveBackpressure { .. })) {
-                    retry.push((index, request));
-                } else {
-                    results[index] = Some(reply);
+            // Only a partial response can need another proposal. A whole-batch
+            // rejection has already used the shared admission budget.
+            let retry = tokio::time::Instant::now() < deadline
+                && replies.iter().any(backpressured)
+                && !replies.iter().all(backpressured);
+            if retry {
+                let mut outcomes = replies.iter();
+                requests.retain(|_| backpressured(outcomes.next().expect("one reply per request")));
+            }
+            if results.is_empty() {
+                results = replies;
+            } else {
+                // The remaining requests are precisely the previous rejected slots, in order.
+                for (slot, reply) in results.iter_mut().filter(|r| backpressured(r)).zip(replies) {
+                    *slot = reply;
                 }
             }
-            if retry.is_empty() {
-                return results
-                    .into_iter()
-                    .map(|r| r.expect("resolved commit"))
-                    .collect();
+            if !retry {
+                return results;
             }
-            pending = retry;
+            batch = RaftAppRequest::CommitBatch { requests };
         }
     }
 
     /// Validate the request envelope and share one Raft proposal with other
     /// requests in the batch. The gateway awaits this request's apply result.
-    pub(super) async fn commit_through_gateway(
+    async fn commit_through_gateway(
         self: &Arc<Self>,
+        identity: WalIdentityV1,
         request: AppendCommitRequest,
     ) -> Result<RpcResponse, RpcError> {
-        self.check_region(request.region_id)?;
+        let timer =
+            crate::support::timing::Timer::start(crate::support::timing::Phase::KeeperValidate);
         let record = request.inspect_command().map_err(RpcError::Protocol)?;
+        if record.identity != identity {
+            return Err(RpcError::Protocol(
+                "AppendCommit stream identity disagrees with its command".into(),
+            ));
+        }
         if let Some(token) = &record.client_request {
             let now = crate::model::request::now_micros().map_err(RpcError::Protocol)?;
             token.validate_at(now, 0).map_err(RpcError::Rejected)?;
@@ -802,6 +719,7 @@ impl RegionService {
             }
         }
         let stream = crate::model::protocol::StreamKeyV1::from(&record.identity);
+        drop(timer);
         let region = self.clone();
         let flush: crate::keeper::node::gateway::FlushFn = Arc::new(move |requests| {
             let region = region.clone();

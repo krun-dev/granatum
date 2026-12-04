@@ -14,8 +14,7 @@ mod workers;
 use crate::keeper::client::{ClusterMap, KeeperNode, RegionRoute, RpcError, MAX_HOSTED_REGIONS};
 use crate::keeper::log::{FileLogStore, NodeId, RaftTypeConfig};
 use crate::keeper::rpc::{
-    KeeperMetrics, ReadPageEntry, ReadPageResult, RegionView, RpcHandler, RpcRequest, RpcResponse,
-    RpcServer,
+    KeeperMetrics, ReadPageEntry, RegionView, RpcHandler, RpcRequest, RpcResponse, RpcServer,
 };
 use crate::keeper::state::{
     decode_response, encode_request, GroupState, PersistentStateMachine, RaftAppRequest,
@@ -313,7 +312,6 @@ impl KeeperHost {
             }
             EventPayload::CommitWal { command } => {
                 let record = crate::model::protocol::WalTxnRecordV1::inspect(&command)?;
-                let bytes = command.clone();
                 let request = crate::keeper::client::AppendCommitRequest::new(
                     record.identity.storage_shard_id,
                     record.identity.placement_epoch,
@@ -322,9 +320,11 @@ impl KeeperHost {
                     record.commit_lsn,
                     record.request_id,
                     record.request_digest,
-                    bytes,
+                    command,
                 )?;
-                RaftAppRequest::Commit { request }
+                RaftAppRequest::CommitBatch {
+                    requests: vec![request],
+                }
             }
             EventPayload::GcAdvanced {
                 identity, floor, ..
@@ -375,8 +375,10 @@ impl KeeperHost {
             RaftAppResponse::ReadView(Ok(_))
             | RaftAppResponse::WriterChanged(Ok(_))
             | RaftAppResponse::Base(Ok(_))
-            | RaftAppResponse::Commit(Ok(_))
             | RaftAppResponse::WalSessionRotated(Ok(_)) => Ok(()),
+            RaftAppResponse::CommitBatch(replies) if matches!(replies.as_slice(), [Ok(_)]) => {
+                Ok(())
+            }
             response => Err(format!("journal recovery apply failed: {response:?}")),
         }
     }

@@ -98,8 +98,8 @@ fn full_journal_returns_original_receipts_inside_a_mixed_batch() {
             .await;
         let response = region
             .write_region_until(
-                RaftAppRequest::CommitBatch {
-                    requests: vec![absent.clone(), committed],
+                &RaftAppRequest::CommitBatch {
+                    requests: vec![absent.clone(), committed.clone()],
                 },
                 tokio::time::Instant::now() + Duration::from_millis(80),
             )
@@ -124,6 +124,22 @@ fn full_journal_returns_original_receipts_inside_a_mixed_batch() {
         ));
     });
     assert_eq!(region.client_writes.load(Ordering::Relaxed), writes);
+    host.service.handle.block_on(async {
+        // Only the missing WAL fits. The mixed batch must keep both original
+        // receipts in place and propose exactly one new write.
+        region
+            .region_state
+            .set_journal_backlog_for_test(
+                region.journal_maintenance.backlog_bytes - (absent.command.len() as u64 + 1024),
+            )
+            .await;
+        let results = region
+            .flush_commit_batch(vec![committed.clone(), absent, committed])
+            .await;
+        assert!(matches!(results.as_slice(), [Ok(first), Ok(new), Ok(last)]
+            if first == &receipt && last == &receipt && new.region_seq == receipt.region_seq + 1));
+    });
+    assert_eq!(region.client_writes.load(Ordering::Relaxed), writes + 1);
     drop(region);
     drop(host);
     fs::remove_dir_all(root).unwrap();
@@ -155,8 +171,8 @@ fn archive_admission_timeout_and_cancellation_do_not_submit_a_commit() {
             .await;
         let error = region
             .write_region_until(
-                RaftAppRequest::Commit {
-                    request: request.clone(),
+                &RaftAppRequest::CommitBatch {
+                    requests: vec![request.clone()],
                 },
                 tokio::time::Instant::now() + Duration::from_millis(60),
             )
@@ -165,8 +181,8 @@ fn archive_admission_timeout_and_cancellation_do_not_submit_a_commit() {
         assert!(matches!(error, RpcError::ArchiveBackpressure { .. }));
         assert!(tokio::time::timeout(
             Duration::from_millis(40),
-            region.write_region(RaftAppRequest::Commit {
-                request: request.clone()
+            region.write_region(RaftAppRequest::CommitBatch {
+                requests: vec![request.clone()]
             },)
         )
         .await
