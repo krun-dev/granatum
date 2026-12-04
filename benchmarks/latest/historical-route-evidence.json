@@ -1,0 +1,15 @@
+[
+  {
+    "configmap": "gmx281128-as200068-catalog-0-0",
+    "by_region": {
+      "1": 32
+    }
+  },
+  {
+    "configmap": "gmx281128-as200068-catalog-1-0",
+    "by_region": {
+      "1": 11,
+      "2": 21
+    }
+  }
+]

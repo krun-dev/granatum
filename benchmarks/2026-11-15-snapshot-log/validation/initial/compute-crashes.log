@@ -1,2 +1,0 @@
-bash: warning: setlocale: LC_ALL: cannot change locale (C.UTF-8)
-granatum: 2 EmptyBase, 4 WAL rebuild and 4 Compute commit crash-boundary checks passed

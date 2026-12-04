@@ -1,3 +1,0 @@
-sh: warning: setlocale: LC_ALL: cannot change locale (C.UTF-8)
-   Compiling granatum v0.1.0 (/mnt/vdb/granatum-read-path-20261105/source)
-    Finished `release` profile [optimized] target(s) in 1m 37s

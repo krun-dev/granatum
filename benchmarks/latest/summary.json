@@ -1,0 +1,562 @@
+{
+  "rf1-24b9235ab19f41b4859ff8015d0e2ec8": {
+    "case": "rf1-24b9235ab19f41b4859ff8015d0e2ec8",
+    "placement": "\u4ea4\u9519\u5206\u914d",
+    "regions": 48,
+    "databases": 2048,
+    "slots": 640,
+    "tps": 221647.26666666666,
+    "p999_ms": 75.636,
+    "errors": 0,
+    "completed": 6651466,
+    "compute_cpu": 61.23166666666667,
+    "compute_rss_gib": 14.8704833984375,
+    "keeper_cpu": 103.25421114874382,
+    "keeper_rss_gib": 32.165279388427734,
+    "device_write_iops": 110540.41297065225,
+    "device_write_mib_s": 2765.610991344182,
+    "device_mean_queue": 1.4799361574771626,
+    "timing": "exact",
+    "renewals": {
+      "writer_lease_expired": 0,
+      "writer_renewal": 40677,
+      "writer_renewal_streams": 67083
+    },
+    "audit": [
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 557289
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 557514
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 701837
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 584373
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 557415
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 549697
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 680796
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 571685
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 552416
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 556713
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 604209
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 589062
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 561666
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 546402
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 685427
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 577488
+      }
+    ],
+    "warm": {
+      "seconds": 12,
+      "tps": 231706.25,
+      "errors": 0,
+      "completed": 2782523
+    }
+  },
+  "rf1-4effc009678042c0b8b54981b88d4324": {
+    "case": "rf1-4effc009678042c0b8b54981b88d4324",
+    "placement": "\u8fde\u7eed\u5e93\u53f7\u805a\u96c6",
+    "regions": 32,
+    "databases": 1024,
+    "slots": 64,
+    "tps": 202332.03333333333,
+    "p999_ms": 44.897,
+    "errors": 0,
+    "completed": 6070985,
+    "compute_cpu": 57.49966666666667,
+    "compute_rss_gib": 9.58932876586914,
+    "keeper_cpu": 95.03621861166135,
+    "keeper_rss_gib": 26.11333465576172,
+    "device_write_iops": 111956.94067908493,
+    "device_write_mib_s": 2544.416622589427,
+    "device_mean_queue": 0.6277504479776876,
+    "timing": "exact",
+    "renewals": {
+      "writer_lease_expired": 0,
+      "writer_renewal": 2093,
+      "writer_renewal_streams": 33912
+    },
+    "audit": [
+      {
+        "rows": 65536,
+        "bad": 0,
+        "acks": 535126
+      },
+      {
+        "rows": 65536,
+        "bad": 0,
+        "acks": 530847
+      },
+      {
+        "rows": 65536,
+        "bad": 0,
+        "acks": 604899
+      },
+      {
+        "rows": 65536,
+        "bad": 0,
+        "acks": 541517
+      },
+      {
+        "rows": 65536,
+        "bad": 0,
+        "acks": 532268
+      },
+      {
+        "rows": 65536,
+        "bad": 0,
+        "acks": 528152
+      },
+      {
+        "rows": 65536,
+        "bad": 0,
+        "acks": 589942
+      },
+      {
+        "rows": 65536,
+        "bad": 0,
+        "acks": 528812
+      },
+      {
+        "rows": 65536,
+        "bad": 0,
+        "acks": 533085
+      },
+      {
+        "rows": 65536,
+        "bad": 0,
+        "acks": 530204
+      },
+      {
+        "rows": 65536,
+        "bad": 0,
+        "acks": 524880
+      },
+      {
+        "rows": 65536,
+        "bad": 0,
+        "acks": 466900
+      },
+      {
+        "rows": 65536,
+        "bad": 0,
+        "acks": 535115
+      },
+      {
+        "rows": 65536,
+        "bad": 0,
+        "acks": 528362
+      },
+      {
+        "rows": 65536,
+        "bad": 0,
+        "acks": 592938
+      },
+      {
+        "rows": 65536,
+        "bad": 0,
+        "acks": 536548
+      }
+    ],
+    "warm": {
+      "seconds": 12,
+      "tps": 213965.5,
+      "errors": 0,
+      "completed": 2568610
+    }
+  },
+  "rf1-632199211fe44888b1badb93f3ea097b": {
+    "case": "rf1-632199211fe44888b1badb93f3ea097b",
+    "placement": "\u8fde\u7eed\u5e93\u53f7\u805a\u96c6",
+    "regions": 48,
+    "databases": 2048,
+    "slots": 640,
+    "tps": 223867.16666666666,
+    "p999_ms": 72.899,
+    "errors": 0,
+    "completed": 6718063,
+    "compute_cpu": 67.30466666666668,
+    "compute_rss_gib": 14.750621795654297,
+    "keeper_cpu": 98.83859639740798,
+    "keeper_rss_gib": 29.58039093017578,
+    "device_write_iops": 113202.70560877488,
+    "device_write_mib_s": 2827.3494626879065,
+    "device_mean_queue": 1.8070571588907574,
+    "timing": "exact",
+    "renewals": {
+      "writer_lease_expired": 0,
+      "writer_renewal": 2624,
+      "writer_renewal_streams": 66750
+    },
+    "audit": [
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 529833
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 610673
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 629827
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 574657
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 573196
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 587701
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 617652
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 589052
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 526908
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 612849
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 611486
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 534626
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 574351
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 586682
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 604316
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 595138
+      }
+    ],
+    "warm": {
+      "seconds": 12,
+      "tps": 219917.33333333334,
+      "errors": 172,
+      "completed": 2640884
+    }
+  },
+  "rf1-813c1db56ce742b4a4522bb57b24468b": {
+    "case": "rf1-813c1db56ce742b4a4522bb57b24468b",
+    "placement": "\u4ea4\u9519\u5206\u914d",
+    "regions": 48,
+    "databases": 2048,
+    "slots": 640,
+    "tps": 182609.66666666666,
+    "p999_ms": 63.662,
+    "errors": 1251,
+    "completed": 5479087,
+    "compute_cpu": 52.943666666666665,
+    "compute_rss_gib": 14.510353088378906,
+    "keeper_cpu": 88.99444464631954,
+    "keeper_rss_gib": 29.10379409790039,
+    "device_write_iops": 133719.79714410758,
+    "device_write_mib_s": 2832.484338861846,
+    "device_mean_queue": 3.5256770204635446,
+    "timing": "estimated window end from measurement-file timestamp, minus 1 second",
+    "renewals": {
+      "writer_lease_expired": 1258,
+      "writer_renewal": 30820,
+      "writer_renewal_streams": 62612
+    },
+    "audit": [
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 542718
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 448672
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 761393
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 472813
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 353038
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 450582
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 484707
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 358195
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 453549
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 641777
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 558173
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 650794
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 506824
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 541553
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 572690
+      },
+      {
+        "rows": 131072,
+        "bad": 0,
+        "acks": 499682
+      }
+    ],
+    "warm": {
+      "seconds": 12,
+      "tps": 234668.75,
+      "errors": 0,
+      "completed": 2818073
+    }
+  },
+  "rf1-ae474066158748deb48f94d29a3a6732": {
+    "case": "rf1-ae474066158748deb48f94d29a3a6732",
+    "placement": "\u4ea4\u9519\u5206\u914d",
+    "regions": 32,
+    "databases": 1024,
+    "slots": 64,
+    "tps": 202277.43333333332,
+    "p999_ms": 58.603,
+    "errors": 0,
+    "completed": 6069347,
+    "compute_cpu": 52.49666666666667,
+    "compute_rss_gib": 9.554054260253906,
+    "keeper_cpu": 93.3884811247069,
+    "keeper_rss_gib": 25.108379364013672,
+    "device_write_iops": 108377.29503232332,
+    "device_write_mib_s": 2480.521882869144,
+    "device_mean_queue": 1.2902038413437567,
+    "timing": "estimated window end from measurement-file timestamp, minus 1 second",
+    "renewals": {
+      "writer_lease_expired": 0,
+      "writer_renewal": 23011,
+      "writer_renewal_streams": 33599
+    },
+    "audit": [
+      {
+        "rows": 65536,
+        "bad": 0,
+        "acks": 541542
+      },
+      {
+        "rows": 65536,
+        "bad": 0,
+        "acks": 543206
+      },
+      {
+        "rows": 65536,
+        "bad": 0,
+        "acks": 556973
+      },
+      {
+        "rows": 65536,
+        "bad": 0,
+        "acks": 536494
+      },
+      {
+        "rows": 65536,
+        "bad": 0,
+        "acks": 544004
+      },
+      {
+        "rows": 65536,
+        "bad": 0,
+        "acks": 537986
+      },
+      {
+        "rows": 65536,
+        "bad": 0,
+        "acks": 553165
+      },
+      {
+        "rows": 65536,
+        "bad": 0,
+        "acks": 527616
+      },
+      {
+        "rows": 65536,
+        "bad": 0,
+        "acks": 538935
+      },
+      {
+        "rows": 65536,
+        "bad": 0,
+        "acks": 543711
+      },
+      {
+        "rows": 65536,
+        "bad": 0,
+        "acks": 544260
+      },
+      {
+        "rows": 65536,
+        "bad": 0,
+        "acks": 520943
+      },
+      {
+        "rows": 65536,
+        "bad": 0,
+        "acks": 544050
+      },
+      {
+        "rows": 65536,
+        "bad": 0,
+        "acks": 539459
+      },
+      {
+        "rows": 65536,
+        "bad": 0,
+        "acks": 555023
+      },
+      {
+        "rows": 65536,
+        "bad": 0,
+        "acks": 529735
+      }
+    ],
+    "warm": {
+      "seconds": 12,
+      "tps": 215560.91666666666,
+      "errors": 0,
+      "completed": 2587755
+    }
+  }
+}

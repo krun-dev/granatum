@@ -1,7 +1,0 @@
-{
-  "status": "complete",
-  "completed_stages": 11,
-  "completed_timed_operations": 22620,
-  "completed_stages_sql_validations": true,
-  "no_foreground_manual_archive": true
-}

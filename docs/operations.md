@@ -1,6 +1,6 @@
 # 运行与配置
 
-代码基线 `main@83c36af`；2026-11-11 更新缓存入口与测试约定。架构语义见[当前架构](sqlite-remote-storage-production-design.md)，多 voter 启动和成员管理见[多节点 Keeper](multi-node-raft.md)。以下配置不是生产规模验证结论。
+架构语义见[当前架构](architecture.md)，多 voter 启动和成员管理见[多节点 Keeper](multi-node-raft.md)。以下配置不是生产规模验证结论。
 
 ## 存储模式与身份
 
@@ -82,7 +82,7 @@
 
 ## 缓存、TEMP 与固定限制
 
-当前使用有界整对象缓存与 Range 缓存。旧 fast-window 实验的 `GRANATUM_BASE_FAST_WINDOW_BYTES` / `GRANATUM_BASE_FAST_GETS_PER_SECOND` 已无生产实现，不能作为当前配置；空统计占位 `archive_reads.fast_cache` 也已删除。实验记录仅保留在[历史报告](../benchmarks/2026-11-05-fast-path/README.md)。
+当前使用有界整对象缓存与 Range 缓存。旧 fast-window 实验的 `GRANATUM_BASE_FAST_WINDOW_BYTES` / `GRANATUM_BASE_FAST_GETS_PER_SECOND` 已无生产实现，不能作为当前配置；空统计占位 `archive_reads.fast_cache` 也已删除。
 
 Keeper 默认启用 1 GiB 的 Page Base 不可变对象磁盘缓存，等价于 `GRANATUM_BASE_DISK_CACHE_BYTES=1073741824`。缓存位于每个 Keeper root 的 `object-cache-v1/`，应将 Keeper root 放在数据盘。容量属于整个 Keeper Host，跨 Region 共用，不是每库各一份；最大 4096 个对象。显式设置为 `0` 可关闭磁盘缓存并使用范围读取，但不会自动删除既有缓存文件。
 
@@ -116,7 +116,7 @@ Manager 默认最多 64 个活跃 Runtime，所有库动态借用同一缓存池
 
 L2 使用 `extents/` 下的不可变 sealed extent，包含页身份、内容校验值和可见性证明。后台有界写入、小文件合并与磁盘压力下的大文件废页回收；合并先计费复制缓冲，在同一节点磁盘锁内封装替换文件，不扩大数据配额。CLOCK 回收冷候选，文件删除必须取得排他锁，读者的共享锁阻止删除。数据/proof 分别最多 3584/512 个文件，proof 有独立的有界空间；数据预算不等于目录全部文件的精确字节数。重开先确认权威 ReadView，符合身份与可见区间的候选才可使用。`CONTROL`、`DISK`、`LIMITS` 与 `owners/` 属于共享池控制状态，不能在其他进程使用期间单独删除。旧缓存格式不迁移。
 
-RAM、元数据、在途和 pin 额度分别核算；SQLite pager、Raft、网络、分配器保留及 OS page cache 仍影响 RSS。服务二进制使用固定版本 mimalloc，库调用方自行选择分配器。部署的总内存上限仍应使用 cgroup 等进程资源控制。[2026-11-06 验收记录](../benchmarks/2026-11-06-final-architecture/README.md)保留当时未完成项；[2026-11-11 远程实测](performance.md)使用各自明确的缓存预算，不等同于聚合 4 GiB 容量验收。
+RAM、元数据、在途和 pin 额度分别核算；SQLite pager、Raft、网络、分配器保留及 OS page cache 仍影响 RSS。服务二进制使用固定版本 mimalloc，库调用方自行选择分配器。部署的总内存上限仍应使用 cgroup 等进程资源控制。
 
 以下目前是代码常量，不是可随意调整的环境变量：
 
@@ -131,7 +131,7 @@ RAM、元数据、在途和 pin 额度分别核算；SQLite pager、Raft、网�
 | 本地状态机 snapshot | 512 MiB、最多 2000000 行 |
 | SQL 请求回执 | 每 Region 65536 条 / 16 MiB，key 窗口 1 小时 |
 
-固定缓存与并发限制见[读取与缓存](sqlite-remote-storage-production-design.md#5-读取与缓存)。大量冷库、长读、快照和重启追赶的 RSS/尾延迟仍需独立容量测试。
+固定缓存与并发限制见[读取与缓存](architecture.md)。大量冷库、长读、快照和重启追赶的 RSS/尾延迟仍需独立容量测试。
 
 ## 验证入口
 
@@ -150,6 +150,6 @@ RAM、元数据、在途和 pin 额度分别核算；SQLite pager、Raft、网�
 | `make test-recovery-failpoints` | RecoveryRoot/导入崩溃边界 |
 | `make test-multinode` | 多进程复制、换主、重启 |
 
-这些是可运行入口，不表示默认命令会执行全部环境专项。本轮 `0835925` 的默认/all-features、SQLTest、真实 S3、PITR/GC、故障注入及三机验收见[架构收敛正确性记录](../benchmarks/2026-11-11-architecture-consolidation/correctness.md)。[2026-11-06 正确性验收](../benchmarks/2026-11-06-final-architecture/correctness.md)保存对应版本的源码、二进制指纹与原始日志；[2026-11-11 远程对照](../benchmarks/2026-11-11-master-review/README.md)只覆盖该轮读写及维护校验，没有重跑完整故障套件。不能把历史通过记录当作当前改动的验收。
+具体执行入口覆盖的环境和场景应以对应脚本及本次测试结果为准。
 
 SQLTest 使用独立的 `sqlite-shell` example：先 `cargo build --example sqlite-shell`，再运行 `scripts/test-sqltests.sh`。生产 CLI 不解释未知单参数为数据库路径。

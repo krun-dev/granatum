@@ -1,4 +1,0 @@
-granatum: application readiness retry: remote-run failed:
-granatum: database scratch identity conflict: Keeper unavailable: Region 41 is not ready
-
-granatum: three-process Raft SQL, SIGKILL failover, whole-cluster restart and minority read gate passed (S3)
