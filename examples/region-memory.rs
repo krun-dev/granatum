@@ -303,8 +303,8 @@ fn main() {
             index += 1;
             let commit = entry(
                 index,
-                RaftAppRequest::Commit {
-                    request: request(record),
+                RaftAppRequest::CommitBatch {
+                    requests: vec![request(record)],
                 },
             );
             runtime

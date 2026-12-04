@@ -1,14 +1,14 @@
 # 写入、查询与恢复链路
 
-本文按 main a61ec88d 代码梳理正常路径和性能观察点。具体协议与数据归属见[当前架构](architecture.md)。
+协议、数据归属与默认容量见[当前架构](architecture.md)。
 
 ## 前台写入
 
 1. 客户端进入 Rust API、CLI 或 SQL HTTP。HTTP 先鉴权并解析库路由。RuntimeManager 获取或复用目标库的 Runtime，SQLite 解析并执行事务。HTTP D1 的执行槽和同库写等待队列限制并发。
 2. SQLite 更新页面并写本地 WAL。VFS 的 WAL xSync 捕获可提交帧，按该 SQLite 连接的 pager 跟踪写锁，构造完整事务。Compute 维护数据库身份、前序 LSN、writer epoch 和请求身份。
 3. Compute 对可用的已确认完整基页计算 XOR 差分并做 LZ4 压缩，比较编码大小后选择差分或整页。一个差分页最多依赖一张完整基页。事务发往对应 Region leader，路由失效时按错误提示刷新。
-4. Keeper 验证身份、位置、请求内容和会话相关约束，并检查 Journal 未归档容量。容量不足时等后台推进归档，超时或换主按相应错误返回。
-5. Region 网关把不同 stream 的提交组合到有限批次，保留每库顺序。Raft 追加在副本上写本地日志并持久化，leader 等待多数派确认后提交。
+4. Keeper 用请求中的 Region ID 路由，校验 RPC 声明的数据库身份与 WAL 一致。每笔写入都进同一个 Region 网关，同库保持提交顺序。一笔事务也可以单独成批。
+5. 网关在提议前按整批 WAL 的大小检查 Journal 容量。容量充足时直接编码原批次并提交 Raft。容量不足时先核对请求状态，保留已提交事务的回执，在同一截止时间内只重试因容量被拒的事务。Raft 将日志写到副本，等待多数派持久化后提交。
 6. 状态机按序 apply。它校验 WAL 页与校验链，更新数据库 head、LSN 和回执，生成 Journal 事件并维护页面索引。对应结果返回 Compute，SQLite 完成 COMMIT，客户端收到成功。
 
 单个事务的端到端耗时包括执行槽等待、SQLite 执行、WAL 构造、RPC、网关排队、日志持久化和复制、apply 以及回包。Raft 副本刷盘可并行，分析 trace 时避免把重叠时段相加。等待日志写槽还可能受到前一批 fsync 的影响。[VFS](../src/sqlite/vfs.rs) · [事务编码](../src/runtime/engine/wal.rs) · [网关](../src/keeper/node/gateway.rs) · [Raft 日志](../src/keeper/log.rs) · [apply](../src/keeper/state/apply.rs)
