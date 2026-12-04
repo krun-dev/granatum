@@ -1,8 +1,0 @@
-/bin/sh: warning: setlocale: LC_ALL: cannot change locale (C.UTF-8)
-benchmark load: 100/65536 rows
-benchmark load: 10100/65536 rows
-benchmark load: 20100/65536 rows
-benchmark load: 30100/65536 rows
-benchmark load: 40100/65536 rows
-benchmark load: 50100/65536 rows
-benchmark load: 60100/65536 rows

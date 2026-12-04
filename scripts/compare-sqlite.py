@@ -63,7 +63,7 @@ def summary(root, records):
 
 
 def clear_compute_page_cache(root, case):
-    """Drop the Compute node-pages disk cache the way benchmark-final-architecture.py does.
+    """Drop the Compute node-pages disk cache before a cold stage.
 
     Page cache keys are immutable page versions, so a Keeper restart alone no
     longer invalidates them; cold stages must explicitly remove the extents."""

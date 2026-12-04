@@ -1,6 +1,0 @@
-diff --git a/build.rs b/build.rs
-index 3dcc0f6..41e9881 100644
---- a/build.rs
-+++ b/build.rs
-@@ -4,0 +5 @@ fn main() {
-+    println!("cargo:rerun-if-env-changed=SQLITE_DIR");

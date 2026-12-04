@@ -1,9 +1,0 @@
-{
-  "sha256": "e25ae1370992625cf45c1d4714ac4225f8b72de8f69327a54f4eddb638917add",
-  "profile": "release",
-  "features": [
-    "benchmarks"
-  ],
-  "build_host": "10.132.40.201",
-  "test_host": "10.132.0.5"
-}

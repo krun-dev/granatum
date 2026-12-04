@@ -1,6 +1,6 @@
 # 多节点 Keeper
 
-按 2026-11-05 当前实现核对。通用语义见[当前架构](sqlite-remote-storage-production-design.md)，参数见[运行与配置](operations.md)。
+通用语义见[当前架构](architecture.md)，参数见[运行与配置](operations.md)。
 
 Keeper 通过真实 TCP RPC 发送 OpenRaft 的 AppendEntries、Vote 和 InstallSnapshot。Meta 与各 Region 各有独立的成员集合、leader、日志和快照；每个 Region 承载多条数据库 stream。Compute 使用 `RuntimeManager::open_remote` 连接多个 seed，不再启动本地 Keeper。
 
@@ -120,6 +120,6 @@ MINIO_BIN=/path/to/minio make test-minio
 
 单元测试通过真实 TCP 覆盖三节点复制、停机换主、少数派不 ACK、同请求重试、SQL 连接和幂等回执跨 leader、快照 learner 追赶、joint membership、移除 leader/learner、8 MiB 单事务、动态第二 Region，以及归档决定在换主后的接续和冷页读取。进程测试启动三个独立 Keeper，SIGKILL leader，验证已确认 SQL、后续写入、原节点重启追赶和完整性检查；MinIO 门禁额外运行相同的 S3Required 场景。
 
-当前 peer/admin RPC 用于受信任内网，尚无 TLS 或 RPC 鉴权。节点地址、初始放置和成员变更由操作者提供；自动调度、Compute writer lease/迁移、HTTP 服务和故障域放置仍属于后续控制面。完整 Region 同时失去本地持久副本时，既有 S3-only 恢复可以导入新的隔离嵌入式目标；从恢复结果直接 bootstrap 多节点、原地切回和旧 writer fencing 尚未接入。
+当前 peer/admin RPC 用于受信任内网，尚无 TLS 或 RPC 鉴权。节点地址、初始放置和成员变更由操作者提供。自动调度、Compute 在线迁移和故障域放置仍需控制面支持。Compute WriterSession 及 SQL HTTP 入口已实现。完整 Region 同时失去本地持久副本时，既有 S3-only 恢复可以导入新的隔离嵌入式目标；从恢复结果直接 bootstrap 多节点、原地切回和旧 writer fencing 尚未接入。
 
 快照**传输**已经分块，但构建和安装仍使用现有有界内存快照；大型 Region 的流式快照构建、分片 checkpoint、长时间网络分区/丢包与跨机容量压测仍需后续完成。这些验证不构成大规模生产容量结论。

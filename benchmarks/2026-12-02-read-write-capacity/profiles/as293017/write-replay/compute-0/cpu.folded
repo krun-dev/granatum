@@ -1,4 +1,0 @@
-bytes::bytes::promotable_even_drop 1
-<granatum::storage::page_cache::Pool>::compact_extents;_mi_page_malloc 1
-<granatum::storage::page_cache::Pool>::compact_extents;<granatum::storage::page_cache::Pool>::compact_extents_locked;<std::sys::fs::unix::DirEntry>::metadata (.llvm.4795996092214488023);std::sys::fs::unix::try_statx (.llvm.4795996092214488023) 1
-[unknown];<granatum::storage::page_cache::Pool>::flush_mode;[unknown] 1
