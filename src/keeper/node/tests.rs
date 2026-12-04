@@ -1129,6 +1129,11 @@ fn background_archiver_uses_age_retries_pending_and_does_not_block_other_regions
         store: TestStore::default(),
         lose: AtomicBool::new(true),
     });
+    // Seed both streams before the age trigger can split setup across two revisions.
+    for id in [&first, &second] {
+        initialize_indexed_stream(&host, id);
+        append_indexed(&host, id, 0, 1, 1, 7);
+    }
     host.enable_archive(
         store,
         ArchiveConfig {
@@ -1138,10 +1143,6 @@ fn background_archiver_uses_age_retries_pending_and_does_not_block_other_regions
         },
     )
     .unwrap();
-    for id in [&first, &second] {
-        initialize_indexed_stream(&host, id);
-        append_indexed(&host, id, 0, 1, 1, 7);
-    }
     let deadline = Instant::now() + Duration::from_secs(5);
     while host.archive_status(41).unwrap().failures == 0 {
         assert!(Instant::now() < deadline);
