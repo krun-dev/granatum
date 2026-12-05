@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 
 pub(super) const MAGIC: &[u8] = b"granatum-raft-segments-v4\n";
 pub(super) const SEGMENT_HEADER: u64 = 16;
+const LAZY_PREALLOCATE_THRESHOLD: u64 = 64 * 1024;
 const SEGMENT_MAGIC: &[u8; 8] = b"GRRSEG04";
 #[cfg(not(test))]
 pub(super) const SEGMENT_BYTES: u64 = 64 * 1024 * 1024;
@@ -86,7 +87,7 @@ impl Segments {
             std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
             // An unpublished creation cannot own any acknowledged Raft state.
             Self::remove_unlisted(&root, &BTreeSet::new())?;
-            let (file, _) = Self::create_segment(&root, 0, preallocate)?;
+            let (file, _) = Self::create_segment(&root, 0, false)?;
             file.sync_all().map_err(|e| e.to_string())?;
             File::open(&root)
                 .and_then(|f| f.sync_all())
@@ -241,6 +242,26 @@ impl Segments {
     }
     pub fn advance_active_offset(&mut self, delta: u64) {
         self.active_offset += delta;
+    }
+    pub fn preallocate_if_needed(&mut self) -> Result<bool, String> {
+        if !self.preallocate
+            || self.active_allocated >= SEGMENT_BYTES
+            || !(LAZY_PREALLOCATE_THRESHOLD..SEGMENT_BYTES).contains(&self.active_offset)
+        {
+            return Ok(false);
+        }
+        let file = self.file(self.active());
+        let zeros = vec![0u8; 1024 * 1024];
+        let mut offset = self.active_offset;
+        while offset < SEGMENT_BYTES {
+            let chunk = ((SEGMENT_BYTES - offset) as usize).min(zeros.len());
+            write_all_at(file, &zeros[..chunk], offset)
+                .map_err(|e| format!("preallocate Raft segment: {e}"))?;
+            offset += chunk as u64;
+        }
+        file.sync_all().map_err(|e| e.to_string())?;
+        self.active_allocated = SEGMENT_BYTES;
+        Ok(true)
     }
     pub fn rotate(&mut self, vote: Option<Vote>, purged: Option<LogId>) -> Result<(), String> {
         if self.active_offset < SEGMENT_BYTES {

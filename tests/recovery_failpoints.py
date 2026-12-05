@@ -79,8 +79,10 @@ with tempfile.TemporaryDirectory(prefix='granatum-recovery-crashes-') as tempora
         storage = source / 'keeper' / 'regions' / '41'
         checkpoint = storage / 'state.checkpoint'
         raft_segments = storage / 'state.raft.d'
+        shared_wal = source / 'keeper' / 'shared-raft-wal.d'
         def raft_bytes():
-            return sum(p.stat().st_size for p in raft_segments.glob('*.segment'))
+            return sum(p.stat().st_size for p in raft_segments.glob('*.segment')) + sum(
+                p.stat().st_size for p in shared_wal.glob('*.swal'))
         original_checkpoint = checkpoint.read_bytes()
         original_log_size = raft_bytes()
         path = request(case, env, ['CREATE TABLE data(value INTEGER)', 'INSERT INTO data VALUES(2)'])

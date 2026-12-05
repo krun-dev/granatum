@@ -424,6 +424,7 @@ impl DurableLog {
         let file = segments.file(active);
         write_all_at(file, &self.write_buf, start_offset).map_err(|e| e.to_string())?;
         segments.advance_active_offset(self.write_buf.len() as u64);
+        segments.preallocate_if_needed()?;
         self.write_buf.clear();
         if self.write_buf.capacity() > MAX_RETAINED_WRITE_BUF {
             self.write_buf.shrink_to(64 * 1024);

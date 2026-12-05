@@ -395,7 +395,11 @@ fn repeated_rotation_truncation_and_prefix_reclamation_preserve_exact_state() {
 fn preallocated_segments_recover_clean_and_torn_tails_and_seal_on_rotation() {
     let root = Root::new();
     let mut log = DurableLog::open_with_preallocate(root.path(), false, true).unwrap();
-    log.append_entries(&[entry(1), entry(2)]).unwrap();
+    let first = Entry {
+        payload: EntryPayload::Normal(vec![1; 64 * 1024].into()),
+        ..entry(1)
+    };
+    log.append_entries(&[first.clone(), entry(2)]).unwrap();
     let active = log.segments().active();
     let file_len = log.segments().file(active).metadata().unwrap().len();
     assert_eq!(file_len, SEGMENT_BYTES);
@@ -405,7 +409,7 @@ fn preallocated_segments_recover_clean_and_torn_tails_and_seal_on_rotation() {
 
     // Clean reopen preserves preallocated tail and continues appending in place.
     let mut reopened = DurableLog::open_with_preallocate(root.path(), true, true).unwrap();
-    assert_eq!(reopened.read(..).unwrap(), vec![entry(1), entry(2)]);
+    assert_eq!(reopened.read(..).unwrap(), vec![first.clone(), entry(2)]);
     assert_eq!(
         reopened.segments().file(active).metadata().unwrap().len(),
         SEGMENT_BYTES
@@ -420,7 +424,7 @@ fn preallocated_segments_recover_clean_and_torn_tails_and_seal_on_rotation() {
     drop(reopened);
 
     let mut recovered = DurableLog::open_with_preallocate(root.path(), true, true).unwrap();
-    assert_eq!(recovered.read(..).unwrap(), vec![entry(1), entry(2)]);
+    assert_eq!(recovered.read(..).unwrap(), vec![first.clone(), entry(2)]);
     assert_eq!(recovered.segments().active_offset(), valid_end);
     assert_eq!(
         recovered.segments().file(active).metadata().unwrap().len(),
@@ -448,7 +452,7 @@ fn preallocated_segments_recover_clean_and_torn_tails_and_seal_on_rotation() {
     drop(recovered);
 
     let mut final_log = DurableLog::open_with_preallocate(root.path(), true, true).unwrap();
-    let mut expected = vec![entry(1), entry(2)];
+    let mut expected = vec![first, entry(2)];
     expected.extend(big);
     assert_eq!(final_log.read(..).unwrap(), expected);
 }

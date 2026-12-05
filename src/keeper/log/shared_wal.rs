@@ -18,6 +18,7 @@ const SHARED_FRAME_MAGIC: &[u8; 8] = b"GRSWF001";
 pub(super) const SHARED_FRAME_HEADER: usize = 40;
 const SHARED_SEGMENT_HEADER: u64 = 8;
 const SHARED_SEGMENT_BYTES: u64 = 128 * 1024 * 1024;
+const LAZY_PREALLOCATE_THRESHOLD: u64 = 64 * 1024;
 const BASELINE_GROUP_ID: u64 = u64::MAX;
 const MAX_WAVE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_RETAINED_FLUSH_BUF: usize = 4 * 1024 * 1024;
@@ -30,6 +31,65 @@ pub(super) fn shared_frame_checksum(group_id: u64, payload: &[u8]) -> [u8; 16] {
     hasher.update(&group_id.to_le_bytes());
     hasher.update(payload);
     hasher.digest128().to_le_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keeper::log::{CommittedLeaderId, Entry};
+    use openraft::vote::RaftLeaderId;
+    use openraft::EntryPayload;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn shared_wal_lazy_preallocation_and_recovery() {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        for enabled in [false, true] {
+            let dir = std::env::temp_dir().join(format!(
+                "granatum-shared-wal-lazy-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let wal = SharedWal::open_with_options(dir.clone(), enabled).unwrap();
+            let path = segment_path(&dir, 1);
+            let make_entry = |index, size| Entry {
+                log_id: LogId::new(CommittedLeaderId::new(1, 1), index),
+                payload: EntryPayload::Normal(vec![index as u8; size].into()),
+            };
+            let write_entry = |wal: &SharedWal, entry: Entry| {
+                let mut bytes = Vec::new();
+                encode_shared_frame(&mut bytes, 41, &Mutation::Entry(entry)).unwrap();
+                wal.commit_batch(
+                    bytes,
+                    None,
+                    #[cfg(feature = "benchmarks")]
+                    None,
+                )
+                .unwrap();
+            };
+            let first = make_entry(1, 16);
+            write_entry(&wal, first.clone());
+            assert!(std::fs::metadata(&path).unwrap().len() < LAZY_PREALLOCATE_THRESHOLD);
+            drop(wal);
+            let wal = SharedWal::open_with_options(dir.clone(), enabled).unwrap();
+            let (_, _, recovered) = wal.take_recovered(41);
+            assert!(
+                matches!(&recovered[..], [(_, _, _, Mutation::Entry(entry))] if *entry == first)
+            );
+            let second = make_entry(2, LAZY_PREALLOCATE_THRESHOLD as usize);
+            write_entry(&wal, second.clone());
+            let len = std::fs::metadata(&path).unwrap().len();
+            assert_eq!(len == SHARED_SEGMENT_BYTES, enabled);
+            drop(wal);
+            let wal = SharedWal::open_with_options(dir.clone(), enabled).unwrap();
+            let (_, _, recovered) = wal.take_recovered(41);
+            assert!(
+                matches!(&recovered[..], [(_, _, _, Mutation::Entry(a)), (_, _, _, Mutation::Entry(b))] if *a == first && *b == second)
+            );
+            drop(wal);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
 }
 
 pub(super) fn encode_shared_frame(
@@ -122,7 +182,7 @@ fn create_segment(
     }
     file.write_all(&header)
         .map_err(|e| format!("write shared Raft WAL header: {e}"))?;
-    let allocated = if preallocate {
+    let allocated = if preallocate && id > 1 {
         preallocate_file(&file, SHARED_SEGMENT_BYTES)?
     } else {
         header.len() as u64
@@ -488,7 +548,14 @@ impl SharedWal {
         write_all_at(&active_file, &io.flush_buf, base_offset)
             .map_err(|e| format!("write shared Raft WAL: {e}"))?;
         let new_offset = base_offset + io.flush_buf.len() as u64;
-        let sync_data_only = new_offset <= io.active_allocated;
+        let mut sync_data_only = new_offset <= io.active_allocated;
+        if self.preallocate
+            && io.active_allocated < SHARED_SEGMENT_BYTES
+            && (LAZY_PREALLOCATE_THRESHOLD..=SHARED_SEGMENT_BYTES).contains(&new_offset)
+        {
+            io.active_allocated = preallocate_file(&active_file, SHARED_SEGMENT_BYTES)?;
+            sync_data_only = false;
+        }
         crate::support::failpoint::crash("raft-log-before-sync");
         {
             let _timer =
