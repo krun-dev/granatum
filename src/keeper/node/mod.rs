@@ -552,7 +552,7 @@ impl KeeperHost {
             _ => {}
         }
         let runtime = Builder::new_multi_thread()
-            .worker_threads(2)
+            .worker_threads(keeper_worker_threads())
             .thread_name("granatum-raft")
             .enable_all()
             .build()
@@ -630,7 +630,11 @@ impl KeeperHost {
             regions: RwLock::new(regions),
             archive_reader: RwLock::new(None),
         });
-        let server = RpcServer::from_listener(listener, service.clone())?;
+        let server = RpcServer::from_listener_on_runtime(
+            listener,
+            service.clone(),
+            runtime.handle().clone(),
+        )?;
         runtime.block_on(install_cluster_map(
             &service.meta_raft,
             &service.meta_state,
@@ -856,6 +860,12 @@ struct EmbeddedNode<'a> {
     endpoint: &'a str,
 }
 
+pub(super) fn keeper_worker_threads() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get().clamp(4, 32))
+        .unwrap_or(8)
+}
+
 async fn start_group(
     cluster_name: &str,
     node: EmbeddedNode<'_>,
@@ -867,7 +877,7 @@ async fn start_group(
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|value| *value > 0)
-        .unwrap_or(1024);
+        .unwrap_or(16384);
     let config = Config {
         cluster_name: cluster_name.to_string(),
         snapshot_policy: SnapshotPolicy::LogsSinceLast(snapshot_logs),

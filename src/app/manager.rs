@@ -152,8 +152,10 @@ struct IdentityMarkerV1 {
 struct IdleD1(Database, tokio::sync::OwnedSemaphorePermit);
 unsafe impl Send for IdleD1 {}
 
+const MAX_IDLE_D1_PER_DB: usize = 16;
+
 struct ManagedRuntime {
-    idle_d1: Mutex<Option<IdleD1>>,
+    idle_d1: Mutex<Vec<IdleD1>>,
     identity: WalIdentityV1,
     scratch_root: PathBuf,
     runtime: Arc<Runtime>,
@@ -251,7 +253,7 @@ impl RuntimeLease {
             .idle_d1
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .take();
+            .pop();
         match idle {
             Some(IdleD1(database, _permit)) => {
                 database.relieve_wal_pressure()?;
@@ -260,7 +262,11 @@ impl RuntimeLease {
                     _lease: self.clone(),
                 })
             }
-            None => self.open_database(),
+            None => {
+                let db = self.open_database()?;
+                db.exec("PRAGMA foreign_keys = ON")?;
+                Ok(db)
+            }
         }
     }
 
@@ -269,8 +275,8 @@ impl RuntimeLease {
         debug_assert!(connection.is_autocommit());
         if let Ok(permit) = self._owner.idle_d1_budget.clone().try_acquire_owned() {
             let mut idle = self.inner.idle_d1.lock().unwrap_or_else(|e| e.into_inner());
-            if idle.is_none() {
-                *idle = Some(IdleD1(connection.database, permit));
+            if idle.len() < MAX_IDLE_D1_PER_DB {
+                idle.push(IdleD1(connection.database, permit));
             }
         }
     }
@@ -413,7 +419,7 @@ impl RuntimeManager {
         .map_err(RuntimeManagerError::Storage)?;
         let manager = Self {
             inner: Arc::new(RuntimeManagerInner {
-                idle_d1_budget: Arc::new(tokio::sync::Semaphore::new(128)),
+                idle_d1_budget: Arc::new(tokio::sync::Semaphore::new(256)),
                 root,
                 config,
                 per_runtime_limits,
@@ -467,7 +473,7 @@ impl RuntimeManager {
         .map_err(RuntimeManagerError::Storage)?;
         let manager = Self {
             inner: Arc::new(RuntimeManagerInner {
-                idle_d1_budget: Arc::new(tokio::sync::Semaphore::new(128)),
+                idle_d1_budget: Arc::new(tokio::sync::Semaphore::new(256)),
                 root,
                 config,
                 per_runtime_limits,

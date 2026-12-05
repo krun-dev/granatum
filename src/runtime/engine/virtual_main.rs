@@ -148,42 +148,77 @@ impl Runtime {
         let admit = true;
         let mut frames = self.frames.lock().unwrap_or_else(|e| e.into_inner());
         // Nonfinal occurrences of a page within a transaction are never shared versions.
-        let mut final_frames = HashMap::new();
-        for frame in &record.frames {
-            final_frames.insert(frame.page_no, frame.frame_no);
-        }
-        for frame in &record.frames {
-            if final_frames.get(&frame.page_no) != Some(&frame.frame_no) {
-                continue;
+        let mut admitted: Vec<(u32, &[u8], [u8; 16])> = Vec::with_capacity(record.frames.len());
+        let mut all_changed: Vec<u32> = Vec::with_capacity(record.frames.len());
+        if record.frames.len() <= 16 {
+            for (idx, frame) in record.frames.iter().enumerate() {
+                let is_final = !record.frames[idx + 1..]
+                    .iter()
+                    .any(|later| later.page_no == frame.page_no);
+                if !is_final {
+                    continue;
+                }
+                all_changed.push(frame.page_no);
+                let key = PageKey {
+                    version: record.commit_lsn,
+                    page_no: u64::from(frame.page_no),
+                };
+                let checksum = crate::model::objects::checksum(frame.page_bytes.as_ref());
+                let page = PageRef {
+                    key,
+                    checksum,
+                    read_lsn: record.commit_lsn,
+                };
+                frames.frames.insert(
+                    frame.frame_no,
+                    FrameRef {
+                        page,
+                        salt: record.wal_salt,
+                    },
+                );
+                if admit && frame.page_no <= record.db_size_after_commit {
+                    admitted.push((frame.page_no, frame.page_bytes.as_ref(), checksum));
+                }
             }
-            let key = PageKey {
-                version: record.commit_lsn,
-                page_no: u64::from(frame.page_no),
-            };
-            let page = PageRef {
-                key,
-                checksum: crate::model::objects::checksum(frame.page_bytes.as_ref()),
-                read_lsn: record.commit_lsn,
-            };
-            frames.frames.insert(
-                frame.frame_no,
-                FrameRef {
-                    page,
-                    salt: record.wal_salt,
-                },
-            );
-            // Cache admission is optional after ACK. It cannot turn a durable commit into a failure.
-            if admit && frame.page_no <= record.db_size_after_commit {
-                let _ =
-                    self.page_cache
-                        .admit_committed(key, frame.page_bytes.as_ref(), page.checksum);
+        } else {
+            let mut final_frames = HashMap::with_capacity(record.frames.len());
+            for frame in &record.frames {
+                final_frames.insert(frame.page_no, frame.frame_no);
+            }
+            for frame in &record.frames {
+                if final_frames.get(&frame.page_no) != Some(&frame.frame_no) {
+                    continue;
+                }
+                all_changed.push(frame.page_no);
+                let key = PageKey {
+                    version: record.commit_lsn,
+                    page_no: u64::from(frame.page_no),
+                };
+                let checksum = crate::model::objects::checksum(frame.page_bytes.as_ref());
+                let page = PageRef {
+                    key,
+                    checksum,
+                    read_lsn: record.commit_lsn,
+                };
+                frames.frames.insert(
+                    frame.frame_no,
+                    FrameRef {
+                        page,
+                        salt: record.wal_salt,
+                    },
+                );
+                if admit && frame.page_no <= record.db_size_after_commit {
+                    admitted.push((frame.page_no, frame.page_bytes.as_ref(), checksum));
+                }
             }
         }
-        self.page_cache.advance_view(
+        drop(frames);
+        self.page_cache.admit_committed_and_advance_view(
             record.previous_lsn,
             record.commit_lsn,
             record.db_size_after_commit,
-            final_frames.keys().copied(),
+            &admitted,
+            &all_changed,
         );
     }
 
@@ -243,18 +278,31 @@ impl Runtime {
             copying: true,
             pending: None,
         };
+        self.active_checkpoints
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
         Ok(())
     }
 
     pub(crate) fn checkpoint_done(&self) {
         let mut frames = self.frames.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(cp) = frames.checkpoints.get_mut(&std::thread::current().id()) {
-            cp.copying = false;
-            cp.pending = None;
+            if cp.copying {
+                cp.copying = false;
+                cp.pending = None;
+                self.active_checkpoints
+                    .fetch_sub(1, std::sync::atomic::Ordering::Release);
+            }
         }
     }
 
     pub(crate) fn checkpoint_wal_read(&self, offset: u64, bytes: &[u8]) -> Result<(), String> {
+        if self
+            .active_checkpoints
+            .load(std::sync::atomic::Ordering::Acquire)
+            == 0
+        {
+            return Ok(());
+        }
         let mut frames = self.frames.lock().unwrap_or_else(|e| e.into_inner());
         let thread = std::thread::current().id();
         if !frames.checkpoints.get(&thread).is_some_and(|c| c.copying) {
@@ -393,11 +441,9 @@ impl Runtime {
             if let Some(base) = base.as_ref() {
                 page.read_lsn = page.read_lsn.max(base.version());
             }
-            if let Some(cut) = view_lsn {
-                let _ = self.page_cache.confirm_visible(page.key, cut);
-            }
-            let hit = self.page_cache.read_into(
+            let hit = self.page_cache.read_into_visible(
                 page.key,
+                view_lsn,
                 start,
                 &mut output[done..done + count],
                 |_| self.read_references(pinned, base.as_deref(), page, &retained),
@@ -406,9 +452,14 @@ impl Runtime {
             result.cache_misses += u64::from(!hit);
             done += count;
         }
-        let mut state = self.lock_state();
-        state.page_cache_hits += result.cache_hits;
-        state.page_cache_misses += result.cache_misses;
+        if result.cache_hits > 0 {
+            self.page_cache_hits
+                .fetch_add(result.cache_hits, std::sync::atomic::Ordering::Relaxed);
+        }
+        if result.cache_misses > 0 {
+            self.page_cache_misses
+                .fetch_add(result.cache_misses, std::sync::atomic::Ordering::Relaxed);
+        }
         Ok(result)
     }
 
@@ -535,11 +586,22 @@ impl Runtime {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .count(page_no, self.page_cache.capacity());
-            let end = (page_no + count as u64).min(u64::from(base.logical_page_count) + 1);
+            // On page 1 of small DBs (<= 256 pages), co-fetch up to 32 pages in
+            // one RPC so cold DB opens warm the root/schema/leaf set in 1 RTT.
+            // Keep random single-page misses narrow so point-read latency stays low.
+            let max_page = u64::from(base.logical_page_count) + 1;
+            let budget = (self.page_cache.capacity() / 2).max(1) as u64;
+            let (fetch_start, fetch_end) = if count > 1 {
+                (page_no, (page_no + count as u64).min(max_page))
+            } else if page_no == 1 && base.logical_page_count <= 256 && budget >= 16 {
+                (1, (1 + budget.min(32)).min(max_page))
+            } else {
+                (page_no, (page_no + 1).min(max_page))
+            };
             let pages = {
                 let main = pinned.main.read().unwrap_or_else(|e| e.into_inner());
-                let mut pages = Vec::new();
-                for number in page_no..end {
+                let mut pages = Vec::with_capacity((fetch_end - fetch_start) as usize);
+                for number in fetch_start..fetch_end {
                     if number == page_no || main.pages.get(number)?.is_none() {
                         pages.push(number as u32);
                     }
@@ -549,11 +611,11 @@ impl Runtime {
             let entries = self.read_keeper_pages(pages, 0, base.head_lsn, retained)?;
             let resolved = decode_pages(entries, base.head_lsn, None)?;
             if count > 1 {
-                let next_end = (end + count as u64).min(u64::from(base.logical_page_count) + 1);
+                let next_end = (fetch_end + count as u64).min(max_page);
                 self.prefetch_baseline(
                     0,
                     base.head_lsn,
-                    (end..next_end).map(|n| n as u32).collect(),
+                    (fetch_end..next_end).map(|n| n as u32).collect(),
                     retained.clone(),
                 );
             }

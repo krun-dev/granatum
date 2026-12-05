@@ -23,6 +23,12 @@ const MAX_PROOF_EXTENTS: usize = 512;
 const MAX_DATA_EXTENTS: usize = MAX_EXTENTS - MAX_PROOF_EXTENTS;
 const COMPACT_FILE_THRESHOLD: usize = 256;
 const POOL_METADATA_BYTES: u64 = 4 * 1024 * 1024;
+const NUM_SHARDS: usize = 16;
+
+#[inline]
+fn shard_index(history: &[u8; 32]) -> usize {
+    (history[0] as usize) & (NUM_SHARDS - 1)
+}
 pub(crate) trait PrefetchWork: std::fmt::Debug + Send {
     fn run(self: Box<Self>);
 }
@@ -157,23 +163,49 @@ struct Job {
     _charge: Charge,
 }
 #[derive(Debug, Default)]
-struct State {
+struct Shard {
     entries: Candidates,
     clock: VecDeque<ScopedKey>,
     live_extents: HashMap<Arc<str>, usize>,
     loading: HashSet<ScopedKey>,
+    unsealed: HashSet<ScopedKey>,
+}
+
+#[derive(Debug, Default)]
+struct ShardSlot {
+    state: Mutex<Shard>,
+    loaded: Condvar,
+}
+
+#[derive(Debug, Default)]
+struct DiskState {
     queue: VecDeque<Job>,
     queued: HashSet<ScopedKey>,
-    unsealed: HashSet<ScopedKey>,
     busy: bool,
-    stats: CacheStats,
     fds: VecDeque<(Arc<str>, Arc<File>)>,
     seen: HashSet<String>,
     scanned: Option<std::time::SystemTime>,
     pressure: [u64; 4],
-    prefetch: VecDeque<Box<dyn PrefetchWork>>,
-    prefetch_active: usize,
 }
+
+#[derive(Debug, Default)]
+struct PrefetchState {
+    queue: VecDeque<Box<dyn PrefetchWork>>,
+    active: usize,
+}
+
+#[derive(Debug, Default)]
+struct AtomicStats {
+    compacted_extents: AtomicU64,
+    superseded_pages: AtomicU64,
+    ram_hits: AtomicU64,
+    disk_hits: AtomicU64,
+    misses: AtomicU64,
+    disk_write_bytes: AtomicU64,
+    pin_acquisitions: AtomicU64,
+    admission_drops: AtomicU64,
+}
+
 #[derive(Debug)]
 struct Pool {
     root: PathBuf,
@@ -181,8 +213,13 @@ struct Pool {
     capacity: usize,
     budget: Arc<NodeBudget>,
     _index_charge: Charge,
-    state: Mutex<State>,
-    changed: Condvar,
+    shards: [ShardSlot; NUM_SHARDS],
+    total_entries: AtomicUsize,
+    disk: Mutex<DiskState>,
+    disk_changed: Condvar,
+    prefetch: Mutex<PrefetchState>,
+    prefetch_changed: Condvar,
+    stats: AtomicStats,
     pins: Arc<AtomicU64>,
     clients: AtomicUsize,
     stopped: AtomicBool,
@@ -210,6 +247,7 @@ impl Drop for PageCachePool {
     fn drop(&mut self) {
         if self.0.clients.fetch_sub(1, Ordering::AcqRel) == 1 {
             self.0.stopped.store(true, Ordering::Release);
+            self.0.prefetch_changed.notify_all();
             let _ = self.0.flush();
         }
     }
@@ -273,8 +311,13 @@ impl PageCachePool {
             capacity,
             budget,
             _index_charge: index_charge,
-            state: Mutex::new(State::default()),
-            changed: Condvar::new(),
+            shards: std::array::from_fn(|_| ShardSlot::default()),
+            total_entries: AtomicUsize::new(0),
+            disk: Mutex::new(DiskState::default()),
+            disk_changed: Condvar::new(),
+            prefetch: Mutex::new(PrefetchState::default()),
+            prefetch_changed: Condvar::new(),
+            stats: AtomicStats::default(),
             pins: Arc::new(AtomicU64::new(0)),
             clients: AtomicUsize::new(1),
             stopped: AtomicBool::new(false),
@@ -294,22 +337,29 @@ impl PageCachePool {
                         break;
                     }
                     let task = {
-                        let mut state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
-                        let task = state.prefetch.pop_front();
+                        let mut pf = pool.prefetch.lock().unwrap_or_else(|e| e.into_inner());
+                        if pf.queue.is_empty() && !pool.stopped.load(Ordering::Acquire) {
+                            let (guard, _) = pool
+                                .prefetch_changed
+                                .wait_timeout(pf, Duration::from_millis(50))
+                                .unwrap_or_else(|e| e.into_inner());
+                            pf = guard;
+                        }
+                        if pool.stopped.load(Ordering::Acquire) {
+                            break;
+                        }
+                        let task = pf.queue.pop_front();
                         if task.is_some() {
-                            state.prefetch_active += 1;
+                            pf.active += 1;
                         }
                         task
                     };
                     if let Some(task) = task {
                         let _ =
                             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| task.run()));
-                        let mut state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
-                        state.prefetch_active -= 1;
-                        pool.changed.notify_all();
-                    } else {
-                        drop(pool);
-                        std::thread::sleep(Duration::from_millis(10));
+                        let mut pf = pool.prefetch.lock().unwrap_or_else(|e| e.into_inner());
+                        pf.active -= 1;
+                        pool.prefetch_changed.notify_all();
                     }
                 })
                 .map_err(|e| e.to_string())?;
@@ -381,11 +431,17 @@ impl PageCache {
         self.pool.0.budget.reserve(Kind::Inflight, bytes)
     }
     pub(crate) fn submit_prefetch(&self, task: Box<dyn PrefetchWork>) -> bool {
-        let mut state = self.pool.0.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state.prefetch.len() >= 8 {
+        let mut pf = self
+            .pool
+            .0
+            .prefetch
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if pf.queue.len() >= 8 {
             return false;
         }
-        state.prefetch.push_back(task);
+        pf.queue.push_back(task);
+        self.pool.0.prefetch_changed.notify_one();
         true
     }
     pub(crate) fn register_directory(&self, directory: Weak<dyn MetadataReclaimer>) {
@@ -402,21 +458,25 @@ impl PageCache {
     pub(crate) fn metadata_credit(&self, bytes: u64) -> Option<Charge> {
         let pool = &self.pool.0;
         let until = std::time::Instant::now() + Duration::from_secs(2);
+        let preferred = shard_index(&self.history);
         loop {
             if let Some(charge) = pool.budget.reserve(Kind::Metadata, bytes) {
                 return Some(charge);
             }
-            {
-                let mut state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
-                let count = bytes
-                    .div_ceil(ENTRY_CHARGE)
-                    .max(1)
-                    .min(state.entries.len() as u64);
-                for _ in 0..count {
-                    pool.evict(&mut state, true);
+            let count = bytes.div_ceil(ENTRY_CHARGE).max(1) as usize;
+            let mut evicted = 0usize;
+            for offset in 0..NUM_SHARDS {
+                if evicted >= count {
+                    break;
                 }
-                // Reserve before releasing the index mutex: background discovery
-                // must not consume the mandatory directory's reclaimed credits.
+                let idx = (preferred + offset) & (NUM_SHARDS - 1);
+                let mut shard = pool.shards[idx]
+                    .state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                while evicted < count && pool.evict_shard(&mut shard, true) {
+                    evicted += 1;
+                }
                 if let Some(charge) = pool.budget.reserve(Kind::Metadata, bytes) {
                     return Some(charge);
                 }
@@ -434,6 +494,14 @@ impl PageCache {
         }
     }
 
+    #[inline]
+    fn shard_idx(&self) -> usize {
+        shard_index(&self.history)
+    }
+    #[inline]
+    fn shard(&self) -> &ShardSlot {
+        &self.pool.0.shards[self.shard_idx()]
+    }
     fn scoped(&self, key: PageKey) -> ScopedKey {
         ScopedKey {
             history: self.history,
@@ -448,25 +516,33 @@ impl PageCache {
     }
     pub fn stats(&self) -> CacheStats {
         let pool = &self.pool.0;
-        let state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
         let used = pool.budget.used();
         CacheStats {
+            compacted_extents: pool.stats.compacted_extents.load(Ordering::Relaxed),
+            superseded_pages: pool.stats.superseded_pages.load(Ordering::Relaxed),
+            ram_hits: pool.stats.ram_hits.load(Ordering::Relaxed),
+            disk_hits: pool.stats.disk_hits.load(Ordering::Relaxed),
+            misses: pool.stats.misses.load(Ordering::Relaxed),
+            disk_write_bytes: pool.stats.disk_write_bytes.load(Ordering::Relaxed),
+            pin_acquisitions: pool.stats.pin_acquisitions.load(Ordering::Relaxed),
+            admission_drops: pool.stats.admission_drops.load(Ordering::Relaxed),
             ram_pages: (used[0] / self.page_size() as u64) as usize,
             ram_capacity: (pool.budget.limits.ram / self.page_size() as u64) as usize,
             metadata_bytes: used[1],
             inflight_bytes: used[2],
             pinned_bytes: pool.pins.load(Ordering::Relaxed),
-            ..state.stats
         }
     }
     pub fn usage(&self) -> Result<CacheUsage, String> {
         let pool = &self.pool.0;
-        let state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
-        let count = state
-            .entries
-            .keys()
-            .filter(|k| k.history == self.history)
-            .count();
+        let count = {
+            let shard = self.shard().state.lock().unwrap_or_else(|e| e.into_inner());
+            shard
+                .entries
+                .keys()
+                .filter(|k| k.history == self.history)
+                .count()
+        };
         Ok(CacheUsage {
             pages: count,
             resident_bytes: pool.budget.used()[0],
@@ -476,8 +552,7 @@ impl PageCache {
         })
     }
     pub fn contains(&self, key: PageKey) -> bool {
-        self.pool
-            .0
+        self.shard()
             .state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -486,9 +561,9 @@ impl PageCache {
     }
     /// Bind cached candidates only after acquiring the authoritative head.
     pub(crate) fn begin_view(&self, head: u64, pages: u32) {
-        let mut state = self.pool.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut shard = self.shard().state.lock().unwrap_or_else(|e| e.into_inner());
         let cut = Arc::new(AtomicU64::new(head));
-        for (key, entry) in state.entries.iter_mut() {
+        for (key, entry) in shard.entries.iter_mut() {
             if key.history == self.history
                 && key.key.version <= head
                 && key.key.page_no <= u64::from(pages)
@@ -503,6 +578,7 @@ impl PageCache {
     /// Called only after durable ACK, with every modified page, including pages
     /// whose optional cache admission failed. Changing pages are invalidated
     /// before advancing the shared certificate for all unchanged candidates.
+    #[cfg(test)]
     pub(crate) fn advance_view(
         &self,
         previous: u64,
@@ -510,7 +586,17 @@ impl PageCache {
         pages: u32,
         changed: impl IntoIterator<Item = u32>,
     ) {
-        let mut state = self.pool.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut shard = self.shard().state.lock().unwrap_or_else(|e| e.into_inner());
+        self.advance_view_locked(&mut shard, previous, head, pages, changed);
+    }
+    fn advance_view_locked(
+        &self,
+        shard: &mut Shard,
+        previous: u64,
+        head: u64,
+        pages: u32,
+        changed: impl IntoIterator<Item = u32>,
+    ) {
         let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
         if current.0.load(Ordering::Relaxed) != previous || head <= previous {
             // A gap provides no unchanged-page proof. Old certificates keep
@@ -518,7 +604,7 @@ impl PageCache {
             *current = (Arc::new(AtomicU64::new(head)), pages);
         }
         if pages < current.1 {
-            for (key, entry) in state.entries.iter_mut() {
+            for (key, entry) in shard.entries.iter_mut() {
                 if key.history == self.history && key.key.page_no > u64::from(pages) {
                     entry.visible = entry.through();
                     entry.certificate = None;
@@ -526,15 +612,15 @@ impl PageCache {
             }
         }
         for number in changed {
-            let Some((version, entry)) = state.entries.current_mut(self.history, u64::from(number))
+            let Some((version, entry)) = shard.entries.current_mut(self.history, u64::from(number))
             else {
                 continue;
             };
             if version == head && number <= pages {
                 entry.certificate = Some(current.0.clone());
             } else {
-                Pool::remove(
-                    &mut state,
+                self.pool.0.remove_from_shard(
+                    shard,
                     ScopedKey {
                         history: self.history,
                         key: PageKey {
@@ -548,9 +634,50 @@ impl PageCache {
         current.0.store(head, Ordering::Relaxed);
         current.1 = pages;
     }
+    /// Batch-admit all final committed pages and advance the view certificate
+    /// under a single shard lock acquisition, eliminating per-page lock contention.
+    pub(crate) fn admit_committed_and_advance_view(
+        &self,
+        previous: u64,
+        head: u64,
+        pages: u32,
+        admitted: &[(u32, &[u8], [u8; 16])],
+        all_changed: &[u32],
+    ) {
+        let pool = &self.pool.0;
+        let idx = self.shard_idx();
+        let mut pending_jobs = Vec::new();
+        {
+            let mut shard = pool.shards[idx]
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for &(page_no, page_bytes, checksum) in admitted {
+                let key = PageKey {
+                    version: head,
+                    page_no: u64::from(page_no),
+                };
+                if let Ok((_, Some(job))) =
+                    self.install_in_shard(idx, &mut shard, key, page_bytes, Some(checksum))
+                {
+                    pending_jobs.push(job);
+                }
+            }
+            self.advance_view_locked(
+                &mut shard,
+                previous,
+                head,
+                pages,
+                all_changed.iter().copied(),
+            );
+        }
+        if !pending_jobs.is_empty() {
+            pool.enqueue_disk_jobs(pending_jobs);
+        }
+    }
     pub fn known_at(&self, view: u64, page_no: u64) -> Option<(PageKey, [u8; 16])> {
-        let state = self.pool.0.state.lock().unwrap_or_else(|e| e.into_inner());
-        let (version, entry) = state.entries.current(self.history, page_no)?;
+        let shard = self.shard().state.lock().unwrap_or_else(|e| e.into_inner());
+        let (version, entry) = shard.entries.current(self.history, page_no)?;
         if version > view {
             return None;
         }
@@ -565,54 +692,64 @@ impl PageCache {
         if view < key.version {
             return Err("page version is after read view".into());
         }
-        let key = self.scoped(key);
+        let scoped = self.scoped(key);
         let pool = &self.pool.0;
-        let mut state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(entry) = state.entries.get_mut(&key) else {
-            return Ok(());
+        let maybe_job = {
+            let mut shard = self.shard().state.lock().unwrap_or_else(|e| e.into_inner());
+            self.confirm_visible_in_shard(&mut shard, scoped, view)
         };
+        if let Some(job) = maybe_job {
+            pool.enqueue_disk_job(job);
+        }
+        Ok(())
+    }
+    fn confirm_visible_in_shard(
+        &self,
+        shard: &mut Shard,
+        key: ScopedKey,
+        view: u64,
+    ) -> Option<Job> {
+        let entry = shard.entries.get_mut(&key)?;
         let current = self.current.lock().unwrap_or_else(|e| e.into_inner());
         if current.0.load(Ordering::Relaxed) == view && key.key.page_no <= u64::from(current.1) {
             entry.certificate = Some(current.0.clone());
         }
         drop(current);
         if entry.through().is_some_and(|v| v >= view) && entry.visible.is_some() {
-            return Ok(());
+            return None;
         }
         entry.visible = Some(view);
         let digest = entry.digest;
-        if !state.queued.contains(&key) {
-            if let Some(charge) = pool.budget.reserve(Kind::Inflight, META as u64) {
-                state.queued.insert(key);
-                state.queue.push_back(Job {
-                    key,
-                    digest,
-                    data: None,
-                    _charge: charge,
-                });
-            }
-        }
-        Ok(())
+        let charge = self.pool.0.budget.reserve(Kind::Inflight, META as u64)?;
+        Some(Job {
+            key,
+            digest,
+            data: None,
+            _charge: charge,
+        })
     }
     pub fn pin(&self, key: PageKey) -> Option<PinnedPage> {
         let pool = &self.pool.0;
-        let mut state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
-        let entry = state.entries.get_mut(&self.scoped(key))?;
+        let mut shard = self.shard().state.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = shard.entries.get_mut(&self.scoped(key))?;
         let page = entry.ram.clone()?;
         entry.referenced = true;
         if page.pins.fetch_add(1, Ordering::Relaxed) == 0 {
             pool.pins
                 .fetch_add(page.data.len() as u64, Ordering::Relaxed);
         }
-        state.stats.pin_acquisitions += 1;
+        pool.stats.pin_acquisitions.fetch_add(1, Ordering::Relaxed);
         Some(PinnedPage {
             page,
             pins: pool.pins.clone(),
         })
     }
-    pub fn read_into<F>(
+    /// Combined visibility confirmation + page read under a single shard lock,
+    /// copying page bytes outside all locks on a RAM hit.
+    pub(crate) fn read_into_visible<F>(
         &self,
         key: PageKey,
+        view: Option<u64>,
         start: usize,
         out: &mut [u8],
         loader: F,
@@ -626,20 +763,45 @@ impl PageCache {
         {
             return Err("cache read outside page".into());
         }
-        {
-            let mut state = self.pool.0.state.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(entry) = state.entries.get_mut(&self.scoped(key)) {
-                entry.referenced = true;
-                if let Some(page) = &entry.ram {
-                    out.copy_from_slice(&page.data[start..start + out.len()]);
-                    state.stats.ram_hits += 1;
-                    return Ok(true);
-                }
+        if let Some(cut) = view {
+            if cut < key.version {
+                return Err("page version is after read view".into());
             }
+        }
+        let scoped = self.scoped(key);
+        let pool = &self.pool.0;
+        let (ram_hit, maybe_job) = {
+            let mut shard = self.shard().state.lock().unwrap_or_else(|e| e.into_inner());
+            let job = view.and_then(|cut| self.confirm_visible_in_shard(&mut shard, scoped, cut));
+            let ram = shard.entries.get_mut(&scoped).and_then(|entry| {
+                entry.referenced = true;
+                entry.ram.clone()
+            });
+            (ram, job)
+        };
+        if let Some(job) = maybe_job {
+            pool.enqueue_disk_job(job);
+        }
+        if let Some(page) = ram_hit {
+            out.copy_from_slice(&page.data[start..start + out.len()]);
+            pool.stats.ram_hits.fetch_add(1, Ordering::Relaxed);
+            return Ok(true);
         }
         let (data, hit) = self.read_through(key, loader)?;
         out.copy_from_slice(&data[start..start + out.len()]);
         Ok(hit)
+    }
+    pub fn read_into<F>(
+        &self,
+        key: PageKey,
+        start: usize,
+        out: &mut [u8],
+        loader: F,
+    ) -> Result<bool, String>
+    where
+        F: FnOnce(PageKey) -> Result<Vec<u8>, String>,
+    {
+        self.read_into_visible(key, None, start, out, loader)
     }
     pub fn try_put(&self, key: PageKey, page: &[u8]) -> Result<bool, String> {
         self.install(key, page, None)
@@ -651,6 +813,7 @@ impl PageCache {
     /// Admit a final, in-bounds WAL page after ACK. The caller has already
     /// computed this checksum for FrameRef and follows with advance_view for
     /// the complete changed-page set, including any rejected admissions.
+    #[cfg(test)]
     pub(crate) fn admit_committed(
         &self,
         key: PageKey,
@@ -666,6 +829,28 @@ impl PageCache {
         page: &[u8],
         committed_digest: Option<[u8; 16]>,
     ) -> Result<bool, String> {
+        let pool = &self.pool.0;
+        let idx = self.shard_idx();
+        let (admitted, maybe_job) = {
+            let mut shard = pool.shards[idx]
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            self.install_in_shard(idx, &mut shard, key, page, committed_digest)?
+        };
+        if let Some(job) = maybe_job {
+            pool.enqueue_disk_job(job);
+        }
+        Ok(admitted)
+    }
+    fn install_in_shard(
+        &self,
+        shard_idx: usize,
+        shard: &mut Shard,
+        key: PageKey,
+        page: &[u8],
+        committed_digest: Option<[u8; 16]>,
+    ) -> Result<(bool, Option<Job>), String> {
         if key.page_no == 0 || page.len() != self.page_size() {
             return Err("invalid immutable cache page".into());
         }
@@ -673,8 +858,7 @@ impl PageCache {
         let committed_view = committed_digest.map(|_| key.version);
         let key = self.scoped(key);
         let pool = &self.pool.0;
-        let mut state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
-        let (previous, visible) = match state.entries.current_mut(key.history, key.key.page_no) {
+        let (previous, visible) = match shard.entries.current_mut(key.history, key.key.page_no) {
             Some((version, entry)) if version == key.key.version => {
                 if entry.digest != digest {
                     return Err("immutable PageKey has different content".into());
@@ -682,30 +866,26 @@ impl PageCache {
                 entry.referenced = true;
                 entry.visible = entry.visible.max(committed_view);
                 if entry.ram.is_some() || entry.disk.is_some() {
-                    return Ok(true);
+                    return Ok((true, None));
                 }
                 (Some(version), entry.visible)
             }
-            Some((version, _)) if version > key.key.version => return Ok(false),
+            Some((version, _)) if version > key.key.version => return Ok((false, None)),
             Some((version, _)) => (Some(version), committed_view),
             None => (None, committed_view),
         };
         let old = previous.and_then(|version| {
             if version < key.key.version {
-                state.stats.superseded_pages += 1;
+                pool.stats.superseded_pages.fetch_add(1, Ordering::Relaxed);
             }
-            Pool::detach(
-                &mut state,
+            pool.detach_from_shard(
+                shard,
                 ScopedKey {
                     history: key.history,
                     key: PageKey { version, ..key.key },
                 },
             )
         });
-        // The directory slot survives a version replacement. Reuse its credit
-        // and an exclusively owned RAM allocation; pinned readers retain their
-        // original allocation and charge. Queued L2 jobs may still share Bytes,
-        // so only try_into_mut may authorize reusing the underlying bytes.
         let (mut meta, mut resident) = old.map_or((None, None), |entry| {
             (
                 Some(entry._charge),
@@ -714,21 +894,23 @@ impl PageCache {
                     .and_then(|mut page| Arc::get_mut(&mut page).is_some().then_some(page)),
             )
         });
-        if state.entries.len() >= pool.capacity {
-            pool.evict(&mut state, true);
+        if pool.total_entries.load(Ordering::Relaxed) >= pool.capacity
+            && !pool.evict_shard(shard, true)
+        {
+            pool.evict_other_shards_unlocked(shard_idx, true);
         }
         if meta.is_none() {
             meta = pool.budget.reserve(Kind::Metadata, ENTRY_CHARGE);
         }
         if meta.is_none() {
-            // Independent metadata quotas can fill before the page-count cap.
-            // Recycle our own cold index entry rather than reject every new page.
-            pool.evict(&mut state, true);
+            if !pool.evict_shard(shard, true) {
+                pool.evict_other_shards_unlocked(shard_idx, true);
+            }
             meta = pool.budget.reserve(Kind::Metadata, ENTRY_CHARGE);
         }
         let Some(meta) = meta else {
-            state.stats.admission_drops += 1;
-            return Ok(false);
+            pool.stats.admission_drops.fetch_add(1, Ordering::Relaxed);
+            return Ok((false, None));
         };
         let mut ram = if resident.is_none() {
             pool.budget.reserve(Kind::Ram, page.len() as u64)
@@ -736,15 +918,17 @@ impl PageCache {
             None
         };
         if resident.is_none() && ram.is_none() && pool.budget.limits.ram != 0 {
-            pool.evict(&mut state, false);
+            if !pool.evict_shard(shard, false) {
+                pool.evict_other_shards_unlocked(shard_idx, false);
+            }
             ram = pool.budget.reserve(Kind::Ram, page.len() as u64);
         }
         let queue = pool
             .budget
             .reserve(Kind::Inflight, (page.len() + META) as u64);
         if resident.is_none() && ram.is_none() && queue.is_none() {
-            state.stats.admission_drops += 1;
-            return Ok(false);
+            pool.stats.admission_drops.fetch_add(1, Ordering::Relaxed);
+            return Ok((false, None));
         }
         let buffer = resident
             .as_mut()
@@ -767,7 +951,7 @@ impl PageCache {
                 })
             });
         }
-        state.entries.insert(
+        shard.entries.insert(
             key,
             Entry {
                 digest,
@@ -780,18 +964,16 @@ impl PageCache {
                 _charge: meta,
             },
         );
-        state.clock.push_back(key);
-        state.unsealed.insert(key);
-        if let Some(charge) = queue {
-            state.queued.insert(key);
-            state.queue.push_back(Job {
-                key,
-                digest,
-                data: Some(data),
-                _charge: charge,
-            });
-        }
-        Ok(true)
+        pool.total_entries.fetch_add(1, Ordering::Relaxed);
+        shard.clock.push_back(key);
+        shard.unsealed.insert(key);
+        let job = queue.map(|charge| Job {
+            key,
+            digest,
+            data: Some(data),
+            _charge: charge,
+        });
+        Ok((true, job))
     }
     pub fn read_through<F>(&self, key: PageKey, loader: F) -> Result<(Vec<u8>, bool), String>
     where
@@ -799,25 +981,27 @@ impl PageCache {
     {
         let scoped = self.scoped(key);
         let pool = &self.pool.0;
+        let slot = self.shard();
         loop {
-            let mut state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(entry) = state.entries.get_mut(&scoped) {
+            let mut shard = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = shard.entries.get_mut(&scoped) {
                 entry.referenced = true;
-                if let Some(page) = &entry.ram {
-                    let data = page.data.to_vec();
-                    state.stats.ram_hits += 1;
-                    return Ok((data, true));
+                if let Some(page) = entry.ram.clone() {
+                    drop(shard);
+                    pool.stats.ram_hits.fetch_add(1, Ordering::Relaxed);
+                    return Ok((page.data.to_vec(), true));
                 }
                 if let Some(location) = entry.disk.clone() {
                     let digest = entry.digest;
-                    drop(state);
+                    drop(shard);
                     if let Ok(data) = pool.read_disk(&location, digest) {
-                        let mut state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
-                        state.stats.disk_hits += 1;
+                        pool.stats.disk_hits.fetch_add(1, Ordering::Relaxed);
                         if let Some(charge) = pool.budget.reserve(Kind::Ram, data.len() as u64) {
-                            if let Some(entry) = state.entries.get_mut(&scoped) {
+                            let bytes = bytes::Bytes::copy_from_slice(&data);
+                            let mut shard = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                            if let Some(entry) = shard.entries.get_mut(&scoped) {
                                 entry.ram = Some(Arc::new(MemoryPage {
-                                    data: bytes::Bytes::copy_from_slice(&data),
+                                    data: bytes,
                                     _charge: charge,
                                     pins: AtomicUsize::new(0),
                                 }));
@@ -825,19 +1009,19 @@ impl PageCache {
                         }
                         return Ok((data, true));
                     }
-                    state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
-                    Pool::remove(&mut state, scoped);
+                    shard = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                    pool.remove_from_shard(&mut shard, scoped);
                 }
             }
-            if state.loading.contains(&scoped) {
-                drop(pool.changed.wait(state).unwrap_or_else(|e| e.into_inner()));
+            if shard.loading.contains(&scoped) {
+                drop(slot.loaded.wait(shard).unwrap_or_else(|e| e.into_inner()));
                 continue;
             }
-            state.loading.insert(scoped);
-            state.stats.misses += 1;
+            shard.loading.insert(scoped);
+            pool.stats.misses.fetch_add(1, Ordering::Relaxed);
             break;
         }
-        struct Loading<'a>(&'a Pool, ScopedKey);
+        struct Loading<'a>(&'a ShardSlot, ScopedKey);
         impl Drop for Loading<'_> {
             fn drop(&mut self) {
                 self.0
@@ -846,10 +1030,10 @@ impl PageCache {
                     .unwrap_or_else(|e| e.into_inner())
                     .loading
                     .remove(&self.1);
-                self.0.changed.notify_all();
+                self.0.loaded.notify_all();
             }
         }
-        let _loading = Loading(pool, scoped);
+        let _loading = Loading(slot, scoped);
         let data = loader(key)?;
         if data.len() != self.page_size() {
             return Err("loader returned a non-page".into());
@@ -902,27 +1086,39 @@ impl PageCache {
     }
     pub fn drain(&self) -> Result<(), String> {
         let pool = &self.pool.0;
-        let mut state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
-        while !state.prefetch.is_empty() || state.prefetch_active > 0 {
-            state = pool.changed.wait(state).unwrap_or_else(|e| e.into_inner());
+        {
+            let mut pf = pool.prefetch.lock().unwrap_or_else(|e| e.into_inner());
+            while !pf.queue.is_empty() || pf.active > 0 {
+                pf = pool
+                    .prefetch_changed
+                    .wait(pf)
+                    .unwrap_or_else(|e| e.into_inner());
+            }
         }
-        drop(state);
         let until = std::time::Instant::now() + Duration::from_secs(5);
         loop {
             pool.queue_certificates(self.history);
             pool.flush()?;
-            let state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
-            let pending = state.busy
-                || !state.queue.is_empty()
-                || state.entries.iter().any(|(key, entry)| {
-                    (entry.ram.is_some() && entry.disk.is_none())
-                        || (key.history == self.history
-                            && entry.disk.is_some()
-                            && entry.certificate.is_some()
-                            && entry.published < entry.through())
-                });
-            drop(state);
-            if !pending {
+            let disk_pending = {
+                let disk = pool.disk.lock().unwrap_or_else(|e| e.into_inner());
+                disk.busy || !disk.queue.is_empty()
+            };
+            let shard_pending = if disk_pending {
+                true
+            } else {
+                pool.shards.iter().any(|slot| {
+                    let shard = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                    let pending = shard.entries.iter().any(|(key, entry)| {
+                        (entry.ram.is_some() && entry.disk.is_none())
+                            || (key.history == self.history
+                                && entry.disk.is_some()
+                                && entry.certificate.is_some()
+                                && entry.published < entry.through())
+                    });
+                    pending
+                })
+            };
+            if !shard_pending {
                 return Ok(());
             }
             if std::time::Instant::now() >= until {
@@ -935,16 +1131,24 @@ impl PageCache {
     }
     pub fn clear(&self) -> Result<(), String> {
         self.drain()?;
-        {
-            let mut state = self.pool.0.state.lock().unwrap_or_else(|e| e.into_inner());
-            state.entries.clear();
-            state.unsealed.clear();
-            state.live_extents.clear();
-            state.clock.clear();
-            state.fds.clear();
-            state.seen.clear();
+        let pool = &self.pool.0;
+        for slot in &pool.shards {
+            let mut shard = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            let removed = shard.entries.len();
+            shard.entries.clear();
+            shard.unsealed.clear();
+            shard.live_extents.clear();
+            shard.clock.clear();
+            if removed > 0 {
+                pool.total_entries.fetch_sub(removed, Ordering::Relaxed);
+            }
         }
-        self.pool.0.budget.with_disk_lock(|root| {
+        {
+            let mut disk = pool.disk.lock().unwrap_or_else(|e| e.into_inner());
+            disk.fds.clear();
+            disk.seen.clear();
+        }
+        pool.budget.with_disk_lock(|root| {
             for item in fs::read_dir(root).map_err(|e| e.to_string())? {
                 let item = item.map_err(|e| e.to_string())?;
                 let file = OpenOptions::new()
@@ -962,6 +1166,30 @@ impl PageCache {
 }
 
 impl Pool {
+    fn enqueue_disk_job(&self, job: Job) {
+        let mut disk = self.disk.lock().unwrap_or_else(|e| e.into_inner());
+        if disk.queued.insert(job.key) {
+            disk.queue.push_back(job);
+        }
+    }
+    fn enqueue_disk_jobs(&self, jobs: Vec<Job>) {
+        let mut disk = self.disk.lock().unwrap_or_else(|e| e.into_inner());
+        for job in jobs {
+            if disk.queued.insert(job.key) {
+                disk.queue.push_back(job);
+            }
+        }
+    }
+    fn aggregate_live_extents(&self) -> HashMap<Arc<str>, usize> {
+        let mut live = HashMap::<Arc<str>, usize>::new();
+        for slot in &self.shards {
+            let shard = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            for (name, &count) in &shard.live_extents {
+                *live.entry(name.clone()).or_default() += count;
+            }
+        }
+        live
+    }
     fn reclaim_directories(&self) {
         let directories = self.directories.lock().unwrap_or_else(|e| e.into_inner());
         for directory in directories.iter().filter_map(Weak::upgrade) {
@@ -970,30 +1198,37 @@ impl Pool {
     }
     fn reclaim_pressure(&self) {
         let pressure = self.budget.pressure();
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let previous = state.pressure;
-        if previous == pressure {
-            return;
-        }
-        state.pressure = pressure;
-        drop(state);
+        let previous = {
+            let mut disk = self.disk.lock().unwrap_or_else(|e| e.into_inner());
+            let prev = disk.pressure;
+            if prev == pressure {
+                return;
+            }
+            disk.pressure = pressure;
+            if prev[3] != pressure[3] {
+                disk.fds.clear();
+            }
+            prev
+        };
         let metadata = previous[Kind::Metadata as usize] != pressure[Kind::Metadata as usize];
         if metadata {
             self.reclaim_directories();
-        }
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if previous[3] != pressure[3] {
-            state.fds.clear();
         }
         // Reclaim the resource requested by another process. RAM or in-flight
         // pressure must not discard a usable sealed-extent index: pinned RAM
         // cannot be reclaimed, but the page remains readable from shared L2.
         if metadata || previous[Kind::Ram as usize] != pressure[Kind::Ram as usize] {
-            for _ in 0..16.min(state.entries.len()) {
-                self.evict(&mut state, metadata);
+            let mut evicted = 0usize;
+            for slot in &self.shards {
+                if evicted >= 16 {
+                    break;
+                }
+                let mut shard = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                while evicted < 16 && self.evict_shard(&mut shard, metadata) {
+                    evicted += 1;
+                }
             }
         }
-        drop(state);
         // Keep reusable local credits until another owner requests them.
         // Returning them every worker tick forces filesystem refills on the
         // commit path even when this is the only Compute on the node.
@@ -1002,61 +1237,68 @@ impl Pool {
     // One indexed candidate per history/page. Historical readers keep their
     // pinned Arc or reconstruct the exact retained version on a miss; obsolete
     // commit versions must not evict the unchanged current working set.
-    fn unindex_location(state: &mut State, location: &Location) {
-        if let Some(count) = state.live_extents.get_mut(&location.name) {
+    fn unindex_location(shard: &mut Shard, location: &Location) {
+        if let Some(count) = shard.live_extents.get_mut(&location.name) {
             *count -= 1;
             if *count == 0 {
-                state.live_extents.remove(&location.name);
+                shard.live_extents.remove(&location.name);
             }
         }
     }
-    fn set_location(state: &mut State, key: ScopedKey, location: Location) {
-        let Some(entry) = state.entries.get_mut(&key) else {
+    fn set_location(shard: &mut Shard, key: ScopedKey, location: Location) {
+        let Some(entry) = shard.entries.get_mut(&key) else {
             return;
         };
         let old = entry.disk.replace(location.clone());
         if let Some(old) = old {
-            Self::unindex_location(state, &old);
+            Self::unindex_location(shard, &old);
         }
-        *state.live_extents.entry(location.name).or_default() += 1;
+        *shard.live_extents.entry(location.name).or_default() += 1;
     }
     // Materialize proof metadata at explicit drain / Runtime close, never by
     // scanning the entire working set on every commit or idle worker tick.
     fn queue_certificates(&self, history: [u8; 32]) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let mut jobs = Vec::new();
-        for (key, entry) in state.entries.iter() {
-            if key.history != history
-                || entry.disk.is_none()
-                || entry.certificate.is_none()
-                || entry.published >= entry.through()
-                || state.queued.contains(&key)
-            {
-                continue;
+        let idx = shard_index(&history);
+        let jobs = {
+            let shard = self.shards[idx]
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let mut jobs = Vec::new();
+            for (key, entry) in shard.entries.iter() {
+                if key.history != history
+                    || entry.disk.is_none()
+                    || entry.certificate.is_none()
+                    || entry.published >= entry.through()
+                {
+                    continue;
+                }
+                let Some(charge) = self.budget.reserve(Kind::Inflight, META as u64) else {
+                    break;
+                };
+                jobs.push(Job {
+                    key,
+                    digest: entry.digest,
+                    data: None,
+                    _charge: charge,
+                });
             }
-            let Some(charge) = self.budget.reserve(Kind::Inflight, META as u64) else {
-                break;
-            };
-            jobs.push(Job {
-                key,
-                digest: entry.digest,
-                data: None,
-                _charge: charge,
-            });
+            jobs
+        };
+        if !jobs.is_empty() {
+            self.enqueue_disk_jobs(jobs);
         }
-        state.queued.extend(jobs.iter().map(|job| job.key));
-        state.queue.extend(jobs);
     }
-    fn supersede(state: &mut State, key: ScopedKey) -> bool {
-        let Some(version) = state.entries.version(key) else {
+    fn supersede_in_shard(&self, shard: &mut Shard, key: ScopedKey) -> bool {
+        let Some(version) = shard.entries.version(key) else {
             return true;
         };
         if version > key.key.version {
             return false;
         }
         if version < key.key.version {
-            Self::remove(
-                state,
+            self.remove_from_shard(
+                shard,
                 ScopedKey {
                     history: key.history,
                     key: PageKey {
@@ -1065,64 +1307,76 @@ impl Pool {
                     },
                 },
             );
-            state.stats.superseded_pages += 1;
+            self.stats.superseded_pages.fetch_add(1, Ordering::Relaxed);
         }
         true
     }
-    fn remove(state: &mut State, key: ScopedKey) {
-        drop(Self::detach(state, key));
+    fn remove_from_shard(&self, shard: &mut Shard, key: ScopedKey) {
+        drop(self.detach_from_shard(shard, key));
     }
-    fn detach(state: &mut State, key: ScopedKey) -> Option<Entry> {
-        state.unsealed.remove(&key);
-        let entry = state.entries.remove(&key)?;
+    fn detach_from_shard(&self, shard: &mut Shard, key: ScopedKey) -> Option<Entry> {
+        shard.unsealed.remove(&key);
+        let entry = shard.entries.remove(&key)?;
+        self.total_entries.fetch_sub(1, Ordering::Relaxed);
         if let Some(location) = &entry.disk {
-            Self::unindex_location(state, location);
+            Self::unindex_location(shard, location);
         }
         // Leave cheap CLOCK tombstones, compacting only amortized. Filtering
         // the whole directory on every commit would make writes O(cache size).
-        if state.clock.len() > state.entries.len().saturating_mul(2).max(1024) {
-            state.clock.clear();
-            state.clock.extend(state.entries.keys());
+        if shard.clock.len() > shard.entries.len().saturating_mul(2).max(1024) {
+            shard.clock.clear();
+            shard.clock.extend(shard.entries.keys());
         }
         Some(entry)
     }
-    fn evict(&self, state: &mut State, metadata: bool) {
-        for _ in 0..state.clock.len().saturating_mul(2) {
-            let Some(key) = state.clock.pop_front() else {
-                return;
+    fn evict_shard(&self, shard: &mut Shard, metadata: bool) -> bool {
+        for _ in 0..shard.clock.len().saturating_mul(2) {
+            let Some(key) = shard.clock.pop_front() else {
+                return false;
             };
-            let Some(entry) = state.entries.get_mut(&key) else {
+            let Some(entry) = shard.entries.get_mut(&key) else {
                 continue;
             };
             if entry.referenced {
                 entry.referenced = false;
-                state.clock.push_back(key);
+                shard.clock.push_back(key);
                 continue;
             }
             if metadata {
-                // The CLOCK key has already been popped; retaining the entire
-                // queue here would make every admission O(cache capacity).
-                state.unsealed.remove(&key);
-                if let Some(entry) = state.entries.remove(&key) {
+                shard.unsealed.remove(&key);
+                if let Some(entry) = shard.entries.remove(&key) {
+                    self.total_entries.fetch_sub(1, Ordering::Relaxed);
                     if let Some(location) = &entry.disk {
-                        Self::unindex_location(state, location);
+                        Self::unindex_location(shard, location);
                     }
                 }
-                return;
+                return true;
             }
             let released = entry.ram.take().is_some();
-            state.unsealed.remove(&key);
-            state.clock.push_back(key);
+            shard.unsealed.remove(&key);
+            shard.clock.push_back(key);
             if released {
-                return;
+                return true;
+            }
+        }
+        false
+    }
+    /// Non-blocking steal from other shards (via try_lock) so we never form
+    /// lock cycles while the caller holds its own shard lock.
+    fn evict_other_shards_unlocked(&self, exclude: usize, metadata: bool) {
+        for offset in 1..NUM_SHARDS {
+            let idx = (exclude + offset) & (NUM_SHARDS - 1);
+            if let Ok(mut shard) = self.shards[idx].state.try_lock() {
+                if self.evict_shard(&mut shard, metadata) {
+                    return;
+                }
             }
         }
     }
     fn read_disk(&self, location: &Location, digest: [u8; 16]) -> Result<Vec<u8>, String> {
         let file = {
-            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            state
-                .fds
+            let disk = self.disk.lock().unwrap_or_else(|e| e.into_inner());
+            disk.fds
                 .iter()
                 .find(|(n, _)| n == &location.name)
                 .map(|(_, f)| f.clone())
@@ -1134,11 +1388,11 @@ impl Pool {
                     .map_err(|e| e.to_string())?;
                 f.try_lock_shared().map_err(|e| e.to_string())?;
                 let f = Arc::new(f);
-                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                while state.fds.len() >= MAX_FDS {
-                    state.fds.pop_front();
+                let mut disk = self.disk.lock().unwrap_or_else(|e| e.into_inner());
+                while disk.fds.len() >= MAX_FDS {
+                    disk.fds.pop_front();
                 }
-                state.fds.push_back((location.name.clone(), f.clone()));
+                disk.fds.push_back((location.name.clone(), f.clone()));
                 f
             }
         };
@@ -1167,27 +1421,28 @@ impl Pool {
     /// the replacement is sealed before releasing the node-wide disk lock.
     fn compact_extents(&self) -> Result<(), String> {
         {
-            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if state.busy {
+            let mut disk = self.disk.lock().unwrap_or_else(|e| e.into_inner());
+            if disk.busy {
                 return Ok(());
             }
-            state.busy = true;
+            disk.busy = true;
         }
         let result = self
             .budget
             .with_disk_lock(|root| self.compact_extents_locked(root, 0));
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.busy = false;
-        self.changed.notify_all();
+        let mut disk = self.disk.lock().unwrap_or_else(|e| e.into_inner());
+        disk.busy = false;
+        self.disk_changed.notify_all();
         result
     }
     fn compact_extents_locked(&self, root: &Path, incoming: u64) -> Result<(), String> {
-        let (live, seen) = {
-            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let seen = {
+            let mut disk = self.disk.lock().unwrap_or_else(|e| e.into_inner());
             // Only idle descriptors are dropped; readers retain their Arc/lock.
-            state.fds.clear();
-            (state.live_extents.clone(), state.seen.clone())
+            disk.fds.clear();
+            disk.seen.clone()
         };
+        let live = self.aggregate_live_extents();
         let mut candidates = Vec::new();
         let mut total = 0;
         for item in fs::read_dir(root).map_err(|e| e.to_string())? {
@@ -1252,9 +1507,9 @@ impl Pool {
             return Ok(());
         }
         let mut copies = Vec::new();
-        {
-            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            for (key, entry) in state.entries.iter() {
+        for slot in &self.shards {
+            let shard = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            for (key, entry) in shard.entries.iter() {
                 let Some(location) = &entry.disk else {
                     continue;
                 };
@@ -1291,16 +1546,18 @@ impl Pool {
             visible.push(through);
             old_locations.push(location);
         }
-        // No temporary disk-quota expansion: retained bytes are protected by
-        // charged scratch until the replacement is sealed. Cache loss on crash
-        // remains recoverable from authority, as for ordinary cache eviction.
         for (_, path) in selected.values() {
             fs::remove_file(path).map_err(|e| e.to_string())?;
         }
         let result = self.write_extents(root, &jobs, &visible);
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut written_bytes = 0u64;
         for (i, job) in jobs.iter().enumerate() {
-            let Some(entry) = state.entries.get_mut(&job.key) else {
+            let idx = shard_index(&job.key.history);
+            let mut shard = self.shards[idx]
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let Some(entry) = shard.entries.get_mut(&job.key) else {
                 continue;
             };
             if entry
@@ -1313,21 +1570,36 @@ impl Pool {
             match &result {
                 Ok(locations) => {
                     entry.published = entry.published.max(visible[i]);
-                    Self::set_location(&mut state, job.key, locations[i].clone().unwrap());
-                    state.stats.disk_write_bytes += (self.config.page_size + META) as u64;
+                    Self::set_location(&mut shard, job.key, locations[i].clone().unwrap());
+                    written_bytes += (self.config.page_size + META) as u64;
                 }
                 Err(_) => {
                     entry.disk = None;
                     entry.published = None;
-                    state.unsealed.insert(job.key);
+                    shard.unsealed.insert(job.key);
                 }
             }
         }
-        for name in selected.keys() {
-            state.live_extents.remove(name.as_str());
-            state.seen.remove(name);
+        if written_bytes > 0 {
+            self.stats
+                .disk_write_bytes
+                .fetch_add(written_bytes, Ordering::Relaxed);
         }
-        state.stats.compacted_extents += selected.len() as u64;
+        for slot in &self.shards {
+            let mut shard = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            for name in selected.keys() {
+                shard.live_extents.remove(name.as_str());
+            }
+        }
+        {
+            let mut disk = self.disk.lock().unwrap_or_else(|e| e.into_inner());
+            for name in selected.keys() {
+                disk.seen.remove(name);
+            }
+        }
+        self.stats
+            .compacted_extents
+            .fetch_add(selected.len() as u64, Ordering::Relaxed);
         result.map(|_| ())
     }
     fn flush(&self) -> Result<(), String> {
@@ -1335,90 +1607,142 @@ impl Pool {
     }
     fn flush_mode(&self, all: bool) -> Result<(), String> {
         loop {
-            let (jobs, visible) = {
-                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                while state.busy {
-                    state = self.changed.wait(state).unwrap_or_else(|e| e.into_inner());
+            let raw_jobs = {
+                let mut disk = self.disk.lock().unwrap_or_else(|e| e.into_inner());
+                while disk.busy {
+                    disk = self
+                        .disk_changed
+                        .wait(disk)
+                        .unwrap_or_else(|e| e.into_inner());
                 }
-                if state.queue.is_empty() {
-                    // RAM admission is independent of the bounded L2 queue.
+                if disk.queue.is_empty() {
+                    drop(disk);
                     // Catch up RAM-only pages after transient queue saturation.
-                    let mut jobs = Vec::new();
-                    for &key in &state.unsealed {
-                        let Some(entry) = state.entries.get(&key) else {
-                            continue;
-                        };
-                        if entry.disk.is_some() {
-                            continue;
+                    let mut catchup = Vec::new();
+                    'outer: for slot in &self.shards {
+                        let shard = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                        for &key in &shard.unsealed {
+                            let Some(entry) = shard.entries.get(&key) else {
+                                continue;
+                            };
+                            if entry.disk.is_some() {
+                                continue;
+                            }
+                            let Some(page) = &entry.ram else {
+                                continue;
+                            };
+                            let Some(charge) = self
+                                .budget
+                                .reserve(Kind::Inflight, (page.data.len() + META) as u64)
+                            else {
+                                break 'outer;
+                            };
+                            catchup.push(Job {
+                                key,
+                                digest: entry.digest,
+                                data: Some(page.data.clone()),
+                                _charge: charge,
+                            });
                         }
-                        let Some(page) = &entry.ram else {
-                            continue;
-                        };
-                        let Some(charge) = self
-                            .budget
-                            .reserve(Kind::Inflight, (page.data.len() + META) as u64)
-                        else {
-                            break;
-                        };
-                        jobs.push(Job {
-                            key,
-                            digest: entry.digest,
-                            data: Some(page.data.clone()),
-                            _charge: charge,
-                        });
                     }
-                    state.queued.extend(jobs.iter().map(|j| j.key));
-                    state.queue.extend(jobs);
-                    if state.queue.is_empty() {
+                    let mut disk = self.disk.lock().unwrap_or_else(|e| e.into_inner());
+                    while disk.busy {
+                        disk = self
+                            .disk_changed
+                            .wait(disk)
+                            .unwrap_or_else(|e| e.into_inner());
+                    }
+                    for job in catchup {
+                        if disk.queued.insert(job.key) {
+                            disk.queue.push_back(job);
+                        }
+                    }
+                    if disk.queue.is_empty() {
                         return Ok(());
                     }
-                }
-                state.busy = true;
-                let mut jobs = Vec::new();
-                let mut visible = Vec::new();
-                let mut bytes = 0;
-                while bytes < BATCH_BYTES {
-                    let Some(job) = state.queue.pop_front() else {
-                        break;
-                    };
-                    state.queued.remove(&job.key);
-                    if !state.entries.contains_key(&job.key) {
-                        continue;
+                    disk.busy = true;
+                    let mut popped = Vec::new();
+                    let mut bytes = 0;
+                    while bytes < BATCH_BYTES {
+                        let Some(job) = disk.queue.pop_front() else {
+                            break;
+                        };
+                        disk.queued.remove(&job.key);
+                        bytes += job.data.as_ref().map_or(META, |p| p.len() + META);
+                        popped.push(job);
                     }
-                    bytes += job.data.as_ref().map_or(META, |p| p.len() + META);
-                    visible.push(state.entries.get(&job.key).and_then(Entry::through));
+                    disk.fds.clear();
+                    popped
+                } else {
+                    disk.busy = true;
+                    let mut popped = Vec::new();
+                    let mut bytes = 0;
+                    while bytes < BATCH_BYTES {
+                        let Some(job) = disk.queue.pop_front() else {
+                            break;
+                        };
+                        disk.queued.remove(&job.key);
+                        bytes += job.data.as_ref().map_or(META, |p| p.len() + META);
+                        popped.push(job);
+                    }
+                    disk.fds.clear();
+                    popped
+                }
+            };
+            let mut jobs = Vec::with_capacity(raw_jobs.len());
+            let mut visible = Vec::with_capacity(raw_jobs.len());
+            for job in raw_jobs {
+                let idx = shard_index(&job.key.history);
+                let shard = self.shards[idx]
+                    .state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if let Some(entry) = shard.entries.get(&job.key) {
+                    visible.push(entry.through());
                     jobs.push(job);
                 }
-                if jobs.is_empty() {
-                    state.busy = false;
-                    self.changed.notify_all();
-                    continue;
-                }
-                // Release our idle descriptor pins before attempting reclamation.
-                state.fds.clear();
-                (jobs, visible)
-            };
+            }
+            if jobs.is_empty() {
+                let mut disk = self.disk.lock().unwrap_or_else(|e| e.into_inner());
+                disk.busy = false;
+                self.disk_changed.notify_all();
+                continue;
+            }
             let result = self.publish(&jobs, &visible);
-            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if let Ok(locations) = &result {
+                let mut written_bytes = 0u64;
                 for ((job, location), through) in jobs.iter().zip(locations).zip(&visible) {
-                    if let Some(entry) = state.entries.get_mut(&job.key) {
+                    let idx = shard_index(&job.key.history);
+                    let mut shard = self.shards[idx]
+                        .state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if let Some(entry) = shard.entries.get_mut(&job.key) {
                         entry.published = entry.published.max(*through);
                     }
                     if let Some(location) = location {
-                        state.unsealed.remove(&job.key);
-                        Self::set_location(&mut state, job.key, location.clone());
-                        state.stats.disk_write_bytes += (self.config.page_size + META) as u64;
+                        shard.unsealed.remove(&job.key);
+                        Self::set_location(&mut shard, job.key, location.clone());
+                        written_bytes += (self.config.page_size + META) as u64;
                     } else {
-                        state.stats.disk_write_bytes += META as u64;
+                        written_bytes += META as u64;
                     }
                 }
+                if written_bytes > 0 {
+                    self.stats
+                        .disk_write_bytes
+                        .fetch_add(written_bytes, Ordering::Relaxed);
+                }
             } else {
-                state.stats.admission_drops += jobs.len() as u64;
+                self.stats
+                    .admission_drops
+                    .fetch_add(jobs.len() as u64, Ordering::Relaxed);
             }
-            state.busy = false;
-            self.changed.notify_all();
-            drop(state);
+            {
+                let mut disk = self.disk.lock().unwrap_or_else(|e| e.into_inner());
+                disk.busy = false;
+                self.disk_changed.notify_all();
+            }
             drop(jobs);
             // Cache disk failures never become transaction failures. Explicit
             // drain reports them so diagnostics cannot silently claim L2 reuse.
@@ -1471,12 +1795,7 @@ impl Pool {
                 }
                 files.push((name, item.path(), charge, size));
             }
-            let live = self
-                .state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .live_extents
-                .clone();
+            let live = self.aggregate_live_extents();
             files.sort_by(|a, b| {
                 let left = *live.get(a.0.as_str()).unwrap_or(&0) as u128;
                 let right = *live.get(b.0.as_str()).unwrap_or(&0) as u128;
@@ -1522,11 +1841,13 @@ impl Pool {
                     continue;
                 }
                 fs::remove_file(path).map_err(|e| e.to_string())?;
-                self.state
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .live_extents
-                    .remove(name.as_str());
+                for slot in &self.shards {
+                    slot.state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .live_extents
+                        .remove(name.as_str());
+                }
                 if data {
                     data_files -= 1;
                 } else {
@@ -1622,7 +1943,7 @@ impl Pool {
             fs::rename(part, root.join(name.as_ref())).map_err(|e| e.to_string())?;
             // This process already knows every published candidate. Replaying
             // its own extent only adds lock contention and defeats CLOCK.
-            self.state
+            self.disk
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .seen
@@ -1634,7 +1955,7 @@ impl Pool {
         let modified = fs::metadata(self.root.join("extents"))
             .and_then(|m| m.modified())
             .map_err(|e| e.to_string())?;
-        if self.state.lock().unwrap_or_else(|e| e.into_inner()).scanned == Some(modified) {
+        if self.disk.lock().unwrap_or_else(|e| e.into_inner()).scanned == Some(modified) {
             return Ok(());
         }
         let mut files = Vec::new();
@@ -1655,14 +1976,17 @@ impl Pool {
         files.sort_by(|a, b| a.0.cmp(&b.0));
         let names: HashSet<_> = files.iter().map(|(n, _)| n.clone()).collect();
         {
-            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            state.seen.retain(|n| names.contains(n));
-            state.live_extents.retain(|n, _| names.contains(n.as_ref()));
+            let mut disk = self.disk.lock().unwrap_or_else(|e| e.into_inner());
+            disk.seen.retain(|n| names.contains(n));
+        }
+        for slot in &self.shards {
+            let mut shard = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            shard.live_extents.retain(|n, _| names.contains(n.as_ref()));
         }
         let mut complete = true;
         for (name, path) in files {
             if self
-                .state
+                .disk
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .seen
@@ -1725,29 +2049,38 @@ impl Pool {
             if decoded.len() != count {
                 continue;
             }
-            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let mut indexed = true;
+            let name_arc: Arc<str> = Arc::from(name.as_str());
             for (i, (key, digest, visible)) in decoded.into_iter().enumerate() {
-                if !state.entries.contains_key(&key) {
+                let idx = shard_index(&key.history);
+                let mut shard = self.shards[idx]
+                    .state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if !shard.entries.contains_key(&key) {
                     if !data {
                         continue;
                     }
-                    if !Self::supersede(&mut state, key) {
+                    if !self.supersede_in_shard(&mut shard, key) {
                         continue;
                     }
-                    if state.entries.len() >= self.capacity {
-                        self.evict(&mut state, true);
+                    if self.total_entries.load(Ordering::Relaxed) >= self.capacity
+                        && !self.evict_shard(&mut shard, true)
+                    {
+                        self.evict_other_shards_unlocked(idx, true);
                     }
                     let mut charge = self.budget.reserve(Kind::Metadata, ENTRY_CHARGE);
                     if charge.is_none() {
-                        self.evict(&mut state, true);
+                        if !self.evict_shard(&mut shard, true) {
+                            self.evict_other_shards_unlocked(idx, true);
+                        }
                         charge = self.budget.reserve(Kind::Metadata, ENTRY_CHARGE);
                     }
                     let Some(charge) = charge else {
                         indexed = false;
                         continue;
                     };
-                    state.entries.insert(
+                    shard.entries.insert(
                         key,
                         Entry {
                             digest,
@@ -1760,9 +2093,10 @@ impl Pool {
                             _charge: charge,
                         },
                     );
-                    state.clock.push_back(key);
+                    self.total_entries.fetch_add(1, Ordering::Relaxed);
+                    shard.clock.push_back(key);
                 }
-                let entry = state.entries.get_mut(&key).unwrap();
+                let entry = shard.entries.get_mut(&key).unwrap();
                 if entry.digest != digest {
                     continue;
                 }
@@ -1770,25 +2104,27 @@ impl Pool {
                 entry.published = entry.published.max(visible);
                 if data {
                     Self::set_location(
-                        &mut state,
+                        &mut shard,
                         key,
                         Location {
-                            name: Arc::from(name.as_str()),
+                            name: name_arc.clone(),
                             offset: (HEADER + count * META + i * self.config.page_size) as u64,
                         },
                     );
-                }
-                if data {
-                    state.unsealed.remove(&key);
+                    shard.unsealed.remove(&key);
                 }
             }
             if indexed {
-                state.seen.insert(name);
+                self.disk
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .seen
+                    .insert(name);
             } else {
                 complete = false;
             }
         }
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).scanned = complete.then_some(modified);
+        self.disk.lock().unwrap_or_else(|e| e.into_inner()).scanned = complete.then_some(modified);
         Ok(())
     }
 }

@@ -11,7 +11,8 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::json;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
 use tokio::sync::Semaphore;
@@ -30,10 +31,23 @@ struct Service {
     d1_jobs: Arc<Semaphore>,
     bootstrap_writer: WriteQueue,
     waiting_writers: Semaphore,
-    last_activity: Mutex<Instant>,
+    started_at: Instant,
+    last_activity_ms: AtomicU64,
 }
 
 impl Service {
+    #[inline]
+    fn touch_activity(&self) {
+        let ms = self.started_at.elapsed().as_millis().min(u64::MAX as u128) as u64;
+        self.last_activity_ms.store(ms, Ordering::Relaxed);
+    }
+
+    #[inline]
+    fn idle_duration(&self) -> Duration {
+        let now_ms = self.started_at.elapsed().as_millis().min(u64::MAX as u128) as u64;
+        let last_ms = self.last_activity_ms.load(Ordering::Relaxed);
+        Duration::from_millis(now_ms.saturating_sub(last_ms))
+    }
     // Park contenders before taking a blocking worker or an execution permit.
     // Dropping a waiting HTTP future also removes it from Tokio's FIFO mutex.
     async fn queue_write(&self, queue: &WriteQueue) -> Option<tokio::sync::OwnedMutexGuard<()>> {
@@ -64,7 +78,8 @@ pub(super) fn serve(
         d1_jobs: Arc::new(Semaphore::new(MAX_D1_JOBS)),
         bootstrap_writer: Default::default(),
         waiting_writers: Semaphore::new(MAX_D1_JOBS),
-        last_activity: Mutex::new(Instant::now()),
+        started_at: Instant::now(),
+        last_activity_ms: AtomicU64::new(0),
     });
     let app = Router::new()
         .route("/v2", get(|| async { StatusCode::OK }))
@@ -105,7 +120,7 @@ pub(super) fn serve(
                         let Some(service) = maintenance.upgrade() else {
                             break;
                         };
-                        let idle_for = service.last_activity.lock().unwrap().elapsed();
+                        let idle_for = service.idle_duration();
                         if let Err(error) = service.lease.maintain_wal(&mut bootstrap_db, idle_for)
                         {
                             eprintln!("SQL HTTP WAL maintenance: {error}");
@@ -146,9 +161,9 @@ async fn authenticate(
             scheme.eq_ignore_ascii_case("Bearer").then_some(token)
         });
     if token.is_some_and(|token| bool::from(token.as_bytes().ct_eq(service.token.as_bytes()))) {
-        *service.last_activity.lock().unwrap() = Instant::now();
+        service.touch_activity();
         let response = next.run(request).await;
-        *service.last_activity.lock().unwrap() = Instant::now();
+        service.touch_activity();
         return response;
     }
     if request.uri().path().starts_with("/client/v4/") {

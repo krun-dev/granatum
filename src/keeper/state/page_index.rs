@@ -1,5 +1,6 @@
-//! Disposable frame-position cache. File references and read transactions remain authoritative.
+//! Disposable frame-position cache. Record slices remain authoritative.
 use super::*;
+use crate::keeper::files::RecordSlice;
 use std::collections::HashMap;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_ENTRIES: usize = 4096;
@@ -22,7 +23,7 @@ impl RecordIndex {
 }
 #[derive(Debug, Default)]
 pub(super) struct PageIndexes {
-    entries: HashMap<[u8; 48], (Arc<RecordIndex>, u64)>,
+    entries: HashMap<u64, (Arc<RecordIndex>, u64)>,
     used: usize,
     clock: u64,
 }
@@ -32,10 +33,8 @@ impl PageIndexes {
     }
 }
 impl PersistentStateMachine {
-    pub(super) fn record_index(&self, reference: &[u8]) -> Result<Arc<RecordIndex>, RpcError> {
-        let key: [u8; 48] = reference
-            .try_into()
-            .map_err(|_| RpcError::Protocol("invalid file reference".into()))?;
+    pub(super) fn record_index(&self, slice: &RecordSlice) -> Result<Arc<RecordIndex>, RpcError> {
+        let key = slice.cache_key();
         {
             let mut cache = self.page_indexes.lock().unwrap_or_else(|e| e.into_inner());
             cache.clock = cache.clock.saturating_add(1);
@@ -45,14 +44,9 @@ impl PersistentStateMachine {
                 return Ok(index.clone());
             }
         }
-        let bytes = self
-            .database
-            .files
-            .read(reference)
-            .map_err(RpcError::Protocol)?;
-        let record = WalTxnRecordV1::inspect(&bytes).map_err(RpcError::Protocol)?;
-        let locations =
-            crate::model::protocol::encoded_pages(&bytes).map_err(RpcError::Protocol)?;
+        let bytes = slice.as_slice();
+        let record = WalTxnRecordV1::inspect(bytes).map_err(RpcError::Protocol)?;
+        let locations = crate::model::protocol::encoded_pages(bytes).map_err(RpcError::Protocol)?;
         let mut pages = BTreeMap::new();
         for page in locations {
             pages.insert(page.page_no, page);

@@ -123,7 +123,7 @@ fn ram_disabled_disk_hit_and_corruption_fall_back_to_authority() {
         .read_into(key(1), 0, &mut out, |_| panic!("L2 missed"))
         .unwrap());
     assert_eq!(out, [3; 512]);
-    let location = cache.pool.0.state.lock().unwrap().entries[&cache.scoped(key(1))]
+    let location = cache.shard().state.lock().unwrap().entries[&cache.scoped(key(1))]
         .disk
         .clone()
         .unwrap();
@@ -190,9 +190,9 @@ fn background_queue_is_bounded_and_ram_only_admission_catches_up() {
     // Background index scans may still hold decode credits. Drain promises
     // completed prefetch and persisted candidates, not an idle scanner thread.
     assert!(cache.stats().inflight_bytes <= cache.pool.0.budget.limits.inflight);
-    let state = cache.pool.0.state.lock().unwrap();
-    assert!(state.queue.is_empty());
-    assert!(state.entries.values().all(|e| e.disk.is_some()));
+    assert!(cache.pool.0.disk.lock().unwrap().queue.is_empty());
+    let shard = cache.shard().state.lock().unwrap();
+    assert!(shard.entries.values().all(|e| e.disk.is_some()));
 }
 
 #[test]
@@ -233,7 +233,7 @@ fn separate_process_reads_sealed_extent_and_cannot_reclaim_a_pinned_file() {
     cache.drain().unwrap();
     cache.pool.0.budget.reclaim_idle_credits().unwrap();
     let _ram_pin = cache.pin(key(1)).unwrap();
-    let location = cache.pool.0.state.lock().unwrap().entries[&cache.scoped(key(1))]
+    let location = cache.shard().state.lock().unwrap().entries[&cache.scoped(key(1))]
         .disk
         .clone()
         .unwrap();
@@ -325,7 +325,7 @@ fn prefetch_workers_and_queue_are_bounded_and_drain_waits_for_completion() {
         }
     }
     assert!(accepted <= 10);
-    assert!(cache.pool.0.state.lock().unwrap().prefetch.len() <= 8);
+    assert!(cache.pool.0.prefetch.lock().unwrap().queue.len() <= 8);
     assert!(cache.stats().inflight_bytes <= 10 * 64);
     *gate.0.lock().unwrap() = true;
     gate.1.notify_all();
@@ -343,13 +343,22 @@ fn background_discovery_does_not_resurrect_evicted_candidates() {
     cache.confirm_visible(key(1), 10).unwrap();
     cache.drain().unwrap();
     {
-        let mut state = cache.pool.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut disk = cache.pool.0.disk.lock().unwrap_or_else(|e| e.into_inner());
         assert!(
-            !state.seen.is_empty(),
+            !disk.seen.is_empty(),
             "publisher should mark its own extents known"
         );
-        Pool::remove(&mut state, cache.scoped(key(1)));
-        state.scanned = None; // Force discovery even without an mtime change.
+        disk.scanned = None; // Force discovery even without an mtime change.
+        drop(disk);
+        let mut shard = cache
+            .shard()
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        cache
+            .pool
+            .0
+            .remove_from_shard(&mut shard, cache.scoped(key(1)));
     }
     cache.pool.0.refresh().unwrap();
     assert!(
@@ -479,10 +488,10 @@ fn superseded_versions_preserve_working_set_and_physical_reader_pins() {
     }
     assert_eq!(&*old, &[1; 512]);
     assert_eq!(cache.stats().pinned_bytes, 512);
-    let state = cache.pool.0.state.lock().unwrap();
-    assert_eq!(state.entries.len(), 32);
-    assert!(state.clock.len() <= 1024);
-    drop(state);
+    let shard = cache.shard().state.lock().unwrap();
+    assert_eq!(shard.entries.len(), 32);
+    assert!(shard.clock.len() <= 1024);
+    drop(shard);
     // Looking up an old retained version must not replace the current candidate.
     assert!(!cache.try_put(key(1), &[1; 512]).unwrap());
     assert_eq!(
@@ -505,7 +514,7 @@ fn superseded_versions_preserve_working_set_and_physical_reader_pins() {
     drop(cache);
     let cache = PageCache::open_with_ram(&root.0, config(64), 64 * 512).unwrap();
     assert_eq!(cache.known_at(2000, 1).unwrap().0.version, 2000);
-    assert_eq!(cache.pool.0.state.lock().unwrap().entries.len(), 32);
+    assert_eq!(cache.shard().state.lock().unwrap().entries.len(), 32);
     assert_eq!(
         cache
             .read_through(
@@ -703,11 +712,11 @@ fn background_flush_stops_after_one_bounded_batch() {
     }
     cache.pool.0.flush_mode(false).unwrap();
     assert!(
-        !cache.pool.0.state.lock().unwrap().queue.is_empty(),
+        !cache.pool.0.disk.lock().unwrap().queue.is_empty(),
         "background flush consumed future coalescing work"
     );
     cache.drain().unwrap();
-    assert!(cache.pool.0.state.lock().unwrap().queue.is_empty());
+    assert!(cache.pool.0.disk.lock().unwrap().queue.is_empty());
 }
 
 #[test]
@@ -810,7 +819,10 @@ fn acknowledged_admission_preserves_proofs_pins_and_rejects_late_history() {
     assert!(cache.known_at(1, 1).is_none());
     // A late failed read / CLOCK tombstone for the old version must not
     // remove the current candidate at the same history/page address.
-    Pool::remove(&mut cache.pool.0.state.lock().unwrap(), cache.scoped(first));
+    cache.pool.0.remove_from_shard(
+        &mut cache.shard().state.lock().unwrap(),
+        cache.scoped(first),
+    );
     assert_eq!(cache.known_at(2, 1).unwrap().0, second);
     assert!(cache
         .admit_committed(
@@ -915,8 +927,8 @@ fn version_replacement_reuses_exclusive_bytes_but_preserves_shared_bytes_and_pin
     // A flushing L2 job shares Bytes without holding a RAM pin. Its original
     // bytes must survive replacement even though the MemoryPage is exclusive.
     let queued_bytes = {
-        let state = cache.pool.0.state.lock().unwrap();
-        state.entries[&cache.scoped(key(2))]
+        let shard = cache.shard().state.lock().unwrap();
+        shard.entries[&cache.scoped(key(2))]
             .ram
             .as_ref()
             .unwrap()

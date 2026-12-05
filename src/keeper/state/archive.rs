@@ -1,6 +1,10 @@
 //! Region journal batching and archive decisions.
 use super::*;
 impl PersistentStateMachine {
+    pub fn unarchived_bytes_fast(&self) -> u64 {
+        self.unarchived_bytes.load(Ordering::Acquire)
+    }
+
     #[cfg(test)]
     pub(crate) async fn set_journal_backlog_for_test(&self, bytes: u64) {
         let mut state = self.state.write().await;
@@ -8,7 +12,9 @@ impl PersistentStateMachine {
             panic!("not a Region")
         };
         region.journal.unarchived_bytes = bytes;
+        self.unarchived_bytes.store(bytes, Ordering::Release);
     }
+
     pub async fn journal_state(&self) -> Result<JournalState, String> {
         let state = self.state.read().await;
         match &state.group {
@@ -61,79 +67,127 @@ impl PersistentStateMachine {
                 exhausted: true,
             });
         }
-        let tx = self
-            .database
-            .begin_read()
-            .map_err(|e| RpcError::Protocol(e.to_string()))?;
-        // The read transaction pins both the table roots and their payloads.
-        // Let apply proceed while we scan and copy the immutable prefix.
-        drop(state);
-        let table = tx
-            .open_table(JOURNAL_TABLE)
-            .map_err(|e| RpcError::Protocol(e.to_string()))?;
         let first = after
             .unwrap_or(journal_state.archived_seq)
             .checked_add(1)
             .ok_or_else(|| RpcError::Protocol("journal sequence overflow".into()))?;
+        // Capture lightweight Arc references under MemStore::read(), then drop
+        // all locks before copying/analyzing events and anchors.
+        let (raw_events, anchor_lookup) = {
+            let store = self.database.read();
+            drop(state);
+            let mut raw = Vec::new();
+            let mut sum_bytes = 0usize;
+            if first <= journal_state.region_seq {
+                for seq in first..=journal_state.region_seq {
+                    let Some(blob) = store.journal.get(&seq) else {
+                        return Err(RpcError::Protocol("Region journal has a hole".into()));
+                    };
+                    let length = blob.bytes.len();
+                    if !raw.is_empty() && sum_bytes.saturating_add(length) > target {
+                        break;
+                    }
+                    sum_bytes = sum_bytes.saturating_add(length);
+                    raw.push(Arc::clone(&blob.bytes));
+                }
+            }
+            // Collect anchors needed by any delta in raw_events while holding read lock.
+            let mut anchor_map =
+                BTreeMap::<(u64, u32), ([u8; 32], Arc<Vec<u8>>, usize, usize)>::new();
+            for ev in &raw {
+                if let Some(range) =
+                    RegionEvent::encoded_wal_range(ev).map_err(RpcError::Protocol)?
+                {
+                    let record = WalTxnRecordV1::inspect(&ev[range]).map_err(RpcError::Protocol)?;
+                    let stream = StreamKeyV1::from(&record.identity).digest();
+                    for frame in &record.frames {
+                        let block = crate::model::page_codec::PageBlock::parse(frame.page_bytes)
+                            .map_err(RpcError::Protocol)?;
+                        if block.base_seq != 0 {
+                            let k = (block.base_seq, frame.page_no);
+                            if let std::collections::btree_map::Entry::Vacant(slot) =
+                                anchor_map.entry(k)
+                            {
+                                let anchor = store.anchors.get(&k).ok_or_else(|| {
+                                    RpcError::Protocol(
+                                        crate::model::page_codec::BASE_EXPIRED.into(),
+                                    )
+                                })?;
+                                if anchor.stream != stream {
+                                    return Err(RpcError::Protocol(
+                                        "page delta base belongs to another stream".into(),
+                                    ));
+                                }
+                                slot.insert((
+                                    stream,
+                                    Arc::clone(&anchor.event),
+                                    anchor.offset,
+                                    anchor.len,
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            (raw, anchor_map)
+        };
+
         let mut events = Vec::new();
         let mut budget = journal::SegmentBudget::new();
-        let mut exhausted = true;
+        let mut exhausted = first > journal_state.region_seq
+            || raw_events.len() as u64 == journal_state.region_seq - first + 1;
         let mut anchors = journal::AnchorMap::new();
         let mut anchor_bytes = 0;
-        if first <= journal_state.region_seq {
-            let lower = first.to_be_bytes();
-            let upper = journal_state.region_seq.to_be_bytes();
-            let mut rows = table
-                .range(lower.as_slice()..=upper.as_slice())
-                .map_err(|e| RpcError::Protocol(e.to_string()))?;
-            for seq in first..=journal_state.region_seq {
-                let (key, value) = rows
-                    .next()
-                    .ok_or_else(|| RpcError::Protocol("Region journal has a hole".into()))?
-                    .map_err(|e| RpcError::Protocol(e.to_string()))?;
-                if key.value() != seq.to_be_bytes() {
-                    return Err(RpcError::Protocol("Region journal has a hole".into()));
-                }
-                let length = FileRef::decode(value.value())
-                    .map_err(RpcError::Protocol)?
-                    .length as usize;
-                if !events.is_empty() && budget.event_bytes.saturating_add(length) > target {
-                    exhausted = false;
-                    break;
-                }
-                let event = self
-                    .database
-                    .files
-                    .read(value.value())
-                    .map_err(RpcError::Protocol)?;
-                let extra = self
-                    .archive_anchors_on(&tx, std::slice::from_ref(&event))
-                    .map_err(RpcError::Protocol)?;
-                let mut added = 0;
-                let mut footer = 0;
-                for (key, (_, bytes)) in &extra {
-                    if !anchors.contains_key(key) {
-                        added += bytes.len();
-                        footer += 16 + bytes.len();
-                    }
-                }
-                if anchor_bytes + added > journal::MAX_ARCHIVE_ANCHOR_BYTES
-                    || !budget
-                        .push_with_anchors(&event, footer)
-                        .map_err(RpcError::Protocol)?
-                {
-                    if events.is_empty() {
-                        return Err(RpcError::Protocol(
-                            "single event exceeds Segment format limits".into(),
-                        ));
-                    }
-                    exhausted = false;
-                    break;
-                }
-                anchor_bytes += added;
-                anchors.extend(extra);
-                events.push(event);
+        for ev in raw_events {
+            let length = ev.len();
+            if !events.is_empty() && budget.event_bytes.saturating_add(length) > target {
+                exhausted = false;
+                break;
             }
+            let mut extra = journal::AnchorMap::new();
+            if let Some(range) = RegionEvent::encoded_wal_range(&ev).map_err(RpcError::Protocol)? {
+                let record = WalTxnRecordV1::inspect(&ev[range]).map_err(RpcError::Protocol)?;
+                for frame in &record.frames {
+                    let block = crate::model::page_codec::PageBlock::parse(frame.page_bytes)
+                        .map_err(RpcError::Protocol)?;
+                    if block.base_seq != 0 {
+                        let k = (block.base_seq, frame.page_no);
+                        if !anchors.contains_key(&k) && !extra.contains_key(&k) {
+                            let (stream, arc, off, len) =
+                                anchor_lookup.get(&k).ok_or_else(|| {
+                                    RpcError::Protocol(
+                                        crate::model::page_codec::BASE_EXPIRED.into(),
+                                    )
+                                })?;
+                            extra.insert(k, (*stream, arc[*off..*off + *len].to_vec()));
+                        }
+                    }
+                }
+            }
+            let mut added = 0;
+            let mut footer = 0;
+            for (key, (_, bytes)) in &extra {
+                if !anchors.contains_key(key) {
+                    added += bytes.len();
+                    footer += 16 + bytes.len();
+                }
+            }
+            if anchor_bytes + added > journal::MAX_ARCHIVE_ANCHOR_BYTES
+                || !budget
+                    .push_with_anchors(&ev, footer)
+                    .map_err(RpcError::Protocol)?
+            {
+                if events.is_empty() {
+                    return Err(RpcError::Protocol(
+                        "single event exceeds Segment format limits".into(),
+                    ));
+                }
+                exhausted = false;
+                break;
+            }
+            anchor_bytes += added;
+            anchors.extend(extra);
+            events.push(ev.as_ref().clone());
         }
         Ok(JournalBatch {
             anchors,
@@ -154,6 +208,7 @@ impl PersistentStateMachine {
 
     pub(super) fn decide_archive_for_apply(
         &self,
+        store: &MemStore,
         region: &mut RegionState,
         changes: &mut StateChanges,
         log_id: LogId,
@@ -203,32 +258,18 @@ impl PersistentStateMachine {
             )
             .into());
         }
-        let tx = self
-            .database
-            .begin_read()
-            .map_err(|e| storage_error(ErrorSubject::Apply(log_id), ErrorVerb::Read, e))?;
-        let table = tx
-            .open_table(JOURNAL_TABLE)
-            .map_err(|e| storage_error(ErrorSubject::Apply(log_id), ErrorVerb::Read, e))?;
-        let read_event = |seq: u64| -> ApplyResult<Vec<u8>> {
+        let read_event = |seq: u64| -> ApplyResult<&[u8]> {
             if let Some(event) = changes.events.get(&seq) {
-                return Ok(event.bytes.to_vec());
+                return Ok(event.bytes.as_slice());
             }
-            let key = seq.to_be_bytes();
-            let row = table
-                .get(key.as_slice())
-                .map_err(|e| storage_error(ErrorSubject::Apply(log_id), ErrorVerb::Read, e))?
-                .ok_or_else(|| {
-                    storage_error(
-                        ErrorSubject::Apply(log_id),
-                        ErrorVerb::Read,
-                        "journal event missing",
-                    )
-                })?;
-            self.database
-                .files
-                .read(row.value())
-                .map_err(|e| storage_error(ErrorSubject::Apply(log_id), ErrorVerb::Read, e).into())
+            let blob = store.journal.get(&seq).ok_or_else(|| {
+                storage_error(
+                    ErrorSubject::Apply(log_id),
+                    ErrorVerb::Read,
+                    "journal event missing",
+                )
+            })?;
+            Ok(blob.bytes.as_slice())
         };
         let staged = {
             let mut archive = self
@@ -245,25 +286,20 @@ impl PersistentStateMachine {
             }
         };
         let (projection, event_bytes) = match staged {
-            // The last event digest binds the preceding immutable event chain.
-            // Check the actual local prefix in case a snapshot replaced it
-            // between preparation and application.
             Some(archive)
-                if crate::model::objects::digest(&read_event(commit.last_seq)?)
+                if crate::model::objects::digest(read_event(commit.last_seq)?)
                     == commit.last_event_digest =>
             {
                 (archive.projection, archive.event_bytes)
             }
             _ => {
                 let events = (commit.first_seq..=commit.last_seq)
-                    .map(read_event)
+                    .map(|seq| read_event(seq).map(|s| s.to_vec()))
                     .collect::<ApplyResult<Vec<_>>>()?;
                 let (extents, (range, last, watermarks)) = journal::analyze_segment_with_anchors(
                     &commit,
                     &events,
-                    &self
-                        .archive_anchors_on(&tx, &events)
-                        .map_err(RpcError::Protocol)?,
+                    &Self::archive_anchors_on(store, &events).map_err(RpcError::Protocol)?,
                 )
                 .map_err(RpcError::Protocol)?;
                 if range != commit.event_range_digest
@@ -285,13 +321,14 @@ impl PersistentStateMachine {
                 )
             }
         };
-        changes.archive_projection = Some(projection);
+        changes.archive_projection = Some(Arc::new(projection));
         region.journal.pending = Some(PendingArchive { bytes, event_bytes });
         Ok(hash)
     }
 
     pub(super) fn confirm_archive_for_apply(
         &self,
+        store: &MemStore,
         region: &mut RegionState,
         changes: &mut StateChanges,
         log_id: LogId,
@@ -309,34 +346,17 @@ impl PersistentStateMachine {
             return Err(RpcError::Rejected("archive confirmation digest mismatch".into()).into());
         }
         let commit = ArchiveCommit::decode(&pending.bytes).map_err(RpcError::Protocol)?;
-        let projection = match &changes.archive_projection {
-            Some(projection) => projection.clone(),
-            None => {
-                let tx = self
-                    .database
-                    .begin_read()
-                    .map_err(|e| storage_error(ErrorSubject::Apply(log_id), ErrorVerb::Read, e))?;
-                let table = tx
-                    .open_table(STATE_TABLE)
-                    .map_err(|e| storage_error(ErrorSubject::Apply(log_id), ErrorVerb::Read, e))?;
-                let value = table
-                    .get(ARCHIVE_PROJECTION_KEY)
-                    .map_err(|e| storage_error(ErrorSubject::Apply(log_id), ErrorVerb::Read, e))?
-                    .ok_or_else(|| {
-                        storage_error(
-                            ErrorSubject::Apply(log_id),
-                            ErrorVerb::Read,
-                            "pending archive projection missing",
-                        )
-                    })?;
-                let bytes =
-                    self.database.files.read(value.value()).map_err(|e| {
-                        storage_error(ErrorSubject::Apply(log_id), ErrorVerb::Read, e)
-                    })?;
-                bincode::deserialize(&bytes)
-                    .map_err(|e| storage_error(ErrorSubject::Apply(log_id), ErrorVerb::Read, e))?
-            }
-        };
+        let projection = changes
+            .archive_projection
+            .clone()
+            .or_else(|| store.archive_projection.clone())
+            .ok_or_else(|| {
+                storage_error(
+                    ErrorSubject::Apply(log_id),
+                    ErrorVerb::Read,
+                    "pending archive projection missing",
+                )
+            })?;
         if journal::summary_digest(&projection.watermarks) != commit.stream_summary_digest {
             return Err(
                 RpcError::Protocol("pending archive projection digest mismatch".into()).into(),
@@ -344,7 +364,7 @@ impl PersistentStateMachine {
         }
         let mut heads = Vec::new();
         for (stream, (lsn, digest)) in &projection.watermarks {
-            let mut head = self.current_head_for_apply(changes, stream, log_id)?;
+            let mut head = self.current_head_for_apply(store, changes, stream)?;
             if *lsn < head.archived_lsn || *lsn > head.commit_lsn {
                 return Err(RpcError::Rejected(
                     "archive watermark conflicts with stream state".into(),
@@ -377,7 +397,12 @@ impl PersistentStateMachine {
         for (stream, head) in heads {
             changes.heads.insert(stream, head);
         }
-        changes.archive_extents.extend(projection.extents);
+        changes.archive_extents.extend(
+            projection
+                .extents
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone())),
+        );
         region.journal.unarchived_bytes = unarchived_bytes;
         changes.gc_journal_through = Some(commit.last_seq);
         region.journal.archived_seq = commit.last_seq;

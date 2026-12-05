@@ -59,7 +59,10 @@ pub(crate) type CommittedLeaderId =
     openraft::type_config::alias::CommittedLeaderIdOf<RaftTypeConfig>;
 
 mod durable;
+mod shared_wal;
 use durable::DurableLog;
+pub(crate) use shared_wal::SharedWal;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 #[derive(Clone)]
@@ -67,6 +70,8 @@ pub struct FileLogStore {
     database: Arc<LocalStore>,
     log: Arc<Mutex<DurableLog>>,
     write_slot: Arc<tokio::sync::Semaphore>,
+    durable_index: Arc<AtomicU64>,
+    poisoned: Arc<AtomicBool>,
     parallel_append: bool,
 }
 impl Debug for FileLogStore {
@@ -100,16 +105,52 @@ impl FileLogStore {
         }
         // Create and flush the canonical log before publishing its state database.
         let log = DurableLog::open(path.with_extension("raft"), path.exists())?;
+        Self::finish_open(path, parent, log)
+    }
+
+    pub(crate) fn open_shared(
+        path: impl AsRef<Path>,
+        shared_wal: Arc<SharedWal>,
+        group_id: u64,
+    ) -> Result<Self, String> {
+        let path = path.as_ref();
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        reject_symlink_components(parent, "Raft store parent", false)?;
+        reject_symlink_components(path, "Raft store", true)?;
+        if !std::fs::metadata(parent)
+            .map_err(|e| e.to_string())?
+            .is_dir()
+        {
+            return Err("Raft store parent must be a directory".into());
+        }
+        if path.exists()
+            && !std::fs::metadata(path)
+                .map_err(|e| e.to_string())?
+                .is_file()
+        {
+            return Err("Raft store must be a regular file".into());
+        }
+        let log = DurableLog::open_shared(shared_wal, group_id, path.exists())?;
+        Self::finish_open(path, parent, log)
+    }
+
+    fn finish_open(path: &Path, parent: &Path, log: DurableLog) -> Result<Self, String> {
         let database = LocalStore::open(path)?;
         // The metadata filename must survive before any durable Raft state can
         // be acknowledged; syncing database contents alone does not publish it.
         std::fs::File::open(parent)
             .and_then(|directory| directory.sync_all())
             .map_err(|e| format!("sync Raft store directory: {e}"))?;
+        let initial_durable = log.state().last_log_id.map_or(0, |id| id.index);
         Ok(Self {
             database: Arc::new(database),
             log: Arc::new(Mutex::new(log)),
             write_slot: Arc::new(tokio::sync::Semaphore::new(1)),
+            durable_index: Arc::new(AtomicU64::new(initial_durable)),
+            poisoned: Arc::new(AtomicBool::new(false)),
             parallel_append: std::env::var("GRANATUM_RAFT_PARALLEL_APPEND").as_deref() != Ok("0"),
         })
     }
@@ -200,15 +241,17 @@ impl RaftLogStorage<RaftTypeConfig> for FileLogStore {
         let slot_at = crate::support::commit_trace::now();
         let timing =
             crate::support::timing::Timer::start(crate::support::timing::Phase::RaftAppend);
+        let batch: Vec<Entry> = entries.into_iter().collect();
+        let max_index = batch.last().map(|entry| entry.log_id.index);
         let flush = self
             .log
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .prepare_entries(entries.into_iter().collect())
+            .prepare_entries(batch)
             .map_err(io::Error::other)?;
         #[cfg(feature = "benchmarks")]
         if let (Some((region, indexes)), Some(start), Some(slot), Some(end)) = (
-            flush.trace,
+            flush.trace(),
             trace_start,
             slot_at,
             crate::support::commit_trace::now(),
@@ -218,22 +261,34 @@ impl RaftLogStorage<RaftTypeConfig> for FileLogStore {
             commit_trace::record(region, Phase::Append, indexes, slot, end);
         }
         let log = self.log.clone();
+        let durable_index = self.durable_index.clone();
+        let poisoned = self.poisoned.clone();
         let worker = tokio::task::spawn_blocking(move || {
             let result = flush.sync();
-            if result.is_ok() {
-                log.lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .finish_append();
-            }
+            let status = match result {
+                Ok(outcome) => {
+                    log.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .finish_append(outcome);
+                    if let Some(index) = max_index {
+                        durable_index.fetch_max(index, Ordering::Release);
+                    }
+                    Ok(())
+                }
+                Err(error) => {
+                    poisoned.store(true, Ordering::Release);
+                    Err(error)
+                }
+            };
             drop(timing);
             callback.io_completed(
-                result
+                status
                     .as_ref()
                     .map(|_| ())
                     .map_err(|e| io::Error::other(e.clone())),
             );
             drop(slot);
-            result.map_err(io::Error::other)
+            status.map_err(io::Error::other)
         });
         if !self.parallel_append {
             worker.await.map_err(io::Error::other)??;
@@ -247,7 +302,15 @@ impl RaftLogStorage<RaftTypeConfig> for FileLogStore {
     // state reads must pass ensure_linearizable() before inspecting the KV.
     // An appended but uncommitted tail must never be replayed speculatively.
     async fn save_committed(&mut self, committed: Option<LogId>) -> Result<(), io::Error> {
-        if committed.is_some() {
+        if let Some(id) = committed {
+            // Fast path: if this committed index is already durably synced on
+            // disk, let apply proceed immediately without blocking behind the
+            // next entry's parallel append/fdatasync.
+            if !self.poisoned.load(Ordering::Acquire)
+                && id.index <= self.durable_index.load(Ordering::Acquire)
+            {
+                return Ok(());
+            }
             // OpenRaft calls this immediately before applying the quorum's
             // commit. The local entry must also be durable before any apply
             // can expose it or answer a client.
@@ -263,11 +326,19 @@ impl RaftLogStorage<RaftTypeConfig> for FileLogStore {
 
     async fn truncate_after(&mut self, last: Option<LogId>) -> Result<(), io::Error> {
         let _slot = self.write_slot.acquire().await.map_err(io::Error::other)?;
-        self.log
+        let res = self
+            .log
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .truncate(last.map_or(0, |id| id.index.saturating_add(1)))
-            .map_err(io::Error::other)
+            .map_err(io::Error::other);
+        if res.is_ok() {
+            self.durable_index
+                .store(last.map_or(0, |id| id.index), Ordering::Release);
+        } else {
+            self.poisoned.store(true, Ordering::Release);
+        }
+        res
     }
     async fn purge(&mut self, id: LogId) -> Result<(), io::Error> {
         let _slot = self.write_slot.acquire().await.map_err(io::Error::other)?;

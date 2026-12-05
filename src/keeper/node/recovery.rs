@@ -109,15 +109,15 @@ pub(super) fn update_recovery_root(
             None => RecoveryState::empty(namespace.clone()),
         },
     };
-    let budget = if force {
+    let remote_budget = if force {
         usize::MAX
     } else {
         region.journal_maintenance.recovery_catchup_batches
     };
-    for _ in 0..budget {
-        if state.cursor.revision >= journal.archive_revision {
-            break;
-        }
+    let queued_budget = if force { usize::MAX } else { 64 };
+    let mut remote_used = 0usize;
+    let mut queued_used = 0usize;
+    while state.cursor.revision < journal.archive_revision {
         let next = state.cursor.revision + 1;
         let batch = region
             .recovery_queue
@@ -128,8 +128,16 @@ pub(super) fn update_recovery_root(
         // is reconstructed through immutable S3 history, including after restart.
         if let Some((commit, events, anchors)) = batch {
             state.apply_archive_with_anchors(&commit, &events, &anchors)?;
+            queued_used += 1;
+            if queued_used >= queued_budget {
+                break;
+            }
         } else {
+            if remote_used >= remote_budget {
+                break;
+            }
             remote::advance_to_bounded(store, &mut state, Some(next), 1)?;
+            remote_used += 1;
         }
     }
     if state.cursor.revision < journal.archive_revision {

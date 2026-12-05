@@ -96,6 +96,13 @@ impl WriterSession {
         Err("WriterSession lease expired".into())
     }
     pub fn acquire(connection: &KeeperConnection, identity: WalIdentityV1) -> Result<Self, String> {
+        Self::acquire_if_present(connection, identity)?
+            .ok_or_else(|| "acquire WriterSession: Err(StreamNotFound)".to_string())
+    }
+    pub fn acquire_if_present(
+        connection: &KeeperConnection,
+        identity: WalIdentityV1,
+    ) -> Result<Option<Self>, String> {
         use std::io::Read;
         let mut owner = [0; 32];
         std::fs::File::open("/dev/urandom")
@@ -124,6 +131,7 @@ impl WriterSession {
                 {
                     break (epoch, sent + CLIENT_LEASE_NS)
                 }
+                Err(RpcError::StreamNotFound) => return Ok(None),
                 Err(RpcError::Unavailable(_)) if now()? < until => {
                     std::thread::sleep(Duration::from_millis(100))
                 }
@@ -153,7 +161,7 @@ impl WriterSession {
             renewal,
         };
         scheduler::register(&session.renewal)?;
-        Ok(session)
+        Ok(Some(session))
     }
 }
 impl Drop for WriterSession {

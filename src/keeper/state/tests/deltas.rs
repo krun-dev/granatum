@@ -249,14 +249,13 @@ fn raft_batch_bases_are_visible_and_expired_base_retries_preserve_identity() {
     // unarchived delta. Once its whole reference window is archived and local
     // Journal pruning completes, prefix GC can reclaim it without last-use rows.
     runtime.block_on(wait_for_gc(&state));
-    assert!(state
-        .anchor_on(
-            &state.database.begin_read().unwrap(),
-            2,
-            1,
-            StreamKeyV1::from(&identity).digest()
-        )
-        .is_ok());
+    assert!(PersistentStateMachine::anchor_decoded_on(
+        &state.database.read(),
+        2,
+        1,
+        StreamKeyV1::from(&identity).digest()
+    )
+    .is_ok());
     let batch = runtime.block_on(state.journal_batch()).unwrap();
     let command = journal_archive_command(&batch);
     let decision = crate::model::objects::digest(&command);
@@ -278,14 +277,13 @@ fn raft_batch_bases_are_visible_and_expired_base_retries_preserve_identity() {
     );
     runtime.block_on(wait_for_gc(&state));
     assert_eq!(state.journal_local_bytes().unwrap(), 0);
-    assert!(state
-        .anchor_on(
-            &state.database.begin_read().unwrap(),
-            2,
-            1,
-            StreamKeyV1::from(&identity).digest()
-        )
-        .is_err());
+    assert!(PersistentStateMachine::anchor_decoded_on(
+        &state.database.read(),
+        2,
+        1,
+        StreamKeyV1::from(&identity).digest()
+    )
+    .is_err());
 }
 
 #[test]

@@ -193,9 +193,24 @@ impl<'a> ValidatedWalTxn<'a> {
     }
     /// Validate page contents exactly once on admission/apply. All other
     /// consumers use the bound page checksums and immutable encoded blocks.
+    #[cfg(test)]
     pub(crate) fn validate_pages(
         &self,
-        mut base: impl FnMut(u64, u32) -> Result<Vec<u8>, String>,
+        base: impl FnMut(u64, u32) -> Result<Vec<u8>, String>,
+    ) -> Result<(), String> {
+        self.validate_pages_with(base)
+    }
+
+    pub(crate) fn validate_pages_borrowed<'b>(
+        &self,
+        base: impl FnMut(u64, u32) -> Result<&'b [u8], String>,
+    ) -> Result<(), String> {
+        self.validate_pages_with(base)
+    }
+
+    pub fn validate_pages_with<T: AsRef<[u8]>>(
+        &self,
+        mut base: impl FnMut(u64, u32) -> Result<T, String>,
     ) -> Result<(), String> {
         let mut rolling = (self.record.checksum_start[0], self.record.checksum_start[1]);
         let big_endian = self.record.wal_magic & 1 != 0;
@@ -206,7 +221,7 @@ impl<'a> ValidatedWalTxn<'a> {
             } else {
                 Some(base(block.base_seq, frame.page_no)?)
             };
-            let page = block.decode(image.as_deref())?;
+            let page = block.decode(image.as_ref().map(AsRef::as_ref))?;
             wal_checksum_update(&frame.frame_header[..8], big_endian, &mut rolling)?;
             wal_checksum_update(&page, big_endian, &mut rolling)?;
             let expected = (

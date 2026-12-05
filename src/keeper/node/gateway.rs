@@ -10,8 +10,9 @@ use tokio::sync::{oneshot, Notify};
 use crate::keeper::client::{AppendCommitRequest, CommitReceipt, RpcError};
 use crate::model::protocol::StreamKeyV1;
 
-const MAX_BATCH: usize = 16;
-const MAX_IN_FLIGHT: usize = 2;
+const MAX_BATCH: usize = 64;
+const OVERLAP_MIN_BATCH: usize = 4;
+const MAX_IN_FLIGHT: usize = 4;
 
 type CommitResult = Result<CommitReceipt, RpcError>;
 pub(super) type FlushFuture = Pin<Box<dyn Future<Output = Vec<CommitResult>> + Send>>;
@@ -62,7 +63,7 @@ impl CommitGateway {
             });
             let launch = !state.flushing;
             state.flushing = true;
-            (launch, state.queue.len() == MAX_BATCH)
+            (launch, state.queue.len() == OVERLAP_MIN_BATCH)
         };
         if launch {
             let gateway = self.clone();
@@ -87,11 +88,11 @@ impl CommitGateway {
                         return;
                     }
                     let take = state.queue.len().min(MAX_BATCH);
-                    // A lone write starts immediately. Overlap only a full FIFO
-                    // batch of independent streams to preserve per-stream order
-                    // and avoid turning group commits into small proposals.
+                    // A lone write starts immediately. Overlap only a substantial
+                    // FIFO batch of independent streams to preserve per-stream
+                    // order and avoid turning group commits into tiny proposals.
                     if in_flight.is_empty()
-                        || (take == MAX_BATCH
+                        || (take >= OVERLAP_MIN_BATCH
                             && state
                                 .queue
                                 .iter()

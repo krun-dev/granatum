@@ -1,9 +1,6 @@
-//! Atomic command application and persistence.
+//! Atomic command application and in-memory state publication.
 use super::*;
 
-// redb retains bookkeeping for each in-memory commit until the next
-// Immediate commit. Bound the run even with no archival or GC activity.
-const METADATA_COMMIT_INTERVAL: u64 = 128;
 impl PersistentStateMachine {
     pub(super) fn persist_state_and_changes(
         &self,
@@ -31,210 +28,195 @@ impl PersistentStateMachine {
             )),
             _ => None,
         };
-        let _pin = self.database.files.pin();
-        let mut transaction = w!(self.database.begin_write());
-        // Raft has already flushed this entry. The redb image lives only in
-        // memory; recovery uses the separately published snapshot and Raft log.
-        if !changes.commits.is_empty()
-            && state
-                .last_applied_log
-                .is_some_and(|id| !id.index.is_multiple_of(METADATA_COMMIT_INTERVAL))
-        {
-            w!(transaction.set_durability(Durability::None));
+
+        if !changes.commits.is_empty() {
+            crate::support::failpoint::crash("state-before-commit");
         }
-        let mut files = self.database.files.batch();
+
+        // Pre-validate archive extent conflicts before mutating MemStore so a
+        // failure leaves the in-memory store untouched.
+        let mut store = self.database.write();
+        let _meta_timing =
+            crate::support::timing::Timer::start(crate::support::timing::Phase::ApplyMetadata);
         #[cfg(feature = "benchmarks")]
         let ready_at = crate::support::commit_trace::now();
-        if !changes.client_receipts.is_empty() {
-            let mut table = w!(transaction.open_table(CLIENT_RECEIPT_TABLE));
-            for (key, value) in &changes.client_receipts {
-                if let Some(value) = value {
-                    w!(table.insert(key.as_slice(), value.as_slice()));
-                } else {
-                    w!(table.remove(key.as_slice()));
-                }
-            }
-        }
-        let mut event_refs = BTreeMap::new();
-        if !changes.events.is_empty() {
-            let mut journal = w!(transaction.open_table(JOURNAL_TABLE));
-            let mut records = w!(transaction.open_table(REGION_RECORD_TABLE));
-            for (seq, event) in &changes.events {
-                let key = seq.to_be_bytes();
-                let reference = w!(files.append_shared(event.bytes.clone()));
-                event_refs.insert(*seq, reference);
-                if let Some((record_key, offset)) = &event.record {
-                    let shared = w!(w!(FileRef::decode(&reference))
-                        .slice(*offset as u64, (event.bytes.len() - offset) as u64));
-                    w!(records.insert(record_key.as_slice(), shared.as_slice()));
-                }
-                w!(journal.insert(key.as_slice(), reference.as_slice()));
-            }
-        }
-        if !changes.anchors.is_empty() {
-            let mut table = w!(transaction.open_table(PAGE_ANCHOR_TABLE));
-            for (key, change) in &changes.anchors {
-                let event = event_refs.get(&change.seq).expect("published base event");
-                let reference = w!(w!(FileRef::decode(event)).slice(change.offset, change.length));
-                let row = anchors::Anchor {
-                    stream: change.stream,
-                    reference: reference.to_vec(),
-                };
-                let bytes = w!(bincode::serialize(&row));
-                w!(table.insert(key.as_slice(), bytes.as_slice()));
-            }
-        }
-        if !changes.archive_extents.is_empty() {
-            let mut table = w!(transaction.open_table(ARCHIVE_EXTENT_TABLE));
-            for (stream, extent) in &changes.archive_extents {
-                let key = w!(stream_record_key(stream, extent.first_lsn));
-                let bytes = w!(bincode::serialize(extent));
-                if w!(table.get(key.as_slice()))
-                    .is_some_and(|existing| existing.value() != bytes.as_slice())
-                {
-                    return Err(storage_error(
-                        subject.clone(),
-                        ErrorVerb::Write,
-                        "archive extent key reused with different contents",
-                    ));
-                }
-                w!(table.insert(key.as_slice(), bytes.as_slice()));
-            }
-        }
-        if !changes.page_bases.is_empty() {
-            let mut table = w!(transaction.open_table(PAGE_BASE_TABLE));
-            for (stream, lsn, base) in &changes.page_bases {
-                let key = w!(stream_record_key(stream, *lsn));
-                let bytes = w!(bincode::serialize(base));
-                w!(table.insert(key.as_slice(), bytes.as_slice()));
-            }
-        }
-        if !changes.compaction_plans.is_empty() {
-            let mut table = w!(transaction.open_table(COMPACTION_PLAN_TABLE));
-            for (stream, plan) in &changes.compaction_plans {
-                let key = w!(encode_stream_key(stream));
-                if let Some(plan) = plan {
-                    let bytes = w!(bincode::serialize(plan));
-                    w!(table.insert(key.as_slice(), bytes.as_slice()));
-                } else {
-                    w!(table.remove(key.as_slice()));
-                }
-            }
-        }
-        if !changes.heads.is_empty() {
-            let mut heads = w!(transaction.open_table(DB_HEAD_TABLE));
-            for (stream, head) in &changes.heads {
-                let key = w!(encode_stream_key(stream));
-                let value = w!(bincode::serialize(head));
-                w!(heads.insert(key.as_slice(), value.as_slice()));
-            }
-        }
-        if !changes.receipt_floors.is_empty() {
-            let mut floors = w!(transaction.open_table(DB_RECEIPT_FLOOR_TABLE));
-            for (stream, floor) in &changes.receipt_floors {
-                let key = w!(encode_stream_key(stream));
-                w!(floors.insert(key.as_slice(), *floor));
-            }
-        }
-        if !changes.commits.is_empty() {
-            let mut receipts = w!(transaction.open_table(REGION_RECEIPT_TABLE));
-            for ((stream, lsn), effect) in &changes.commits {
-                let key = w!(stream_record_key(stream, *lsn));
-                let value = w!(bincode::serialize(&effect));
-                w!(receipts.insert(key.as_slice(), value.as_slice()));
-            }
-        }
-        // Sealing and receipt-window advancement only publish logical GC
-        // watermarks in the Raft transaction. Physical deletion is performed
-        // later in bounded batches, so apply latency is independent of tail
-        // length and one stream cannot stall the entire Region group.
-        if !changes.gc_history_through.is_empty() {
-            let mut gc = w!(transaction.open_table(DB_HISTORY_GC_TABLE));
-            for (stream, through) in &changes.gc_history_through {
-                let key = w!(encode_stream_key(stream));
-                let current = w!(gc.get(key.as_slice())).map_or(0, |v| v.value());
-                if *through > current {
-                    w!(gc.insert(key.as_slice(), *through));
-                }
-            }
-        }
-        if !changes.gc_receipts_through.is_empty() {
-            let mut gc = w!(transaction.open_table(DB_RECEIPT_GC_TABLE));
-            for (stream, through) in &changes.gc_receipts_through {
-                let key = w!(encode_stream_key(stream));
-                let current = w!(gc.get(key.as_slice())).map_or(0, |value| value.value());
-                if *through > current {
-                    w!(gc.insert(key.as_slice(), *through));
-                }
-            }
-        }
-        {
-            let mut table = w!(transaction.open_table(STATE_TABLE));
-            if let GroupState::Region(region) = &state.group {
-                let watermark = region.journal.archived_seq.to_be_bytes();
-                w!(table.insert(ANCHOR_WATERMARK_KEY, watermark.as_slice()));
-            }
 
-            if !changes.events.is_empty() {
-                let current = {
-                    let value = w!(table.get(JOURNAL_LOCAL_BYTES_KEY)).ok_or_else(|| {
-                        storage_error(
+        if !changes.archive_extents.is_empty() {
+            for (stream, extent) in &changes.archive_extents {
+                if let Some(existing) = store
+                    .archive_extents
+                    .get(stream)
+                    .and_then(|map| map.get(&extent.first_lsn))
+                {
+                    if existing.as_ref() != extent {
+                        return Err(storage_error(
                             subject.clone(),
                             ErrorVerb::Write,
-                            "journal local accounting missing",
-                        )
-                    })?;
-                    w!(decode_journal_counter(value.value()))
-                };
-                let added = changes.events.values().try_fold(0u64, |total, event| {
-                    total.checked_add(event.bytes.len() as u64).ok_or_else(|| {
-                        storage_error(
-                            subject.clone(),
-                            ErrorVerb::Write,
-                            "journal local byte count overflow",
-                        )
-                    })
-                })?;
-                let total = current.checked_add(added).ok_or_else(|| {
+                            "archive extent key reused with different contents",
+                        ));
+                    }
+                }
+            }
+        }
+
+        let added_journal_bytes = if !changes.events.is_empty() {
+            let added = changes.events.values().try_fold(0u64, |total, event| {
+                total.checked_add(event.bytes.len() as u64).ok_or_else(|| {
                     storage_error(
                         subject.clone(),
                         ErrorVerb::Write,
                         "journal local byte count overflow",
                     )
-                })?;
-                w!(table.insert(JOURNAL_LOCAL_BYTES_KEY, total.to_be_bytes().as_slice()));
+                })
+            })?;
+            Some(
+                store
+                    .journal_local_bytes
+                    .checked_add(added)
+                    .ok_or_else(|| {
+                        storage_error(
+                            subject.clone(),
+                            ErrorVerb::Write,
+                            "journal local byte count overflow",
+                        )
+                    })?,
+            )
+        } else {
+            None
+        };
+
+        if !changes.client_receipts.is_empty() {
+            for (key, value) in &changes.client_receipts {
+                if let Some(value) = value {
+                    store.client_receipts.insert(key.clone(), value.clone());
+                } else {
+                    store.client_receipts.remove(key);
+                }
             }
-            if let Some(through) = changes.gc_journal_through {
-                let previous = w!(table.get(JOURNAL_GC_KEY))
-                    .map(|value| decode_journal_counter(value.value()))
-                    .transpose()
-                    .map_err(|e| storage_error(subject.clone(), ErrorVerb::Write, e))?
-                    .unwrap_or(0);
-                w!(table.insert(
-                    JOURNAL_GC_KEY,
-                    through.max(previous).to_be_bytes().as_slice()
+        }
+        if !changes.events.is_empty() {
+            for (&seq, event) in &changes.events {
+                if let Some((stream, lsn, offset)) = &event.record {
+                    let slice = w!(RecordSlice::new(
+                        Arc::clone(&event.bytes),
+                        *offset,
+                        event.bytes.len() - *offset,
+                    ));
+                    store
+                        .records
+                        .entry(stream.clone())
+                        .or_default()
+                        .insert(*lsn, slice);
+                }
+                store.journal.insert(
+                    seq,
+                    EventBlob {
+                        bytes: Arc::clone(&event.bytes),
+                        record: event.record.clone(),
+                    },
+                );
+            }
+        }
+        if !changes.anchors.is_empty() {
+            for (&k, change) in &changes.anchors {
+                let event = changes
+                    .events
+                    .get(&change.seq)
+                    .expect("published base event");
+                let anchor = w!(AnchorValue::new(
+                    change.stream,
+                    Arc::clone(&event.bytes),
+                    change.offset,
+                    change.length,
                 ));
-            }
-            if changes.clear_archive_projection {
-                w!(table.remove(ARCHIVE_PROJECTION_KEY));
-            }
-            if let Some(projection) = &changes.archive_projection {
-                let bytes = w!(bincode::serialize(projection));
-                let reference = w!(files.append(&bytes));
-                w!(table.insert(ARCHIVE_PROJECTION_KEY, reference.as_slice()));
+                store.anchors.insert(k, anchor);
             }
         }
-        drop(files);
+        if !changes.archive_extents.is_empty() {
+            for (stream, extent) in &changes.archive_extents {
+                store
+                    .archive_extents
+                    .entry(stream.clone())
+                    .or_default()
+                    .insert(extent.first_lsn, Arc::new(extent.clone()));
+            }
+        }
+        if !changes.page_bases.is_empty() {
+            for (stream, lsn, base) in &changes.page_bases {
+                store
+                    .page_bases
+                    .entry(stream.clone())
+                    .or_default()
+                    .insert(*lsn, Arc::clone(base));
+            }
+        }
+        if !changes.compaction_plans.is_empty() {
+            for (stream, plan) in &changes.compaction_plans {
+                if let Some(plan) = plan {
+                    store.compaction_plans.insert(stream.clone(), plan.clone());
+                } else {
+                    store.compaction_plans.remove(stream);
+                }
+            }
+        }
+        if !changes.heads.is_empty() {
+            for (stream, head) in &changes.heads {
+                store.heads.insert(stream.clone(), head.clone());
+            }
+        }
         if !changes.commits.is_empty() {
-            crate::support::failpoint::crash("state-before-commit");
+            for ((stream, lsn), effect) in &changes.commits {
+                store
+                    .receipts
+                    .entry(stream.clone())
+                    .or_default()
+                    .insert(*lsn, effect.clone());
+            }
         }
+        if !changes.receipt_floors.is_empty() {
+            for (stream, &floor) in &changes.receipt_floors {
+                store.receipt_floors.insert(stream.clone(), floor);
+                // Prune expired receipts inline in O(log N) to keep memory strictly
+                // bounded with zero background GC write-lock contention.
+                if let Some(map) = store.receipts.get_mut(stream) {
+                    while let Some(first) = map.first_key_value().map(|(&k, _)| k) {
+                        if first <= floor {
+                            map.pop_first();
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if !changes.gc_history_through.is_empty() {
+            for (stream, &through) in &changes.gc_history_through {
+                let entry = store.gc_history_through.entry(stream.clone()).or_insert(0);
+                if through > *entry {
+                    *entry = through;
+                }
+            }
+        }
+        if let GroupState::Region(region) = &state.group {
+            store.anchor_watermark = region.journal.archived_seq;
+        }
+        if let Some(total) = added_journal_bytes {
+            store.journal_local_bytes = total;
+        }
+        if let Some(through) = changes.gc_journal_through {
+            let previous = store.journal_gc_through.unwrap_or(0);
+            store.journal_gc_through = Some(through.max(previous));
+        }
+        if changes.clear_archive_projection {
+            store.archive_projection = None;
+        }
+        if let Some(projection) = &changes.archive_projection {
+            store.archive_projection = Some(Arc::clone(projection));
+        }
+
         #[cfg(feature = "benchmarks")]
         let commit_at = crate::support::commit_trace::now();
-        {
-            let _metadata =
-                crate::support::timing::Timer::start(crate::support::timing::Phase::ApplyMetadata);
-            w!(transaction.commit());
-        }
+        drop(store);
         #[cfg(feature = "benchmarks")]
         if let (Some((region, indexes, start)), Some(ready), Some(commit), Some(end)) = (
             trace,
@@ -254,101 +236,23 @@ impl PersistentStateMachine {
         Ok(())
     }
 
-    pub(super) fn load_head_for_apply(
-        &self,
-        stream: &StreamKeyV1,
-        log_id: LogId,
-    ) -> Result<Option<ShardStateV1>, StorageError<RaftTypeConfig>> {
-        let subject = ErrorSubject::Apply(log_id);
-        let key = encode_stream_key(stream)
-            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?;
-        let transaction = self
-            .database
-            .begin_read()
-            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?;
-        let table = transaction
-            .open_table(DB_HEAD_TABLE)
-            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?;
-        let value = table
-            .get(key.as_slice())
-            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?;
-        let Some(value) = value else {
-            return Ok(None);
-        };
-        let head: ShardStateV1 = bincode::deserialize(value.value())
-            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?;
-        head.validate()
-            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?;
-        if StreamKeyV1::from(&head.identity) != *stream {
-            return Err(storage_error(
-                subject,
-                ErrorVerb::Read,
-                "database head key disagrees with encoded identity",
-            ));
-        }
-        Ok(Some(head))
-    }
-
-    pub(super) fn load_receipt_floor_for_apply(
-        &self,
-        stream: &StreamKeyV1,
-        log_id: LogId,
-    ) -> Result<u64, StorageError<RaftTypeConfig>> {
-        let subject = ErrorSubject::Apply(log_id);
-        let key = encode_stream_key(stream)
-            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?;
-        let transaction = self
-            .database
-            .begin_read()
-            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?;
-        let table = transaction
-            .open_table(DB_RECEIPT_FLOOR_TABLE)
-            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?;
-        Ok(table
-            .get(key.as_slice())
-            .map_err(|error| storage_error(subject, ErrorVerb::Read, error))?
-            .map_or(0, |value| value.value()))
-    }
-
-    pub(super) fn receipt_at(
-        transaction: &redb::ReadTransaction,
-        stream: &StreamKeyV1,
-        commit_lsn: u64,
-    ) -> Result<Option<CommitReceipt>, String> {
-        let key = stream_record_key(stream, commit_lsn)?;
-        let table = transaction
-            .open_table(REGION_RECEIPT_TABLE)
-            .map_err(|e| e.to_string())?;
-        let Some(value) = table.get(key.as_slice()).map_err(|e| e.to_string())? else {
-            return Ok(None);
-        };
-        let receipt: CommitReceipt =
-            bincode::deserialize(value.value()).map_err(|e| format!("decode receipt: {e}"))?;
-        if receipt.commit_lsn != commit_lsn {
-            return Err("receipt LSN disagrees with its key".into());
-        }
-        Ok(Some(receipt))
-    }
-
     pub(super) fn current_head_for_apply(
         &self,
+        store: &MemStore,
         changes: &StateChanges,
         stream: &StreamKeyV1,
-        log_id: LogId,
     ) -> ApplyResult<ShardStateV1> {
         changes
             .heads
             .get(stream)
+            .or_else(|| store.heads.get(stream))
             .cloned()
-            .map_or_else(
-                || self.load_head_for_apply(stream, log_id),
-                |head| Ok(Some(head)),
-            )?
             .ok_or(ApplyFailure::Business(RpcError::StreamNotFound))
     }
 
     pub(super) fn apply_region_commit(
         &self,
+        store: &MemStore,
         region: &mut RegionState,
         request: AppendCommitRequest,
         log_id: LogId,
@@ -359,25 +263,20 @@ impl PersistentStateMachine {
         let validated = request.validated_command().map_err(RpcError::Protocol)?;
         let record = validated.record();
         let stream = Self::validate_region_identity(region, &record.identity)?;
-        let mut head = self.current_head_for_apply(changes, &stream, log_id)?;
+        let mut head = self.current_head_for_apply(store, changes, &stream)?;
         validate_stream_placement(&head, &record.identity)?;
-        // The WAL validator binds the request ID to this stream and LSN.
-        // Read receipts only for already-applied positions and check the ID:
-        // a different writer or WAL session can have proposed the same LSN.
         if request.commit_lsn <= head.commit_lsn {
             let key = (stream.clone(), request.commit_lsn);
-            let receipt = match changes.commits.get(&key) {
-                Some(receipt) => Some(receipt.clone()),
-                None => {
-                    let subject = ErrorSubject::Apply(log_id);
-                    let transaction = self
-                        .database
-                        .begin_read()
-                        .map_err(|e| storage_error(subject.clone(), ErrorVerb::Read, e))?;
-                    Self::receipt_at(&transaction, &stream, request.commit_lsn)
-                        .map_err(|e| storage_error(subject, ErrorVerb::Read, e))?
-                }
-            };
+            let receipt = changes
+                .commits
+                .get(&key)
+                .or_else(|| {
+                    store
+                        .receipts
+                        .get(&stream)
+                        .and_then(|m| m.get(&request.commit_lsn))
+                })
+                .cloned();
             if let Some(receipt) =
                 receipt.filter(|receipt| receipt.request_id == request.request_id)
             {
@@ -396,6 +295,7 @@ impl PersistentStateMachine {
         }
         if let Some(token) = &record.client_request {
             self.check_client_request(
+                store,
                 region,
                 changes,
                 &stream,
@@ -410,7 +310,7 @@ impl PersistentStateMachine {
             .region_seq
             .checked_add(1)
             .ok_or_else(|| RpcError::Protocol("Region sequence overflow".into()))?;
-        self.validate_commit_pages(&validated, seq, changes)?;
+        self.validate_commit_pages(store, &validated, seq, changes)?;
         head.apply_validated_commit(&validated)
             .map_err(RpcError::Rejected)?;
         let receipt = CommitReceipt {
@@ -422,10 +322,12 @@ impl PersistentStateMachine {
             leader_id: log_id.leader_id.node_id,
             term: log_id.leader_id.term.max(1),
         };
-        let old_floor = match changes.receipt_floors.get(&stream) {
-            Some(floor) => *floor,
-            None => self.load_receipt_floor_for_apply(&stream, log_id)?,
-        };
+        let old_floor = changes
+            .receipt_floors
+            .get(&stream)
+            .or_else(|| store.receipt_floors.get(&stream))
+            .copied()
+            .unwrap_or(0);
         let new_floor = request.commit_lsn.saturating_sub(RECEIPT_RETENTION_LSNS);
         append_journal_commit(region, changes, &validated, &stream)?;
         Self::stage_commit_anchors(&validated, seq, changes)?;
@@ -454,14 +356,14 @@ impl PersistentStateMachine {
             .commits
             .insert((stream.clone(), request.commit_lsn), receipt.clone());
         if new_floor > old_floor {
-            changes.receipt_floors.insert(stream.clone(), new_floor);
-            changes.gc_receipts_through.insert(stream, new_floor);
+            changes.receipt_floors.insert(stream, new_floor);
         }
         Ok(receipt)
     }
 
     pub(super) fn apply_request(
         &self,
+        store: &MemStore,
         state: &mut PersistentState,
         request: RaftAppRequest,
         log_id: LogId,
@@ -483,15 +385,16 @@ impl PersistentStateMachine {
                     error,
                 },
             ) => RaftAppResponse::ClientRequest(finish_apply_result(
-                self.complete_client_request(region, changes, &identity, token, now, error, log_id),
+                self.complete_client_request(store, region, changes, &identity, token, now, error),
             )?),
             (GroupState::Region(region), RaftAppRequest::ExpireRequests { identity, cutoff }) => {
                 RaftAppResponse::ClientRequest(finish_apply_result(
-                    self.expire_client_requests(region, changes, &identity, cutoff),
+                    self.expire_client_requests(store, region, changes, &identity, cutoff),
                 )?)
             }
             (GroupState::Region(region), RaftAppRequest::DecideArchive { commit_bytes }) => {
-                let result = self.decide_archive_for_apply(region, changes, log_id, commit_bytes);
+                let result =
+                    self.decide_archive_for_apply(store, region, changes, log_id, commit_bytes);
                 RaftAppResponse::ArchiveDecision(finish_apply_result(result)?)
             }
             (
@@ -499,7 +402,7 @@ impl PersistentStateMachine {
                 RaftAppRequest::ConfirmArchiveCommit { decision_digest },
             ) => {
                 let result =
-                    self.confirm_archive_for_apply(region, changes, log_id, decision_digest);
+                    self.confirm_archive_for_apply(store, region, changes, log_id, decision_digest);
                 RaftAppResponse::ArchiveConfirmed(finish_apply_result(result)?)
             }
             (
@@ -596,11 +499,9 @@ impl PersistentStateMachine {
             (GroupState::Region(region), RaftAppRequest::AdvanceGc { identity, floor }) => {
                 let result = (|| -> ApplyResult<()> {
                     let stream = Self::validate_region_identity(region, &identity)?;
-                    let mut head = self.current_head_for_apply(changes, &stream, log_id)?;
+                    let mut head = self.current_head_for_apply(store, changes, &stream)?;
                     validate_stream_placement(&head, &identity)?;
                     let advances = floor > head.retention.gc_floor;
-                    // Lower/equal client requests are idempotent; journal events
-                    // describe only advances and replay remains monotonic.
                     head.advance_gc(floor.max(head.retention.gc_floor))
                         .map_err(RpcError::Rejected)?;
                     if advances {
@@ -632,7 +533,7 @@ impl PersistentStateMachine {
             ) => {
                 let result = (|| -> ApplyResult<()> {
                     let stream = Self::validate_region_identity(region, &identity)?;
-                    let mut head = self.current_head_for_apply(changes, &stream, log_id)?;
+                    let mut head = self.current_head_for_apply(store, changes, &stream)?;
                     validate_stream_placement(&head, &identity)?;
                     if floor.is_some() && owner != [0; 32] && head.writer_owner != owner {
                         return Err(RpcError::Fenced {
@@ -669,16 +570,13 @@ impl PersistentStateMachine {
             ) => {
                 let result = (|| -> ApplyResult<u64> {
                     let stream = Self::validate_region_identity(region, &identity)?;
-                    let mut head = self.current_head_for_apply(changes, &stream, log_id)?;
+                    let mut head = self.current_head_for_apply(store, changes, &stream)?;
                     validate_stream_placement(&head, &identity)?;
                     let changed = head.writer_owner != owner;
                     let epoch = head
                         .change_writer(expected_epoch, owner)
                         .map_err(RpcError::Rejected)?;
                     if changed {
-                        // A persisted plan binds the old writer epoch. A
-                        // takeover must allow the new owner to plan again;
-                        // any in-flight old InstallBase remains fenced.
                         changes.compaction_plans.insert(stream.clone(), None);
                         append_journal_event(
                             region,
@@ -699,21 +597,21 @@ impl PersistentStateMachine {
             }
             (GroupState::Region(region), RaftAppRequest::Commit { request }) => {
                 RaftAppResponse::Commit(finish_apply_result(
-                    self.apply_region_commit(region, request, log_id, changes),
+                    self.apply_region_commit(store, region, request, log_id, changes),
                 )?)
             }
             (GroupState::Region(region), RaftAppRequest::CommitBatch { requests }) => {
                 let mut receipts = Vec::with_capacity(requests.len());
                 for request in requests {
                     receipts.push(finish_apply_result(
-                        self.apply_region_commit(region, request, log_id, changes),
+                        self.apply_region_commit(store, region, request, log_id, changes),
                     )?);
                 }
                 RaftAppResponse::CommitBatch(receipts)
             }
             (GroupState::Region(region), RaftAppRequest::PlanCompaction { plan }) => {
                 RaftAppResponse::Compaction(finish_apply_result(
-                    self.plan_for_apply(region, changes, log_id, plan),
+                    self.plan_for_apply(store, region, changes, plan),
                 )?)
             }
             (
@@ -723,9 +621,9 @@ impl PersistentStateMachine {
                     manifest_bytes,
                 },
             ) => RaftAppResponse::Compaction(finish_apply_result(self.install_for_apply(
+                store,
                 region,
                 changes,
-                log_id,
                 request,
                 manifest_bytes,
             ))?),
@@ -743,7 +641,7 @@ impl PersistentStateMachine {
                         return Err(RpcError::Protocol("WAL session head is empty".into()).into());
                     }
                     let stream = Self::validate_region_identity(region, &identity)?;
-                    let mut head = self.current_head_for_apply(changes, &stream, log_id)?;
+                    let mut head = self.current_head_for_apply(store, changes, &stream)?;
                     validate_stream_placement(&head, &identity)?;
                     if expected_writer_epoch != head.writer_epoch {
                         return Err(RpcError::Fenced {
@@ -781,11 +679,14 @@ impl PersistentStateMachine {
             ) => {
                 let result = (|| -> ApplyResult<[u8; 32]> {
                     let stream = Self::validate_region_identity(region, &identity)?;
-                    let mut head = match changes.heads.get(&stream).cloned() {
+                    let mut head = match changes
+                        .heads
+                        .get(&stream)
+                        .or_else(|| store.heads.get(&stream))
+                        .cloned()
+                    {
                         Some(head) => head,
-                        None => self.load_head_for_apply(&stream, log_id)?.unwrap_or(
-                            ShardStateV1::new(identity.clone()).map_err(RpcError::Protocol)?,
-                        ),
+                        None => ShardStateV1::new(identity.clone()).map_err(RpcError::Protocol)?,
                     };
                     validate_stream_placement(&head, &identity)?;
                     let new_stream = head.base_manifest_digest == [0; 32];

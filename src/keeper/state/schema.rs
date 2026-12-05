@@ -1,31 +1,6 @@
-//! Persisted table identities, format limits and ordered stream keys.
+//! Persisted format limits and ordered stream keys.
 use super::*;
-pub(super) const PAGE_ANCHOR_TABLE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("page_anchors_v22");
-pub(super) const STATE_TABLE: TableDefinition<&str, &[u8]> =
-    TableDefinition::new("raft_state_machine_v20");
-pub(super) const REGION_RECORD_TABLE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("region_records_v20");
-pub(super) const REGION_RECEIPT_TABLE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("region_receipts_v20");
-pub(super) const DB_HEAD_TABLE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("db_heads_v20");
-pub(super) const DB_RECEIPT_FLOOR_TABLE: TableDefinition<&[u8], u64> =
-    TableDefinition::new("db_receipt_floor_v20");
-pub(super) const DB_RECEIPT_GC_TABLE: TableDefinition<&[u8], u64> =
-    TableDefinition::new("db_receipt_gc_v20");
-pub(super) const JOURNAL_TABLE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("region_journal_v20");
-pub(super) const ARCHIVE_EXTENT_TABLE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("archive_extents_v20");
-pub(super) const PAGE_BASE_TABLE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("page_bases_v20");
-pub(super) const COMPACTION_PLAN_TABLE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("compaction_plans_v20");
-pub(super) const ANCHOR_WATERMARK_KEY: &str = "page_anchor_watermark";
-pub(super) const ARCHIVE_PROJECTION_KEY: &str = "pending_archive_projection";
-pub(super) const JOURNAL_GC_KEY: &str = "journal_gc_through";
-pub(super) const JOURNAL_LOCAL_BYTES_KEY: &str = "journal_local_bytes";
+
 pub(super) const STATE_MACHINE_SNAPSHOT_MAGIC: [u8; 8] = *b"GRSM0022";
 pub(super) const SNAPSHOT_DATA_MAGIC: [u8; 8] = *b"GRSD0022";
 pub(super) const SNAPSHOT_DATA_HEADER_BYTES: usize = 8 + 4 + 8 + 32 + 16;
@@ -105,27 +80,12 @@ pub(super) fn stream_request_key(
     Ok(key)
 }
 
-pub(super) fn record_key_lsn(stream: &StreamKeyV1, key: &[u8]) -> Result<u64, String> {
-    let prefix = encode_stream_key(stream)?;
-    if key.len() != prefix.len() + 8 || !key.starts_with(&prefix) {
+pub(super) fn decode_stream_record_key(key: &[u8]) -> Result<(StreamKeyV1, u64), String> {
+    if key.len() < 8 {
         return Err("invalid Region record key".to_string());
     }
-    Ok(u64::from_be_bytes(key[prefix.len()..].try_into().unwrap()))
+    let (prefix, tail) = key.split_at(key.len() - 8);
+    let stream = decode_stream_key(prefix)?;
+    let lsn = u64::from_be_bytes(tail.try_into().unwrap());
+    Ok((stream, lsn))
 }
-
-pub(super) fn stream_key_range(
-    stream: &StreamKeyV1,
-    first: u64,
-    last: u64,
-) -> Result<(Vec<u8>, Vec<u8>), String> {
-    Ok((
-        stream_record_key(stream, first)?,
-        stream_record_key(stream, last)?,
-    ))
-}
-
-pub(super) const CLIENT_RECEIPT_TABLE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("client_receipts_v20");
-
-pub(super) const DB_HISTORY_GC_TABLE: TableDefinition<&[u8], u64> =
-    TableDefinition::new("db_history_gc_v20");

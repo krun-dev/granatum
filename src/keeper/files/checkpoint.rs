@@ -159,7 +159,7 @@ impl Checkpoint {
         if published.index.is_some_and(|old| old > index) {
             return Ok(false);
         }
-        let mut new_parts = false;
+        let mut new_files = Vec::new();
         for (part, bytes) in parts.iter().zip(chunks) {
             if published.parts.contains(part) {
                 timing::bytes(Phase::CheckpointReuse, bytes.len());
@@ -176,20 +176,20 @@ impl Checkpoint {
                     file.write_all(bytes).map_err(|e| e.to_string())?;
                     timing::bytes(Phase::CheckpointPublish, bytes.len());
                     crate::support::failpoint::crash("checkpoint-part-before-sync");
-                    file.sync_all().map_err(|e| e.to_string())?;
+                    new_files.push(file);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                     // A failed earlier publication may have left an orphan.
                     self.read_part(part)?;
-                    File::open(path)
-                        .and_then(|f| f.sync_all())
-                        .map_err(|e| e.to_string())?;
+                    new_files.push(File::open(path).map_err(|e| e.to_string())?);
                 }
                 Err(e) => return Err(e.to_string()),
             }
-            new_parts = true;
         }
-        if new_parts {
+        if !new_files.is_empty() {
+            for file in &new_files {
+                file.sync_data().map_err(|e| e.to_string())?;
+            }
             File::open(&self.root)
                 .and_then(|f| f.sync_all())
                 .map_err(|e| e.to_string())?;

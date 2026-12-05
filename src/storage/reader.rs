@@ -10,8 +10,8 @@ use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-const INDEX_CACHE_BYTES: usize = 8 * 1024 * 1024;
-const INDEX_CACHE_ENTRIES: usize = 128;
+const INDEX_CACHE_BYTES: usize = 32 * 1024 * 1024;
+const INDEX_CACHE_ENTRIES: usize = 4096;
 
 pub trait ExtentCursor: Send {
     fn next_batch(&mut self) -> Result<Vec<ArchiveExtent>, String>;
@@ -123,6 +123,16 @@ pub struct ArchiveReader {
     skips: Arc<AtomicU64>,
 }
 
+impl Drop for ArchiveReader {
+    fn drop(&mut self) {
+        if self.prefetch.is_none() {
+            if let Some(disk) = &self.journal_disk {
+                disk.wait_for_download();
+            }
+        }
+    }
+}
+
 impl ArchiveReader {
     pub(crate) fn uses_store(&self, store: &Arc<dyn ObjectStore>) -> bool {
         Arc::ptr_eq(&self.store, store)
@@ -135,8 +145,7 @@ impl ArchiveReader {
         capacity: u64,
     ) -> Result<Self, String> {
         let mut reader = Self::new(store.clone());
-        let bases = Arc::try_unwrap(reader.bases)
-            .map_err(|_| "archive reader bases are shared".to_string())?
+        let bases = crate::storage::base_reader::BaseReader::new(store)
             .with_disk_cache(root, namespace, capacity)?;
         reader.bases = Arc::new(bases);
         Ok(reader)
@@ -245,8 +254,12 @@ impl ArchiveReader {
             journal_cache_resident_bytes: journal.resident_bytes,
             base_cache_hits: base_hits,
             base_range_requests: base_requests,
-            range_requests: self.ranges.requests.load(Ordering::Relaxed) + base_requests,
-            range_bytes: self.ranges.bytes.load(Ordering::Relaxed) + base_bytes,
+            range_requests: self.ranges.requests.load(Ordering::Relaxed)
+                + base_requests
+                + journal.downloads,
+            range_bytes: self.ranges.bytes.load(Ordering::Relaxed)
+                + base_bytes
+                + journal.download_bytes,
             index_cache_hits: self.hits.load(Ordering::Relaxed),
             summary_skips: self.skips.load(Ordering::Relaxed),
         }

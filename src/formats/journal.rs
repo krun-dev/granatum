@@ -962,9 +962,6 @@ impl StreamPageIndex {
             page_size,
             transactions,
         };
-        if result.encode()? != bytes {
-            return Err("non-canonical stream page index".into());
-        }
         if result.page_summary() != extent.pages
             || result.transactions.last().unwrap().db_size != extent.logical_page_count
         {
@@ -1351,9 +1348,14 @@ fn read_index_anchors(
     }
     let mut anchors = BTreeMap::new();
     let mut total = 0;
+    let mut previous: Option<(u64, u32)> = None;
     for _ in 0..count {
         let seq = r.u64()?;
         let page = r.u32()?;
+        if previous.is_some_and(|prev| (seq, page) <= prev) {
+            return Err("non-canonical stream page index".into());
+        }
+        previous = Some((seq, page));
         let bytes = r.blob(
             crate::model::page_codec::MAX_PAGE_BYTES + crate::model::page_codec::HEADER_BYTES,
         )?;

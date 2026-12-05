@@ -4,7 +4,9 @@ use crate::runtime::engine::Runtime;
 use crate::sqlite::ffi;
 use crate::sqlite::vfs::RegisteredVfs;
 use pragmas::{storage_pragma_authorizer, AuthorizationState};
-pub(crate) use requests::{starts_with_dml, QueryResult, ResultBudget};
+pub(crate) use requests::{starts_with_dml, Column, QueryResult, ResultBudget};
+use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
@@ -194,6 +196,7 @@ pub struct Database {
     progress: Box<ProgressState>,
     authorization: Box<AuthorizationState>,
     limits_enabled: bool,
+    d1_stmt_cache: RefCell<VecDeque<(String, *mut ffi::sqlite3_stmt)>>,
 }
 
 fn sqlite_message(db: *mut ffi::sqlite3, rc: c_int) -> String {
@@ -484,6 +487,7 @@ impl Database {
             }),
             authorization: Box::new(AuthorizationState::new(raw)),
             limits_enabled: false,
+            d1_stmt_cache: RefCell::new(VecDeque::new()),
         };
         check(
             raw,
@@ -935,6 +939,11 @@ impl Database {
 impl Drop for Database {
     fn drop(&mut self) {
         if !self.raw.is_null() {
+            for (_, stmt) in self.d1_stmt_cache.get_mut().drain(..) {
+                unsafe {
+                    ffi::sqlite3_finalize(stmt);
+                }
+            }
             self.progress.clear();
             unsafe {
                 ffi::sqlite3_progress_handler(self.raw, 0, None, ptr::null_mut());

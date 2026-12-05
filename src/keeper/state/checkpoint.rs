@@ -2,7 +2,10 @@
 //! recovery shares unchanged immutable Journal parts across successive cuts.
 use super::*;
 const JOURNAL_PART_TARGET: usize = 4 * 1024 * 1024;
+#[cfg(test)]
 const JOURNAL_PART_ROWS: u64 = 256;
+#[cfg(not(test))]
+const JOURNAL_PART_ROWS: u64 = 4096;
 impl PersistentStateMachine {
     pub(super) fn persist_snapshot(
         &self,

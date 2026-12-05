@@ -19,7 +19,7 @@ impl PersistentStateMachine {
         initial_group: Option<GroupState>,
         recovered: Option<&crate::formats::recovery::RecoveryState>,
     ) -> Result<Self, String> {
-        // The KV and payload arena always start empty. The checkpoint is the
+        // The in-memory tables always start empty. The checkpoint is the
         // only durable state-machine image; Raft replays its committed suffix.
         let stored = read_snapshot(&database)?;
         let (mut state, snapshot, restored) = match (stored, initial_group) {
@@ -47,78 +47,35 @@ impl PersistentStateMachine {
                 (payload.state.clone(), Some(snapshot), Some(payload))
             }
         };
-        let transaction = database.begin_write().map_err(|e| e.to_string())?;
-        transaction
-            .open_table(CLIENT_RECEIPT_TABLE)
-            .map_err(|e| e.to_string())?;
-        transaction
-            .open_table(PAGE_ANCHOR_TABLE)
-            .map_err(|e| e.to_string())?;
         let initial_heads = match &mut state.group {
             GroupState::Region(region) => std::mem::take(&mut region.streams),
             GroupState::Meta { .. } => BTreeMap::new(),
         };
-        transaction
-            .open_table(PAGE_BASE_TABLE)
-            .map_err(|e| e.to_string())?;
-        transaction
-            .open_table(COMPACTION_PLAN_TABLE)
-            .map_err(|e| e.to_string())?;
-        transaction
-            .open_table(JOURNAL_TABLE)
-            .map_err(|error| format!("open Region journal table: {error}"))?;
-        transaction
-            .open_table(REGION_RECORD_TABLE)
-            .map_err(|error| format!("open Region record table: {error}"))?;
-        transaction
-            .open_table(REGION_RECEIPT_TABLE)
-            .map_err(|error| format!("open Region receipt table: {error}"))?;
-        {
-            let mut heads = transaction
-                .open_table(DB_HEAD_TABLE)
-                .map_err(|error| format!("open database head table: {error}"))?;
-            for (stream, head) in initial_heads {
-                let key = encode_stream_key(&stream)?;
-                let value = bincode::serialize(&head)
-                    .map_err(|error| format!("encode initial database head: {error}"))?;
-                heads
-                    .insert(key.as_slice(), value.as_slice())
-                    .map_err(|error| format!("write initial database head: {error}"))?;
-            }
-        }
-        transaction
-            .open_table(ARCHIVE_EXTENT_TABLE)
-            .map_err(|e| e.to_string())?;
-        transaction
-            .open_table(DB_RECEIPT_FLOOR_TABLE)
-            .map_err(|error| format!("open receipt floor table: {error}"))?;
-        transaction
-            .open_table(DB_HISTORY_GC_TABLE)
-            .map_err(|e| e.to_string())?;
-        transaction
-            .open_table(DB_RECEIPT_GC_TABLE)
-            .map_err(|error| format!("open receipt GC table: {error}"))?;
         if let Some(stored) = &snapshot {
             validate_stored_snapshot_against_state(stored, &state)?;
         }
-        if let Some(recovered) = recovered {
-            Self::seed_recovery_tables(&transaction, recovered)?;
-        }
         {
-            let mut table = transaction
-                .open_table(STATE_TABLE)
-                .map_err(|error| format!("open Raft state table: {error}"))?;
-            table
-                .insert(JOURNAL_LOCAL_BYTES_KEY, 0u64.to_be_bytes().as_slice())
-                .map_err(|e| e.to_string())?;
+            let mut store = database.write();
+            store.clear();
+            for (stream, head) in initial_heads {
+                store.heads.insert(stream, head);
+            }
+            if let Some(recovered) = recovered {
+                Self::seed_recovery_tables(&mut store, recovered)?;
+            }
+            if let GroupState::Region(region) = &state.group {
+                store.anchor_watermark = region.journal.archived_seq;
+            }
         }
-        transaction
-            .commit()
-            .map_err(|error| format!("commit Raft state initialization: {error}"))?;
         let validation_state = state.clone();
+        let initial_unarchived = match &state.group {
+            GroupState::Region(region) => region.journal.unarchived_bytes,
+            GroupState::Meta { .. } => 0,
+        };
         let mut machine = Self {
             database,
             state: Arc::new(RwLock::new(state)),
+            unarchived_bytes: Arc::new(AtomicU64::new(initial_unarchived)),
             current_snapshot: Arc::new(RwLock::new(snapshot.as_ref().map(|s| s.meta.clone()))),
             snapshot_index: Arc::new(AtomicU64::new(0)),
             staged_archive: Arc::default(),
@@ -133,9 +90,9 @@ impl PersistentStateMachine {
         } else {
             // Publish a complete bootstrap baseline before Raft can accept any
             // entries. This also covers S3 recovery imports with no Raft prefix.
-            let tx = machine.database.begin_read().map_err(|e| e.to_string())?;
+            let mem_snapshot = machine.database.read().clone();
             let mut payload = machine
-                .snapshot_payload(&validation_state, &tx)
+                .snapshot_payload(&validation_state, &mem_snapshot, true)
                 .map_err(|e| e.to_string())?;
             let meta = SnapshotMeta {
                 last_log_id: validation_state.last_applied_log,
@@ -146,26 +103,20 @@ impl PersistentStateMachine {
                 .map_err(|e| e.to_string())?;
             machine.current_snapshot = Arc::new(RwLock::new(Some(meta)));
         }
-        machine.database.register_gc(&machine.gc);
         machine.validate_opened_state(&validation_state)?;
-        let has_pending_gc = machine
-            .next_gc_marker(DB_HISTORY_GC_TABLE)
-            .map_err(|e| e.to_string())?
-            .is_some()
-            || Self::journal_gc_pending_on(&machine.database).map_err(|error| error.to_string())?
-            || machine
-                .next_gc_marker(DB_RECEIPT_GC_TABLE)
-                .map_err(|error| format!("read pending receipt GC: {error}"))?
-                .is_some();
-        if has_pending_gc || machine.database.files.dirty_for_gc() {
+        let has_pending_gc = {
+            let store = machine.database.read();
+            !store.gc_history_through.is_empty()
+                || store.journal_gc_through.is_some()
+                || !store.gc_receipts_through.is_empty()
+        };
+        if has_pending_gc {
             machine.schedule_gc();
         }
         Ok(machine)
     }
 
-    /// Startup validation is O(number of streams), not O(retained WAL). Full
-    /// record/receipt validation is performed when snapshots are built or
-    /// installed and can also be exposed as an offline scrub.
+    /// Startup validation is O(number of streams), not O(retained WAL).
     pub(super) fn validate_opened_state(&self, state: &PersistentState) -> Result<(), String> {
         if let GroupState::Meta {
             cluster_map,
@@ -175,51 +126,24 @@ impl PersistentStateMachine {
             validate_region_registry(cluster_map.as_ref(), regions)?;
         }
 
-        let transaction = self
-            .database
-            .begin_read()
-            .map_err(|error| format!("begin state validation: {error}"))?;
-        {
-            let table = transaction
-                .open_table(STATE_TABLE)
-                .map_err(|e| e.to_string())?;
-            let local = table
-                .get(JOURNAL_LOCAL_BYTES_KEY)
-                .map_err(|e| e.to_string())?
-                .ok_or("required journal local accounting is missing")?;
-            let local = decode_journal_counter(local.value())?;
-            let through = table
-                .get(JOURNAL_GC_KEY)
-                .map_err(|e| e.to_string())?
-                .map(|value| decode_journal_counter(value.value()))
-                .transpose()?;
-            match &state.group {
-                GroupState::Region(region)
-                    if region.journal.unarchived_bytes <= journal::MAX_UNARCHIVED_JOURNAL_BYTES
-                        && through
-                            .is_none_or(|cut| cut > 0 && cut <= region.journal.archived_seq) => {}
-                GroupState::Meta { .. } if local == 0 && through.is_none() => {}
-                _ => {
-                    return Err(
-                        "journal local accounting/prune cursor conflicts with Raft state".into(),
-                    )
-                }
+        let store = self.database.read();
+        let local = store.journal_local_bytes;
+        let through = store.journal_gc_through;
+        match &state.group {
+            GroupState::Region(region)
+                if region.journal.unarchived_bytes <= journal::MAX_UNARCHIVED_JOURNAL_BYTES
+                    && through.is_none_or(|cut| cut > 0 && cut <= region.journal.archived_seq) => {}
+            GroupState::Meta { .. } if local == 0 && through.is_none() => {}
+            _ => {
+                return Err(
+                    "journal local accounting/prune cursor conflicts with Raft state".into(),
+                )
             }
         }
-        let heads = transaction
-            .open_table(DB_HEAD_TABLE)
-            .map_err(|error| format!("open database heads for validation: {error}"))?;
         let mut head_count = 0usize;
-        for row in heads
-            .iter()
-            .map_err(|error| format!("scan database heads: {error}"))?
-        {
-            let (key, value) = row.map_err(|error| format!("read database head: {error}"))?;
-            let stream = decode_stream_key(key.value())?;
-            let head: ShardStateV1 = bincode::deserialize(value.value())
-                .map_err(|error| format!("decode database head: {error}"))?;
+        for (stream, head) in &store.heads {
             head.validate()?;
-            if StreamKeyV1::from(&head.identity) != stream {
+            if StreamKeyV1::from(&head.identity) != *stream {
                 return Err("database head key disagrees with identity".to_string());
             }
             match &state.group {
@@ -306,30 +230,7 @@ impl PersistentStateMachine {
     }
 
     pub(super) fn load_head(&self, stream: &StreamKeyV1) -> Result<Option<ShardStateV1>, RpcError> {
-        let key = encode_stream_key(stream).map_err(RpcError::Protocol)?;
-        let transaction = self
-            .database
-            .begin_read()
-            .map_err(|error| RpcError::Protocol(format!("begin database head read: {error}")))?;
-        let table = transaction
-            .open_table(DB_HEAD_TABLE)
-            .map_err(|error| RpcError::Protocol(format!("open database head table: {error}")))?;
-        let head: Option<ShardStateV1> = table
-            .get(key.as_slice())
-            .map_err(|error| RpcError::Protocol(format!("read database head: {error}")))?
-            .map(|value| {
-                bincode::deserialize(value.value())
-                    .map_err(|error| RpcError::Protocol(format!("decode database head: {error}")))
-            })
-            .transpose()?;
-        if let Some(head) = &head {
-            head.validate().map_err(RpcError::Protocol)?;
-            if StreamKeyV1::from(&head.identity) != *stream {
-                return Err(RpcError::Protocol(
-                    "database head key disagrees with identity".to_string(),
-                ));
-            }
-        }
-        Ok(head)
+        let store = self.database.read();
+        Ok(store.heads.get(stream).cloned())
     }
 }

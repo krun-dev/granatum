@@ -163,11 +163,11 @@ fn speculation_leaves_one_io_slot_for_foreground_demand() {
     );
     let object = ObjectRef {
         key: "blocked".into(),
-        size: 32768,
+        size: (MAX_IN_FLIGHT as u64 + 1) * 4096,
         digest: [0; 32],
     };
     std::thread::scope(|s| {
-        for i in 0..3 {
+        for i in 0..(MAX_IN_FLIGHT as u64 - 1) {
             let shared = cache.shared.clone();
             let range = Range {
                 object: object.clone(),
@@ -179,18 +179,19 @@ fn speculation_leaves_one_io_slot_for_foreground_demand() {
                 .recv_timeout(std::time::Duration::from_secs(2))
                 .unwrap();
         }
+        let last_offset = (MAX_IN_FLIGHT as u64 - 1) * 4096;
         let fourth = Range {
             object: object.clone(),
-            offset: 12288,
+            offset: last_offset,
             length: 4096,
         };
         assert!(cache.shared.fetch(fourth.clone(), true, false).is_err());
         let shared = cache.shared.clone();
         s.spawn(move || shared.fetch(fourth, false, false).unwrap());
         let foreground = started_rx.recv_timeout(std::time::Duration::from_secs(2));
-        for _ in 0..4 {
+        for _ in 0..MAX_IN_FLIGHT {
             release_tx.send(()).unwrap();
         }
-        assert_eq!(foreground.unwrap(), 12288);
+        assert_eq!(foreground.unwrap(), last_offset);
     });
 }

@@ -47,18 +47,22 @@ fn payload_reclamation_progresses_while_journal_pruning_remains_pending() {
             decision_digest: decision,
         },
     );
-    // Retain an old MVCC reader: a fair pass must still respect its payload pin.
-    let old = state.database.begin_read().unwrap();
-    let before = state.database.files.memory_bytes();
+    // Retain an old cloned snapshot: it keeps its Arc payloads alive while
+    // incremental passes prune live journal entries from MemStore.
+    let old = state.database.read().clone();
+    let before = state.database.memory_bytes().1;
+    let first_event = Arc::clone(&old.journal.values().next().unwrap().bytes);
+    assert!(Arc::strong_count(&first_event) >= 2);
     for _ in 0..3 {
         assert!(PersistentStateMachine::gc_pass_on(&state.database, 1, 1).unwrap());
         assert!(PersistentStateMachine::journal_gc_pending_on(&state.database).unwrap());
-        assert_eq!(state.database.files.memory_bytes(), before);
     }
+    assert!(state.database.memory_bytes().1 < before);
+    // Old snapshot still retains the pruned event payload via Arc.
+    assert_eq!(Arc::strong_count(&first_event), 2);
     drop(old);
-    assert!(PersistentStateMachine::gc_pass_on(&state.database, 1, 1).unwrap());
-    assert!(PersistentStateMachine::journal_gc_pending_on(&state.database).unwrap());
-    assert!(state.database.files.memory_bytes() < before);
+    assert_eq!(Arc::strong_count(&first_event), 1);
+    drop(first_event);
     while PersistentStateMachine::gc_pass_on(&state.database, 1, 1).unwrap() {}
     assert!(!PersistentStateMachine::journal_gc_pending_on(&state.database).unwrap());
     assert_eq!(

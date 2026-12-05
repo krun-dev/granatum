@@ -55,21 +55,16 @@ fn volatile_apply_restores_only_the_checkpoint_and_preserves_shared_payloads() {
     // so this checks sharing rather than assuming identical allocator capacity.
     assert!(restored.memory_usage().1 <= payload_before);
     {
-        let tx = restored.database.begin_read().unwrap();
-        let records = tx.open_table(REGION_RECORD_TABLE).unwrap();
-        let key = stream_record_key(&StreamKeyV1::from(&identity), 1).unwrap();
-        let reference =
-            FileRef::decode(records.get(key.as_slice()).unwrap().unwrap().value()).unwrap();
-        let journal = tx.open_table(JOURNAL_TABLE).unwrap();
-        let matches = journal
-            .iter()
-            .unwrap()
-            .filter_map(|row| {
-                let (_, value) = row.unwrap();
-                let event = restored.database.files.read(value.value()).unwrap();
-                let range = RegionEvent::encoded_wal_range(&event).unwrap()?;
-                if event[range] == first.command {
-                    Some(FileRef::decode(value.value()).unwrap().id)
+        let store = restored.database.read();
+        let stream = StreamKeyV1::from(&identity);
+        let slice = store.records.get(&stream).unwrap().get(&1).unwrap();
+        let matches = store
+            .journal
+            .values()
+            .filter_map(|event| {
+                let range = RegionEvent::encoded_wal_range(&event.bytes).unwrap()?;
+                if event.bytes[range] == first.command {
+                    Some(Arc::as_ptr(&event.bytes) as usize)
                 } else {
                     None
                 }
@@ -77,7 +72,7 @@ fn volatile_apply_restores_only_the_checkpoint_and_preserves_shared_payloads() {
             .collect::<Vec<_>>();
         assert_eq!(
             matches,
-            vec![reference.id],
+            vec![Arc::as_ptr(&slice.event) as usize],
             "restored WAL must share its Journal blob"
         );
     }

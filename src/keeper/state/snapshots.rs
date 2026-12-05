@@ -219,7 +219,7 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
         if let Some(range) = RegionEvent::encoded_wal_range(event)? {
             let wal = crate::model::protocol::ValidatedWalTxn::from_bytes(&event[range])?;
             let stream = StreamKeyV1::from(&wal.record().identity).digest();
-            wal.validate_pages(|seq, page| {
+            wal.validate_pages_borrowed(|seq, page| {
                 if seq >= event_seq || event_seq - seq > crate::model::page_codec::ANCHOR_SPAN {
                     return Err("snapshot page delta base outside its reference window".into());
                 }
@@ -229,7 +229,7 @@ pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Resul
                 if *owner != stream {
                     return Err("snapshot delta base belongs to another stream".into());
                 }
-                Ok(image.clone())
+                Ok(image.as_slice())
             })?;
         }
     }
@@ -575,7 +575,8 @@ impl PersistentStateMachine {
     pub(super) fn snapshot_payload(
         &self,
         state: &PersistentState,
-        transaction: &crate::keeper::files::FileReadTransaction,
+        store: &MemStore,
+        full_validate: bool,
     ) -> Result<StateMachineSnapshot, StorageError<RaftTypeConfig>> {
         let subject = ErrorSubject::StateMachine;
         macro_rules! r {
@@ -584,120 +585,104 @@ impl PersistentStateMachine {
                     .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?
             };
         }
-        macro_rules! bytes_rows {
-            ($definition:expr) => {{
-                let table = r!(transaction.open_table($definition));
-                r!(table.iter())
-                    .map(|row| {
-                        let (key, value) = row.map_err(|error| {
-                            storage_error(subject.clone(), ErrorVerb::Read, error)
-                        })?;
-                        let bytes = if $definition.name() == JOURNAL_TABLE.name() {
-                            r!(self.database.files.read(value.value()))
-                        } else {
-                            value.value().to_vec()
-                        };
-                        Ok((key.value().to_vec(), bytes))
-                    })
-                    .collect::<Result<Vec<_>, StorageError<RaftTypeConfig>>>()?
-            }};
-        }
-        let archive_projection = {
-            let table = r!(transaction.open_table(STATE_TABLE));
-            match r!(table.get(ARCHIVE_PROJECTION_KEY)) {
-                Some(value) => Some(r!(bincode::deserialize(&r!(self
-                    .database
-                    .files
-                    .read(value.value()))))),
-                None => None,
-            }
-        };
+        let archive_projection = store.archive_projection.as_deref().cloned();
         let journal = match &state.group {
-            GroupState::Region(region) => {
-                let table = r!(transaction.open_table(JOURNAL_TABLE));
-                let first = region.journal.archived_seq.to_be_bytes();
-                r!(table.range::<&[u8]>((
-                    std::ops::Bound::Excluded(first.as_slice()),
-                    std::ops::Bound::Unbounded
-                )))
-                .map(|row| {
-                    let (key, value) =
-                        row.map_err(|e| storage_error(subject.clone(), ErrorVerb::Read, e))?;
-                    Ok((
-                        key.value().to_vec(),
-                        r!(self.database.files.read(value.value())),
-                    ))
-                })
-                .collect::<Result<Vec<_>, StorageError<RaftTypeConfig>>>()?
+            GroupState::Region(region) => store
+                .journal
+                .range((
+                    std::ops::Bound::Excluded(region.journal.archived_seq),
+                    std::ops::Bound::Unbounded,
+                ))
+                .map(|(&seq, event)| (seq.to_be_bytes().to_vec(), event.bytes.as_ref().clone()))
+                .collect::<Vec<_>>(),
+            GroupState::Meta { .. } => store
+                .journal
+                .iter()
+                .map(|(&seq, event)| (seq.to_be_bytes().to_vec(), event.bytes.as_ref().clone()))
+                .collect::<Vec<_>>(),
+        };
+        let mut heads = Vec::with_capacity(store.heads.len());
+        for (stream, head) in &store.heads {
+            heads.push((r!(encode_stream_key(stream)), r!(bincode::serialize(head))));
+        }
+        heads.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let mut archive_extents = Vec::new();
+        for (stream, map) in &store.archive_extents {
+            for (&lsn, extent) in map {
+                archive_extents.push((
+                    r!(stream_record_key(stream, lsn)),
+                    r!(bincode::serialize(extent.as_ref())),
+                ));
             }
-            GroupState::Meta { .. } => bytes_rows!(JOURNAL_TABLE),
-        };
-        let heads = bytes_rows!(DB_HEAD_TABLE);
-        let archive_extents = bytes_rows!(ARCHIVE_EXTENT_TABLE);
-        let page_bases = bytes_rows!(PAGE_BASE_TABLE);
-        let compaction_plans = bytes_rows!(COMPACTION_PLAN_TABLE);
-        let client_receipts = bytes_rows!(CLIENT_RECEIPT_TABLE);
-        let receipt_floors = {
-            let table = r!(transaction.open_table(DB_RECEIPT_FLOOR_TABLE));
-            r!(table.iter())
-                .map(|row| {
-                    let (key, value) = row
-                        .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?;
-                    Ok((key.value().to_vec(), value.value()))
-                })
-                .collect::<Result<Vec<_>, StorageError<RaftTypeConfig>>>()?
-        };
-        let floor_by_stream = receipt_floors.iter().cloned().collect::<BTreeMap<_, _>>();
-        let receipts = {
-            let table = r!(transaction.open_table(REGION_RECEIPT_TABLE));
-            let mut rows = Vec::new();
-            let mut byte_count = 0usize;
-            for row in r!(table.iter()) {
-                let (key, value) =
-                    row.map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?;
-                let key = key.value();
-                if key.len() < 8 {
-                    return Err(storage_error(
-                        subject.clone(),
-                        ErrorVerb::Read,
-                        "invalid receipt key",
-                    ));
-                }
-                let prefix = &key[..key.len() - 8];
-                let lsn = u64::from_be_bytes(key[key.len() - 8..].try_into().unwrap());
-                if lsn <= floor_by_stream.get(prefix).copied().unwrap_or(0) {
-                    continue;
-                }
+        }
+        archive_extents.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let mut page_bases = Vec::new();
+        for (stream, map) in &store.page_bases {
+            for (&lsn, entry) in map {
+                page_bases.push((
+                    r!(stream_record_key(stream, lsn)),
+                    r!(bincode::serialize(&entry.installed)),
+                ));
+            }
+        }
+        page_bases.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let mut compaction_plans = Vec::with_capacity(store.compaction_plans.len());
+        for (stream, plan) in &store.compaction_plans {
+            compaction_plans.push((r!(encode_stream_key(stream)), r!(bincode::serialize(plan))));
+        }
+        compaction_plans.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let client_receipts = store
+            .client_receipts
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect::<Vec<_>>();
+
+        let mut receipt_floors = Vec::with_capacity(store.receipt_floors.len());
+        for (stream, &floor) in &store.receipt_floors {
+            receipt_floors.push((r!(encode_stream_key(stream)), floor));
+        }
+        receipt_floors.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let mut receipts = Vec::new();
+        let mut byte_count = 0usize;
+        for (stream, map) in &store.receipts {
+            let floor = store.receipt_floors.get(stream).copied().unwrap_or(0);
+            for (&lsn, receipt) in
+                map.range((std::ops::Bound::Excluded(floor), std::ops::Bound::Unbounded))
+            {
+                let key = r!(stream_record_key(stream, lsn));
+                let value = r!(bincode::serialize(receipt));
                 byte_count = byte_count
-                    .checked_add(key.len().saturating_add(value.value().len()))
+                    .checked_add(key.len().saturating_add(value.len()))
                     .ok_or_else(|| {
                         storage_error(subject.clone(), ErrorVerb::Read, "snapshot size overflow")
                     })?;
-                if rows.len() >= MAX_SNAPSHOT_ROWS || byte_count > MAX_SNAPSHOT_BYTES {
+                if receipts.len() >= MAX_SNAPSHOT_ROWS || byte_count > MAX_SNAPSHOT_BYTES {
                     return Err(storage_error(
                         subject.clone(),
                         ErrorVerb::Read,
                         "Raft snapshot exceeds the in-memory safety limit",
                     ));
                 }
-                rows.push((key.to_vec(), value.value().to_vec()));
+                receipts.push((key, value));
             }
-            rows
-        };
-        let anchors = {
-            let table = r!(transaction.open_table(PAGE_ANCHOR_TABLE));
-            let mut rows = Vec::new();
-            for row in r!(table.iter()) {
-                let (key, value) = r!(row);
-                let anchor: anchors::Anchor = r!(bincode::deserialize(value.value()));
-                rows.push(anchors::SnapshotAnchor {
-                    key: r!(key.value().try_into().map_err(|_| "invalid anchor key")),
-                    stream: anchor.stream,
-                    block: r!(self.database.files.read(&anchor.reference)),
-                });
-            }
-            rows
-        };
+        }
+        receipts.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let anchors = store
+            .anchors
+            .iter()
+            .map(|(&(seq, page), anchor)| anchors::SnapshotAnchor {
+                key: anchors::key(seq, page),
+                stream: anchor.stream,
+                block: anchor.as_slice().to_vec(),
+            })
+            .collect::<Vec<_>>();
+
         let payload = StateMachineSnapshot {
             anchors,
             magic: STATE_MACHINE_SNAPSHOT_MAGIC,
@@ -713,8 +698,10 @@ impl PersistentStateMachine {
             compaction_plans,
             client_receipts,
         };
-        validate_snapshot_payload(&payload)
-            .map_err(|error| storage_error(subject, ErrorVerb::Read, error))?;
+        if full_validate {
+            validate_snapshot_payload(&payload)
+                .map_err(|error| storage_error(subject, ErrorVerb::Read, error))?;
+        }
         Ok(payload)
     }
 
@@ -734,119 +721,108 @@ impl PersistentStateMachine {
                     .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?
             };
         }
-        let _pin = self.database.files.pin();
-        let mut transaction = w!(self.database.begin_write());
-        w!(transaction.set_durability(Durability::Immediate));
-        let mut files = self.database.files.batch();
-        let mut journal_commands = BTreeMap::new();
-        macro_rules! replace_bytes {
-            ($definition:expr, $rows:expr) => {{
-                w!(transaction.delete_table($definition));
-                let mut table = w!(transaction.open_table($definition));
-                for (key, value) in $rows {
-                    let reference;
-                    let bytes = if $definition.name() == JOURNAL_TABLE.name() {
-                        reference = w!(files.append(value));
-                        if let Some(range) = w!(RegionEvent::encoded_wal_range(value)) {
-                            let command = &value[range.clone()];
-                            let identity = w!(WalTxnRecordV1::encoded_identity(command));
-                            let lsn = w!(WalTxnRecordV1::encoded_lsn(command));
-                            let record_key =
-                                w!(stream_record_key(&StreamKeyV1::from(&identity), lsn));
-                            let shared = w!(w!(FileRef::decode(&reference))
-                                .slice(range.start as u64, range.len() as u64));
-                            journal_commands.insert(record_key, shared);
-                        }
-                        reference.as_slice()
-                    } else {
-                        value.as_slice()
-                    };
-                    w!(table.insert(key.as_slice(), bytes));
-                }
-            }};
+
+        let mut mem = MemStore::default();
+        if let GroupState::Region(region) = &payload.state.group {
+            mem.anchor_watermark = region.journal.archived_seq;
         }
-        w!(transaction.delete_table(PAGE_ANCHOR_TABLE));
-        {
-            let mut table = w!(transaction.open_table(PAGE_ANCHOR_TABLE));
-            for anchor in &payload.anchors {
-                let reference = w!(files.append(&anchor.block));
-                let value = anchors::Anchor {
-                    stream: anchor.stream,
-                    reference: reference.to_vec(),
-                };
-                let bytes = w!(bincode::serialize(&value));
-                w!(table.insert(anchor.key.as_slice(), bytes.as_slice()));
-            }
-        }
-        {
-            let mut table = w!(transaction.open_table(STATE_TABLE));
-            if let GroupState::Region(region) = &payload.state.group {
-                let watermark = region.journal.archived_seq.to_be_bytes();
-                w!(table.insert(ANCHOR_WATERMARK_KEY, watermark.as_slice()));
-            } else {
-                w!(table.remove(ANCHOR_WATERMARK_KEY));
-            }
-        }
-        replace_bytes!(JOURNAL_TABLE, &payload.journal);
-        replace_bytes!(ARCHIVE_EXTENT_TABLE, &payload.archive_extents);
-        replace_bytes!(PAGE_BASE_TABLE, &payload.page_bases);
-        replace_bytes!(COMPACTION_PLAN_TABLE, &payload.compaction_plans);
-        replace_bytes!(CLIENT_RECEIPT_TABLE, &payload.client_receipts);
-        replace_bytes!(DB_HEAD_TABLE, &payload.heads);
-        w!(transaction.delete_table(REGION_RECORD_TABLE));
-        {
-            let mut records = w!(transaction.open_table(REGION_RECORD_TABLE));
-            for (key, reference) in &journal_commands {
-                w!(records.insert(key.as_slice(), reference.as_slice()));
-            }
-        }
-        replace_bytes!(REGION_RECEIPT_TABLE, &payload.receipts);
-        for definition in [DB_RECEIPT_GC_TABLE, DB_HISTORY_GC_TABLE] {
-            w!(transaction.delete_table(definition));
-            w!(transaction.open_table(definition));
-        }
-        {
-            let mut gc = w!(transaction.open_table(DB_HISTORY_GC_TABLE));
-            for (key, bytes) in &payload.heads {
-                let head: ShardStateV1 = w!(bincode::deserialize(bytes));
-                if head.retention.gc_floor > 0 {
-                    w!(gc.insert(key.as_slice(), head.retention.gc_floor));
-                }
-            }
-        }
-        {
-            w!(transaction.delete_table(DB_RECEIPT_FLOOR_TABLE));
-            let mut table = w!(transaction.open_table(DB_RECEIPT_FLOOR_TABLE));
-            for (key, floor) in &payload.receipt_floors {
-                w!(table.insert(key.as_slice(), *floor));
-            }
-        }
-        {
-            let mut table = w!(transaction.open_table(STATE_TABLE));
-            w!(table.remove(JOURNAL_GC_KEY));
-            let local_bytes = payload.journal.iter().try_fold(0u64, |total, (_, bytes)| {
-                total.checked_add(bytes.len() as u64).ok_or_else(|| {
-                    storage_error(
-                        subject.clone(),
-                        ErrorVerb::Write,
-                        "snapshot journal byte count overflow",
-                    )
-                })
-            })?;
-            w!(table.insert(
-                JOURNAL_LOCAL_BYTES_KEY,
-                local_bytes.to_be_bytes().as_slice()
+        for anchor in &payload.anchors {
+            let seq = u64::from_be_bytes(anchor.key[..8].try_into().unwrap());
+            let page = u32::from_be_bytes(anchor.key[8..].try_into().unwrap());
+            let block = Arc::new(anchor.block.clone());
+            let value = w!(AnchorValue::new(
+                anchor.stream,
+                block,
+                0,
+                anchor.block.len()
             ));
-            w!(table.remove(ARCHIVE_PROJECTION_KEY));
-            if let Some(projection) = &payload.archive_projection {
-                let bytes = w!(bincode::serialize(projection));
-                let reference = w!(files.append(&bytes));
-                w!(table.insert(ARCHIVE_PROJECTION_KEY, reference.as_slice()));
-            }
+            mem.anchors.insert((seq, page), value);
         }
-        drop(files);
-        w!(transaction.commit());
-        self.database.request_file_gc();
+        let mut local_bytes = 0u64;
+        for (key, value) in &payload.journal {
+            let seq = u64::from_be_bytes(w!(key
+                .as_slice()
+                .try_into()
+                .map_err(|_| "invalid Journal key")));
+            local_bytes = local_bytes.checked_add(value.len() as u64).ok_or_else(|| {
+                storage_error(
+                    subject.clone(),
+                    ErrorVerb::Write,
+                    "snapshot journal byte count overflow",
+                )
+            })?;
+            let event_arc = Arc::new(value.clone());
+            let record = if let Some(range) = w!(RegionEvent::encoded_wal_range(value)) {
+                let command = &value[range.clone()];
+                let identity = w!(WalTxnRecordV1::encoded_identity(command));
+                let lsn = w!(WalTxnRecordV1::encoded_lsn(command));
+                let stream = StreamKeyV1::from(&identity);
+                let slice = w!(RecordSlice::new(
+                    Arc::clone(&event_arc),
+                    range.start,
+                    range.len()
+                ));
+                mem.records
+                    .entry(stream.clone())
+                    .or_default()
+                    .insert(lsn, slice);
+                Some((stream, lsn, range.start))
+            } else {
+                None
+            };
+            mem.journal.insert(
+                seq,
+                EventBlob {
+                    bytes: event_arc,
+                    record,
+                },
+            );
+        }
+        mem.journal_local_bytes = local_bytes;
+        mem.archive_projection = payload.archive_projection.clone().map(Arc::new);
+
+        for (_, bytes) in &payload.heads {
+            let head: ShardStateV1 = w!(bincode::deserialize(bytes));
+            let stream = StreamKeyV1::from(&head.identity);
+            if head.retention.gc_floor > 0 {
+                mem.gc_history_through
+                    .insert(stream.clone(), head.retention.gc_floor);
+            }
+            mem.heads.insert(stream, head);
+        }
+        for (key, bytes) in &payload.archive_extents {
+            let (stream, first_lsn) = w!(decode_stream_record_key(key));
+            let extent: journal::ArchiveExtent = w!(bincode::deserialize(bytes));
+            mem.archive_extents
+                .entry(stream)
+                .or_default()
+                .insert(first_lsn, Arc::new(extent));
+        }
+        for (_, bytes) in &payload.page_bases {
+            let installed: InstalledBase = w!(bincode::deserialize(bytes));
+            let entry = Arc::new(w!(BaseEntry::new(installed)));
+            let stream = StreamKeyV1::from(&entry.manifest.identity);
+            let lsn = entry.manifest.position.lsn;
+            mem.page_bases.entry(stream).or_default().insert(lsn, entry);
+        }
+        for (_, bytes) in &payload.compaction_plans {
+            let plan: CompactionPlan = w!(bincode::deserialize(bytes));
+            let stream = StreamKeyV1::from(&plan.identity);
+            mem.compaction_plans.insert(stream, plan);
+        }
+        for (key, value) in &payload.client_receipts {
+            mem.client_receipts.insert(key.clone(), value.clone());
+        }
+        for (key, floor) in &payload.receipt_floors {
+            let stream = w!(decode_stream_key(key));
+            mem.receipt_floors.insert(stream, *floor);
+        }
+        for (key, bytes) in &payload.receipts {
+            let (stream, lsn) = w!(decode_stream_record_key(key));
+            let receipt: CommitReceipt = w!(bincode::deserialize(bytes));
+            mem.receipts.entry(stream).or_default().insert(lsn, receipt);
+        }
+        *self.database.write() = mem;
         Ok(())
     }
 }
@@ -854,20 +830,17 @@ impl RaftSnapshotBuilder<RaftTypeConfig> for PersistentStateMachine {
     type SnapshotData = Cursor<Vec<u8>>;
 
     async fn build_snapshot(&mut self) -> Result<Snapshot, io::Error> {
-        // Hold the application lock only while capturing the matching state and
-        // redb MVCC view. That view pins its memory payloads while apply continues.
+        // Hold the state lock only long enough to clone metadata and Arc-backed
+        // MemStore handles; serialization and disk checkpoint run in spawn_blocking.
         let state_guard = self.state.read().await;
         let state = state_guard.clone();
-        let transaction = self
-            .database
-            .begin_read()
-            .map_err(|e| storage_error(ErrorSubject::StateMachine, ErrorVerb::Read, e))?;
+        let mem = self.database.read().clone();
         drop(state_guard);
         self.snapshot_index.fetch_add(1, Ordering::Relaxed);
         let this = self.clone();
         let (meta, data) = tokio::task::spawn_blocking(move || {
-            let mut payload = this.snapshot_payload(&state, &transaction)?;
-            drop(transaction);
+            let mut payload = this.snapshot_payload(&state, &mem, false)?;
+            drop(mem);
             let meta = SnapshotMeta {
                 last_log_id: state.last_applied_log,
                 last_membership: state.last_membership,
@@ -879,7 +852,6 @@ impl RaftSnapshotBuilder<RaftTypeConfig> for PersistentStateMachine {
         })
         .await
         .map_err(|e| storage_error(ErrorSubject::StateMachine, ErrorVerb::Read, e))??;
-        self.database.request_file_gc();
         let mut latest = self.current_snapshot.write().await;
         if latest
             .as_ref()
@@ -999,7 +971,8 @@ impl PersistentStateMachine {
             }
             EntryPayload::Normal(bytes) => match bincode::deserialize(&bytes) {
                 Ok(request) => {
-                    self.apply_request(&mut state, request, entry.log_id, &mut changes)?
+                    let store = self.database.read();
+                    self.apply_request(&store, &mut state, request, entry.log_id, &mut changes)?
                 }
                 Err(error) => RaftAppResponse::Commit(Err(RpcError::Protocol(format!(
                     "decode Raft application request: {error}"
@@ -1019,13 +992,16 @@ impl PersistentStateMachine {
                 end,
             );
         }
-        let gc_needed = !changes.gc_history_through.is_empty()
-            || changes.gc_journal_through.is_some()
-            || !changes.gc_receipts_through.is_empty();
+        let gc_needed =
+            !changes.gc_history_through.is_empty() || changes.gc_journal_through.is_some();
         self.persist_state_and_changes(&state, &changes)?;
         #[cfg(feature = "benchmarks")]
         let persisted_at = crate::support::commit_trace::now();
         *current = state;
+        if let GroupState::Region(region) = &current.group {
+            self.unarchived_bytes
+                .store(region.journal.unarchived_bytes, Ordering::Release);
+        }
         if changes.gc_journal_through.is_some() {
             crate::support::failpoint::crash("journal-confirm-before-local-prune");
         }
@@ -1078,7 +1054,7 @@ impl PersistentStateMachine {
         meta: &SnapshotMeta,
         snapshot: Cursor<Vec<u8>>,
     ) -> Result<(), StorageError<RaftTypeConfig>> {
-        // Block all Region reads before touching redb and keep the guard until
+        // Block all Region reads before touching MemStore and keep the guard until
         // both memory tables and application metadata name the same snapshot.
         let mut current = self.state.write().await;
         let subject = ErrorSubject::Snapshot(Some(meta.signature()));
@@ -1120,6 +1096,11 @@ impl PersistentStateMachine {
         }
         self.install_snapshot_payload(&payload, &stored)?;
         *current = payload.state;
+        let bytes = match &current.group {
+            GroupState::Region(region) => region.journal.unarchived_bytes,
+            GroupState::Meta { .. } => 0,
+        };
+        self.unarchived_bytes.store(bytes, Ordering::Release);
         let mut latest = self.current_snapshot.write().await;
         if latest
             .as_ref()

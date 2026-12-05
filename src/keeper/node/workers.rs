@@ -102,7 +102,7 @@ pub(super) fn start_archiver(
     let signal = stop.clone();
     let worker = std::thread::spawn(move || {
         // Each active Region stages at most two segments.
-        const MAX_ACTIVE_ARCHIVES: usize = 2;
+        const MAX_ACTIVE_ARCHIVES: usize = 8;
         let mut pending: BTreeMap<u64, (Instant, Instant, u32)> = BTreeMap::new();
         let mut active: BTreeMap<_, tokio::task::JoinHandle<_>> = BTreeMap::new();
         let mut last_scheduled = 0;

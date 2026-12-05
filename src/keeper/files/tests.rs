@@ -1,6 +1,6 @@
 use super::*;
 use std::sync::atomic::AtomicU64;
-const INDEX: TableDefinition<u64, &[u8]> = TableDefinition::new("file_store_test_index");
+
 static NEXT: AtomicU64 = AtomicU64::new(0);
 struct Root(std::path::PathBuf);
 impl Root {
@@ -22,23 +22,19 @@ impl Drop for Root {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-fn put(store: &LocalStore, key: u64, bytes: &[u8]) -> [u8; 48] {
-    let _pin = store.files.pin();
-    let reference = store.files.batch().append(bytes).unwrap();
-    let tx = store.begin_write().unwrap();
-    tx.open_table(INDEX)
-        .unwrap()
-        .insert(key, reference.as_slice())
-        .unwrap();
-    tx.commit().unwrap();
-    reference
-}
+
 #[test]
 fn metadata_and_payloads_are_volatile_and_do_not_write_the_checkpoint() {
     let root = Root::new();
     let store = LocalStore::open(root.db()).unwrap();
     let baseline = std::fs::read(root.db()).unwrap();
-    put(&store, 1, &vec![3; 1024 * 1024]);
+    store.write().journal.insert(
+        1,
+        EventBlob {
+            bytes: Arc::new(vec![3; 1024 * 1024]),
+            record: None,
+        },
+    );
     assert_eq!(std::fs::read(root.db()).unwrap(), baseline);
     assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 1);
     assert_eq!(store.memory_bytes().1, 1024 * 1024);
@@ -49,115 +45,48 @@ fn metadata_and_payloads_are_volatile_and_do_not_write_the_checkpoint() {
 }
 
 #[test]
-fn one_mark_reclaims_the_complete_unpinned_cut() {
+fn shared_slices_and_anchors_are_bounded_and_deduplicate_payload_accounting() {
     let root = Root::new();
     let store = LocalStore::open(root.db()).unwrap();
-    let mut files = store.files.batch();
-    for _ in 0..4096 {
-        files.append(&[7; 32]).unwrap();
-    }
-    drop(files);
-    let pinned = store.begin_read().unwrap();
-    store.files.request_gc();
-    assert!(store.gc_files().unwrap());
-    assert_eq!(store.files.memory_bytes(), 4096 * 32);
-    drop(pinned);
-    assert!(!store.gc_files().unwrap());
-    assert_eq!(store.files.memory_bytes(), 0);
-}
-#[test]
-fn mvcc_reader_pins_payload_until_its_view_is_released() {
-    let root = Root::new();
-    let store = LocalStore::open(root.db()).unwrap();
-    let reference = put(&store, 1, b"old snapshot");
-    let reader = store.begin_read().unwrap();
-    let tx = store.begin_write().unwrap();
-    tx.open_table(INDEX).unwrap().remove(1).unwrap();
-    tx.commit().unwrap();
-    store.files.request_gc();
-    assert!(store.gc_files().unwrap());
-    assert_eq!(store.files.read(&reference).unwrap(), b"old snapshot");
-    drop(reader);
-    assert!(!store.gc_files().unwrap());
-    assert!(store.files.read(&reference).is_err());
-}
-#[test]
-fn newer_overlapping_readers_do_not_keep_retired_payloads_alive() {
-    let root = Root::new();
-    let store = LocalStore::open(root.db()).unwrap();
-    let reference = put(&store, 1, &vec![7; 1024 * 1024]);
-    let old = store.begin_read().unwrap();
-    let tx = store.begin_write().unwrap();
-    tx.open_table(INDEX).unwrap().remove(1).unwrap();
-    tx.commit().unwrap();
-    store.files.request_gc();
-    assert!(store.gc_files().unwrap());
-    let newer = store.begin_read().unwrap();
-    assert!(newer.open_table(INDEX).unwrap().get(1).unwrap().is_none());
-    assert_eq!(store.files.read(&reference).unwrap().len(), 1024 * 1024);
-    drop(old);
-    // There is always a reader, but the remaining view cannot reference the
-    // retired payload. Requiring a globally reader-free instant leaks backlog.
-    assert!(!store.gc_files().unwrap());
-    assert_eq!(store.memory_bytes().1, 0);
-    drop(newer);
-}
-#[test]
-fn payload_published_after_gc_cut_is_not_reclaimed_from_an_older_scan() {
-    let root = Root::new();
-    let store = LocalStore::open(root.db()).unwrap();
-    put(&store, 1, b"before cut");
-    store.files.request_gc();
-    let mut added = None;
-    store
-        .gc_files_with_hook(|| {
-            added = Some(put(&store, 2, b"after cut"));
-            store.files.request_gc();
-        })
-        .unwrap();
-    assert_eq!(store.files.read(&added.unwrap()).unwrap(), b"after cut");
-    assert!(!store.gc_files().unwrap());
-}
-#[test]
-fn shared_slices_are_bounded_and_pin_their_original_payload() {
-    let root = Root::new();
-    let store = LocalStore::open(root.db()).unwrap();
-    let reference = put(&store, 1, b"header:command:tail");
-    let slice = FileRef::decode(&reference).unwrap().slice(7, 7).unwrap();
-    assert_eq!(store.files.read(&slice).unwrap(), b"command");
-    assert!(store.files.read_range(&slice, 6, 2).is_err());
-    assert!(store.files.read_range(&slice, u64::MAX, 1).is_err());
-    let tx = store.begin_write().unwrap();
+    let mut buffer = Vec::with_capacity(8192);
+    buffer.extend_from_slice(b"header:command:tail");
+    let capacity = buffer.capacity();
+    let event = Arc::new(buffer);
+    let slice = RecordSlice::new(Arc::clone(&event), 7, 7).unwrap();
+    assert_eq!(slice.as_slice(), b"command");
+    assert!(RecordSlice::new(Arc::clone(&event), 15, 10).is_err());
+    assert!(RecordSlice::new(Arc::clone(&event), usize::MAX, 1).is_err());
+    let anchor = AnchorValue::new([1; 32], Arc::clone(&event), 7, 7).unwrap();
+    assert_eq!(anchor.as_slice(), b"command");
+    assert!(AnchorValue::new([1; 32], Arc::clone(&event), 15, 10).is_err());
+    let stream = StreamKeyV1 {
+        tenant_id: "t".into(),
+        db_id: "d".into(),
+        timeline_id: "main".into(),
+    };
     {
-        let mut table = tx.open_table(INDEX).unwrap();
-        table.remove(1).unwrap();
-        table.insert(2, slice.as_slice()).unwrap();
+        let mut mem = store.write();
+        mem.journal.insert(
+            1,
+            EventBlob {
+                bytes: Arc::clone(&event),
+                record: Some((stream.clone(), 1, 7)),
+            },
+        );
+        mem.records.entry(stream).or_default().insert(1, slice);
+        mem.anchors.insert((1, 1), anchor);
     }
-    tx.commit().unwrap();
-    store.files.request_gc();
-    store.gc_files().unwrap();
-    assert_eq!(store.files.read(&slice).unwrap(), b"command");
-}
-#[test]
-fn pending_publication_and_gc_requests_during_scan_are_not_lost() {
-    let root = Root::new();
-    let store = LocalStore::open(root.db()).unwrap();
-    let pin = store.files.pin();
-    let reference = store.files.batch().append(b"pending").unwrap();
-    store.files.request_gc();
-    assert!(store.gc_files().unwrap());
-    let tx = store.begin_write().unwrap();
-    tx.open_table(INDEX)
-        .unwrap()
-        .insert(1, reference.as_slice())
-        .unwrap();
-    tx.commit().unwrap();
-    drop(pin);
-    assert!(store
-        .gc_files_with_hook(|| store.files.request_gc())
-        .unwrap());
-    assert!(!store.gc_files().unwrap());
-    assert_eq!(store.files.read(&reference).unwrap(), b"pending");
+    // Same underlying Arc is counted once across journal, records, and anchors.
+    assert_eq!(store.memory_bytes().1, capacity);
+    let snapshot = store.read().clone();
+    store.write().clear();
+    assert_eq!(store.memory_bytes().1, 0);
+    // Cloned snapshot keeps Arc-backed payloads alive until dropped.
+    assert_eq!(
+        snapshot.journal[&1].bytes.as_slice(),
+        b"header:command:tail"
+    );
+    assert_eq!(snapshot.memory_bytes().1, capacity);
 }
 #[test]
 fn checkpoint_publication_is_monotonic_and_staging_is_not_authoritative() {
@@ -240,36 +169,6 @@ fn crashes_publish_either_the_previous_or_the_complete_new_snapshot() {
             assert_eq!(recovered, b"previous snapshot");
         }
     }
-}
-
-#[test]
-fn shared_event_buffer_survives_owner_release_without_copying_or_losing_capacity_accounting() {
-    let root = Root::new();
-    let store = LocalStore::open(root.db()).unwrap();
-    let mut buffer = Vec::with_capacity(8192);
-    buffer.extend_from_slice(&[7; 4096]);
-    let capacity = buffer.capacity();
-    let mut shared = Arc::new(buffer);
-    let pointer = shared.as_ptr();
-    let pin = store.files.pin();
-    let reference = store.files.batch().append_shared(shared.clone()).unwrap();
-    let id = FileRef::decode(&reference).unwrap().id;
-    assert_eq!(
-        store.files.writer.lock().unwrap().blobs[&id].as_ptr(),
-        pointer
-    );
-    assert_eq!(store.files.memory_bytes(), capacity);
-    // Copy-on-write in the producer cannot mutate the published arena blob.
-    Arc::make_mut(&mut shared)[0] = 9;
-    drop(shared);
-    assert_eq!(store.files.read(&reference).unwrap(), vec![7; 4096]);
-    store.files.request_gc();
-    assert!(store.gc_files().unwrap());
-    assert_eq!(store.files.read(&reference).unwrap(), vec![7; 4096]);
-    drop(pin);
-    assert!(!store.gc_files().unwrap());
-    assert!(store.files.read(&reference).is_err());
-    assert_eq!(store.files.memory_bytes(), 0);
 }
 
 #[test]
