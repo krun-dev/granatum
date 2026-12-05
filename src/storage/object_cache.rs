@@ -1,30 +1,65 @@
 //! Disposable, node-wide residency for immutable objects.
 //!
-//! One cold download is admitted at a time. Hits do not take the download lock;
-//! waiters recheck residency before fetching. This bounds both GET concurrency
-//! and transient memory to one Bundle (it is not a requests/second limiter).
+//! Multiple distinct cold downloads may run concurrently up to
+//! `MAX_CONCURRENT_DOWNLOADS`, while same-object misses coalesce onto one
+//! transfer. Hits copy bytes via pread outside the state lock; waiters recheck
+//! residency before fetching.
 use crate::model::objects::{Fingerprint, ObjectRef};
 use crate::storage::objects::ObjectStore;
 use crate::support::path_safety::reject_symlink_components;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 pub(crate) const MAX_OBJECT_BYTES: u64 = 64 * 1024 * 1024 + 64;
 const MAX_ENTRIES: usize = 4096;
+const MAX_CONCURRENT_DOWNLOADS: usize = 16;
+const MTIME_TOUCH_INTERVAL: Duration = Duration::from_secs(60);
+
+fn read_exact_at(file: &File, mut offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt;
+        let mut done = 0;
+        while done < buf.len() {
+            let n = file.read_at(&mut buf[done..], offset)?;
+            if n == 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "unexpected EOF reading cached object",
+                ));
+            }
+            done += n;
+            offset += n as u64;
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut handle = file.try_clone()?;
+        handle.seek(SeekFrom::Start(offset))?;
+        handle.read_exact(buf)
+    }
+}
+
+type BlockChecksums = Arc<Vec<[u8; 16]>>;
 
 struct Entry {
     name: String,
     size: u64,
-    checksums: Option<Vec<[u8; 16]>>,
+    checksums: Option<BlockChecksums>,
+    last_touch: Instant,
 }
 #[derive(Default)]
 struct State {
     entries: VecDeque<Entry>,
     bytes: u64,
+    reserved_bytes: u64,
 }
 #[derive(Default, Debug, Clone, serde::Serialize)]
 pub struct CacheStats {
@@ -38,7 +73,7 @@ pub struct CacheStats {
 }
 #[derive(Default)]
 struct DownloadProgress {
-    file: Option<File>,
+    file: Option<Arc<File>>,
     bytes: u64,
     result: Option<Result<(), String>>,
 }
@@ -56,25 +91,25 @@ impl Download {
         length: u64,
         checksum: Option<[u8; 16]>,
     ) -> Result<Vec<u8>, String> {
-        let mut progress = self.progress.lock().unwrap();
-        loop {
-            if checksum.is_some() && progress.bytes >= offset + length {
-                break;
+        let file = {
+            let mut progress = self.progress.lock().unwrap();
+            loop {
+                if checksum.is_some() && progress.bytes >= offset + length {
+                    break;
+                }
+                if let Some(result) = &progress.result {
+                    result.clone()?;
+                    break;
+                }
+                progress = self.changed.wait(progress).unwrap();
             }
-            if let Some(result) = &progress.result {
-                result.clone()?;
-                break;
-            }
-            progress = self.changed.wait(progress).unwrap();
-        }
-        let file = progress
-            .file
-            .as_mut()
-            .ok_or("missing object download file")?;
-        file.seek(SeekFrom::Start(offset))
-            .map_err(|e| e.to_string())?;
+            progress
+                .file
+                .clone()
+                .ok_or("missing object download file")?
+        };
         let mut bytes = vec![0; length as usize];
-        file.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+        read_exact_at(&file, offset, &mut bytes).map_err(|e| e.to_string())?;
         if checksum.is_some_and(|expected| crate::model::objects::checksum(&bytes) != expected) {
             return Err("Page Bundle chunk digest mismatch".into());
         }
@@ -84,7 +119,7 @@ impl Download {
 
 #[derive(Default)]
 struct DownloadSlot {
-    active: Mutex<Option<Arc<Download>>>,
+    active: Mutex<HashMap<String, Arc<Download>>>,
     available: Condvar,
 }
 
@@ -156,6 +191,7 @@ impl ObjectCache {
                         name,
                         size: metadata.len(),
                         checksums: None,
+                        last_touch: Instant::now(),
                     },
                 ));
             } else {
@@ -170,7 +206,11 @@ impl ObjectCache {
             namespace,
             capacity,
             max_object_bytes,
-            state: Mutex::new(State { entries, bytes }),
+            state: Mutex::new(State {
+                entries,
+                bytes,
+                reserved_bytes: 0,
+            }),
             download: Arc::default(),
             _owner: owner,
             hits: AtomicU64::new(0),
@@ -214,7 +254,10 @@ impl ObjectCache {
         Ok(())
     }
     fn make_room(&self, state: &mut State, size: u64) -> Result<(), String> {
-        while state.bytes > self.capacity.saturating_sub(size) || state.entries.len() >= MAX_ENTRIES
+        while !state.entries.is_empty()
+            && (state.bytes.saturating_add(state.reserved_bytes)
+                > self.capacity.saturating_sub(size)
+                || state.entries.len() >= MAX_ENTRIES)
         {
             self.remove(state, 0)?;
             self.evictions.fetch_add(1, Ordering::Relaxed);
@@ -246,13 +289,14 @@ impl ObjectCache {
         if !self.fits(object) || bytes.len() as u64 != object.size {
             return;
         }
-        let Ok(install) = self.download.active.try_lock() else {
+        let Ok(active) = self.download.active.try_lock() else {
             return;
         };
-        if install.is_some() {
+        let name = self.name(object);
+        if active.contains_key(&name) {
             return;
         }
-        let name = self.name(object);
+        drop(active);
         if self
             .state
             .lock()
@@ -277,7 +321,13 @@ impl ObjectCache {
         }
         let temp = self.root.join(name.replace(".blob", ".part"));
         let install = || -> Result<(), String> {
-            self.make_room(&mut self.state.lock().unwrap(), object.size)?;
+            {
+                let mut state = self.state.lock().unwrap();
+                if state.reserved_bytes.saturating_add(object.size) > self.capacity {
+                    return Ok(());
+                }
+                self.make_room(&mut state, object.size)?;
+            }
             let mut file = OpenOptions::new()
                 .create_new(true)
                 .write(true)
@@ -285,17 +335,23 @@ impl ObjectCache {
                 .map_err(|e| e.to_string())?;
             if let Err(error) = file
                 .write_all(bytes)
+                .and_then(|_| file.flush())
                 .and_then(|_| fs::rename(&temp, self.root.join(&name)))
             {
                 let _ = fs::remove_file(&temp);
                 return Err(error.to_string());
             }
             let mut state = self.state.lock().unwrap();
+            if state.entries.iter().any(|e| e.name == name) {
+                return Ok(());
+            }
+            self.make_room(&mut state, object.size)?;
             state.bytes += object.size;
             state.entries.push_back(Entry {
                 name,
                 size: object.size,
-                checksums: Some(checksums),
+                checksums: Some(Arc::new(checksums)),
+                last_touch: Instant::now(),
             });
             Ok(())
         };
@@ -311,67 +367,96 @@ impl ObjectCache {
         offset: u64,
         length: u64,
     ) -> Result<Option<Vec<u8>>, String> {
-        // Read and eviction share this lock, so an actively read file cannot
-        // be unlinked. No network I/O is performed while holding it.
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(index) = state.entries.iter().position(|entry| entry.name == name) else {
-            return Ok(None);
+        let (cached_checksums, should_touch) = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(index) = state.entries.iter().position(|entry| entry.name == name) else {
+                return Ok(None);
+            };
+            if state.entries[index].size != object.size {
+                self.corruptions.fetch_add(1, Ordering::Relaxed);
+                self.remove(&mut state, index)?;
+                return Ok(None);
+            }
+            let mut entry = state.entries.remove(index).unwrap();
+            let now = Instant::now();
+            let should_touch = now.duration_since(entry.last_touch) >= MTIME_TOUCH_INTERVAL;
+            if should_touch {
+                entry.last_touch = now;
+            }
+            let checksums = entry.checksums.clone();
+            state.entries.push_back(entry);
+            (checksums, should_touch)
         };
-        let entry = &state.entries[index];
-        let result = (|| -> std::io::Result<(Vec<u8>, Vec<[u8; 16]>)> {
+        let result = (|| -> std::io::Result<(Vec<u8>, BlockChecksums, bool)> {
             let path = self.root.join(name);
             if !fs::symlink_metadata(&path)?.file_type().is_file() {
                 return Err(std::io::Error::other("cache entry is not a regular file"));
             }
-            let mut file = File::open(path)?;
-            if entry.size != object.size || file.metadata()?.len() != object.size {
+            let file = File::open(&path)?;
+            if file.metadata()?.len() != object.size {
                 return Err(std::io::Error::other("cached object size mismatch"));
             }
-            let checksums = if let Some(checksums) = &entry.checksums {
-                checksums.clone()
-            } else {
-                let mut hash = Fingerprint::new();
-                let mut buffer = [0; 64 * 1024];
-                let mut checksums = Vec::new();
-                let mut remaining = object.size;
-                while remaining > 0 {
-                    let n = remaining.min(buffer.len() as u64) as usize;
-                    file.read_exact(&mut buffer[..n])?;
-                    hash.update(&buffer[..n]);
-                    checksums.push(crate::model::objects::checksum(&buffer[..n]));
-                    remaining -= n as u64;
+            let mut newly_verified = false;
+            let checksums = match cached_checksums {
+                Some(checksums) => checksums,
+                None => {
+                    let mut hash = Fingerprint::new();
+                    let mut buffer = [0; 64 * 1024];
+                    let mut checksums = Vec::with_capacity(object.size.div_ceil(65536) as usize);
+                    let mut pos = 0u64;
+                    while pos < object.size {
+                        let n = (object.size - pos).min(buffer.len() as u64) as usize;
+                        read_exact_at(&file, pos, &mut buffer[..n])?;
+                        hash.update(&buffer[..n]);
+                        checksums.push(crate::model::objects::checksum(&buffer[..n]));
+                        pos += n as u64;
+                    }
+                    if hash.finalize() != object.digest {
+                        return Err(std::io::Error::other("cached object digest mismatch"));
+                    }
+                    newly_verified = true;
+                    Arc::new(checksums)
                 }
-                if hash.finalize() != object.digest {
-                    return Err(std::io::Error::other("cached object digest mismatch"));
-                }
-                checksums
             };
             let first = offset / 65536;
             let end = (offset + length).div_ceil(65536) * 65536;
-            file.seek(SeekFrom::Start(first * 65536))?;
             let mut bytes = vec![0; (end.min(object.size) - first * 65536) as usize];
-            file.read_exact(&mut bytes)?;
+            read_exact_at(&file, first * 65536, &mut bytes)?;
             for (i, chunk) in bytes.chunks(65536).enumerate() {
                 if crate::model::objects::checksum(chunk) != checksums[first as usize + i] {
                     return Err(std::io::Error::other("cached block checksum mismatch"));
                 }
             }
-            // Best effort recency across restarts; runtime LRU is authoritative.
-            let _ = file.set_modified(std::time::SystemTime::now());
+            if should_touch {
+                // Best effort recency across restarts; runtime LRU is authoritative.
+                let _ = file.set_modified(std::time::SystemTime::now());
+            }
             let start = (offset - first * 65536) as usize;
-            Ok((bytes[start..start + length as usize].to_vec(), checksums))
+            Ok((
+                bytes[start..start + length as usize].to_vec(),
+                checksums,
+                newly_verified,
+            ))
         })();
         match result {
-            Ok((bytes, checksums)) => {
-                let mut entry = state.entries.remove(index).unwrap();
-                entry.checksums = Some(checksums);
-                state.entries.push_back(entry);
+            Ok((bytes, checksums, newly_verified)) => {
+                if newly_verified {
+                    let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(entry) = state.entries.iter_mut().find(|entry| entry.name == name) {
+                        entry.checksums = Some(checksums);
+                    }
+                }
                 self.hits.fetch_add(1, Ordering::Relaxed);
                 Ok(Some(bytes))
             }
-            Err(_) => {
-                self.corruptions.fetch_add(1, Ordering::Relaxed);
-                self.remove(&mut state, index)?;
+            Err(error) => {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(index) = state.entries.iter().position(|entry| entry.name == name) {
+                    self.corruptions.fetch_add(1, Ordering::Relaxed);
+                    self.remove(&mut state, index)?;
+                } else if error.kind() != std::io::ErrorKind::NotFound {
+                    self.corruptions.fetch_add(1, Ordering::Relaxed);
+                }
                 Ok(None)
             }
         }
@@ -396,7 +481,7 @@ impl ObjectCache {
         if let Some(bytes) = self.cached(object, &name, offset, length)? {
             return Ok(bytes);
         }
-        let mut slot = self.download.active.lock().unwrap();
+        let mut active = self.download.active.lock().unwrap();
         let transfer = loop {
             if !self.accepts(object) {
                 return Err("object cache disabled after a disk install failure".into());
@@ -404,30 +489,46 @@ impl ObjectCache {
             if let Some(bytes) = self.cached(object, &name, offset, length)? {
                 return Ok(bytes);
             }
-            match slot.as_ref() {
-                Some(transfer) if transfer.name == name => break transfer.clone(),
-                Some(_) => slot = self.download.available.wait(slot).unwrap(),
-                None => {
-                    let transfer = Arc::new(Download {
-                        name,
-                        progress: Mutex::default(),
-                        changed: Condvar::new(),
-                    });
-                    *slot = Some(transfer.clone());
-                    let (cache, job, object) = (self.clone(), transfer.clone(), object.clone());
-                    if let Err(error) = std::thread::Builder::new()
-                        .name("base-object-download".into())
-                        .spawn(move || cache.download_object(store.as_ref(), &object, &job))
-                    {
-                        *slot = None;
-                        self.download.available.notify_all();
-                        return Err(format!("start object download: {error}"));
-                    }
-                    break transfer;
-                }
+            if let Some(transfer) = active.get(&name) {
+                break transfer.clone();
             }
+            let can_start = if active.len() >= MAX_CONCURRENT_DOWNLOADS {
+                false
+            } else {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if state.reserved_bytes.saturating_add(object.size) <= self.capacity {
+                    self.make_room(&mut state, object.size)?;
+                    state.reserved_bytes += object.size;
+                    true
+                } else {
+                    false
+                }
+            };
+            if !can_start {
+                active = self.download.available.wait(active).unwrap();
+                continue;
+            }
+            let transfer = Arc::new(Download {
+                name: name.clone(),
+                progress: Mutex::default(),
+                changed: Condvar::new(),
+            });
+            active.insert(name.clone(), transfer.clone());
+            let reserved_size = object.size;
+            let (cache, job, object) = (self.clone(), transfer.clone(), object.clone());
+            if let Err(error) = std::thread::Builder::new()
+                .name("base-object-download".into())
+                .spawn(move || cache.download_object(store.as_ref(), &object, &job))
+            {
+                active.remove(&name);
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                state.reserved_bytes = state.reserved_bytes.saturating_sub(reserved_size);
+                self.download.available.notify_all();
+                return Err(format!("start object download: {error}"));
+            }
+            break transfer;
         };
-        drop(slot);
+        drop(active);
         transfer.read(offset, length, checksum)
     }
 
@@ -441,13 +542,15 @@ impl ObjectCache {
         let result = self.fill_object(store, object, job, &temp);
         if result.is_err() {
             let _ = fs::remove_file(&temp);
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.reserved_bytes = state.reserved_bytes.saturating_sub(object.size);
         }
         let download = self.download.clone();
         // Release the worker's cache ownership before waking teardown callers.
         drop(self);
-        let mut slot = download.active.lock().unwrap();
+        let mut active = download.active.lock().unwrap();
         job.progress.lock().unwrap().result = Some(result);
-        *slot = None;
+        active.remove(&job.name);
         download.available.notify_all();
         job.changed.notify_all();
     }
@@ -459,7 +562,6 @@ impl ObjectCache {
         job: &Download,
         temp: &Path,
     ) -> Result<(), String> {
-        self.make_room(&mut self.state.lock().unwrap(), object.size)?;
         let disk_error = |error: std::io::Error| {
             self.install_failures.fetch_add(1, Ordering::Relaxed);
             error.to_string()
@@ -469,10 +571,11 @@ impl ObjectCache {
             .write(true)
             .open(temp)
             .map_err(disk_error)?;
-        job.progress.lock().unwrap().file = Some(File::open(temp).map_err(disk_error)?);
+        let read_file = Arc::new(File::open(temp).map_err(disk_error)?);
+        job.progress.lock().unwrap().file = Some(read_file.clone());
         self.downloads.fetch_add(1, Ordering::Relaxed);
         let mut hasher = Fingerprint::new();
-        let mut checksums = Vec::new();
+        let mut checksums = Vec::with_capacity(object.size.div_ceil(65536) as usize);
         let mut block = Vec::with_capacity(65536);
         let mut written = 0;
         store.stream_immutable(object, &mut |chunk| {
@@ -506,27 +609,26 @@ impl ObjectCache {
             checksums.push(crate::model::objects::checksum(&block));
             file.write_all(&block).map_err(disk_error)?;
         }
-        file.sync_all().map_err(disk_error)?;
+        // Cache is disposable; crash or incomplete file is caught by revalidation.
+        file.flush().map_err(disk_error)?;
         fs::rename(temp, self.root.join(&job.name)).map_err(disk_error)?;
-        if let Err(error) = File::open(&self.root).and_then(|dir| dir.sync_all()) {
-            let _ = fs::remove_file(self.root.join(&job.name));
-            return Err(disk_error(error));
-        }
         let mut state = self.state.lock().unwrap();
+        state.reserved_bytes = state.reserved_bytes.saturating_sub(object.size);
         state.bytes += object.size;
         state.entries.push_back(Entry {
             name: job.name.clone(),
             size: object.size,
-            checksums: Some(checksums),
+            checksums: Some(Arc::new(checksums)),
+            last_touch: Instant::now(),
         });
         Ok(())
     }
     pub(super) fn wait_for_download(&self) {
-        let slot = self.download.active.lock().unwrap();
+        let active = self.download.active.lock().unwrap();
         drop(
             self.download
                 .available
-                .wait_while(slot, |job| job.is_some())
+                .wait_while(active, |jobs| !jobs.is_empty())
                 .unwrap(),
         );
     }

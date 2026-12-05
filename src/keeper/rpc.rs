@@ -253,6 +253,17 @@ struct ResponseEnvelope {
 
 pub trait RpcHandler: Send + Sync + fmt::Debug + 'static {
     fn handle(&self, request: RpcRequest) -> Result<RpcResponse, RpcError>;
+    fn handle_async(
+        self: Arc<Self>,
+        request: RpcRequest,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<RpcResponse, RpcError>> + Send>>
+    {
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || self.handle(request))
+                .await
+                .map_err(|e| RpcError::Unavailable(format!("RPC handler panicked: {e}")))?
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -394,14 +405,14 @@ impl RpcClient {
             _ => None,
         };
         let mutation = request.may_have_mutated_remote_state();
-        let payload = encode(&RequestEnvelope {
+        let framed = encode_framed(&RequestEnvelope {
             version: RPC_PROTOCOL_VERSION,
             request,
         })
         .map_err(RpcError::Protocol)?;
         #[cfg(feature = "benchmarks")]
         let encoded_at = crate::support::commit_trace::now();
-        let (stream, response) = transport::exchange(self, endpoint, &payload, mutation)?;
+        let (stream, response) = transport::exchange(self, endpoint, &framed, mutation)?;
         #[cfg(feature = "benchmarks")]
         let exchanged_at = crate::support::commit_trace::now();
         let envelope: ResponseEnvelope = decode(&response).map_err(|error| {
@@ -424,7 +435,7 @@ impl RpcClient {
                 ))
             });
         }
-        self.pool.put(endpoint, stream);
+        self.pool.put_with_timeout(endpoint, stream, self.timeout);
         #[cfg(feature = "benchmarks")]
         if let Some((key, start)) = trace {
             use crate::support::commit_trace::{self, RequestPhase};
@@ -668,16 +679,13 @@ pub(crate) fn request_identity(request: &AppendCommitRequest) -> Result<WalIdent
 
 pub use transport::{RpcServer, RpcStats};
 
-fn write_response(
-    stream: &mut TcpStream,
-    response: Result<RpcResponse, RpcError>,
-) -> io::Result<()> {
+fn encode_response_framed(response: Result<RpcResponse, RpcError>) -> io::Result<Vec<u8>> {
     let envelope = ResponseEnvelope {
         version: RPC_PROTOCOL_VERSION,
         response,
     };
-    match encode(&envelope) {
-        Ok(payload) => write_frame(stream, &payload),
+    match encode_framed(&envelope) {
+        Ok(framed) => Ok(framed),
         Err(error) => {
             let fallback = ResponseEnvelope {
                 version: RPC_PROTOCOL_VERSION,
@@ -685,10 +693,18 @@ fn write_response(
                     "encode Keeper RPC response: {error}"
                 ))),
             };
-            let payload = encode(&fallback).map_err(io::Error::other)?;
-            write_frame(stream, &payload)
+            encode_framed(&fallback).map_err(io::Error::other)
         }
     }
+}
+
+fn write_response(
+    stream: &mut TcpStream,
+    response: Result<RpcResponse, RpcError>,
+) -> io::Result<()> {
+    let framed = encode_response_framed(response)?;
+    stream.write_all(&framed)?;
+    stream.flush()
 }
 
 fn connect(endpoint: &str, timeout: Duration) -> Result<TcpStream, RpcError> {
@@ -705,7 +721,14 @@ fn connect(endpoint: &str, timeout: Duration) -> Result<TcpStream, RpcError> {
     let mut last_error = None;
     for address in addresses {
         match TcpStream::connect_timeout(&address, timeout) {
-            Ok(stream) => return Ok(stream),
+            Ok(stream) => {
+                stream
+                    .set_nodelay(true)
+                    .and_then(|_| stream.set_read_timeout(Some(timeout)))
+                    .and_then(|_| stream.set_write_timeout(Some(timeout)))
+                    .map_err(|e| RpcError::Unavailable(format!("configure {endpoint}: {e}")))?;
+                return Ok(stream);
+            }
             Err(error) => last_error = Some(error),
         }
     }
@@ -737,6 +760,26 @@ fn unexpected_response(expected: &str, response: &RpcResponse) -> RpcError {
     ))
 }
 
+fn encode_framed<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
+    let options = bincode::DefaultOptions::new()
+        .with_fixint_encoding()
+        .with_limit(MAX_RPC_FRAME_BYTES as u64);
+    let len = options
+        .serialized_size(value)
+        .map_err(|error| error.to_string())?;
+    if len as usize > MAX_RPC_FRAME_BYTES {
+        return Err("Keeper RPC frame exceeds 64 MiB".into());
+    }
+    let length = u32::try_from(len).map_err(|_| "RPC frame is too large".to_string())?;
+    let mut buf = Vec::with_capacity(4 + len as usize);
+    buf.extend_from_slice(&length.to_be_bytes());
+    options
+        .serialize_into(&mut buf, value)
+        .map_err(|error| error.to_string())?;
+    Ok(buf)
+}
+
+#[cfg(test)]
 fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
     bincode::DefaultOptions::new()
         .with_fixint_encoding()
@@ -752,20 +795,6 @@ fn decode<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T, String> {
         .reject_trailing_bytes()
         .deserialize(bytes)
         .map_err(|error| error.to_string())
-}
-
-fn write_frame(stream: &mut TcpStream, payload: &[u8]) -> io::Result<()> {
-    if payload.len() > MAX_RPC_FRAME_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Keeper RPC frame exceeds 64 MiB",
-        ));
-    }
-    let length = u32::try_from(payload.len())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "RPC frame is too large"))?;
-    stream.write_all(&length.to_be_bytes())?;
-    stream.write_all(payload)?;
-    stream.flush()
 }
 
 fn read_frame(stream: &mut TcpStream) -> io::Result<Vec<u8>> {

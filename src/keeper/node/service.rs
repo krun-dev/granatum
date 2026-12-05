@@ -166,12 +166,20 @@ impl RegionService {
                 let mut waiting = None;
                 let mut checked_status = false;
                 loop {
+                    let limit = self.journal_maintenance.backlog_bytes;
+                    if self
+                        .region_state
+                        .unarchived_bytes_fast()
+                        .saturating_add(required)
+                        <= limit
+                    {
+                        break;
+                    }
                     let journal = self
                         .region_state
                         .journal_state()
                         .await
                         .map_err(RpcError::Protocol)?;
-                    let limit = self.journal_maintenance.backlog_bytes;
                     if journal.unarchived_bytes.saturating_add(required) <= limit {
                         break;
                     }
@@ -618,6 +626,33 @@ impl KeeperService {
 }
 
 impl RpcHandler for KeeperService {
+    fn handle_async(
+        self: Arc<Self>,
+        request: RpcRequest,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<RpcResponse, RpcError>> + Send>>
+    {
+        match request {
+            RpcRequest::ReadPages { .. } | RpcRequest::Diagnostic { .. } => Box::pin(async move {
+                tokio::task::spawn_blocking(move || self.handle(request))
+                    .await
+                    .map_err(|e| RpcError::Unavailable(format!("RPC handler panicked: {e}")))?
+            }),
+            request => Box::pin(async move {
+                tokio::time::timeout(
+                    crate::keeper::rpc::DEFAULT_RPC_TIMEOUT,
+                    self.dispatch(request),
+                )
+                .await
+                .map_err(|_| {
+                    RpcError::OutcomeUnknown(
+                        "Keeper operation deadline exceeded; resolve the original request before retrying"
+                            .into(),
+                    )
+                })?
+            }),
+        }
+    }
+
     fn handle(&self, request: RpcRequest) -> Result<RpcResponse, RpcError> {
         if let RpcRequest::Diagnostic {
             cluster_id,

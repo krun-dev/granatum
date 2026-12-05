@@ -125,9 +125,7 @@ impl<'a> PageBlock<'a> {
                 .ok_or("page delta requires its complete base image")?;
             let size = lz4_flex::block::decompress_into(data, &mut page)
                 .map_err(|e| format!("decode page delta: {e}"))?;
-            for (byte, source) in page.iter_mut().zip(base) {
-                *byte ^= source;
-            }
+            xor_in_place(&mut page, base);
             size
         } else if data.len() == self.page_size {
             page.copy_from_slice(data);
@@ -150,36 +148,86 @@ impl<'a> PageBlock<'a> {
     }
 }
 
+#[inline]
+fn xor_in_place(dst: &mut [u8], src: &[u8]) {
+    let (dst_chunks, dst_rem) = dst.as_chunks_mut::<8>();
+    let (src_chunks, src_rem) = src.as_chunks::<8>();
+    for (d, s) in dst_chunks.iter_mut().zip(src_chunks.iter()) {
+        let v = u64::from_ne_bytes(*d) ^ u64::from_ne_bytes(*s);
+        *d = v.to_ne_bytes();
+    }
+    for (d, s) in dst_rem.iter_mut().zip(src_rem.iter()) {
+        *d ^= *s;
+    }
+}
+
+#[inline]
+fn xor_into(dst: &mut [u8], a: &[u8], b: &[u8]) {
+    let (dst_chunks, dst_rem) = dst.as_chunks_mut::<8>();
+    let (a_chunks, a_rem) = a.as_chunks::<8>();
+    let (b_chunks, b_rem) = b.as_chunks::<8>();
+    for ((d, x), y) in dst_chunks
+        .iter_mut()
+        .zip(a_chunks.iter())
+        .zip(b_chunks.iter())
+    {
+        let v = u64::from_ne_bytes(*x) ^ u64::from_ne_bytes(*y);
+        *d = v.to_ne_bytes();
+    }
+    for ((d, x), y) in dst_rem.iter_mut().zip(a_rem.iter()).zip(b_rem.iter()) {
+        *d = *x ^ *y;
+    }
+}
+
 pub fn encode(page: &[u8], base: Option<(u64, &[u8])>) -> Result<Vec<u8>, String> {
     if !(512..=MAX_PAGE_BYTES).contains(&page.len()) || !page.len().is_power_of_two() {
         return Err("invalid page image size".into());
     }
-    let full = lz4_flex::block::compress(page);
-    let mut stored = if full.len() < page.len() {
-        full
-    } else {
-        page.to_vec()
-    };
-    let mut base_seq = 0;
-    if let Some((lsn, image)) = base {
+    let mut base_seq = 0u64;
+    let delta_candidate = if let Some((lsn, image)) = base {
         if lsn == 0 || image.len() != page.len() {
             return Err("invalid page delta base".into());
         }
-        let xor: Vec<_> = page.iter().zip(image).map(|(a, b)| a ^ b).collect();
-        let delta = lz4_flex::block::compress(&xor);
+        let delta = if page.len() <= 4096 {
+            let mut xor = [0u8; 4096];
+            let slice = &mut xor[..page.len()];
+            xor_into(slice, page, image);
+            lz4_flex::block::compress(slice)
+        } else {
+            let mut xor = vec![0u8; page.len()];
+            xor_into(&mut xor, page, image);
+            lz4_flex::block::compress(&xor)
+        };
+        // Fast path: when delta compresses to <= 50% of the page (the common
+        // case for row updates), skip the second full-page LZ4 compression pass.
+        if delta.len() <= page.len() / 2 {
+            base_seq = lsn;
+            return Ok(finish_block(page, &delta, base_seq));
+        }
+        Some((lsn, delta))
+    } else {
+        None
+    };
+    let full = lz4_flex::block::compress(page);
+    let mut stored: &[u8] = if full.len() < page.len() { &full } else { page };
+    if let Some((lsn, ref delta)) = delta_candidate {
         if delta.len() < stored.len() {
             stored = delta;
             base_seq = lsn;
         }
     }
+    Ok(finish_block(page, stored, base_seq))
+}
+
+fn finish_block(page: &[u8], stored: &[u8], base_seq: u64) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(HEADER_BYTES + stored.len());
     bytes.extend_from_slice(&(page.len() as u32).to_le_bytes());
     bytes.extend_from_slice(&(stored.len() as u32).to_le_bytes());
     bytes.extend_from_slice(&base_seq.to_le_bytes());
     bytes.extend_from_slice(&checksum(page));
-    bytes.extend_from_slice(&encoding_checksum(&bytes, &stored));
-    bytes.extend_from_slice(&stored);
-    Ok(bytes)
+    bytes.extend_from_slice(&encoding_checksum(&bytes, stored));
+    bytes.extend_from_slice(stored);
+    bytes
 }
 
 #[cfg(test)]

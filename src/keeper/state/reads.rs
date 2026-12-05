@@ -1,11 +1,11 @@
-//! Fixed-view reads and immutable archive-directory cursors.
+//! Fixed-view reads and lock-free immutable archive-directory cursors.
 use super::*;
-/// One immutable directory snapshot, traversed in bounded batches without a
-/// total history limit. It does not hold the Region state lock during S3 I/O.
+
+/// One immutable directory snapshot captured in microseconds under MemStore::read(),
+/// then traversed in bounded batches without holding ANY lock during S3 I/O.
 pub struct ArchiveExtentCursor {
-    transaction: redb::ReadTransaction,
-    stream: StreamKeyV1,
-    before_lsn: u64,
+    extents: Vec<Arc<journal::ArchiveExtent>>,
+    index: usize,
     expected_cut: u64,
     base_lsn: u64,
     initial: bool,
@@ -18,45 +18,33 @@ impl crate::storage::reader::ExtentCursor for ArchiveExtentCursor {
         if self.finished {
             return Ok(Vec::new());
         }
-        let table = self
-            .transaction
-            .open_table(ARCHIVE_EXTENT_TABLE)
-            .map_err(|e| e.to_string())?;
-        let (first, last) = stream_key_range(&self.stream, 0, self.before_lsn)?;
-        let mut extents = Vec::with_capacity(BATCH_SIZE);
-        for row in table
-            .range(first.as_slice()..=last.as_slice())
-            .map_err(|e| e.to_string())?
-            .rev()
-        {
-            let (key, bytes) = row.map_err(|e| e.to_string())?;
-            let extent: journal::ArchiveExtent =
-                bincode::deserialize(bytes.value()).map_err(|e| e.to_string())?;
+        let mut batch = Vec::with_capacity(BATCH_SIZE.min(self.extents.len() - self.index));
+        while self.index < self.extents.len() {
+            let extent = &self.extents[self.index];
+            self.index += 1;
             if extent.first_lsn == 0
                 || !extent.pages.is_valid()
                 || extent.first_lsn > self.expected_cut
                 || extent.last_lsn < self.expected_cut
                 || (!self.initial && extent.last_lsn != self.expected_cut)
-                || record_key_lsn(&self.stream, key.value())? != extent.first_lsn
             {
                 return Err("archive extent directory has a gap/overlap".into());
             }
             self.initial = false;
             self.expected_cut = extent.first_lsn - 1;
-            extents.push(extent);
+            batch.push(extent.as_ref().clone());
             if self.expected_cut <= self.base_lsn {
                 self.finished = true;
                 break;
             }
-            if extents.len() == BATCH_SIZE {
+            if batch.len() == BATCH_SIZE {
                 break;
             }
         }
-        if !self.finished && extents.len() < BATCH_SIZE {
+        if !self.finished && batch.len() < BATCH_SIZE {
             return Err("archived page range has no complete extent directory".into());
         }
-        self.before_lsn = self.expected_cut;
-        Ok(extents)
+        Ok(batch)
     }
 }
 
@@ -70,6 +58,7 @@ impl PersistentStateMachine {
             .memory_bytes();
         (metadata, payload as u64, pages as u64)
     }
+
     pub async fn region_view(&self, identity: &WalIdentityV1) -> Result<RegionView, RpcError> {
         let state = self.state.read().await;
         let GroupState::Region(region) = &state.group else {
@@ -156,7 +145,12 @@ impl PersistentStateMachine {
             ));
         };
         let stream = Self::validate_region_identity(region, identity)?;
-        let head = self.load_head(&stream)?.ok_or(RpcError::StreamNotFound)?;
+        let store = self.database.read();
+        let head = store
+            .heads
+            .get(&stream)
+            .cloned()
+            .ok_or(RpcError::StreamNotFound)?;
         validate_stream_placement(&head, identity)?;
         let compacted_lsn = if use_archive { 0 } else { head.base_lsn };
         let commit_lsn = head.commit_lsn;
@@ -185,105 +179,92 @@ impl PersistentStateMachine {
                 page_base: None,
             });
         }
-        let transaction = self
-            .database
-            .begin_read()
-            .map_err(|error| RpcError::Protocol(format!("begin Region page read: {error}")))?;
-        let page_base = if use_archive {
-            Self::base_at(&transaction, &stream, at_lsn).map_err(RpcError::Protocol)?
+        let page_base_entry = if use_archive {
+            Self::base_at(&store, &stream, at_lsn)
+                .filter(|entry| entry.manifest.position.lsn > base_lsn)
         } else {
             None
         };
-        let page_base = page_base.filter(|base| {
-            base.manifest()
-                .is_ok_and(|manifest| manifest.position.lsn > base_lsn)
-        });
-        if let Some(base) = &page_base {
-            base_lsn = base.manifest().map_err(RpcError::Protocol)?.position.lsn;
+        if let Some(entry) = &page_base_entry {
+            base_lsn = entry.manifest.position.lsn;
         }
-        let records = transaction
-            .open_table(REGION_RECORD_TABLE)
-            .map_err(|error| RpcError::Protocol(format!("open Region record table: {error}")))?;
         let archive_cut = if use_archive {
             head.archived_lsn.min(at_lsn).max(base_lsn)
         } else {
             base_lsn
         };
-        let (first, last) = stream_key_range(
-            &stream,
-            archive_cut.saturating_add(1),
-            at_lsn.max(archive_cut.saturating_add(1)),
-        )
-        .map_err(RpcError::Protocol)?;
-        let range = records
-            .range(first.as_slice()..=last.as_slice())
-            .map_err(|error| RpcError::Protocol(format!("scan Region page history: {error}")))?;
         let mut results = vec![None; page_nos.len()];
-        for record in range.rev() {
-            let (lsn, command) = record
-                .map_err(|error| RpcError::Protocol(format!("read Region page record: {error}")))?;
-            let source_lsn = record_key_lsn(&stream, lsn.value()).map_err(RpcError::Protocol)?;
-            if source_lsn > at_lsn || source_lsn <= archive_cut {
-                continue;
-            }
-            let index = self.record_index(command.value())?;
-            let pending = unresolved.keys().copied().collect::<Vec<_>>();
-            for page_no in pending {
-                let result = if index.db_size < page_no {
-                    Some(PageLookup::PageAbsent)
-                } else {
-                    match index.offset(page_no) {
-                        Some(location) => {
-                            let bytes = self
-                                .database
-                                .files
-                                .read_range(
-                                    command.value(),
-                                    location.offset,
-                                    location.length as usize,
-                                )
-                                .map_err(RpcError::Protocol)?;
-                            let block = crate::model::page_codec::PageBlock::parse(&bytes)
-                                .map_err(RpcError::Protocol)?;
-                            let base = if block.base_seq == 0 {
-                                None
-                            } else {
-                                let bytes = self
-                                    .anchor_on(
-                                        &transaction,
-                                        block.base_seq,
-                                        page_no,
-                                        stream.digest(),
-                                    )
-                                    .map_err(RpcError::Protocol)?;
-                                Some(
-                                    crate::model::page_codec::PageBlock::parse(&bytes)
-                                        .and_then(|b| b.decode_image())
-                                        .map_err(RpcError::Protocol)?,
-                                )
-                            };
-                            let page = block.decode(base.as_deref()).map_err(RpcError::Protocol)?;
-                            Some(PageLookup::Found { page, source_lsn })
+        let stream_digest = stream.digest();
+        if let Some(stream_records) = store.records.get(&stream) {
+            let start = archive_cut.saturating_add(1);
+            if start <= at_lsn {
+                for (&source_lsn, slice) in stream_records.range(start..=at_lsn).rev() {
+                    let index = self.record_index(slice)?;
+                    let pending = unresolved.keys().copied().collect::<Vec<_>>();
+                    let wal_bytes = slice.as_slice();
+                    for page_no in pending {
+                        let result = if index.db_size < page_no {
+                            Some(PageLookup::PageAbsent)
+                        } else {
+                            match index.offset(page_no) {
+                                Some(location) => {
+                                    let off = location.offset as usize;
+                                    let len = location.length as usize;
+                                    let block_bytes =
+                                        wal_bytes.get(off..off + len).ok_or_else(|| {
+                                            RpcError::Protocol(
+                                                "WAL frame slice out of bounds".into(),
+                                            )
+                                        })?;
+                                    let block =
+                                        crate::model::page_codec::PageBlock::parse(block_bytes)
+                                            .map_err(RpcError::Protocol)?;
+                                    let base = if block.base_seq == 0 {
+                                        None
+                                    } else {
+                                        Some(
+                                            Self::anchor_decoded_on(
+                                                &store,
+                                                block.base_seq,
+                                                page_no,
+                                                stream_digest,
+                                            )
+                                            .map_err(RpcError::Protocol)?,
+                                        )
+                                    };
+                                    let page = block
+                                        .decode(base.as_deref())
+                                        .map_err(RpcError::Protocol)?;
+                                    Some(PageLookup::Found { page, source_lsn })
+                                }
+                                None => None,
+                            }
+                        };
+                        if let Some(result) = result {
+                            let idx = unresolved.remove(&page_no).expect("pending page exists");
+                            results[idx] = Some(result);
                         }
-                        None => None,
                     }
-                };
-                if let Some(result) = result {
-                    let index = unresolved.remove(&page_no).expect("pending page exists");
-                    results[index] = Some(result);
+                    if unresolved.is_empty() {
+                        break;
+                    }
                 }
             }
-            if unresolved.is_empty() {
-                break;
-            }
         }
-        drop(records);
         let archive_cursor: Option<Box<dyn crate::storage::reader::ExtentCursor>> =
             if use_archive && !unresolved.is_empty() && archive_cut > base_lsn {
+                let mut extents = Vec::new();
+                if let Some(stream_extents) = store.archive_extents.get(&stream) {
+                    for (_, ext) in stream_extents.range(..=archive_cut).rev() {
+                        extents.push(Arc::clone(ext));
+                        if ext.first_lsn <= base_lsn.saturating_add(1) {
+                            break;
+                        }
+                    }
+                }
                 Some(Box::new(ArchiveExtentCursor {
-                    transaction: transaction.into_metadata(),
-                    stream,
-                    before_lsn: archive_cut,
+                    extents,
+                    index: 0,
                     expected_cut: archive_cut,
                     base_lsn,
                     initial: true,
@@ -292,6 +273,7 @@ impl PersistentStateMachine {
             } else {
                 None
             };
+        drop(store);
         drop(state_guard);
         Ok(crate::storage::reader::PageReadPlan {
             identity: identity.clone(),
@@ -301,7 +283,7 @@ impl PersistentStateMachine {
             local: results,
             extents: Vec::new(),
             archive_cursor,
-            page_base,
+            page_base: page_base_entry.map(|e| e.installed.clone()),
         })
     }
 
@@ -365,53 +347,37 @@ impl PersistentStateMachine {
             ));
         };
         let stream = Self::validate_region_identity(region, identity)?;
-        let head = self.load_head(&stream)?.ok_or(RpcError::StreamNotFound)?;
+        let store = self.database.read();
+        let head = store
+            .heads
+            .get(&stream)
+            .cloned()
+            .ok_or(RpcError::StreamNotFound)?;
         validate_stream_placement(&head, identity)?;
         let compacted_lsn = head.base_lsn;
         let commit_lsn = head.commit_lsn;
-        let transaction = self
-            .database
-            .begin_read()
-            .map_err(|error| RpcError::Protocol(format!("begin Region stats read: {error}")))?;
-        let records = transaction
-            .open_table(REGION_RECORD_TABLE)
-            .map_err(|error| RpcError::Protocol(format!("open Region record table: {error}")))?;
         let mut retained_records = 0_u64;
         let mut retained_bytes = 0_u64;
         let mut oldest_lsn = None;
-        if compacted_lsn == commit_lsn {
-            return Ok(RegionStorageStats {
-                compacted_lsn,
-                retained_records,
-                retained_bytes,
-                oldest_lsn,
-            });
+        if compacted_lsn < commit_lsn {
+            if let Some(stream_records) = store.records.get(&stream) {
+                for (&lsn, slice) in
+                    stream_records.range(compacted_lsn.saturating_add(1)..=commit_lsn)
+                {
+                    oldest_lsn.get_or_insert(lsn);
+                    retained_records = retained_records.saturating_add(1);
+                    retained_bytes = retained_bytes.saturating_add(slice.len as u64);
+                }
+            }
         }
-        let (first, last) = stream_key_range(&stream, compacted_lsn.saturating_add(1), commit_lsn)
-            .map_err(RpcError::Protocol)?;
-        for record in records
-            .range(first.as_slice()..=last.as_slice())
-            .map_err(|error| RpcError::Protocol(format!("scan Region records: {error}")))?
-        {
-            let (lsn, command) = record
-                .map_err(|error| RpcError::Protocol(format!("read Region record: {error}")))?;
-            oldest_lsn
-                .get_or_insert(record_key_lsn(&stream, lsn.value()).map_err(RpcError::Protocol)?);
-            retained_records = retained_records.saturating_add(1);
-            retained_bytes = retained_bytes.saturating_add(
-                FileRef::decode(command.value())
-                    .map_err(RpcError::Protocol)?
-                    .length,
-            );
-        }
-        let result = RegionStorageStats {
+        drop(store);
+        drop(state_guard);
+        Ok(RegionStorageStats {
             compacted_lsn,
             retained_records,
             retained_bytes,
             oldest_lsn,
-        };
-        drop(state_guard);
-        Ok(result)
+        })
     }
 
     pub async fn commit_status(
@@ -434,30 +400,25 @@ impl PersistentStateMachine {
             ));
         };
         let stream = Self::validate_region_identity(region, &record.identity)?;
-        let head = self.load_head(&stream)?.ok_or(RpcError::StreamNotFound)?;
+        let store = self.database.read();
+        let head = store
+            .heads
+            .get(&stream)
+            .cloned()
+            .ok_or(RpcError::StreamNotFound)?;
         validate_stream_placement(&head, &record.identity)?;
-        let stream_key = encode_stream_key(&stream).map_err(RpcError::Protocol)?;
-        // Floor and receipt must come from one redb snapshot:
-        // otherwise GC could expose an old floor with an already-deleted
-        // receipt and incorrectly report Absent for a committed request.
-        let transaction = self
-            .database
-            .begin_read()
-            .map_err(|error| RpcError::Protocol(format!("begin commit-status read: {error}")))?;
-        let floors = transaction
-            .open_table(DB_RECEIPT_FLOOR_TABLE)
-            .map_err(|error| RpcError::Protocol(format!("open receipt floor table: {error}")))?;
-        let floor = floors
-            .get(stream_key.as_slice())
-            .map_err(|error| RpcError::Protocol(format!("read receipt floor: {error}")))?
-            .map_or(0, |value| value.value());
+        let floor = store.receipt_floors.get(&stream).copied().unwrap_or(0);
         let receipt = if request.commit_lsn <= floor {
             None
         } else {
-            Self::receipt_at(&transaction, &stream, request.commit_lsn)
-                .map_err(RpcError::Protocol)?
+            store
+                .receipts
+                .get(&stream)
+                .and_then(|map| map.get(&request.commit_lsn))
                 .filter(|receipt| receipt.request_id == request.request_id)
+                .cloned()
         };
+        drop(store);
         drop(state_guard);
         match receipt {
             Some(receipt) if receipt.request_digest == request.request_digest => {

@@ -342,7 +342,7 @@ fn wal_sync_captures_without_parent_fsync_and_temp_still_delegates() {
         unsafe { remote_sync(&mut file.base, 0) },
         ffi::SQLITE_IOERR_FSTAT
     );
-    assert_eq!(runtime.lock_state().wal_syncs, 1);
+    assert_eq!(runtime.status().wal_syncs, 1);
     file.flags = ffi::SQLITE_OPEN_TEMP_DB;
     assert_eq!(
         unsafe { remote_sync(&mut file.base, 0) },

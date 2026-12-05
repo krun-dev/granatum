@@ -1,5 +1,5 @@
 #![allow(clippy::result_large_err)]
-use crate::keeper::files::{FileRef, LocalStore};
+use crate::keeper::files::{AnchorValue, BaseEntry, EventBlob, LocalStore, MemStore, RecordSlice};
 mod anchors;
 mod commands;
 mod page_index;
@@ -42,7 +42,6 @@ use openraft::{EntryPayload, ErrorSubject, ErrorVerb, RaftSnapshotBuilder, Stora
 type SnapshotMeta = openraft::type_config::alias::SnapshotMetaOf<RaftTypeConfig>;
 type Snapshot = openraft::type_config::alias::SnapshotOf<RaftTypeConfig, Cursor<Vec<u8>>>;
 type StoredMembership = openraft::type_config::alias::StoredMembershipOf<RaftTypeConfig>;
-use redb::{Durability, ReadableTable, TableDefinition, TableHandle};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -62,7 +61,6 @@ fn ensure_snapshot_budget_with_limit(size: usize, limit: usize) -> Result<(), St
 fn ensure_snapshot_budget(size: usize) -> Result<(), String> {
     ensure_snapshot_budget_with_limit(size, MAX_SNAPSHOT_BYTES)
 }
-type GcMarker = (StreamKeyV1, Vec<u8>, u64);
 
 fn append_journal_event(
     region: &mut RegionState,
@@ -125,7 +123,6 @@ fn append_journal_commit(
     let bytes = RegionEvent::encode_validated_wal(seq, region.journal.event_digest, time, wal)
         .map_err(RpcError::Protocol)?;
     let offset = bytes.len() - wal.encoded().len();
-    let key = stream_record_key(stream, wal.record().commit_lsn).map_err(RpcError::Protocol)?;
     append_journal_bytes(
         region,
         changes,
@@ -133,7 +130,7 @@ fn append_journal_commit(
         time,
         JournalWrite {
             bytes: Arc::new(bytes),
-            record: Some((key, offset)),
+            record: Some((stream.clone(), wal.record().commit_lsn, offset)),
         },
     )
 }
@@ -162,14 +159,6 @@ fn append_journal_bytes(
     region.journal.event_digest = crate::model::objects::digest(&event.bytes);
     changes.events.insert(seq, event);
     Ok(())
-}
-
-fn decode_journal_counter(bytes: &[u8]) -> Result<u64, String> {
-    Ok(u64::from_be_bytes(
-        bytes
-            .try_into()
-            .map_err(|_| "invalid journal counter length")?,
-    ))
 }
 
 fn validate_journal_rows(
@@ -284,7 +273,7 @@ pub struct RegionState {
     pub recovery: RecoveryPublication,
     pub region_id: u64,
     pub shard_incarnation: u64,
-    /// Creation-only seed. Per-stream heads are persisted in DB_HEAD_TABLE and
+    /// Creation-only seed. Per-stream heads are persisted in MemStore and
     /// this map is drained before the small group metadata is serialized.
     #[serde(skip)]
     pub streams: BTreeMap<StreamKeyV1, ShardStateV1>,
@@ -322,26 +311,25 @@ fn finish_apply_result<T>(
 #[derive(Debug)]
 struct JournalWrite {
     bytes: Arc<Vec<u8>>,
-    // Stream/Lsn key and WAL offset derived from the validated command.
-    record: Option<(Vec<u8>, usize)>,
+    // Stream, LSN, and WAL offset derived from the validated command.
+    record: Option<(StreamKeyV1, u64, usize)>,
 }
 
 #[derive(Debug, Default)]
 struct StateChanges {
-    anchors: BTreeMap<[u8; 12], anchors::Change>,
+    anchors: BTreeMap<(u64, u32), anchors::Change>,
     client_receipts: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
     events: BTreeMap<u64, JournalWrite>,
-    archive_projection: Option<journal::ArchiveProjection>,
+    archive_projection: Option<Arc<journal::ArchiveProjection>>,
     clear_archive_projection: bool,
     gc_journal_through: Option<u64>,
     archive_extents: Vec<(StreamKeyV1, journal::ArchiveExtent)>,
-    page_bases: Vec<(StreamKeyV1, u64, InstalledBase)>,
+    page_bases: Vec<(StreamKeyV1, u64, Arc<BaseEntry>)>,
     compaction_plans: BTreeMap<StreamKeyV1, Option<CompactionPlan>>,
     heads: BTreeMap<StreamKeyV1, ShardStateV1>,
     receipt_floors: BTreeMap<StreamKeyV1, u64>,
     commits: BTreeMap<(StreamKeyV1, u64), CommitReceipt>,
     gc_history_through: BTreeMap<StreamKeyV1, u64>,
-    gc_receipts_through: BTreeMap<StreamKeyV1, u64>,
 }
 
 impl RegionState {
@@ -512,49 +500,13 @@ pub struct RegionStorageStats {
 pub struct PersistentStateMachine {
     database: Arc<LocalStore>,
     state: Arc<RwLock<PersistentState>>,
+    unarchived_bytes: Arc<AtomicU64>,
     current_snapshot: Arc<RwLock<Option<SnapshotMeta>>>,
     staged_archive: Arc<Mutex<Option<journal::PreparedArchive>>>,
     snapshot_index: Arc<AtomicU64>,
     page_indexes: Arc<Mutex<page_index::PageIndexes>>,
     gc: Arc<GcController>,
     node_id: NodeId,
-}
-
-pub(crate) fn retained_file_ids(
-    tx: &redb::ReadTransaction,
-) -> Result<std::collections::BTreeSet<u64>, String> {
-    let mut ids = std::collections::BTreeSet::new();
-    if !tx
-        .list_tables()
-        .map_err(|e| e.to_string())?
-        .any(|t| t.name() == STATE_TABLE.name())
-    {
-        return Ok(ids);
-    }
-    for definition in [JOURNAL_TABLE, REGION_RECORD_TABLE] {
-        let table = tx.open_table(definition).map_err(|e| e.to_string())?;
-        for row in table.iter().map_err(|e| e.to_string())? {
-            let (_, value) = row.map_err(|e| e.to_string())?;
-            ids.insert(FileRef::decode(value.value())?.id);
-        }
-    }
-    let anchors = tx
-        .open_table(PAGE_ANCHOR_TABLE)
-        .map_err(|e| e.to_string())?;
-    for row in anchors.iter().map_err(|e| e.to_string())? {
-        let (_, value) = row.map_err(|e| e.to_string())?;
-        let anchor: anchors::Anchor =
-            bincode::deserialize(value.value()).map_err(|e| e.to_string())?;
-        ids.insert(FileRef::decode(&anchor.reference)?.id);
-    }
-    let table = tx.open_table(STATE_TABLE).map_err(|e| e.to_string())?;
-    if let Some(value) = table
-        .get(ARCHIVE_PROJECTION_KEY)
-        .map_err(|e| e.to_string())?
-    {
-        ids.insert(FileRef::decode(value.value())?.id);
-    }
-    Ok(ids)
 }
 
 #[derive(Debug)]
@@ -592,8 +544,6 @@ impl Drop for GcController {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let worker = slot.take();
         if let Some(worker) = worker {
-            // The worker owns only GcSignals plus the database, never the
-            // controller, so controller drop cannot run on the worker itself.
             let _ = worker.join();
         }
     }
@@ -614,6 +564,7 @@ impl Clone for PersistentStateMachine {
         Self {
             database: self.database.clone(),
             state: self.state.clone(),
+            unarchived_bytes: self.unarchived_bytes.clone(),
             current_snapshot: self.current_snapshot.clone(),
             staged_archive: self.staged_archive.clone(),
             snapshot_index: self.snapshot_index.clone(),

@@ -1,6 +1,7 @@
 use super::*;
 use crate::model::objects::digest;
 use crate::storage::objects::TestStore;
+use std::io::{Seek, SeekFrom};
 use std::sync::{atomic::AtomicBool, Arc, Barrier};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -329,7 +330,8 @@ fn verified_prefix_is_readable_before_tail_and_bad_tail_stays_uncached() {
         .active
         .lock()
         .unwrap()
-        .as_ref()
+        .values()
+        .next()
         .unwrap()
         .clone();
     resume.send(()).unwrap();

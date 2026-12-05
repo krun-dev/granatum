@@ -120,8 +120,10 @@ impl S3Store {
                 .secret_access_key(&secret_key);
         }
 
+        let workers =
+            std::thread::available_parallelism().map_or(4, |count| count.get().clamp(4, 16));
         let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
+            .worker_threads(workers)
             .thread_name("granatum-s3")
             .enable_all()
             .build()
@@ -295,6 +297,24 @@ impl S3Store {
         expected_bytes: Option<u64>,
         optional: bool,
     ) -> Result<Option<Vec<u8>>, String> {
+        // When the caller already knows the exact immutable length (> 0),
+        // fetch directly with a single bounded suffix GET of expected + 1 bytes
+        // instead of issuing a separate HEAD + GET pair.
+        if let Some(expected) = expected_bytes.filter(|&size| size > 0 && size <= max_bytes) {
+            let probe = checked_range_end(expected)?;
+            let bytes = match self.retry_temporary(|| {
+                let reader = self.inner.op.reader(key)?;
+                reader.read(BytesRange::suffix(probe))
+            }) {
+                Ok(buffer) => buffer.to_vec(),
+                Err(error) if optional_not_found(optional, &error) => return Ok(None),
+                Err(error) => return Err(format!("OpenDAL bounded GET {key}: {error}")),
+            };
+            let observed = u64::try_from(bytes.len())
+                .map_err(|_| format!("OpenDAL GET {key}: response length overflow"))?;
+            validate_content_length(key, observed, max_bytes, Some(expected))?;
+            return Ok(Some(bytes));
+        }
         let range_end = checked_range_end(max_bytes)?;
         for attempt in 0..MAX_READ_RACE_RETRIES {
             let metadata = match self.retry_temporary(|| self.inner.op.stat(key)) {

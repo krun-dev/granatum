@@ -26,6 +26,7 @@ pub(super) struct ClusterRuntime {
     management: tokio::sync::Mutex<()>,
     peer_rpc: crate::keeper::rpc::RpcClient,
     route_probe: AtomicU64,
+    shared_wal: Option<Arc<crate::keeper::log::SharedWal>>,
 }
 impl ClusterRuntime {
     fn save(&self, identity: &NodeIdentity) -> Result<(), String> {
@@ -65,7 +66,11 @@ impl ClusterRuntime {
                 }
             }
         }
-        let log = FileLogStore::open(&path)?;
+        let log = if let Some(wal) = &self.shared_wal {
+            FileLogStore::open_shared(&path, wal.clone(), seed.storage_shard_id)?
+        } else {
+            FileLogStore::open(&path)?
+        };
         #[cfg(feature = "benchmarks")]
         log.set_commit_trace_region((seed.storage_shard_id, seed.shard_incarnation));
         let state = if exists {
@@ -131,7 +136,7 @@ impl ClusterRuntime {
             .ok()
             .and_then(|s| s.parse().ok())
             .filter(|&n| n > 0)
-            .unwrap_or(1024);
+            .unwrap_or(65536);
         let config = Config {
             cluster_name: format!(
                 "{}:{group:?}",
@@ -146,7 +151,7 @@ impl ClusterRuntime {
             snapshot_policy: SnapshotPolicy::LogsSinceLast(snapshot_logs),
             broadcast_submitted_on_append: Some(true),
             max_in_snapshot_log_to_keep: 64,
-            max_payload_entries: 64,
+            max_payload_entries: 256,
             snapshot_max_chunk_size: 1024 * 1024,
             // The final chunk also validates and durably installs the full snapshot.
             install_snapshot_timeout: crate::keeper::rpc::DEFAULT_RPC_TIMEOUT.as_millis() as u64,
@@ -245,6 +250,13 @@ impl KeeperHost {
                 regions: BTreeMap::new(),
             }
         };
+        let shared_wal = if std::env::var("GRANATUM_SHARED_WAL").as_deref() != Ok("0") {
+            Some(crate::keeper::log::SharedWal::open(
+                root.join("keeper/shared-wal"),
+            )?)
+        } else {
+            None
+        };
         let cluster = Arc::new(ClusterRuntime {
             root: root.into(),
             config: config.clone(),
@@ -252,10 +264,11 @@ impl KeeperHost {
             management: tokio::sync::Mutex::new(()),
             peer_rpc: crate::keeper::rpc::RpcClient::default(),
             route_probe: AtomicU64::new(0),
+            shared_wal,
         });
         cluster.save(&cluster.identity.lock().unwrap_or_else(|e| e.into_inner()))?;
         let runtime = Builder::new_multi_thread()
-            .worker_threads(8)
+            .worker_threads(keeper_worker_threads())
             .thread_name("granatum-raft")
             .enable_all()
             .build()
@@ -292,7 +305,11 @@ impl KeeperHost {
             regions: RwLock::new(regions),
             archive_reader: RwLock::new(None),
         });
-        let server = RpcServer::from_listener(listener, service.clone())?;
+        let server = RpcServer::from_listener_on_runtime(
+            listener,
+            service.clone(),
+            runtime.handle().clone(),
+        )?;
         if config.bootstrap
             && !runtime
                 .block_on(service.meta_raft.is_initialized())

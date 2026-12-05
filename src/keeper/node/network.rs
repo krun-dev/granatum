@@ -49,6 +49,7 @@ pub(super) struct PeerNetwork {
     target: NodeId,
     node: BasicNode,
     bulk: Arc<tokio::sync::Semaphore>,
+    probe_next_bulk: bool,
 }
 impl RaftNetworkFactory<RaftTypeConfig> for PeerNetworkFactory {
     type Network = Adapter<RaftTypeConfig, PeerNetwork, std::io::Cursor<Vec<u8>>>;
@@ -65,6 +66,7 @@ impl RaftNetworkFactory<RaftTypeConfig> for PeerNetworkFactory {
             target,
             node: node.clone(),
             bulk,
+            probe_next_bulk: false,
         }
         .into_v2()
     }
@@ -173,10 +175,11 @@ impl RaftNetwork<RaftTypeConfig> for PeerNetwork {
             return Err(self.unreachable("Raft replication batch exceeds wire limit"));
         }
         let bulk = payload_bytes >= 256 * 1024;
-        if bulk {
-            // A previous bulk transfer may have outlived OpenRaft's heartbeat
-            // deadline. Ask the follower to freshly confirm the exact last log ID
-            // under this vote before retransmitting its bytes. Never cache ACKs.
+        if bulk && self.probe_next_bulk {
+            // A previous bulk transfer failed/timed out and may have outlived
+            // OpenRaft's heartbeat deadline. Ask the follower to freshly confirm
+            // the exact last log ID under this vote before retransmitting its
+            // bytes. Never cache ACKs.
             let probe = AppendEntriesRequest {
                 vote: rpc.vote,
                 prev_log_id: rpc.entries.last().map(|e| e.log_id),
@@ -189,7 +192,8 @@ impl RaftNetwork<RaftTypeConfig> for PeerNetwork {
             match response {
                 AppendEntriesResponse::Conflict => {}
                 AppendEntriesResponse::Success | AppendEntriesResponse::HigherVote(_) => {
-                    return Ok(response)
+                    self.probe_next_bulk = false;
+                    return Ok(response);
                 }
                 AppendEntriesResponse::PartialSuccess(_) => {
                     return Err(self.unreachable("unexpected partial heartbeat response"))
@@ -197,9 +201,9 @@ impl RaftNetwork<RaftTypeConfig> for PeerNetwork {
             }
         }
         #[cfg(not(feature = "benchmarks"))]
-        return self.send(PeerRequest::Append(rpc), option, bulk).await;
+        let result = self.send(PeerRequest::Append(rpc), option, bulk).await;
         #[cfg(feature = "benchmarks")]
-        {
+        let result = {
             use crate::support::commit_trace;
             let trace = match (self.factory.group, rpc.entries.first(), rpc.entries.last()) {
                 (
@@ -226,7 +230,11 @@ impl RaftNetwork<RaftTypeConfig> for PeerNetwork {
                 commit_trace::append_ack(region, indexes, self.target, start, end);
             }
             result
+        };
+        if bulk {
+            self.probe_next_bulk = result.is_err();
         }
+        result
     }
     async fn vote(
         &mut self,

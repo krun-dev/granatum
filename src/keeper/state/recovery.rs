@@ -175,38 +175,31 @@ impl PersistentStateMachine {
         Self::open_inner(database, node_id, Some(group), Some(recovered))
     }
     pub(super) fn seed_recovery_tables(
-        txn: &redb::WriteTransaction,
+        store: &mut MemStore,
         state: &RecoveryState,
     ) -> Result<(), String> {
-        let mut extents = txn
-            .open_table(ARCHIVE_EXTENT_TABLE)
-            .map_err(|e| e.to_string())?;
-        let mut bases = txn.open_table(PAGE_BASE_TABLE).map_err(|e| e.to_string())?;
-        let mut receipts = txn
-            .open_table(CLIENT_RECEIPT_TABLE)
-            .map_err(|e| e.to_string())?;
         for (stream, state) in &state.streams {
             for extent in &state.extents {
-                let key = stream_record_key(stream, extent.first_lsn)?;
-                let bytes = bincode::serialize(extent).map_err(|e| e.to_string())?;
-                extents
-                    .insert(key.as_slice(), bytes.as_slice())
-                    .map_err(|e| e.to_string())?;
+                store
+                    .archive_extents
+                    .entry(stream.clone())
+                    .or_default()
+                    .insert(extent.first_lsn, Arc::new(extent.clone()));
             }
             for base in &state.bases {
-                let key = stream_record_key(stream, base.manifest()?.position.lsn)?;
-                let bytes = bincode::serialize(base).map_err(|e| e.to_string())?;
-                bases
-                    .insert(key.as_slice(), bytes.as_slice())
-                    .map_err(|e| e.to_string())?;
+                let entry = Arc::new(BaseEntry::new(base.clone())?);
+                let lsn = entry.manifest.position.lsn;
+                store
+                    .page_bases
+                    .entry(stream.clone())
+                    .or_default()
+                    .insert(lsn, entry);
             }
         }
         for receipt in state.receipts.values() {
             let key = stream_request_key(&receipt.stream, receipt.token.id)?;
             let bytes = receipt.encode()?;
-            receipts
-                .insert(key.as_slice(), bytes.as_slice())
-                .map_err(|e| e.to_string())?;
+            store.client_receipts.insert(key, bytes);
         }
         Ok(())
     }

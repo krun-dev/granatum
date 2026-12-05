@@ -259,6 +259,7 @@ impl Database {
         input: &crate::model::request::SqlStatement,
         object_rows: bool,
     ) -> Result<Option<Vec<QueryResult>>, String> {
+        const MAX_CACHED_STMTS: usize = 16;
         unsafe extern "C" {
             fn granatum_reset_d1_counters(db: *mut ffi::sqlite3) -> c_int;
         }
@@ -267,52 +268,98 @@ impl Database {
             unsafe { granatum_reset_d1_counters(self.raw) },
             "reset idle D1 counters",
         )?;
-        self.exec("BEGIN")?;
-        let result = (|| {
+        let stmt = {
             let _execution = self.execution_guard(&input.sql)?;
             let _authorization = self.with_authorizer(stateless_authorizer);
-            let sql = CString::new(input.sql.as_str()).map_err(|_| "SQL contains NUL")?;
-            let mut raw = ptr::null_mut();
-            let mut tail = ptr::null();
-            let rc = unsafe {
-                ffi::sqlite3_prepare_v3(
-                    self.raw,
-                    sql.as_ptr(),
-                    -1,
-                    ffi::SQLITE_PREPARE_NO_VTAB,
-                    &mut raw,
-                    &mut tail,
-                )
+            let cached = {
+                let mut cache = self.d1_stmt_cache.borrow_mut();
+                cache
+                    .iter()
+                    .position(|(sql, _)| sql == &input.sql)
+                    .and_then(|pos| cache.remove(pos))
+                    .map(|(_, stmt)| stmt)
             };
-            let stmt = Statement(raw);
-            if rc != ffi::SQLITE_OK
-                || raw.is_null()
-                || has_sql_tail(unsafe { CStr::from_ptr(tail) }.to_bytes())
-            {
-                return Ok(None);
+            if let Some(raw) = cached {
+                unsafe {
+                    ffi::sqlite3_reset(raw);
+                    ffi::sqlite3_clear_bindings(raw);
+                }
+                Statement(raw)
+            } else {
+                let sql = CString::new(input.sql.as_str()).map_err(|_| "SQL contains NUL")?;
+                let mut raw = ptr::null_mut();
+                let mut tail = ptr::null();
+                let rc = unsafe {
+                    ffi::sqlite3_prepare_v3(
+                        self.raw,
+                        sql.as_ptr(),
+                        -1,
+                        ffi::SQLITE_PREPARE_NO_VTAB | ffi::SQLITE_PREPARE_PERSISTENT,
+                        &mut raw,
+                        &mut tail,
+                    )
+                };
+                let stmt = Statement(raw);
+                if rc != ffi::SQLITE_OK
+                    || raw.is_null()
+                    || has_sql_tail(unsafe { CStr::from_ptr(tail) }.to_bytes())
+                {
+                    return Ok(None);
+                }
+                stmt
             }
-            let mut budget = ResultBudget {
-                object_rows,
-                ..ResultBudget::default()
-            };
+        };
+        let readonly = unsafe { ffi::sqlite3_stmt_readonly(stmt.0) != 0 };
+        let mut budget = ResultBudget {
+            object_rows,
+            ..ResultBudget::default()
+        };
+        let result = if readonly {
+            let _execution = self.execution_guard(&input.sql)?;
+            let _authorization = self.with_authorizer(stateless_authorizer);
             self.run_prepared(&stmt, &input.params, &[], true, &mut budget)
-                .map(|result| Some(vec![result]))
-        })();
+                .map(|result| vec![result])
+        } else {
+            self.exec("BEGIN")?;
+            let step_result = {
+                let _execution = self.execution_guard(&input.sql)?;
+                let _authorization = self.with_authorizer(stateless_authorizer);
+                self.run_prepared(&stmt, &input.params, &[], true, &mut budget)
+            };
+            match step_result {
+                Ok(result) => {
+                    self.exec("COMMIT")?;
+                    Ok(vec![result])
+                }
+                Err(error) => {
+                    if !self.is_autocommit() {
+                        let _ = self.exec("ROLLBACK");
+                    }
+                    Err(error)
+                }
+            }
+        };
         match result {
-            Ok(Some(results)) => {
-                self.exec("COMMIT")?;
+            Ok(results) => {
+                // Keep the statement cached for reuse only when execution completed cleanly.
+                unsafe {
+                    ffi::sqlite3_reset(stmt.0);
+                    ffi::sqlite3_clear_bindings(stmt.0);
+                }
+                let raw = stmt.0;
+                std::mem::forget(stmt);
+                let mut cache = self.d1_stmt_cache.borrow_mut();
+                while cache.len() >= MAX_CACHED_STMTS {
+                    if let Some((_, old)) = cache.pop_front() {
+                        unsafe {
+                            ffi::sqlite3_finalize(old);
+                        }
+                    }
+                }
+                cache.push_back((input.sql.clone(), raw));
                 Ok(Some(results))
             }
-            Ok(None) => {
-                self.exec("ROLLBACK")?;
-                Ok(None)
-            }
-            Err(error) => {
-                if !self.is_autocommit() {
-                    let _ = self.exec("ROLLBACK");
-                }
-                Err(error)
-            }
+            Err(error) => Err(error),
         }
     }
 
@@ -439,10 +486,8 @@ impl Database {
         )?;
         let row_keys = if budget.object_rows {
             cols.iter()
-                .try_fold(0, |bytes, col| {
-                    serde_json::to_vec(&col.name).map(|key| bytes + key.len() + 2)
-                })
-                .map_err(|error| error.to_string())?
+                .map(|col| json_str_byte_len(&col.name) + 2)
+                .sum()
         } else {
             0
         };
@@ -511,7 +556,7 @@ impl Database {
                         _ => return Err("invalid SQL value type".into()),
                     }
                 };
-                budget.add_bytes(serde_json::to_vec(&value).map_err(|e| e.to_string())?.len())?;
+                budget.add_bytes(json_value_byte_len(&value))?;
                 row.push(value);
             }
             rows.push(row);
@@ -695,5 +740,61 @@ impl ResultBudget {
         }
         self.bytes += bytes;
         Ok(())
+    }
+}
+
+#[inline]
+fn json_str_byte_len(s: &str) -> usize {
+    let mut len = 2 + s.len();
+    for b in s.bytes() {
+        match b {
+            b'"' | b'\\' | b'\x08' | b'\x0c' | b'\n' | b'\r' | b'\t' => len += 1,
+            0..=0x1f => len += 5,
+            _ => {}
+        }
+    }
+    len
+}
+
+#[inline]
+fn json_value_byte_len(value: &SqlValue) -> usize {
+    match value {
+        SqlValue::Null => 4,
+        SqlValue::Integer(n) => {
+            let mut v = n.unsigned_abs();
+            let mut digits = usize::from(*n < 0) + 1;
+            while v >= 10 {
+                v /= 10;
+                digits += 1;
+            }
+            digits
+        }
+        SqlValue::Real(v) => {
+            let mut buf = [0u8; 32];
+            let mut cursor = std::io::Cursor::new(&mut buf[..]);
+            if serde_json::to_writer(&mut cursor, v).is_ok() {
+                cursor.position() as usize
+            } else {
+                24
+            }
+        }
+        SqlValue::Text(s) => json_str_byte_len(s),
+        SqlValue::Blob(bytes) => {
+            if bytes.is_empty() {
+                2
+            } else {
+                let mut len = 1; // '['
+                for &b in bytes {
+                    len += if b >= 100 {
+                        4
+                    } else if b >= 10 {
+                        3
+                    } else {
+                        2
+                    };
+                }
+                len // trailing comma slot equals ']'
+            }
+        }
     }
 }

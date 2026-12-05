@@ -128,8 +128,6 @@ pub struct RuntimeState {
     pub poisoned: bool,
     pub remote_reads: u64,
     pub remote_read_bytes: u64,
-    pub page_cache_hits: u64,
-    pub page_cache_misses: u64,
     pub bootstrap_main_writes: u64,
     pub bootstrap_main_write_bytes: u64,
     pub wal_writes: u64,
@@ -184,6 +182,12 @@ impl From<&str> for AppendRecordError {
     }
 }
 
+#[derive(Debug, Default)]
+struct MemWal {
+    exists: bool,
+    data: Vec<u8>,
+}
+
 #[derive(Debug)]
 pub struct Runtime {
     session: Option<session::WriterSession>,
@@ -198,6 +202,14 @@ pub struct Runtime {
     temp_quota: TempQuota,
     page_cache: PageCache,
     page_rpc_calls: Arc<std::sync::atomic::AtomicU64>,
+    page_cache_hits: std::sync::atomic::AtomicU64,
+    page_cache_misses: std::sync::atomic::AtomicU64,
+    wal_writes: std::sync::atomic::AtomicU64,
+    wal_write_bytes: std::sync::atomic::AtomicU64,
+    wal_syncs: std::sync::atomic::AtomicU64,
+    wal_truncates: std::sync::atomic::AtomicU64,
+    active_checkpoints: std::sync::atomic::AtomicUsize,
+    mem_wal: Option<RwLock<MemWal>>,
     main: Arc<RwLock<virtual_main::MainDirectory>>,
     frames: Mutex<virtual_main::FrameDirectory>,
     state: Mutex<RuntimeState>,
@@ -662,6 +674,18 @@ impl Runtime {
             temp_quota,
             page_cache,
             page_rpc_calls: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            page_cache_hits: std::sync::atomic::AtomicU64::new(0),
+            page_cache_misses: std::sync::atomic::AtomicU64::new(0),
+            wal_writes: std::sync::atomic::AtomicU64::new(0),
+            wal_write_bytes: std::sync::atomic::AtomicU64::new(0),
+            wal_syncs: std::sync::atomic::AtomicU64::new(0),
+            wal_truncates: std::sync::atomic::AtomicU64::new(0),
+            active_checkpoints: std::sync::atomic::AtomicUsize::new(0),
+            mem_wal: if std::env::var("GRANATUM_MEM_WAL").as_deref() != Ok("0") {
+                Some(RwLock::new(MemWal::default()))
+            } else {
+                None
+            },
             main: Arc::new(RwLock::new(virtual_main::MainDirectory::new(directory))),
             frames: Mutex::default(),
             state: Mutex::new(state),
@@ -676,26 +700,27 @@ impl Runtime {
             _keeper_connection: connection,
         };
         // Raft store creation and replicated stream creation are separate
-        // operations. Retry the latter if a previous startup stopped between them.
-        match runtime
-            .keeper_rpc
-            .region_view(&runtime.keeper_endpoint, &runtime.identity)
-        {
-            Ok(_) => {}
-            Err(RpcError::StreamNotFound) => {
+        // operations. Try acquiring the writer session directly (saving a
+        // RegionView RPC on every existing stream) and initialize if absent.
+        let session = match session::WriterSession::acquire_if_present(
+            &runtime._keeper_connection,
+            runtime.identity.clone(),
+        )? {
+            Some(session) => session,
+            None => {
                 failpoint::crash("empty-base-before-initialize");
                 runtime
                     .keeper_rpc
                     .initialize_base(&runtime.keeper_endpoint, &runtime.identity)
                     .map_err(|error| format!("initialize Region empty base: {error}"))?;
                 failpoint::crash("empty-base-after-initialize");
+                session::WriterSession::acquire(
+                    &runtime._keeper_connection,
+                    runtime.identity.clone(),
+                )?
             }
-            Err(error) => return Err(format!("read Region state: {error}")),
-        }
-        runtime.session = Some(session::WriterSession::acquire(
-            &runtime._keeper_connection,
-            runtime.identity.clone(),
-        )?);
+        };
+        runtime.session = Some(session);
         runtime.synchronize_from_region()?;
         Ok(runtime)
     }
@@ -715,8 +740,6 @@ impl Runtime {
             poisoned: false,
             remote_reads: 0,
             remote_read_bytes: 0,
-            page_cache_hits: 0,
-            page_cache_misses: 0,
             bootstrap_main_writes: 0,
             bootstrap_main_write_bytes: 0,
             wal_writes: 0,
@@ -752,6 +775,111 @@ impl Runtime {
         self.temp_quota.release(bytes);
     }
 
+    pub(crate) fn record_wal_write(&self, bytes: u64) {
+        self.wal_writes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.wal_write_bytes
+            .fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_wal_sync(&self) {
+        self.wal_syncs
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_wal_truncate(&self) {
+        self.wal_truncates
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn has_mem_wal(&self) -> bool {
+        self.mem_wal.is_some()
+    }
+
+    pub(crate) fn mem_wal_open(&self) {
+        if let Some(wal) = &self.mem_wal {
+            wal.write().unwrap_or_else(|e| e.into_inner()).exists = true;
+        }
+    }
+
+    pub(crate) fn mem_wal_exists(&self) -> bool {
+        self.mem_wal
+            .as_ref()
+            .is_some_and(|wal| wal.read().unwrap_or_else(|e| e.into_inner()).exists)
+    }
+
+    pub(crate) fn mem_wal_delete(&self) {
+        if let Some(wal) = &self.mem_wal {
+            let mut guard = wal.write().unwrap_or_else(|e| e.into_inner());
+            guard.exists = false;
+            guard.data.clear();
+            if guard.data.capacity() > 4 * 1024 * 1024 {
+                guard.data.shrink_to(256 * 1024);
+            }
+        }
+    }
+
+    pub(crate) fn mem_wal_size(&self) -> u64 {
+        self.mem_wal.as_ref().map_or(0, |wal| {
+            wal.read().unwrap_or_else(|e| e.into_inner()).data.len() as u64
+        })
+    }
+
+    pub(crate) fn mem_wal_read(&self, offset: u64, out: &mut [u8]) -> bool {
+        let Some(wal) = &self.mem_wal else {
+            out.fill(0);
+            return true;
+        };
+        let guard = wal.read().unwrap_or_else(|e| e.into_inner());
+        let start = usize::try_from(offset).unwrap_or(usize::MAX);
+        if start >= guard.data.len() {
+            out.fill(0);
+            return !out.is_empty();
+        }
+        let avail = (guard.data.len() - start).min(out.len());
+        out[..avail].copy_from_slice(&guard.data[start..start + avail]);
+        if avail < out.len() {
+            out[avail..].fill(0);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn mem_wal_write(&self, offset: u64, data: &[u8]) {
+        let Some(wal) = &self.mem_wal else {
+            return;
+        };
+        let mut guard = wal.write().unwrap_or_else(|e| e.into_inner());
+        guard.exists = true;
+        let start = offset as usize;
+        let end = start + data.len();
+        if end > guard.data.len() {
+            guard.data.resize(end, 0);
+        }
+        guard.data[start..end].copy_from_slice(data);
+    }
+
+    pub(crate) fn mem_wal_truncate(&self, size: u64) {
+        let Some(wal) = &self.mem_wal else {
+            return;
+        };
+        let mut guard = wal.write().unwrap_or_else(|e| e.into_inner());
+        let len = size as usize;
+        if len < guard.data.len() {
+            guard.data.truncate(len);
+        }
+        if len == 0 && guard.data.capacity() > 4 * 1024 * 1024 {
+            guard.data.shrink_to(256 * 1024);
+        }
+    }
+
+    pub(crate) fn with_mem_wal<R>(&self, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
+        let wal = self.mem_wal.as_ref()?;
+        let guard = wal.read().unwrap_or_else(|e| e.into_inner());
+        Some(f(&guard.data))
+    }
+
     pub fn status(&self) -> Status {
         let state = self.lock_state();
         let usage = self.page_cache.usage().ok();
@@ -767,14 +895,22 @@ impl Runtime {
             applied_lsn: state.applied_lsn,
             remote_reads: state.remote_reads,
             remote_read_bytes: state.remote_read_bytes,
-            page_cache_hits: state.page_cache_hits,
-            page_cache_misses: state.page_cache_misses,
+            page_cache_hits: self
+                .page_cache_hits
+                .load(std::sync::atomic::Ordering::Relaxed),
+            page_cache_misses: self
+                .page_cache_misses
+                .load(std::sync::atomic::Ordering::Relaxed),
             bootstrap_main_writes: state.bootstrap_main_writes,
             bootstrap_main_write_bytes: state.bootstrap_main_write_bytes,
-            wal_writes: state.wal_writes,
-            wal_write_bytes: state.wal_write_bytes,
-            wal_syncs: state.wal_syncs,
-            wal_truncates: state.wal_truncates,
+            wal_writes: self.wal_writes.load(std::sync::atomic::Ordering::Relaxed),
+            wal_write_bytes: self
+                .wal_write_bytes
+                .load(std::sync::atomic::Ordering::Relaxed),
+            wal_syncs: self.wal_syncs.load(std::sync::atomic::Ordering::Relaxed),
+            wal_truncates: self
+                .wal_truncates
+                .load(std::sync::atomic::Ordering::Relaxed),
             temp_opens: state.temp_opens,
             temp_reads: state.temp_reads,
             temp_read_bytes: state.temp_read_bytes,
@@ -804,14 +940,22 @@ impl Runtime {
         Some(match name {
             "main_reads" => state.remote_reads,
             "main_read_bytes" => state.remote_read_bytes,
-            "page_cache_hits" => state.page_cache_hits,
-            "page_cache_misses" => state.page_cache_misses,
+            "page_cache_hits" => self
+                .page_cache_hits
+                .load(std::sync::atomic::Ordering::Relaxed),
+            "page_cache_misses" => self
+                .page_cache_misses
+                .load(std::sync::atomic::Ordering::Relaxed),
             "bootstrap_main_writes" => state.bootstrap_main_writes,
             "bootstrap_main_write_bytes" => state.bootstrap_main_write_bytes,
-            "wal_writes" => state.wal_writes,
-            "wal_write_bytes" => state.wal_write_bytes,
-            "wal_syncs" => state.wal_syncs,
-            "wal_truncates" => state.wal_truncates,
+            "wal_writes" => self.wal_writes.load(std::sync::atomic::Ordering::Relaxed),
+            "wal_write_bytes" => self
+                .wal_write_bytes
+                .load(std::sync::atomic::Ordering::Relaxed),
+            "wal_syncs" => self.wal_syncs.load(std::sync::atomic::Ordering::Relaxed),
+            "wal_truncates" => self
+                .wal_truncates
+                .load(std::sync::atomic::Ordering::Relaxed),
             "temp_opens" => state.temp_opens,
             "temp_reads" => state.temp_reads,
             "temp_read_bytes" => state.temp_read_bytes,
@@ -825,16 +969,21 @@ impl Runtime {
     }
 
     pub fn local_file_sizes(&self) -> (u64, u64, u64, u64) {
+        let wal_size = if self.has_mem_wal() {
+            self.mem_wal_size()
+        } else {
+            file_size(&PathBuf::from(format!(
+                "{}-wal",
+                self.anchor_path.display()
+            )))
+        };
         (
             self.page_cache
                 .usage()
                 .map(|usage| usage.file_bytes)
                 .unwrap_or(0),
             file_size(&self.anchor_path),
-            file_size(&PathBuf::from(format!(
-                "{}-wal",
-                self.anchor_path.display()
-            ))),
+            wal_size,
             file_size(&PathBuf::from(format!(
                 "{}-shm",
                 self.anchor_path.display()

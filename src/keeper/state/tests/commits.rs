@@ -1,6 +1,43 @@
 use super::*;
 
 #[test]
+fn fast_journal_backlog_tracks_apply_and_can_be_read_with_state_locked() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let commit = request(record(0, 1, 1));
+    let identity = request_identity_for_test(&commit);
+    let mut state = PersistentStateMachine::create(
+        Arc::new(LocalStore::open(test_path("fast-backlog")).unwrap()),
+        1,
+        GroupState::region(identity.clone(), &[]).unwrap(),
+    )
+    .unwrap();
+    apply_response(
+        &runtime,
+        &mut state,
+        1,
+        initialize_base_request(identity, 512),
+    );
+    apply_response(
+        &runtime,
+        &mut state,
+        2,
+        RaftAppRequest::Commit { request: commit },
+    );
+    let expected = runtime
+        .block_on(state.journal_state())
+        .unwrap()
+        .unarchived_bytes;
+    assert!(expected > 0);
+    let clone = state.clone();
+    runtime.block_on(async {
+        let _guard = state.state.write().await;
+        assert_eq!(clone.unarchived_bytes_fast(), expected);
+    });
+    runtime.block_on(state.set_journal_backlog_for_test(123));
+    assert_eq!(clone.unarchived_bytes_fast(), 123);
+}
+
+#[test]
 fn partial_batch_backpressure_retries_without_reapplying_its_committed_prefix() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let first = request(record(0, 1, 1));

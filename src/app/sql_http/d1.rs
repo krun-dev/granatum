@@ -87,19 +87,18 @@ async fn run(
         };
         let results = execute_d1(&lease, &inputs, !raw)?;
         drop(owner);
-        Ok::<_, (StatusCode, String)>(
-            results
-                .into_iter()
-                .map(|result| format(result, raw))
-                .collect::<Vec<_>>(),
-        )
+        let body = serialize_d1_response(&results, raw)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        Ok::<_, (StatusCode, String)>(body)
     })
     .await;
     match result {
-        Ok(Ok(result)) => {
-            Json(json!({"success": true, "errors": [], "messages": [], "result": result}))
-                .into_response()
-        }
+        Ok(Ok(body)) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json")],
+            body,
+        )
+            .into_response(),
         Ok(Err((status, error))) => failure(status, 7500, error),
         Err(_) => failure(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -118,7 +117,6 @@ fn execute_d1(
     let bad_request = |error| (StatusCode::BAD_REQUEST, error);
     if let [input] = inputs {
         let db = lease.take_d1().map_err(unavailable)?;
-        db.exec("PRAGMA foreign_keys = ON").map_err(unavailable)?;
         if let Some(results) = db
             .try_stateless_d1(input, object_rows)
             .map_err(bad_request)?
@@ -179,43 +177,144 @@ fn param(value: Value) -> Result<SqlValue, String> {
     }
 }
 
-fn value(sql: SqlValue) -> Value {
-    match sql {
-        SqlValue::Null => Value::Null,
-        SqlValue::Integer(value) => json!(value),
-        SqlValue::Real(value) => json!(value),
-        SqlValue::Text(value) => json!(value),
-        SqlValue::Blob(value) => json!(value),
+struct D1SqlValue<'a>(&'a SqlValue);
+impl serde::Serialize for D1SqlValue<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.0 {
+            SqlValue::Null => serializer.serialize_none(),
+            SqlValue::Integer(v) => serializer.serialize_i64(*v),
+            SqlValue::Real(v) => serializer.serialize_f64(*v),
+            SqlValue::Text(v) => serializer.serialize_str(v),
+            SqlValue::Blob(v) => {
+                use serde::ser::SerializeSeq;
+                let mut seq = serializer.serialize_seq(Some(v.len()))?;
+                for &b in v {
+                    seq.serialize_element(&b)?;
+                }
+                seq.end()
+            }
+        }
     }
 }
 
-fn format(result: QueryResult, raw: bool) -> Value {
-    let columns: Vec<_> = result.cols.into_iter().map(|col| col.name).collect();
-    let rows = result
-        .rows
-        .into_iter()
-        .map(|row| {
-            if raw {
-                Value::Array(row.into_iter().map(value).collect())
-            } else {
-                Value::Object(
-                    columns
-                        .iter()
-                        .cloned()
-                        .zip(row.into_iter().map(value))
-                        .collect(),
-                )
+struct D1ObjectRow<'a> {
+    cols: &'a [crate::sqlite::connection::Column],
+    row: &'a [SqlValue],
+}
+impl serde::Serialize for D1ObjectRow<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let len = self.cols.len().min(self.row.len());
+        let mut map = serializer.serialize_map(Some(len))?;
+        for (col, val) in self.cols.iter().zip(self.row.iter()) {
+            map.serialize_entry(&col.name, &D1SqlValue(val))?;
+        }
+        map.end()
+    }
+}
+
+struct D1ArrayRow<'a>(&'a [SqlValue]);
+impl serde::Serialize for D1ArrayRow<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
+        for val in self.0 {
+            seq.serialize_element(&D1SqlValue(val))?;
+        }
+        seq.end()
+    }
+}
+
+struct D1ResultsBody<'a> {
+    result: &'a QueryResult,
+    raw: bool,
+}
+impl serde::Serialize for D1ResultsBody<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if self.raw {
+            use serde::ser::SerializeMap;
+            struct ColNames<'a>(&'a [crate::sqlite::connection::Column]);
+            impl serde::Serialize for ColNames<'_> {
+                fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                    use serde::ser::SerializeSeq;
+                    let mut seq = s.serialize_seq(Some(self.0.len()))?;
+                    for c in self.0 {
+                        seq.serialize_element(&c.name)?;
+                    }
+                    seq.end()
+                }
             }
+            struct RawRows<'a>(&'a [Vec<SqlValue>]);
+            impl serde::Serialize for RawRows<'_> {
+                fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                    use serde::ser::SerializeSeq;
+                    let mut seq = s.serialize_seq(Some(self.0.len()))?;
+                    for row in self.0 {
+                        seq.serialize_element(&D1ArrayRow(row))?;
+                    }
+                    seq.end()
+                }
+            }
+            let mut map = serializer.serialize_map(Some(2))?;
+            map.serialize_entry("columns", &ColNames(&self.result.cols))?;
+            map.serialize_entry("rows", &RawRows(&self.result.rows))?;
+            map.end()
+        } else {
+            use serde::ser::SerializeSeq;
+            let mut seq = serializer.serialize_seq(Some(self.result.rows.len()))?;
+            for row in &self.result.rows {
+                seq.serialize_element(&D1ObjectRow {
+                    cols: &self.result.cols,
+                    row,
+                })?;
+            }
+            seq.end()
+        }
+    }
+}
+
+#[derive(serde::Serialize)]
+struct D1Meta {
+    duration: f64,
+    changes: i64,
+    last_row_id: i64,
+}
+
+#[derive(serde::Serialize)]
+struct D1Item<'a> {
+    success: bool,
+    results: D1ResultsBody<'a>,
+    meta: D1Meta,
+}
+
+#[derive(serde::Serialize)]
+struct D1ResponseEnvelope<'a> {
+    success: bool,
+    errors: [(); 0],
+    messages: [(); 0],
+    result: Vec<D1Item<'a>>,
+}
+
+fn serialize_d1_response(results: &[QueryResult], raw: bool) -> Result<Vec<u8>, String> {
+    let items: Vec<D1Item<'_>> = results
+        .iter()
+        .map(|result| D1Item {
+            success: true,
+            results: D1ResultsBody { result, raw },
+            meta: D1Meta {
+                duration: result.duration_ms,
+                changes: result.changed_rows,
+                last_row_id: result.last_insert_rowid.unwrap_or_default(),
+            },
         })
-        .collect::<Vec<_>>();
-    let results = if raw {
-        json!({"columns": columns, "rows": rows})
-    } else {
-        json!(rows)
-    };
-    json!({"success": true, "results": results,
-        "meta": {"duration": result.duration_ms, "changes": result.changed_rows,
-            "last_row_id": result.last_insert_rowid.unwrap_or_default()}})
+        .collect();
+    serde_json::to_vec(&D1ResponseEnvelope {
+        success: true,
+        errors: [],
+        messages: [],
+        result: items,
+    })
+    .map_err(|e| e.to_string())
 }
 
 pub(super) fn failure(status: StatusCode, code: u16, message: String) -> Response {

@@ -6,11 +6,12 @@ use std::collections::BTreeSet;
 
 pub(super) const MAGIC: &[u8] = b"granatum-raft-segments-v4\n";
 pub(super) const SEGMENT_HEADER: u64 = 16;
+const LAZY_PREALLOCATE_THRESHOLD: u64 = 64 * 1024;
 const SEGMENT_MAGIC: &[u8; 8] = b"GRRSEG04";
 #[cfg(not(test))]
-const SEGMENT_BYTES: u64 = 16 * 1024 * 1024;
+pub(super) const SEGMENT_BYTES: u64 = 64 * 1024 * 1024;
 #[cfg(test)]
-const SEGMENT_BYTES: u64 = 128 * 1024;
+pub(super) const SEGMENT_BYTES: u64 = 128 * 1024;
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Manifest {
@@ -23,8 +24,11 @@ pub(super) struct Segments {
     path: PathBuf,
     root: PathBuf,
     owner: File,
-    files: BTreeMap<u64, File>,
+    files: BTreeMap<u64, Arc<File>>,
     manifest: Manifest,
+    active_offset: u64,
+    active_allocated: u64,
+    preallocate: bool,
 }
 impl Drop for Segments {
     fn drop(&mut self) {
@@ -33,6 +37,18 @@ impl Drop for Segments {
 }
 impl Segments {
     pub fn open(path: PathBuf, metadata_exists: bool) -> Result<Self, String> {
+        let preallocate = std::env::var("GRANATUM_RAFT_PREALLOCATE_SEGMENTS")
+            .ok()
+            .map(|v| v != "0")
+            .unwrap_or(!cfg!(test));
+        Self::open_with_options(path, metadata_exists, preallocate)
+    }
+
+    pub(super) fn open_with_options(
+        path: PathBuf,
+        metadata_exists: bool,
+        preallocate: bool,
+    ) -> Result<Self, String> {
         reject_symlink_components(&path, "Raft manifest", true)?;
         let exists = path.exists();
         if metadata_exists && !exists {
@@ -71,7 +87,7 @@ impl Segments {
             std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
             // An unpublished creation cannot own any acknowledged Raft state.
             Self::remove_unlisted(&root, &BTreeSet::new())?;
-            let file = Self::create_segment(&root, 0)?;
+            let (file, _) = Self::create_segment(&root, 0, false)?;
             file.sync_all().map_err(|e| e.to_string())?;
             File::open(&root)
                 .and_then(|f| f.sync_all())
@@ -113,7 +129,7 @@ impl Segments {
             if &header[..8] != SEGMENT_MAGIC || header[8..] != id.to_le_bytes() {
                 return Err("Raft segment identity mismatch".into());
             }
-            files.insert(id, file);
+            files.insert(id, Arc::new(file));
         }
         if fresh {
             control
@@ -131,12 +147,15 @@ impl Segments {
             owner,
             files,
             manifest,
+            active_offset: SEGMENT_HEADER,
+            active_allocated: SEGMENT_HEADER,
+            preallocate,
         })
     }
     fn segment_path(root: &Path, id: u64) -> PathBuf {
         root.join(format!("{id:016x}.segment"))
     }
-    fn create_segment(root: &Path, id: u64) -> Result<File, String> {
+    fn create_segment(root: &Path, id: u64, preallocate: bool) -> Result<(Arc<File>, u64), String> {
         let path = Self::segment_path(root, id);
         reject_symlink_components(&path, "new Raft segment", true)?;
         let mut file = OpenOptions::new()
@@ -148,7 +167,23 @@ impl Segments {
         file.write_all(SEGMENT_MAGIC)
             .and_then(|_| file.write_all(&id.to_le_bytes()))
             .map_err(|e| e.to_string())?;
-        Ok(file)
+        let allocated = if preallocate {
+            // Write real zeroed extents up front so subsequent in-place
+            // fdatasyncs flush only dirty data pages without filesystem
+            // journal metadata commits.
+            let zeros = vec![0u8; 1024 * 1024];
+            let mut written = SEGMENT_HEADER;
+            while written < SEGMENT_BYTES {
+                let chunk = ((SEGMENT_BYTES - written) as usize).min(zeros.len());
+                file.write_all(&zeros[..chunk])
+                    .map_err(|e| format!("preallocate Raft segment {id}: {e}"))?;
+                written += chunk as u64;
+            }
+            SEGMENT_BYTES
+        } else {
+            SEGMENT_HEADER
+        };
+        Ok((Arc::new(file), allocated))
     }
     fn write_manifest(file: &mut File, manifest: &Manifest) -> Result<(), String> {
         let bytes = bincode::serialize(manifest).map_err(|e| e.to_string())?;
@@ -189,26 +224,62 @@ impl Segments {
     pub fn baseline(&self) -> (Option<Vote>, Option<LogId>) {
         (self.manifest.vote, self.manifest.purged)
     }
-    pub fn file(&mut self, id: u64) -> &mut File {
-        self.files
-            .get_mut(&id)
-            .expect("indexed segment is retained")
+    pub fn file(&self, id: u64) -> &Arc<File> {
+        self.files.get(&id).expect("indexed segment is retained")
+    }
+    pub fn active_offset(&self) -> u64 {
+        self.active_offset
+    }
+    pub fn active_allocated(&self) -> u64 {
+        self.active_allocated
+    }
+    pub fn is_preallocated(&self) -> bool {
+        self.preallocate
+    }
+    pub fn set_active_bounds(&mut self, offset: u64, allocated: u64) {
+        self.active_offset = offset;
+        self.active_allocated = allocated;
+    }
+    pub fn advance_active_offset(&mut self, delta: u64) {
+        self.active_offset += delta;
+    }
+    pub fn preallocate_if_needed(&mut self) -> Result<bool, String> {
+        if !self.preallocate
+            || self.active_allocated >= SEGMENT_BYTES
+            || !(LAZY_PREALLOCATE_THRESHOLD..SEGMENT_BYTES).contains(&self.active_offset)
+        {
+            return Ok(false);
+        }
+        let file = self.file(self.active());
+        let zeros = vec![0u8; 1024 * 1024];
+        let mut offset = self.active_offset;
+        while offset < SEGMENT_BYTES {
+            let chunk = ((SEGMENT_BYTES - offset) as usize).min(zeros.len());
+            write_all_at(file, &zeros[..chunk], offset)
+                .map_err(|e| format!("preallocate Raft segment: {e}"))?;
+            offset += chunk as u64;
+        }
+        file.sync_all().map_err(|e| e.to_string())?;
+        self.active_allocated = SEGMENT_BYTES;
+        Ok(true)
     }
     pub fn rotate(&mut self, vote: Option<Vote>, purged: Option<LogId>) -> Result<(), String> {
-        let active = self.active();
-        if self
-            .file(active)
-            .metadata()
-            .map_err(|e| e.to_string())?
-            .len()
-            < SEGMENT_BYTES
-        {
+        if self.active_offset < SEGMENT_BYTES {
             return Ok(());
         }
+        let active = self.active();
+        let active_file = self.file(active);
+        // Truncate any unused preallocated tail before sealing so every sealed
+        // segment has exact frame-end length and fails closed on corruption.
+        if self.active_allocated != self.active_offset {
+            active_file
+                .set_len(self.active_offset)
+                .map_err(|e| e.to_string())?;
+        }
         // A multi-entry append may seal a segment before its final callback.
-        self.file(active).sync_all().map_err(|e| e.to_string())?;
+        active_file.sync_all().map_err(|e| e.to_string())?;
         let id = active.checked_add(1).ok_or("Raft segment id exhausted")?;
-        let file = Self::create_segment(&self.root, id)?;
+        let (file, allocated) = Self::create_segment(&self.root, id, self.preallocate)?;
         file.sync_all().map_err(|e| e.to_string())?;
         File::open(&self.root)
             .and_then(|f| f.sync_all())
@@ -218,6 +289,8 @@ impl Segments {
         ids.push(id);
         self.publish(Manifest { ids, vote, purged })?;
         self.files.insert(id, file);
+        self.active_offset = SEGMENT_HEADER;
+        self.active_allocated = allocated;
         Ok(())
     }
     pub fn reclaim(

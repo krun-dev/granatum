@@ -25,12 +25,12 @@ async fn wait_for_gc(machine: &PersistentStateMachine) {
             std::time::Instant::now() < until,
             "local GC did not drain its durable markers"
         );
-        let markers_remain = PersistentStateMachine::journal_gc_pending_on(&machine.database)
-            .unwrap()
-            || machine
-                .next_gc_marker(DB_RECEIPT_GC_TABLE)
-                .unwrap()
-                .is_some();
+        let markers_remain = {
+            let store = machine.database.read();
+            store.journal_gc_through.is_some()
+                || !store.gc_history_through.is_empty()
+                || !store.gc_receipts_through.is_empty()
+        };
         if !machine.gc.signals.running.load(Ordering::Acquire) && !markers_remain {
             return;
         }
@@ -79,19 +79,6 @@ fn apply_response(
         .block_on(state.apply_for_test(vec![entry(index, request)]))
         .unwrap();
     decode_response(&encoded[0]).unwrap()
-}
-
-fn corrupt_table_value(
-    machine: &PersistentStateMachine,
-    definition: TableDefinition<&[u8], &[u8]>,
-    key: &[u8],
-) {
-    let transaction = machine.database.begin_write().unwrap();
-    {
-        let mut table = transaction.open_table(definition).unwrap();
-        table.insert(key, b"corrupt".as_slice()).unwrap();
-    }
-    transaction.commit().unwrap();
 }
 
 fn checksum_update(bytes: &[u8], state: &mut [u32; 2]) {
@@ -799,77 +786,59 @@ fn corrupt_state_stops_the_failing_entry_without_undoing_prior_entries() {
         .build()
         .unwrap();
 
-    for corruption in ["head", "receipt"] {
-        let path = test_path(corruption);
-        let request_a = request(record(0, 1, 1));
-        let record = WalTxnRecordV1::decode(&request_a.command).unwrap();
-        let identity_a = record.identity;
-        let mut identity_b = identity_a.clone();
-        identity_b.db_id = format!("uncommitted-{corruption}");
-        identity_b.timeline_id = "other".to_string();
-        let state = PersistentStateMachine::create(
-            Arc::new(LocalStore::open(&path).unwrap()),
+    let path = test_path("journal-overflow");
+    let request_a = request(record(0, 1, 1));
+    let record = WalTxnRecordV1::decode(&request_a.command).unwrap();
+    let identity_a = record.identity;
+    let mut identity_b = identity_a.clone();
+    identity_b.db_id = "uncommitted-overflow".to_string();
+    identity_b.timeline_id = "other".to_string();
+    let state = PersistentStateMachine::create(
+        Arc::new(LocalStore::open(&path).unwrap()),
+        1,
+        GroupState::region(identity_a.clone(), &[]).unwrap(),
+    )
+    .unwrap();
+    runtime
+        .block_on(state.apply_for_test(vec![entry(
             1,
-            GroupState::region(identity_a.clone(), &[]).unwrap(),
-        )
+            initialize_base_request(identity_a.clone(), 512),
+        )]))
         .unwrap();
+    let before = runtime.block_on(state.last_applied_index());
+    // Applying entry before+1 succeeds, then setting journal_local_bytes to u64::MAX
+    // causes a checked_add overflow on entry before+2 without undoing before+1.
+    runtime
+        .block_on(state.apply_for_test(vec![entry(
+            before + 1,
+            initialize_base_request(identity_b.clone(), 512),
+        )]))
+        .unwrap();
+    state.database.write().journal_local_bytes = u64::MAX;
+    let result = runtime.block_on(state.apply_for_test(vec![entry(
+        before + 2,
+        RaftAppRequest::Commit {
+            request: request_a.clone(),
+        },
+    )]));
+    assert!(result.is_err(), "journal overflow must stop apply");
+    assert_eq!(runtime.block_on(state.last_applied_index()), before + 1);
+    assert_eq!(
         runtime
-            .block_on(state.apply_for_test(vec![entry(
-                1,
-                initialize_base_request(identity_a.clone(), 512),
-            )]))
-            .unwrap();
-        if corruption != "head" {
-            runtime
-                .block_on(state.apply_for_test(vec![entry(
-                    2,
-                    RaftAppRequest::Commit {
-                        request: request_a.clone(),
-                    },
-                )]))
-                .unwrap();
-        }
-        let before = runtime.block_on(state.last_applied_index());
-        let stream = StreamKeyV1::from(&identity_a);
-        match corruption {
-            "head" => {
-                corrupt_table_value(&state, DB_HEAD_TABLE, &encode_stream_key(&stream).unwrap())
-            }
-            "receipt" => corrupt_table_value(
-                &state,
-                REGION_RECEIPT_TABLE,
-                &stream_record_key(&stream, 1).unwrap(),
-            ),
-            _ => unreachable!(),
-        }
-        let result = runtime.block_on(state.apply_for_test(vec![
-            entry(before + 1, initialize_base_request(identity_b.clone(), 512)),
-            entry(
-                before + 2,
-                RaftAppRequest::Commit {
-                    request: request_a.clone(),
-                },
-            ),
-        ]));
-        assert!(result.is_err(), "{corruption} corruption must stop apply");
-        assert_eq!(runtime.block_on(state.last_applied_index()), before + 1);
-        assert_eq!(
-            runtime
-                .block_on(state.region_view(&identity_b))
-                .unwrap()
-                .commit_lsn,
-            0
-        );
-        drop(state);
-        let _ = std::fs::remove_file(path);
-    }
+            .block_on(state.region_view(&identity_b))
+            .unwrap()
+            .commit_lsn,
+        0
+    );
+    drop(state);
+    let _ = std::fs::remove_file(path);
 }
 
 #[test]
 fn reopen_discards_uncheckpointed_gc_edits() {
     let path = test_path("gc-restart-resume");
     let identity = record(0, 1, 1).identity;
-    let stream_key = encode_stream_key(&StreamKeyV1::from(&identity)).unwrap();
+    let stream = StreamKeyV1::from(&identity);
     {
         let database = Arc::new(LocalStore::open(&path).unwrap());
         let state = PersistentStateMachine::create(
@@ -878,24 +847,12 @@ fn reopen_discards_uncheckpointed_gc_edits() {
             GroupState::region(identity.clone(), &[]).unwrap(),
         )
         .unwrap();
+        state
+            .database
+            .write()
+            .gc_receipts_through
+            .insert(stream.clone(), 1);
         drop(state);
-    }
-    {
-        let database = LocalStore::open(&path).unwrap();
-        let mut transaction = database.begin_write().unwrap();
-        transaction.set_durability(Durability::Immediate).unwrap();
-        transaction
-            .open_table(DB_RECEIPT_GC_TABLE)
-            .unwrap()
-            .insert(stream_key.as_slice(), 1)
-            .unwrap();
-        // Uncheckpointed, disposable index corruption must not survive reopen.
-        transaction
-            .open_table(REGION_RECORD_TABLE)
-            .unwrap()
-            .insert([0xff].as_slice(), [0xee].as_slice())
-            .unwrap();
-        transaction.commit().unwrap();
     }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -907,7 +864,7 @@ fn reopen_discards_uncheckpointed_gc_edits() {
     assert_eq!(state.snapshot_index.load(Ordering::Relaxed), 0);
     assert!(runtime.block_on(state.current_snapshot.read()).is_some());
     runtime.block_on(wait_for_gc(&state));
-    assert!(state.next_gc_marker(DB_RECEIPT_GC_TABLE).unwrap().is_none());
+    assert!(state.database.read().gc_receipts_through.is_empty());
     drop(state);
     let _ = std::fs::remove_file(path);
 }
@@ -917,7 +874,6 @@ fn dropping_last_state_machine_joins_gc_before_immediate_reopen() {
     let path = test_path("gc-lifecycle");
     let identity = record(0, 1, 1).identity;
     let stream = StreamKeyV1::from(&identity);
-    let stream_key = encode_stream_key(&stream).unwrap();
     let state = PersistentStateMachine::create(
         Arc::new(LocalStore::open(&path).unwrap()),
         1,
@@ -925,13 +881,12 @@ fn dropping_last_state_machine_joins_gc_before_immediate_reopen() {
     )
     .unwrap();
     {
-        let mut transaction = state.database.begin_write().unwrap();
-        transaction.set_durability(Durability::None).unwrap();
-        {
-            let mut receipts = transaction.open_table(REGION_RECEIPT_TABLE).unwrap();
-            for lsn in 1..=4096_u64 {
-                let key = stream_record_key(&stream, lsn).unwrap();
-                let receipt = CommitReceipt {
+        let mut store = state.database.write();
+        let entry = store.receipts.entry(stream.clone()).or_default();
+        for lsn in 1..=4096_u64 {
+            entry.insert(
+                lsn,
+                CommitReceipt {
                     region_seq: 1,
                     region_id: 7,
                     term: 1,
@@ -939,23 +894,16 @@ fn dropping_last_state_machine_joins_gc_before_immediate_reopen() {
                     commit_lsn: lsn,
                     request_id: [1; 16],
                     request_digest: [2; 32],
-                };
-                let value = bincode::serialize(&receipt).unwrap();
-                receipts.insert(key.as_slice(), value.as_slice()).unwrap();
-            }
+                },
+            );
         }
-        transaction
-            .open_table(DB_RECEIPT_GC_TABLE)
-            .unwrap()
-            .insert(stream_key.as_slice(), 4096)
-            .unwrap();
-        transaction.commit().unwrap();
+        store.gc_receipts_through.insert(stream, 4096);
     }
     state.schedule_gc();
     drop(state);
 
-    // Drop must synchronously cancel/join the worker and release its Arc
-    // to redb. Reopen is immediate: no sleeps or retry loop are allowed.
+    // Drop must synchronously cancel/join the worker and release its Arc.
+    // Reopen is immediate: no sleeps or retry loop are allowed.
     let state =
         PersistentStateMachine::open_existing(Arc::new(LocalStore::open(&path).unwrap()), 1)
             .unwrap();
@@ -1009,9 +957,16 @@ fn maximum_stream_keys_round_trip_and_keep_record_ranges_isolated() {
     let encoded = encode_stream_key(&stream).unwrap();
     assert!(encoded.len() <= 1024);
     assert_eq!(decode_stream_key(&encoded).unwrap(), stream);
-    let (first, last) = stream_key_range(&stream, 1, u64::MAX).unwrap();
-    assert_eq!(record_key_lsn(&stream, &first).unwrap(), 1);
-    assert_eq!(record_key_lsn(&stream, &last).unwrap(), u64::MAX);
+    let first = stream_record_key(&stream, 1).unwrap();
+    let last = stream_record_key(&stream, u64::MAX).unwrap();
+    assert_eq!(
+        decode_stream_record_key(&first).unwrap(),
+        (stream.clone(), 1)
+    );
+    assert_eq!(
+        decode_stream_record_key(&last).unwrap(),
+        (stream.clone(), u64::MAX)
+    );
 
     let mut other = stream.clone();
     other.timeline_id.replace_range(..1, "x");
@@ -1877,63 +1832,36 @@ fn snapshot_mvcc_view_stays_consistent_while_new_commits_are_applied() {
         .unwrap();
     let guard = runtime.block_on(machine.state.read());
     let state = guard.clone();
-    let transaction = machine.database.begin_read().unwrap();
+    let mem_snapshot = machine.database.read().clone();
     drop(guard);
     runtime
         .block_on(
             machine.apply_for_test(vec![entry(3, RaftAppRequest::Commit { request: second })]),
         )
         .unwrap();
-    let old = machine.snapshot_payload(&state, &transaction).unwrap();
+    let old = machine
+        .snapshot_payload(&state, &mem_snapshot, true)
+        .unwrap();
     validate_snapshot_payload(&old).unwrap();
     assert_eq!(old.state.last_applied_log.unwrap().index, 2);
     assert_eq!(old.journal.len(), 2);
-    assert_eq!(old.journal.len(), 2);
-    drop(transaction);
+    drop(mem_snapshot);
     let current = runtime.block_on(machine.build_snapshot()).unwrap();
     let current = decode_snapshot_payload(current.snapshot.get_ref()).unwrap();
     assert_eq!(current.state.last_applied_log.unwrap().index, 3);
     assert_eq!(current.journal.len(), 3);
-    assert_eq!(current.journal.len(), 3);
     // The journal and live record point into the same framed immutable payload.
-    let tx = machine.database.begin_read().unwrap();
-    let records = tx.open_table(REGION_RECORD_TABLE).unwrap();
-    let key = stream_record_key(&StreamKeyV1::from(&identity), 1).unwrap();
-    let record_bytes = records
-        .get(key.as_slice())
-        .unwrap()
-        .unwrap()
-        .value()
-        .to_vec();
-    let record = FileRef::decode(&record_bytes).unwrap();
-    let journals = tx.open_table(JOURNAL_TABLE).unwrap();
-    let event = FileRef::decode(
-        journals
-            .get(2u64.to_be_bytes().as_slice())
-            .unwrap()
-            .unwrap()
-            .value(),
-    )
-    .unwrap();
-    assert_eq!(record.id, event.id);
-    let event_bytes = journals
-        .get(2u64.to_be_bytes().as_slice())
-        .unwrap()
-        .unwrap()
-        .value()
-        .to_vec();
-    let encoded_event = machine.database.files.read(&event_bytes).unwrap();
-    let range = RegionEvent::encoded_wal_range(&encoded_event)
+    let store = machine.database.read();
+    let stream = StreamKeyV1::from(&identity);
+    let record = store.records.get(&stream).unwrap().get(&1).unwrap();
+    let event = store.journal.get(&2).unwrap();
+    assert!(Arc::ptr_eq(&record.event, &event.bytes));
+    let range = RegionEvent::encoded_wal_range(&event.bytes)
         .unwrap()
         .unwrap();
-    assert_eq!(
-        record_bytes,
-        event.slice(range.start as u64, range.len() as u64).unwrap()
-    );
-    assert_eq!(
-        machine.database.files.read(&record_bytes).unwrap(),
-        first.command
-    );
+    assert_eq!(record.offset, range.start);
+    assert_eq!(record.len, range.len());
+    assert_eq!(record.as_slice(), first.command.as_slice());
 }
 
 mod memory;

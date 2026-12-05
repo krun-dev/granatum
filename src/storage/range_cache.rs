@@ -2,15 +2,17 @@
 //! Both policies share immutable identities, reservations, wakeups and eviction.
 use super::{object_cache::ObjectCache, objects::ObjectStore};
 use crate::model::objects::ObjectRef;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 
-const CACHE_BYTES: u64 = 8 * 1024 * 1024;
-const CACHE_ENTRIES: usize = 128;
-const MAX_IN_FLIGHT: usize = 4;
+const CACHE_BYTES: u64 = 32 * 1024 * 1024;
+const CACHE_ENTRIES: usize = 512;
+const MAX_IN_FLIGHT: usize = 16;
 const MAX_RANGE: u64 = 1024 * 1024;
 const SCAN_WINDOW: u64 = 256 * 1024;
+const SMALL_SEGMENT_PROMOTE_BYTES: u64 = 2 * 1024 * 1024;
+const MULTI_MISS_PROMOTE_THRESHOLD: u32 = 2;
 
 #[derive(Default)]
 pub(super) struct RangeStats {
@@ -49,6 +51,7 @@ struct Policy {
 #[derive(Default)]
 struct State {
     entries: VecDeque<Entry>,
+    misses: HashMap<[u8; 32], u32>,
     stopped: bool,
 }
 
@@ -139,6 +142,24 @@ impl Shared {
             }
             state = self.changed.wait(state).unwrap_or_else(|e| e.into_inner());
         }
+        let promote_segment = if self
+            .disk
+            .as_ref()
+            .is_some_and(|disk| disk.accepts(&range.object))
+        {
+            if range.object.size <= SMALL_SEGMENT_PROMOTE_BYTES {
+                true
+            } else {
+                if state.misses.len() >= 1024 {
+                    state.misses.clear();
+                }
+                let count = state.misses.entry(range.object.digest).or_insert(0);
+                *count = count.saturating_add(1);
+                *count >= MULTI_MISS_PROMOTE_THRESHOLD
+            }
+        } else {
+            false
+        };
         drop(state);
         let result = self
             .disk
@@ -151,6 +172,23 @@ impl Shared {
             })
             .map_or_else(
                 || {
+                    if promote_segment {
+                        if let Some(disk) = &self.disk {
+                            if disk.accepts(&range.object) {
+                                match disk.read(
+                                    self.store.clone(),
+                                    &range.object,
+                                    range.offset,
+                                    range.length,
+                                    None,
+                                ) {
+                                    Ok(bytes) => return Ok(bytes),
+                                    Err(_) if !disk.accepts(&range.object) => {}
+                                    Err(error) => return Err(error),
+                                }
+                            }
+                        }
+                    }
                     self.stats.read(
                         self.store.as_ref(),
                         &range.object.key,

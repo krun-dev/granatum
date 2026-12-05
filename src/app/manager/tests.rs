@@ -1622,7 +1622,10 @@ fn wal_rotation_recovers_resurrected_files_without_a_local_state_checkpoint() {
         let anchor = lease.runtime().anchor_path.clone();
         let wal = PathBuf::from(format!("{}-wal", anchor.display()));
         let shm = PathBuf::from(format!("{}-shm", anchor.display()));
-        let old_wal = fs::read(&wal).unwrap();
+        let old_wal = lease
+            .runtime()
+            .with_mem_wal(|bytes| bytes.to_vec())
+            .unwrap_or_else(|| fs::read(&wal).unwrap());
         let old_shm = fs::read(&shm).ok();
         let state = anchor
             .parent()

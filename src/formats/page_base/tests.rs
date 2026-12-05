@@ -131,8 +131,12 @@ fn canonical_bases_reuse_clean_chunks_and_reject_broken_coverage() {
     for bytes in resolved.iter().flatten() {
         assert_eq!(bytes.len(), PAGE_BYTES);
     }
-    // One read per distinct 64 KiB chunk (16 pages each) plus the index.
-    assert_eq!(batch.stats().0, 17);
+    // Coalesced uncached reads combine adjacent 64 KiB chunks (up to 1 MiB) plus the index.
+    assert!(
+        batch.stats().0 <= 2,
+        "expected coalesced base read (<= 2 GETs), got {}",
+        batch.stats().0
+    );
     let random = BaseReader::new(store.clone());
     random.read_page(&next, 400).unwrap();
     assert!(

@@ -1,71 +1,35 @@
-//! Restartable bounded local garbage collection.
+//! Restartable bounded local garbage collection over MemStore.
 use super::*;
 impl PersistentStateMachine {
     pub fn resume_journal_pruning(&self) -> Result<(), String> {
-        if Self::journal_gc_pending_on(&self.database).map_err(|error| error.to_string())? {
+        if self.database.read().journal_gc_through.is_some() {
             self.schedule_gc();
         }
         Ok(())
     }
 
     pub fn journal_local_bytes(&self) -> Result<u64, String> {
-        let tx = self
-            .database
-            .begin_read()
-            .map_err(|error| error.to_string())?;
-        let table = tx
-            .open_table(STATE_TABLE)
-            .map_err(|error| error.to_string())?;
-        let value = table
-            .get(JOURNAL_LOCAL_BYTES_KEY)
-            .map_err(|error| error.to_string())?
-            .ok_or("journal local accounting is missing")?;
-        decode_journal_counter(value.value())
+        Ok(self.database.read().journal_local_bytes)
     }
 
     pub(super) fn journal_gc_pending_on(
         database: &LocalStore,
     ) -> Result<bool, StorageError<RaftTypeConfig>> {
-        let subject = ErrorSubject::StateMachine;
-        let tx = database
-            .begin_read()
-            .map_err(|e| storage_error(subject.clone(), ErrorVerb::Read, e))?;
-        let table = tx
-            .open_table(STATE_TABLE)
-            .map_err(|e| storage_error(subject.clone(), ErrorVerb::Read, e))?;
-        let pending = table
-            .get(JOURNAL_GC_KEY)
-            .map_err(|e| storage_error(subject, ErrorVerb::Read, e))?
-            .is_some();
-        Ok(pending)
+        Ok(database.read().journal_gc_through.is_some())
     }
 
-    /// Reclaim confirmed Journal events and their derived page index atomically.
-    /// Request receipts and Raft history retain their independent lifetimes.
+    /// Reclaim confirmed Journal events and their derived record entries atomically.
     pub(super) fn prune_journal_batch_on(
         database: &LocalStore,
         max_rows: usize,
         max_bytes: usize,
     ) -> Result<bool, StorageError<RaftTypeConfig>> {
         let subject = ErrorSubject::StateMachine;
-        macro_rules! w {
-            ($expr:expr) => {
-                $expr.map_err(|e| storage_error(subject.clone(), ErrorVerb::Write, e))?
-            };
-        }
-        let mut tx = w!(database.begin_write());
-        w!(tx.set_durability(Durability::Immediate));
-        // Re-read intent under the write transaction: snapshot installation may have
-        // replaced the Region since the worker's read-only pending check.
-        let (through, local_bytes) = {
-            let table = w!(tx.open_table(STATE_TABLE));
-            let Some(value) = w!(table.get(JOURNAL_GC_KEY)) else {
+        let dropped = {
+            let mut store = database.write();
+            let Some(through) = store.journal_gc_through else {
                 return Ok(true);
             };
-            let through = w!(decode_journal_counter(value.value()));
-            // This marker is written only when Raft confirms an archive.
-            // Snapshot installation replaces the Journal and clears the marker
-            // in the same transaction.
             if through == 0 {
                 return Err(storage_error(
                     subject.clone(),
@@ -73,132 +37,57 @@ impl PersistentStateMachine {
                     "invalid journal prune marker",
                 ));
             }
-            let local_bytes = w!(table.get(JOURNAL_LOCAL_BYTES_KEY)).ok_or_else(|| {
-                storage_error(
-                    subject.clone(),
-                    ErrorVerb::Write,
-                    "journal local accounting missing",
-                )
-            })?;
-            let local_bytes = w!(decode_journal_counter(local_bytes.value()));
-            (through, local_bytes)
-        };
-        let (keys, deleted_bytes, exhausted) = {
-            let table = w!(tx.open_table(JOURNAL_TABLE));
-            let last = through.to_be_bytes();
             let mut keys = Vec::new();
             let mut bytes = 0u64;
             let mut exhausted = true;
-            for row in w!(table.range(..=last.as_slice())) {
-                let (key, value) = w!(row);
+            for (&seq, blob) in store.journal.range(..=through) {
+                let len = blob.bytes.len() as u64;
                 if !keys.is_empty()
-                    && (keys.len() >= max_rows
-                        || bytes.saturating_add(w!(FileRef::decode(value.value())).length)
-                            > max_bytes as u64)
+                    && (keys.len() >= max_rows || bytes.saturating_add(len) > max_bytes as u64)
                 {
                     exhausted = false;
                     break;
                 }
-                bytes = bytes
-                    .checked_add(w!(FileRef::decode(value.value())).length)
-                    .ok_or_else(|| {
-                        storage_error(
-                            subject.clone(),
-                            ErrorVerb::Write,
-                            "journal prune byte count overflow",
-                        )
-                    })?;
-                let event = w!(database.files.read(value.value()));
-                let record_key = if let Some(range) = w!(RegionEvent::encoded_wal_range(&event)) {
-                    let command = &event[range];
-                    let identity = w!(WalTxnRecordV1::encoded_identity(command));
-                    let lsn = w!(WalTxnRecordV1::encoded_lsn(command));
-                    Some(w!(stream_record_key(&StreamKeyV1::from(&identity), lsn)))
-                } else {
-                    None
-                };
-                keys.push((key.value().to_vec(), record_key));
+                bytes = bytes.checked_add(len).ok_or_else(|| {
+                    storage_error(
+                        subject.clone(),
+                        ErrorVerb::Write,
+                        "journal prune byte count overflow",
+                    )
+                })?;
+                keys.push(seq);
             }
-            (keys, bytes, exhausted)
-        };
-        let remaining = local_bytes.checked_sub(deleted_bytes).ok_or_else(|| {
-            storage_error(
-                subject.clone(),
-                ErrorVerb::Write,
-                "journal local byte accounting underflow",
-            )
-        })?;
-        {
-            let mut table = w!(tx.open_table(JOURNAL_TABLE));
-            let mut records = w!(tx.open_table(REGION_RECORD_TABLE));
-            for (key, record_key) in &keys {
-                w!(table.remove(key.as_slice()));
-                if let Some(record_key) = record_key {
-                    w!(records.remove(record_key.as_slice()));
+            let remaining = store
+                .journal_local_bytes
+                .checked_sub(bytes)
+                .ok_or_else(|| {
+                    storage_error(
+                        subject.clone(),
+                        ErrorVerb::Write,
+                        "journal local byte accounting underflow",
+                    )
+                })?;
+            let mut dropped = Vec::with_capacity(keys.len());
+            for seq in keys {
+                if let Some(blob) = store.journal.remove(&seq) {
+                    if let Some((stream, lsn, _)) = &blob.record {
+                        if let Some(records) = store.records.get_mut(stream) {
+                            records.remove(lsn);
+                        }
+                    }
+                    dropped.push(blob);
                 }
             }
-        }
-        {
-            let mut table = w!(tx.open_table(STATE_TABLE));
-            w!(table.insert(JOURNAL_LOCAL_BYTES_KEY, remaining.to_be_bytes().as_slice()));
+            store.journal_local_bytes = remaining;
             if exhausted {
-                w!(table.remove(JOURNAL_GC_KEY));
+                store.journal_gc_through = None;
             }
-        }
-        w!(tx.commit());
-        database.files.request_gc();
+            dropped
+        };
+        // Drop Arc payloads outside the write lock.
+        drop(dropped);
         crate::support::failpoint::crash("journal-after-local-prune-batch");
         Ok(true)
-    }
-
-    pub(super) fn next_gc_marker(
-        &self,
-        definition: TableDefinition<&[u8], u64>,
-    ) -> Result<Option<GcMarker>, StorageError<RaftTypeConfig>> {
-        Self::next_gc_marker_on(&self.database, definition)
-    }
-
-    pub(super) fn next_gc_marker_on(
-        database: &LocalStore,
-        definition: TableDefinition<&[u8], u64>,
-    ) -> Result<Option<GcMarker>, StorageError<RaftTypeConfig>> {
-        let subject = ErrorSubject::StateMachine;
-        let transaction = database
-            .begin_read()
-            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?;
-        let table = transaction
-            .open_table(definition)
-            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?;
-        let Some(row) = table
-            .iter()
-            .map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?
-            .next()
-        else {
-            return Ok(None);
-        };
-        let (key, through) =
-            row.map_err(|error| storage_error(subject.clone(), ErrorVerb::Read, error))?;
-        let key = key.value().to_vec();
-        let stream = decode_stream_key(&key)
-            .map_err(|error| storage_error(subject, ErrorVerb::Read, error))?;
-        Ok(Some((stream, key, through.value())))
-    }
-
-    /// Delete at most one bounded batch. Logical visibility is governed by
-    /// the per-stream head/floor; these deletes are only space reclamation.
-    pub(super) fn gc_marker_is_current(
-        transaction: &redb::WriteTransaction,
-        definition: TableDefinition<&[u8], u64>,
-        key: &[u8],
-        through: u64,
-    ) -> Result<bool, StorageError<RaftTypeConfig>> {
-        let table = transaction
-            .open_table(definition)
-            .map_err(|e| storage_error(ErrorSubject::StateMachine, ErrorVerb::Write, e))?;
-        let current = table
-            .get(key)
-            .map_err(|e| storage_error(ErrorSubject::StateMachine, ErrorVerb::Write, e))?;
-        Ok(current.is_some_and(|value| value.value() == through))
     }
 
     pub(super) fn gc_pass_on(
@@ -213,19 +102,25 @@ impl PersistentStateMachine {
                 "GC batch limits must be positive",
             ));
         }
-        // Coalesce bounded logical deletes before one ownership mark/sweep.
-        // Neither a continuous Journal backlog nor receipt work can starve the
-        // payload pass, and each row batch need not rescan all live payloads.
         let mut work = false;
         for _ in 0..8 {
             let mut metadata = false;
             if Self::journal_gc_pending_on(database)? {
                 metadata |= Self::prune_journal_batch_on(database, max_records, max_bytes)?;
             }
-            if let Some(marker) = Self::next_gc_marker_on(database, DB_HISTORY_GC_TABLE)? {
-                metadata |= Self::gc_history_batch_on(database, marker, max_records, max_bytes)?;
+            let next_history = {
+                let store = database.read();
+                store
+                    .gc_history_through
+                    .iter()
+                    .next()
+                    .map(|(s, &f)| (s.clone(), f))
+            };
+            if let Some((stream, floor)) = next_history {
+                metadata |=
+                    Self::gc_history_batch_on(database, stream, floor, max_records, max_bytes)?;
             }
-            metadata |= Self::gc_receipts_batch_on(database, max_records, max_bytes)?;
+            metadata |= Self::gc_receipts_batch_on(database, max_records)?;
             metadata |= Self::prune_anchors_on(database, max_records)
                 .map_err(|e| storage_error(ErrorSubject::StateMachine, ErrorVerb::Delete, e))?;
             if !metadata {
@@ -234,145 +129,101 @@ impl PersistentStateMachine {
             work = true;
             std::thread::yield_now();
         }
-        work |= database
-            .gc_files()
-            .map_err(|e| storage_error(ErrorSubject::StateMachine, ErrorVerb::Delete, e))?;
         Ok(work)
     }
 
     fn gc_receipts_batch_on(
         database: &LocalStore,
         max_records: usize,
-        max_bytes: usize,
     ) -> Result<bool, StorageError<RaftTypeConfig>> {
-        if let Some((stream, marker_key, through)) =
-            Self::next_gc_marker_on(database, DB_RECEIPT_GC_TABLE)?
-        {
-            let subject = ErrorSubject::StateMachine;
-            let (first, last) = stream_key_range(&stream, 0, through)
-                .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
-            let mut transaction = database
-                .begin_write()
-                .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
-            transaction
-                .set_durability(Durability::Immediate)
-                .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
-            if !Self::gc_marker_is_current(&transaction, DB_RECEIPT_GC_TABLE, &marker_key, through)?
-            {
-                return Ok(true);
-            }
-            let (rows, exhausted) = {
-                let receipts = transaction
-                    .open_table(REGION_RECEIPT_TABLE)
-                    .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
-                let iterator = receipts
-                    .range(first.as_slice()..=last.as_slice())
-                    .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
-                let mut rows = Vec::new();
-                let mut bytes = 0usize;
-                let mut exhausted = true;
-                for row in iterator {
-                    let (key, value) = row
-                        .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
-                    let next_bytes = bytes.saturating_add(value.value().len());
-                    if !rows.is_empty() && (rows.len() >= max_records || next_bytes > max_bytes) {
-                        exhausted = false;
-                        break;
-                    }
-                    bytes = next_bytes;
-                    rows.push(key.value().to_vec());
+        let mut store = database.write();
+        let Some((stream, through)) = store
+            .gc_receipts_through
+            .iter()
+            .next()
+            .map(|(s, &t)| (s.clone(), t))
+        else {
+            return Ok(false);
+        };
+        let mut exhausted = true;
+        if let Some(map) = store.receipts.get_mut(&stream) {
+            let mut removed = 0usize;
+            while let Some(first) = map.first_key_value().map(|(&k, _)| k) {
+                if first > through {
+                    break;
                 }
-                (rows, exhausted)
-            };
-            {
-                let mut receipts = transaction
-                    .open_table(REGION_RECEIPT_TABLE)
-                    .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
-                for key in &rows {
-                    receipts
-                        .remove(key.as_slice())
-                        .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
+                if removed >= max_records {
+                    exhausted = false;
+                    break;
                 }
+                map.pop_first();
+                removed += 1;
             }
-            if exhausted {
-                transaction
-                    .open_table(DB_RECEIPT_GC_TABLE)
-                    .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?
-                    .remove(marker_key.as_slice())
-                    .map_err(|error| storage_error(subject.clone(), ErrorVerb::Write, error))?;
-            }
-            transaction
-                .commit()
-                .map_err(|error| storage_error(subject, ErrorVerb::Write, error))?;
-            return Ok(true);
         }
-        Ok(false)
+        if exhausted {
+            store.gc_receipts_through.remove(&stream);
+        }
+        Ok(true)
     }
 
     fn gc_history_batch_on(
         database: &LocalStore,
-        marker: GcMarker,
+        stream: StreamKeyV1,
+        floor: u64,
         max_rows: usize,
         max_bytes: usize,
     ) -> Result<bool, StorageError<RaftTypeConfig>> {
-        let (stream, key, floor) = marker;
-        let subject = ErrorSubject::StateMachine;
-        macro_rules! w {
-            ($e:expr) => {
-                $e.map_err(|e| storage_error(subject.clone(), ErrorVerb::Write, e))?
-            };
-        }
-        let mut tx = w!(database.begin_write());
-        w!(tx.set_durability(Durability::Immediate));
-        if !Self::gc_marker_is_current(&tx, DB_HISTORY_GC_TABLE, &key, floor)? {
+        let mut store = database.write();
+        if store.gc_history_through.get(&stream).copied() != Some(floor) {
             return Ok(true);
         }
-        let (first, last) = w!(stream_key_range(&stream, 0, floor));
         let mut complete = true;
-        let mut total_rows = 0;
+        let mut total_rows = 0usize;
         let mut total_bytes = 0usize;
-        for (definition, is_extent) in [(PAGE_BASE_TABLE, false), (ARCHIVE_EXTENT_TABLE, true)] {
-            let keys = {
-                let table = w!(tx.open_table(definition));
-                let mut keys = Vec::new();
-                for row in w!(table.range(first.as_slice()..=last.as_slice())) {
-                    let (key, value) = w!(row);
-                    let obsolete = if is_extent {
-                        w!(bincode::deserialize::<journal::ArchiveExtent>(
-                            value.value()
-                        ))
-                        .last_lsn
-                            <= floor
-                    } else {
-                        w!(record_key_lsn(&stream, key.value())) < floor
-                    };
-                    if !obsolete {
+        if let Some(bases) = store.page_bases.get_mut(&stream) {
+            let mut remove = Vec::new();
+            for (&lsn, entry) in bases.range(..floor) {
+                let sz = entry.installed.bytes.len();
+                if total_rows >= max_rows
+                    || (total_rows > 0 && total_bytes.saturating_add(sz) > max_bytes)
+                {
+                    complete = false;
+                    break;
+                }
+                total_rows += 1;
+                total_bytes += sz;
+                remove.push(lsn);
+            }
+            for lsn in remove {
+                bases.remove(&lsn);
+            }
+        }
+        if complete {
+            if let Some(extents) = store.archive_extents.get_mut(&stream) {
+                let mut remove = Vec::new();
+                for (&first_lsn, ext) in extents.range(..=floor) {
+                    if ext.last_lsn > floor {
                         continue;
                     }
+                    let sz = 256usize;
                     if total_rows >= max_rows
-                        || (total_rows > 0
-                            && total_bytes.saturating_add(value.value().len()) > max_bytes)
+                        || (total_rows > 0 && total_bytes.saturating_add(sz) > max_bytes)
                     {
                         complete = false;
                         break;
                     }
                     total_rows += 1;
-                    total_bytes += value.value().len();
-                    keys.push(key.value().to_vec());
+                    total_bytes += sz;
+                    remove.push(first_lsn);
                 }
-                keys
-            };
-            let mut table = w!(tx.open_table(definition));
-            for key in keys {
-                w!(table.remove(key.as_slice()));
+                for lsn in remove {
+                    extents.remove(&lsn);
+                }
             }
         }
         if complete {
-            w!(tx.open_table(DB_HISTORY_GC_TABLE))
-                .remove(key.as_slice())
-                .map_err(|e| storage_error(subject.clone(), ErrorVerb::Write, e))?;
+            store.gc_history_through.remove(&stream);
         }
-        w!(tx.commit());
         Ok(true)
     }
 
@@ -412,9 +263,6 @@ impl GcController {
                 match PersistentStateMachine::gc_pass_on(&database, 256, 4 * 1024 * 1024) {
                     Ok(true) => {}
                     Ok(false) => {
-                        // Publish idle before checking requests so an enqueue racing
-                        // with the final empty scan either keeps this worker alive
-                        // or joins it and starts its successor.
                         signals.running.store(false, Ordering::Release);
                         if signals.requested.swap(false, Ordering::AcqRel) {
                             signals.running.store(true, Ordering::Release);
@@ -422,13 +270,9 @@ impl GcController {
                         }
                         return;
                     }
-                    // A local I/O/corruption error stops this run instead
-                    // of turning a durable marker into a hot retry loop.
                     Err(_) => return,
                 }
-                // Bound redb single-writer pressure while keeping one owned,
-                // joinable worker for the whole durable marker backlog.
-                std::thread::sleep(std::time::Duration::from_millis(10));
+                std::thread::sleep(std::time::Duration::from_millis(2));
             }
         });
         *worker_slot = Some(worker);
