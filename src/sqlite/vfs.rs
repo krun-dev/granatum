@@ -258,133 +258,111 @@ fn decode_new_wal_frames(
     }))
 }
 
+struct WalCapture {
+    written_end: u64,
+    max_size: u64,
+    last_frame: u32,
+    prior_salt: [u8; 8],
+    prior_checksum: [u32; 2],
+}
+
+impl WalCapture {
+    fn capture_tail<B: AsRef<[u8]>>(
+        &self,
+        physical_size: u64,
+        read: impl Fn(i64, usize) -> Result<B, c_int>,
+    ) -> Result<Option<(i64, CapturedCommit)>, c_int> {
+        if physical_size == 0 {
+            return Ok(None);
+        }
+        if physical_size < 32 || physical_size < self.written_end || physical_size > self.max_size {
+            return Err(ffi::SQLITE_IOERR_DATA);
+        }
+        let header = read(0, 32)?;
+        let header = header
+            .as_ref()
+            .try_into()
+            .map_err(|_| ffi::SQLITE_IOERR_READ)?;
+        let parsed = parse_wal_header(header)?;
+        let Some((offset, length)) =
+            new_wal_tail_range(self.written_end, parsed.frame_size, self.last_frame)?
+        else {
+            return Ok(None);
+        };
+        let tail = read(offset, length)?;
+        let captured = decode_new_wal_frames(
+            header,
+            parsed,
+            tail.as_ref(),
+            self.last_frame,
+            self.prior_salt,
+            self.prior_checksum,
+        )?;
+        Ok(captured.map(|commit| (offset, commit)))
+    }
+}
+
 unsafe fn capture_commits(file: &mut RemoteFile) -> c_int {
     if file.wal_written_end == 0 {
         return ffi::SQLITE_OK;
     }
     let runtime = unsafe { file.runtime() };
-    let (last_frame, prior_salt, prior_checksum, poisoned) = {
+    let capture = {
         let state = runtime.lock_state();
-        (
-            state.last_frame,
-            state.wal_salt,
-            state.checksum_end,
-            state.poisoned,
-        )
-    };
-    if poisoned {
-        return ffi::SQLITE_IOERR;
-    }
-    let (tail_offset, captured) = if file.real.is_null() {
-        // Fast path: in-memory ephemeral Compute WAL (zero syscalls, zero tail copy).
-        let Some(result) = runtime.with_mem_wal(|wal| {
-            let sqlite_size = wal.len() as u64;
-            if sqlite_size == 0 {
-                return Ok(None);
-            }
-            if sqlite_size < 32
-                || sqlite_size < file.wal_written_end
-                || sqlite_size > runtime.max_compute_wal_bytes()
-            {
-                return Err(ffi::SQLITE_IOERR_DATA);
-            }
-            let header: &[u8; 32] = wal[0..32].try_into().unwrap();
-            let parsed_header = parse_wal_header(header)?;
-            let Some((tail_offset, tail_len)) =
-                new_wal_tail_range(file.wal_written_end, parsed_header.frame_size, last_frame)?
-            else {
-                return Ok(None);
-            };
-            let start = tail_offset as usize;
-            let tail = &wal[start..start + tail_len];
-            let captured = decode_new_wal_frames(
-                header,
-                parsed_header,
-                tail,
-                last_frame,
-                prior_salt,
-                prior_checksum,
-            )?;
-            Ok(captured.map(|c| (tail_offset, c)))
-        }) else {
-            return ffi::SQLITE_IOERR_READ;
-        };
-        match result {
-            Ok(Some(pair)) => pair,
-            Ok(None) => return ffi::SQLITE_OK,
-            Err(rc) => return rc,
+        if state.poisoned {
+            return ffi::SQLITE_IOERR;
         }
+        WalCapture {
+            written_end: file.wal_written_end,
+            max_size: runtime.max_compute_wal_bytes(),
+            last_frame: state.last_frame,
+            prior_salt: state.wal_salt,
+            prior_checksum: state.checksum_end,
+        }
+    };
+    let result = if file.real.is_null() {
+        runtime
+            .with_mem_wal(|wal| {
+                capture.capture_tail(wal.len() as u64, |offset, length| {
+                    let start = offset as usize;
+                    Ok(&wal[start..start + length])
+                })
+            })
+            .unwrap_or(Err(ffi::SQLITE_IOERR_READ))
     } else {
         let methods = unsafe { file.methods() };
-        let mut sqlite_size = 0_i64;
         let Some(file_size) = methods.xFileSize else {
             return ffi::SQLITE_IOERR_FSTAT;
         };
-        let rc = unsafe { file_size(file.real, &mut sqlite_size) };
+        let mut size = 0_i64;
+        let rc = unsafe { file_size(file.real, &mut size) };
         if rc != ffi::SQLITE_OK {
             return rc;
         }
-        if sqlite_size == 0 {
-            return ffi::SQLITE_OK;
-        }
-        if sqlite_size < 32
-            || (sqlite_size as u64) < file.wal_written_end
-            || sqlite_size as u64 > runtime.max_compute_wal_bytes()
-        {
+        let Ok(size) = u64::try_from(size) else {
             return ffi::SQLITE_IOERR_DATA;
-        }
-        let Some(read) = methods.xRead else {
-            return ffi::SQLITE_IOERR_READ;
         };
-        let mut header = [0_u8; 32];
-        let rc = unsafe {
-            read(
-                file.real,
-                header.as_mut_ptr().cast::<c_void>(),
-                header.len() as c_int,
-                0,
-            )
-        };
-        if rc != ffi::SQLITE_OK {
-            return rc;
-        }
-        let parsed_header = match parse_wal_header(&header) {
-            Ok(header) => header,
-            Err(rc) => return rc,
-        };
-        let Some((tail_offset, tail_len)) =
-            (match new_wal_tail_range(file.wal_written_end, parsed_header.frame_size, last_frame) {
-                Ok(range) => range,
-                Err(rc) => return rc,
-            })
-        else {
-            return ffi::SQLITE_OK;
-        };
-        let mut tail = vec![0_u8; tail_len];
-        let rc = unsafe {
-            read(
-                file.real,
-                tail.as_mut_ptr().cast::<c_void>(),
-                tail.len() as c_int,
-                tail_offset,
-            )
-        };
-        if rc != ffi::SQLITE_OK {
-            return rc;
-        }
-        let captured = match decode_new_wal_frames(
-            &header,
-            parsed_header,
-            &tail,
-            last_frame,
-            prior_salt,
-            prior_checksum,
-        ) {
-            Ok(Some(captured)) => captured,
-            Ok(None) => return ffi::SQLITE_OK,
-            Err(rc) => return rc,
-        };
-        (tail_offset, captured)
+        capture.capture_tail(size, |offset, length| {
+            let read = methods.xRead.ok_or(ffi::SQLITE_IOERR_READ)?;
+            let mut bytes = vec![0; length];
+            let rc = unsafe {
+                read(
+                    file.real,
+                    bytes.as_mut_ptr().cast::<c_void>(),
+                    length as c_int,
+                    offset,
+                )
+            };
+            if rc != ffi::SQLITE_OK {
+                return Err(rc);
+            }
+            Ok(bytes)
+        })
+    };
+    let (tail_offset, captured) = match result {
+        Ok(Some(pair)) => pair,
+        Ok(None) => return ffi::SQLITE_OK,
+        Err(rc) => return rc,
     };
     crate::support::failpoint::crash("compute-before-keeper-commit");
     match runtime.append_record(

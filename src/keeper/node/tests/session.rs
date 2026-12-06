@@ -61,8 +61,8 @@ fn renewals_progress_on_other_streams_while_a_release_fences_the_old_epoch() {
                 let release = region.writer_session(first.clone(), owner, true, Some(old_epoch));
                 let stale = region.writer_session(first.clone(), owner, false, Some(old_epoch));
                 tokio::pin!(release, stale);
-                assert!(futures::poll!(&mut release).is_pending());
-                assert!(futures::poll!(&mut stale).is_pending());
+                assert!(futures_util::poll!(&mut release).is_pending());
+                assert!(futures_util::poll!(&mut stale).is_pending());
 
                 let RpcResponse::WriterSessionsRenewed(results) = renew().await.unwrap() else {
                     panic!("expected renewal results")

@@ -300,11 +300,10 @@ fn a_lost_mutation_response_is_not_retried_by_the_connection_pool() {
         let worker = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let _ = read_frame(&mut stream).unwrap();
-            write_response(
-                &mut stream,
-                Err(RpcError::Protocol("seed idle connection".into())),
-            )
-            .unwrap();
+            let response =
+                encode_response_framed(Err(RpcError::Protocol("seed idle connection".into())))
+                    .unwrap();
+            stream.write_all(&response).unwrap();
             let request: RequestEnvelope = decode(&read_frame(&mut stream).unwrap()).unwrap();
             assert!(request.request.may_have_mutated_remote_state());
             // Simulate a durable write whose ACK is lost. Dropping also closes the listener.

@@ -815,7 +815,6 @@ dependencies = [
  "bincode",
  "bytes",
  "cc",
- "futures",
  "futures-util",
  "hex",
  "http",
@@ -827,7 +826,6 @@ dependencies = [
  "opendal",
  "openraft",
  "openraft-legacy",
- "redb",
  "serde",
  "serde_bytes",
  "serde_json",
@@ -1857,15 +1855,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "caa0f4137e1c0a72f4c651489402276c8e8e1cf081f3b0ba156d2cbeef09e86a"
 dependencies = [
  "rand_core 0.10.1",
-]
-
-[[package]]
-name = "redb"
-version = "4.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fb338a6c67830a61bed824b78c2bb034ab1ff401a20616bd7957524f4fdc2f22"
-dependencies = [
- "libc",
 ]
 
 [[package]]
