@@ -59,6 +59,41 @@ impl PersistentStateMachine {
         (metadata, payload as u64, pages as u64)
     }
 
+    pub async fn check_writer_renewals(
+        &self,
+        sessions: &[crate::keeper::rpc::WriterRenewal],
+    ) -> Vec<Result<(), RpcError>> {
+        let state = self.state.read().await;
+        let GroupState::Region(region) = &state.group else {
+            return vec![
+                Err(RpcError::Protocol(
+                    "Meta state machine has no Region state".to_string(),
+                ));
+                sessions.len()
+            ];
+        };
+        let mut results = Vec::with_capacity(sessions.len());
+        for renewal in sessions {
+            let checked =
+                Self::validate_region_identity(region, &renewal.identity).and_then(|stream| {
+                    let head = self.load_head(&stream)?.ok_or(RpcError::StreamNotFound)?;
+                    validate_stream_placement(&head, &renewal.identity)?;
+                    if head.base_manifest_digest == [0; 32] {
+                        return Err(RpcError::StreamNotFound);
+                    }
+                    if head.writer_owner == renewal.owner && head.writer_epoch == renewal.epoch {
+                        Ok(())
+                    } else {
+                        Err(RpcError::Fenced {
+                            current_writer_epoch: head.writer_epoch,
+                        })
+                    }
+                });
+            results.push(checked);
+        }
+        results
+    }
+
     pub async fn region_view(&self, identity: &WalIdentityV1) -> Result<RegionView, RpcError> {
         let state = self.state.read().await;
         let GroupState::Region(region) = &state.group else {

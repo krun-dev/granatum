@@ -1,10 +1,45 @@
 use super::*;
 
+fn test_store(endpoint: &str) -> S3Store {
+    opendal::install_default();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let op = {
+        let _guard = runtime.enter();
+        BlockingOperator::new(
+            Operator::new(
+                S3::default()
+                    .bucket("test")
+                    .region("test")
+                    .endpoint(endpoint)
+                    .access_key_id("test")
+                    .secret_access_key("test"),
+            )
+            .unwrap()
+            .with_context(opendal::OperationContext::new().with_http_transport(
+                opendal::HttpTransporter::new(transport::ConditionalTransport::default()),
+            ))
+            .layer(opendal::layers::TimeoutLayer::new()),
+        )
+        .unwrap()
+    };
+    S3Store {
+        inner: Arc::new(StoreInner {
+            namespace: "test".into(),
+            op,
+            cas_etags: Mutex::default(),
+            _runtime: runtime,
+        }),
+    }
+}
+
 #[test]
 fn range_stream_delivers_first_block_before_http_body_finishes_without_head() {
     use std::io::{Read, Write};
     use std::sync::mpsc;
-    opendal::install_default();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let (release, wait) = mpsc::channel();
@@ -27,34 +62,7 @@ fn range_stream_delivers_first_block_before_http_body_finishes_without_head() {
         wait.recv_timeout(Duration::from_secs(5)).unwrap();
         socket.write_all(&vec![8; 65536]).unwrap();
     });
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .unwrap();
-    let op = {
-        let _guard = runtime.enter();
-        BlockingOperator::new(
-            Operator::new(
-                S3::default()
-                    .bucket("test")
-                    .region("test")
-                    .endpoint(&endpoint)
-                    .access_key_id("test")
-                    .secret_access_key("test"),
-            )
-            .unwrap()
-            .layer(opendal::layers::TimeoutLayer::new()),
-        )
-        .unwrap()
-    };
-    let store = S3Store {
-        inner: Arc::new(StoreInner {
-            namespace: "test".into(),
-            op,
-            _runtime: runtime,
-        }),
-    };
+    let store = test_store(&endpoint);
     let (first, received) = mpsc::channel();
     let worker = thread::spawn(move || {
         let mut bytes = Vec::new();
@@ -100,7 +108,6 @@ fn bounded_read_size_checks_reject_limit_plus_one_and_wrong_exact_size() {
 #[test]
 fn buffered_range_retries_a_partial_http_body_without_replaying_partial_bytes() {
     use std::io::{Read, Write};
-    opendal::install_default();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -139,33 +146,7 @@ fn buffered_range_retries_a_partial_http_body_without_replaying_partial_bytes() 
             }
         }
     });
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .unwrap();
-    let op = {
-        let _guard = runtime.enter();
-        BlockingOperator::new(
-            Operator::new(
-                S3::default()
-                    .bucket("test")
-                    .region("test")
-                    .endpoint(&endpoint)
-                    .access_key_id("test")
-                    .secret_access_key("test"),
-            )
-            .unwrap(),
-        )
-        .unwrap()
-    };
-    let store = S3Store {
-        inner: Arc::new(StoreInner {
-            namespace: "retry-test".into(),
-            op,
-            _runtime: runtime,
-        }),
-    };
+    let store = test_store(&endpoint);
     let result = store.read_range_exact("object", 8192, 4096, 4096);
     server.join().unwrap();
     assert_eq!(result.unwrap(), vec![9; 4096]);
@@ -173,4 +154,131 @@ fn buffered_range_retries_a_partial_http_body_without_replaying_partial_bytes() 
     let mapped = buffered_read_error(std::io::Error::other(denied));
     assert_eq!(mapped.kind(), ErrorKind::PermissionDenied);
     assert!(!mapped.is_temporary());
+}
+
+type Exchange = (
+    &'static str,
+    (&'static str, &'static str),
+    http::Response<&'static str>,
+);
+
+// Exercise the blocking operator over HTTP. Check the complete request trace in
+// the test thread, including any unexpected HEADs or unconditional PUTs.
+fn with_s3_script(exchanges: Vec<Exchange>, exercise: impl FnOnce(&S3Store)) {
+    use axum::{extract::Request, Router};
+    use std::collections::VecDeque;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let store = test_store(&format!("http://{}", listener.local_addr().unwrap()));
+    let (expected, responses): (Vec<_>, VecDeque<_>) = exchanges
+        .into_iter()
+        .map(|(method, header, response)| ((method, header), response))
+        .unzip();
+    let responses = Arc::new(Mutex::new(responses));
+    let (send, received) = std::sync::mpsc::channel();
+    let app = Router::new().fallback(move |req: Request| {
+        let (parts, _) = req.into_parts();
+        send.send((parts.method, parts.headers)).unwrap();
+        let response = responses.lock().unwrap().pop_front().unwrap_or_else(|| {
+            http::Response::builder()
+                .status(400)
+                .body("unexpected request")
+                .unwrap()
+        });
+        async move { response.map(axum::body::Body::from) }
+    });
+    store.inner._runtime.spawn(async move {
+        axum::serve(tokio::net::TcpListener::from_std(listener).unwrap(), app)
+            .await
+            .unwrap();
+    });
+    exercise(&store);
+    let actual: Vec<_> = received.try_iter().collect();
+    assert_eq!(actual.len(), expected.len(), "observed {actual:?}");
+    for ((method, headers), (expected_method, (name, value))) in actual.iter().zip(expected) {
+        assert_eq!(method.as_str(), expected_method);
+        if !name.is_empty() {
+            assert_eq!(headers.get(name).and_then(|v| v.to_str().ok()), Some(value));
+        }
+    }
+}
+
+#[test]
+fn small_bounded_reads_issue_one_suffix_get_and_enforce_the_limit() {
+    let full = || {
+        http::Response::builder()
+            .status(206)
+            .header("Content-Range", "bytes 0-2/3")
+            .body("abc")
+            .unwrap()
+    };
+    with_s3_script(
+        vec![
+            ("GET", ("range", "bytes=-1048577"), full()),
+            ("GET", ("range", "bytes=-4"), full()),
+            ("GET", ("range", "bytes=-3"), full()),
+            (
+                "GET",
+                ("range", "bytes=-1"),
+                http::Response::builder()
+                    .status(404)
+                    .body("<Error><Code>NoSuchKey</Code></Error>")
+                    .unwrap(),
+            ),
+        ],
+        |store| {
+            assert_eq!(store.read_bounded("object", 1024 * 1024).unwrap(), b"abc");
+            assert_eq!(
+                store.read_optional_bounded("object", 3).unwrap().as_deref(),
+                Some(&b"abc"[..])
+            );
+            assert!(store
+                .read_bounded("object", 2)
+                .unwrap_err()
+                .contains("limit"));
+            assert_eq!(store.read_optional_bounded("missing", 0).unwrap(), None);
+        },
+    );
+}
+
+#[test]
+fn cas_uses_one_conditional_put_for_create_and_cached_etag_and_recovers_from_stale_etags() {
+    let written = |etag| {
+        http::Response::builder()
+            .header("ETag", etag)
+            .body("")
+            .unwrap()
+    };
+    let conflict = || http::Response::builder().status(412).body("").unwrap();
+    let head = |etag| {
+        http::Response::builder()
+            .header("ETag", etag)
+            .header("Content-Length", "1")
+            .body("")
+            .unwrap()
+    };
+    let get = |byte| http::Response::builder().body(byte).unwrap();
+    with_s3_script(
+        vec![
+            ("PUT", ("if-none-match", "*"), written("\"v1\"")),
+            ("PUT", ("if-match", "\"v1\""), written("\"v2\"")),
+            // Same bytes rewritten externally with a new ETag.
+            ("PUT", ("if-match", "\"v2\""), conflict()),
+            ("HEAD", ("", ""), head("\"v3\"")),
+            ("GET", ("if-match", "\"v3\""), get("b")),
+            ("PUT", ("if-match", "\"v3\""), written("\"v4\"")),
+            // A different value must survive a stale cached CAS.
+            ("PUT", ("if-match", "\"v4\""), conflict()),
+            ("HEAD", ("", ""), head("\"v5\"")),
+            ("GET", ("if-match", "\"v5\""), get("x")),
+            ("PUT", ("if-none-match", "*"), conflict()),
+        ],
+        |store| {
+            assert!(store.compare_and_swap("pointer", None, b"a").unwrap());
+            assert!(store.compare_and_swap("pointer", Some(b"a"), b"b").unwrap());
+            assert!(store.compare_and_swap("pointer", Some(b"b"), b"c").unwrap());
+            assert!(!store.compare_and_swap("pointer", Some(b"c"), b"d").unwrap());
+            assert!(!store.compare_and_swap("pointer", None, b"a").unwrap());
+        },
+    );
 }

@@ -81,6 +81,100 @@ impl KeeperService {
     }
 }
 
+#[derive(Default)]
+pub(super) struct ReadIndexBarrier {
+    state: Arc<Mutex<ReadIndexState>>,
+}
+
+#[derive(Default)]
+struct ReadIndexState {
+    in_flight: bool,
+    pending: Option<Arc<ReadIndexWave>>,
+}
+
+struct ReadIndexWave {
+    done: tokio::sync::Notify,
+    result: Mutex<Option<Result<(), RpcError>>>,
+}
+
+impl ReadIndexBarrier {
+    /// Strict-linearizable ReadIndex coalescer: callers arriving while a wave
+    /// is already running join the *next* wave so their quorum check starts
+    /// strictly after arrival, collapsing concurrent ReadIndex storms into one
+    /// Raft quorum round-trip per wave without cancellation hazards.
+    pub(super) async fn ensure(&self, raft: &AppRaft) -> Result<(), RpcError> {
+        let wave = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if !state.in_flight {
+                state.in_flight = true;
+                let wave = Arc::new(ReadIndexWave {
+                    done: tokio::sync::Notify::new(),
+                    result: Mutex::new(None),
+                });
+                drop(state);
+                Self::spawn_wave(self.state.clone(), raft.clone(), wave.clone());
+                wave
+            } else {
+                state
+                    .pending
+                    .get_or_insert_with(|| {
+                        Arc::new(ReadIndexWave {
+                            done: tokio::sync::Notify::new(),
+                            result: Mutex::new(None),
+                        })
+                    })
+                    .clone()
+            }
+        };
+        loop {
+            let notified = wave.done.notified();
+            if let Some(result) = wave
+                .result
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+            {
+                return result;
+            }
+            notified.await;
+        }
+    }
+
+    fn spawn_wave(
+        state_arc: Arc<Mutex<ReadIndexState>>,
+        raft: AppRaft,
+        mut wave: Arc<ReadIndexWave>,
+    ) {
+        tokio::spawn(async move {
+            loop {
+                let res = tokio::time::timeout(
+                    Duration::from_secs(3),
+                    raft.ensure_linearizable(ReadPolicy::ReadIndex),
+                )
+                .await
+                .map_err(|_| RpcError::Unavailable("Region quorum read deadline exceeded".into()))
+                .and_then(|r| r.map(|_| ()).map_err(map_read_error));
+                *wave.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(res);
+                wave.done.notify_waiters();
+                let next = {
+                    let mut state = state_arc.lock().unwrap_or_else(|e| e.into_inner());
+                    match state.pending.take() {
+                        Some(next_wave) => Some(next_wave),
+                        None => {
+                            state.in_flight = false;
+                            None
+                        }
+                    }
+                };
+                match next {
+                    Some(next_wave) => wave = next_wave,
+                    None => break,
+                }
+            }
+        });
+    }
+}
+
 impl RegionService {
     pub(super) fn check_region(&self, region_id: u64) -> Result<(), RpcError> {
         if region_id != self.region_id {
@@ -93,14 +187,7 @@ impl RegionService {
     }
 
     pub(super) async fn linearizable_region(&self) -> Result<(), RpcError> {
-        tokio::time::timeout(
-            Duration::from_secs(3),
-            self.region_raft.ensure_linearizable(ReadPolicy::ReadIndex),
-        )
-        .await
-        .map_err(|_| RpcError::Unavailable("Region quorum read deadline exceeded".into()))?
-        .map(|_| ())
-        .map_err(map_read_error)
+        self.read_index_barrier.ensure(&self.region_raft).await
     }
 
     pub(super) async fn write_region(

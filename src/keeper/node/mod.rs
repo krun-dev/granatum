@@ -87,7 +87,8 @@ impl fmt::Debug for KeeperService {
 }
 
 struct RegionService {
-    writer_leases: tokio::sync::Mutex<session::LeaseAuthority>,
+    writer_leases: Mutex<session::LeaseAuthority>,
+    read_index_barrier: service::ReadIndexBarrier,
     node_id: NodeId,
     journal_maintenance: config::JournalMaintenanceConfig,
     ready: AtomicBool,
@@ -986,7 +987,8 @@ async fn open_region(
     )
     .await?;
     Ok(Arc::new(RegionService {
-        writer_leases: tokio::sync::Mutex::default(),
+        writer_leases: Mutex::default(),
+        read_index_barrier: service::ReadIndexBarrier::default(),
         node_id: NODE_ID,
         journal_maintenance,
         ready: AtomicBool::new(false),
