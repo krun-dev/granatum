@@ -122,10 +122,16 @@ impl DownloadProgress {
         if last_part >= self.part_written.len() {
             return false;
         }
-        for part in first_part..=last_part {
+        for (part, &written) in self
+            .part_written
+            .iter()
+            .enumerate()
+            .take(last_part + 1)
+            .skip(first_part)
+        {
             let part_start = part as u64 * PARALLEL_PART_BYTES;
             let needed = end.min(part_start + PARALLEL_PART_BYTES) - part_start;
-            if self.part_written[part] < needed {
+            if written < needed {
                 return false;
             }
         }
