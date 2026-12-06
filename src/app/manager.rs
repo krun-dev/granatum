@@ -152,7 +152,7 @@ struct IdentityMarkerV1 {
 struct IdleD1(Database, tokio::sync::OwnedSemaphorePermit);
 unsafe impl Send for IdleD1 {}
 
-const MAX_IDLE_D1_PER_DB: usize = 16;
+const MAX_IDLE_D1_PER_DB: usize = 128;
 
 struct ManagedRuntime {
     idle_d1: Mutex<Vec<IdleD1>>,
@@ -419,7 +419,7 @@ impl RuntimeManager {
         .map_err(RuntimeManagerError::Storage)?;
         let manager = Self {
             inner: Arc::new(RuntimeManagerInner {
-                idle_d1_budget: Arc::new(tokio::sync::Semaphore::new(256)),
+                idle_d1_budget: Arc::new(tokio::sync::Semaphore::new(512)),
                 root,
                 config,
                 per_runtime_limits,
@@ -473,7 +473,7 @@ impl RuntimeManager {
         .map_err(RuntimeManagerError::Storage)?;
         let manager = Self {
             inner: Arc::new(RuntimeManagerInner {
-                idle_d1_budget: Arc::new(tokio::sync::Semaphore::new(256)),
+                idle_d1_budget: Arc::new(tokio::sync::Semaphore::new(512)),
                 root,
                 config,
                 per_runtime_limits,

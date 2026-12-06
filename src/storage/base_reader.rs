@@ -206,7 +206,7 @@ impl BaseReader {
         }
         Ok(cached.into_value())
     }
-    pub fn chunk(&self, base: &BaseManifest, page: u32) -> Result<ChunkRef, String> {
+    fn index_for_page(&self, base: &BaseManifest, page: u32) -> Result<Arc<PageIndex>, String> {
         let i = base
             .indexes
             .partition_point(|i| i.pages.end_exclusive <= page);
@@ -215,7 +215,10 @@ impl BaseReader {
             .get(i)
             .filter(|i| i.pages.first <= page)
             .ok_or("base page outside index")?;
-        let index = self.index(base, entry)?;
+        self.index(base, entry)
+    }
+    pub fn chunk(&self, base: &BaseManifest, page: u32) -> Result<ChunkRef, String> {
+        let index = self.index_for_page(base, page)?;
         let i = index.chunks.partition_point(|c| c.first + c.count <= page);
         index
             .chunks
@@ -303,19 +306,35 @@ impl BaseReader {
             if use_disk {
                 let batch = &batches[idx];
                 let length = u64::from(batch.chunk.length);
-                let bytes = self.read(
-                    &batch.chunk.bundle,
-                    batch.chunk.offset,
-                    length,
-                    Some(batch.chunk.checksum),
-                )?;
-                let blocks = batch.chunk.blocks(&bytes)?;
-                for &(i, page) in &batch.pages {
-                    out[i] = Some(blocks[(page - batch.chunk.first) as usize].decode_image()?);
+                let disk_bytes =
+                    if batch.chunk.bundle.size <= super::object_cache::FOREGROUND_RANGE_THRESHOLD {
+                        Some(self.read(
+                            &batch.chunk.bundle,
+                            batch.chunk.offset,
+                            length,
+                            Some(batch.chunk.checksum),
+                        )?)
+                    } else {
+                        self.disk
+                            .as_ref()
+                            .expect("use_disk checked above")
+                            .try_read_or_start_background(
+                                self.store.clone(),
+                                &batch.chunk.bundle,
+                                batch.chunk.offset,
+                                length,
+                                Some(batch.chunk.checksum),
+                            )?
+                    };
+                if let Some(bytes) = disk_bytes {
+                    let blocks = batch.chunk.blocks(&bytes)?;
+                    for &(i, page) in &batch.pages {
+                        out[i] = Some(blocks[(page - batch.chunk.first) as usize].decode_image()?);
+                    }
+                    self.chunks.insert(key, Arc::new(bytes));
+                    idx += 1;
+                    continue;
                 }
-                self.chunks.insert(key, Arc::new(bytes));
-                idx += 1;
-                continue;
             }
             // Coalesce nearby uncached chunks in the same bundle into a single S3 range GET.
             let group_start = batches[idx].chunk.offset;
@@ -346,11 +365,156 @@ impl BaseReader {
                 group_end = candidate_end;
                 end_idx += 1;
             }
-            let range_bytes = self.read_uncached(
-                &batches[idx].chunk.bundle,
-                group_start,
-                group_end - group_start,
-            )?;
+            if end_idx == idx + 1 {
+                // Single-flight deduplication on the leading chunk prevents a cold
+                // stampede of concurrent readers from firing duplicate S3 Range GETs
+                // for hot B-tree root/interior chunks.
+                let batch = &batches[idx];
+                let cached = self
+                    .chunks
+                    .entry(key)
+                    .or_try_insert_with(|| -> Result<Arc<Vec<u8>>, String> {
+                        let range_bytes = if use_disk {
+                            let mut extra_chunks: Vec<ChunkRef> = Vec::new();
+                            let mut wide_end = group_end;
+                            if let Ok(index) = self.index_for_page(base, batch.chunk.first) {
+                                let pos = index
+                                    .chunks
+                                    .partition_point(|c| c.first + c.count <= batch.chunk.first);
+                                for next in index.chunks.iter().skip(pos + 1).take(3) {
+                                    if next.bundle != batch.chunk.bundle || next.offset < wide_end {
+                                        break;
+                                    }
+                                    let next_key = (
+                                        next.bundle.digest,
+                                        next.bundle.size,
+                                        next.offset,
+                                        next.length,
+                                    );
+                                    if self.chunks.contains_key(&next_key) {
+                                        break;
+                                    }
+                                    let gap = next.offset - wide_end;
+                                    let cand_end = next.offset + u64::from(next.length);
+                                    if gap > MAX_COALESCE_GAP
+                                        || cand_end - group_start
+                                            > (512 * 1024).max(group_end - group_start)
+                                    {
+                                        break;
+                                    }
+                                    wide_end = cand_end;
+                                    extra_chunks.push(next.clone());
+                                }
+                            }
+                            let bytes = self.read_uncached(
+                                &batch.chunk.bundle,
+                                group_start,
+                                wide_end - group_start,
+                            )?;
+                            for extra in extra_chunks {
+                                let rel_start = (extra.offset - group_start) as usize;
+                                let rel_end = rel_start + extra.length as usize;
+                                if let Some(slice) = bytes.get(rel_start..rel_end) {
+                                    if extra.blocks(slice).is_ok() {
+                                        self.chunks.insert(
+                                            (
+                                                extra.bundle.digest,
+                                                extra.bundle.size,
+                                                extra.offset,
+                                                extra.length,
+                                            ),
+                                            Arc::new(slice.to_vec()),
+                                        );
+                                    }
+                                }
+                            }
+                            bytes[..batch.chunk.length as usize].to_vec()
+                        } else {
+                            self.read_uncached(
+                                &batch.chunk.bundle,
+                                group_start,
+                                group_end - group_start,
+                            )?
+                        };
+                        let _ = batch.chunk.blocks(&range_bytes)?;
+                        Ok(Arc::new(range_bytes))
+                    })
+                    .map_err(Arc::unwrap_or_clone)?;
+                if !cached.is_fresh() {
+                    self.hits.fetch_add(1, Ordering::Relaxed);
+                }
+                let blocks = batch.chunk.blocks(cached.value())?;
+                for &(i, page) in &batch.pages {
+                    out[i] = Some(blocks[(page - batch.chunk.first) as usize].decode_image()?);
+                }
+                idx = end_idx;
+                continue;
+            }
+            let range_bytes = if use_disk {
+                // Foreground bypass on a large cold bundle: widen the single S3 Range GET
+                // by up to 3 trailing consecutive chunks (<= 512 KiB) from the same bundle
+                // so a range scan pays 1 TOS RTT instead of 3-4 serial Range GETs.
+                let mut extra_chunks: Vec<ChunkRef> = Vec::new();
+                let mut wide_end = group_end;
+                let last_chunk = &batches[end_idx - 1].chunk;
+                if let Ok(index) = self.index_for_page(base, last_chunk.first) {
+                    let pos = index
+                        .chunks
+                        .partition_point(|c| c.first + c.count <= last_chunk.first);
+                    for next in index.chunks.iter().skip(pos + 1).take(3) {
+                        if next.bundle != last_chunk.bundle || next.offset < wide_end {
+                            break;
+                        }
+                        let next_key = (
+                            next.bundle.digest,
+                            next.bundle.size,
+                            next.offset,
+                            next.length,
+                        );
+                        if self.chunks.contains_key(&next_key) {
+                            break;
+                        }
+                        let gap = next.offset - wide_end;
+                        let cand_end = next.offset + u64::from(next.length);
+                        if gap > MAX_COALESCE_GAP
+                            || cand_end - group_start > (512 * 1024).max(group_end - group_start)
+                        {
+                            break;
+                        }
+                        wide_end = cand_end;
+                        extra_chunks.push(next.clone());
+                    }
+                }
+                let bytes = self.read_uncached(
+                    &batches[idx].chunk.bundle,
+                    group_start,
+                    wide_end - group_start,
+                )?;
+                for extra in extra_chunks {
+                    let rel_start = (extra.offset - group_start) as usize;
+                    let rel_end = rel_start + extra.length as usize;
+                    if let Some(slice) = bytes.get(rel_start..rel_end) {
+                        if extra.blocks(slice).is_ok() {
+                            self.chunks.insert(
+                                (
+                                    extra.bundle.digest,
+                                    extra.bundle.size,
+                                    extra.offset,
+                                    extra.length,
+                                ),
+                                Arc::new(slice.to_vec()),
+                            );
+                        }
+                    }
+                }
+                bytes
+            } else {
+                self.read_uncached(
+                    &batches[idx].chunk.bundle,
+                    group_start,
+                    group_end - group_start,
+                )?
+            };
             for batch in &batches[idx..end_idx] {
                 let rel_start = (batch.chunk.offset - group_start) as usize;
                 let rel_end = rel_start + batch.chunk.length as usize;

@@ -1,8 +1,10 @@
 use super::*;
-use crate::model::objects::digest;
+use crate::model::objects::{checksum, digest};
 use crate::storage::objects::TestStore;
 use std::io::{Seek, SeekFrom};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{atomic::AtomicBool, Arc, Barrier};
+use std::time::Duration;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 struct Fixture {
@@ -268,38 +270,76 @@ fn symlink_cache_paths_are_rejected_without_touching_target() {
     assert_eq!(fs::read_dir(target).unwrap().count(), 0);
 }
 
+struct PausedStore {
+    resume: Mutex<Receiver<()>>,
+    prefix_written: SyncSender<()>,
+}
+impl ObjectStore for PausedStore {
+    fn stream_immutable(
+        &self,
+        _: &ObjectRef,
+        consume: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        consume(&[7; 65536])?;
+        self.prefix_written.send(()).unwrap();
+        self.resume
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|e| format!("waiting to resume stream: {e}"))?;
+        consume(&[9; 8])
+    }
+    fn read_range(&self, _: &str, _: u64, _: u64, _: u64) -> Result<Vec<u8>, String> {
+        unreachable!()
+    }
+    fn put_immutable(&self, _: &str, _: &[u8]) -> Result<(), String> {
+        unreachable!()
+    }
+    fn read_optional(&self, _: &str, _: usize) -> Result<Option<Vec<u8>>, String> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn background_range_miss_returns_before_tail_and_reuses_the_download() {
+    let f = Fixture::new();
+    let cache = f.cache(100_000);
+    let mut bytes = vec![7; 65536];
+    bytes.extend_from_slice(&[9; 8]);
+    let object = ObjectRef {
+        key: "paused".into(),
+        size: bytes.len() as u64,
+        digest: digest(&bytes),
+    };
+    let (resume, paused) = mpsc::sync_channel(1);
+    let (prefix_written, prefix) = mpsc::sync_channel(1);
+    let store = Arc::new(PausedStore {
+        resume: Mutex::new(paused),
+        prefix_written,
+    });
+
+    // The range starts in the written prefix and ends in the gated tail.
+    let expected = &bytes[65532..65540];
+    let read = || {
+        cache.try_read_or_start_background(
+            store.clone(),
+            &object,
+            65532,
+            8,
+            Some(checksum(expected)),
+        )
+    };
+    assert_eq!(read().unwrap(), None);
+    prefix.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(read().unwrap(), None);
+    resume.send(()).unwrap();
+    cache.wait_for_download();
+    assert_eq!(read().unwrap().as_deref(), Some(expected));
+    assert_eq!(cache.stats().downloads, 1);
+}
+
 #[test]
 fn verified_prefix_is_readable_before_tail_and_bad_tail_stays_uncached() {
-    use crate::model::objects::checksum;
-    use std::sync::mpsc::{self, Receiver, SyncSender};
-    use std::time::Duration;
-
-    struct PausedStore {
-        resume: Mutex<Receiver<()>>,
-        prefix_written: SyncSender<()>,
-    }
-    impl ObjectStore for PausedStore {
-        fn stream_immutable(
-            &self,
-            _: &ObjectRef,
-            consume: &mut dyn FnMut(&[u8]) -> Result<(), String>,
-        ) -> Result<(), String> {
-            consume(&[7; 65536])?;
-            self.prefix_written.send(()).unwrap();
-            self.resume.lock().unwrap().recv().unwrap();
-            consume(&[9; 8])
-        }
-        fn read_range(&self, _: &str, _: u64, _: u64, _: u64) -> Result<Vec<u8>, String> {
-            unreachable!()
-        }
-        fn put_immutable(&self, _: &str, _: &[u8]) -> Result<(), String> {
-            unreachable!()
-        }
-        fn read_optional(&self, _: &str, _: usize) -> Result<Option<Vec<u8>>, String> {
-            unreachable!()
-        }
-    }
-
     let f = Fixture::new();
     let cache = f.cache(100_000);
     let object = ObjectRef {

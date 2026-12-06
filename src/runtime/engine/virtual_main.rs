@@ -595,6 +595,10 @@ impl Runtime {
                 (page_no, (page_no + count as u64).min(max_page))
             } else if page_no == 1 && base.logical_page_count <= 256 && budget >= 16 {
                 (1, (1 + budget.min(32)).min(max_page))
+            } else if page_no == 1 && budget >= 16 {
+                // PageBase stores pages 1..=16 in a single chunk; co-fetching them
+                // warms the SQLite header, schema, and B-tree root in 1 RPC with 0 extra OSS GETs.
+                (1, 17u64.min(max_page))
             } else {
                 (page_no, (page_no + 1).min(max_page))
             };
