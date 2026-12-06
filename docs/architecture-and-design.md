@@ -1,6 +1,6 @@
 # Granatum 技术架构与总体设计
 
-本文以 `perf/granatum-optimization` 的 `30c7a3f844c5552e5c51ee56042c3c4bbf5b04bf` 为准。Region 是 Granatum 的复制和管理分片，不等同于云厂商的地理 Region；跨地域容灾取决于副本实际部署和故障域配置。下面的扩展能力是架构分析，不是实测线性加速承诺。旧文档可能基于其他提交，参数以本提交源码为准。
+本文以 `perf/granatum-optimization` 的 `30c7a3f844c5552e5c51ee56042c3c4bbf5b04bf` 为基础，并在优化总结中补充 Round 3 的实现。Region 是 Granatum 的复制和管理分片，不等同于云厂商的地理 Region；跨地域容灾取决于副本实际部署和故障域配置。下面的扩展能力是架构分析，不是实测线性加速承诺。
 
 ## 整体架构与设计目标
 
@@ -144,7 +144,7 @@ flowchart TD
 
 `ObjectCache` 对不同对象最多并发 16 次下载，同一对象合并下载，缓存命中在状态锁外通过 `pread` 读取，仍可能访问本地磁盘。`RangeCache` 对符合磁盘缓存条件的对象，小于等于 2 MiB 时可提升为整对象；较大对象重复缺失达到阈值时也可提升，未满足条件仍走范围读取。`BaseReader` 的 chunk RAM 缓存上限为 32 MiB，可合并同一 bundle 中相邻缺失 chunk，合并受距离和大小限制。[对象缓存](../src/storage/object_cache.rs) · [范围缓存](../src/storage/range_cache.rs) · [BaseReader](../src/storage/base_reader.rs)
 
-对于调用方已知且大于零、未超上限的精确不可变对象长度，`S3Store` 用长度加一的有界 suffix GET 校验，正常情况下无需 HEAD；一般未知长度路径仍会 HEAD，范围读取及重试也有各自请求数，因此不能承诺所有冷读只有一次 GET 或全局零 HEAD。[S3 实现](../src/storage/s3.rs)
+对于已知精确长度且长度大于零、未超上限的不可变对象，`S3Store` 用长度加一的有界 suffix GET 校验。Round 3 将直接 GET 扩展到未知长度、读取上限 ≤ 1 MiB 的对象，用上限加一探测超限。空对象返回 416 时回退到 HEAD，未知长度且读取上限更大时仍先查 HEAD。[S3 实现](../src/storage/s3.rs)
 
 ### 后台归档、压缩与故障恢复
 
@@ -170,9 +170,9 @@ flowchart LR
 
 Writer fencing 检查租约、writer epoch、placement epoch 和 shard incarnation 等；不同条件分别保护写者和路由代际，不能把 lease 当成单独的全局共识。多数派仍可用时，选主和本地 checkpoint 加 Raft 后缀重放恢复已确认状态。若全部持久副本同时丢失，S3 恢复只能保证已发布的完整归档前缀，已 ACK 但尚未归档的尾部可能丢失；S3-only 恢复到新隔离目标不等同于自动将多节点集群原地恢复。[多节点边界](multi-node-raft.md)
 
-## 两轮核心性能优化设计方案总结
+## 三轮核心性能优化设计方案总结
 
-下表将相关优化按“写入与持久化”和“读取与入口”两轮设计主题归纳，**不暗示每项分别对应两个独立提交或已完成基准验证**；目标提交前的主要优化提交为 `6c0686d1`，`30c7a3f8` 补充初始段惰性预分配及恢复测试。
+前两轮按写入与持久化、读取与入口归纳，主要优化见 `6c0686d1`，`30c7a3f8` 补充了初始段惰性预分配及恢复测试。第三轮集中优化 ReadIndex、写者续租和对象存储请求。
 
 | 范围 | 设计与优化 | 保留的安全性和边界 |
 | --- | --- | --- |
@@ -181,8 +181,11 @@ Writer fencing 检查租约、writer epoch、placement epoch 和 shard incarnati
 | 第一轮：Raft 与磁盘 | `SharedWal` 跨 Region 合并同步、并行准备数据、按需预分配初始段 | 不改变独立 Raft 组和多数派，物理日志必须同步后确认；恢复识别不完整尾部 |
 | 第一轮：Keeper apply 与恢复 | `MemStore` 内存状态、共享事件载荷与 checkpoint 分片；恢复投影队列异步化 | 内存不可作为持久性来源；本地 checkpoint 加 Raft 重放，队列丢弃不能改变已确认归档 |
 | 第二轮：Compute 缓存 | 16 分片 `PageCachePool`、可见性查找与锁外 RAM 复制、提交后准入并推进视图 | 缓存是可淘汰副本；必须匹配身份、版本和视图，查找仍取分片锁 |
-| 第二轮：冷读与 S3 | 小库 Page 1 合取、范围提升、并发下载与 singleflight、Base chunk 缓存及合并、已知长度对象 suffix GET | 有界缓存和长度/摘要检查；请求数依具体路径变化，未知长度仍需 HEAD |
+| 第二轮：冷读与 S3 | 小库 Page 1 合取、范围提升、并发下载与 singleflight、Base chunk 缓存及合并、已知长度对象 suffix GET | 有界缓存和长度/摘要检查；请求数依具体路径变化 |
 | 第二轮：HTTP / SQLite | D1 空闲连接池、每连接语句 LRU、直接响应序列化；SQLite 与 VFS 热路径减少额外工作 | 连接和语句生命周期受控，事务、绑定和错误处理仍遵循 SQLite；并非所有 JSON 路径零 DOM |
+| 第三轮：Region ReadIndex | 每个 Region 的 `ReadIndexBarrier` 按波次合并请求，每波共享一次多数派确认。[实现](../src/keeper/node/service.rs) | 确认开始后到达的请求进入下一波，保证每个请求的多数派检查都在其到达后开始，保留严格线性一致性 |
+| 第三轮：写者续租 | `writer_leases` 使用 `std::sync::Mutex`，在 `.await` 前释放。每个续租批次只经过一次可合并的 ReadIndex，再由 `check_writer_renewals` 持一次状态读锁批量校验。Compute 设定 `RPC_TIMEOUT = 500ms`、`RENEW_WORKERS = 8`。[Keeper 会话](../src/keeper/node/session.rs) · [状态校验](../src/keeper/state/reads.rs) · [Compute 调度](../src/runtime/engine/session/scheduler.rs) | `in_flight_changes` 按 stream 串行化写者变更，`change_seq` 变化时重做批量校验，发放前复核任期并拒绝仍在变更的 stream |
+| 第三轮：归档与 OSS QPS | 归档提交对象 `put_immutable` 成功后省去 `read_optional` 回读。未知长度、读取上限 ≤ 1 MiB 的常规路径只发一次有界 suffix GET，HEAD 为 0。`S3Store::compare_and_swap` 在 `expected=None` 时跳过 HEAD 直接条件创建，期望值命中缓存时用对应 ETag 发起 `If-Match` PUT。[归档](../src/keeper/node/archive.rs) · [S3](../src/storage/s3.rs) | 不可变写入遇到 412 时核对内容，CAS 缓存的 ETag 失效时重新校验当前值 |
 
 这些优化减少同步次数、复制和远程请求，并不取消事务串行化、数据校验、租约 fencing、日志持久化或历史保留约束。资源容量、回收与可配置默认值参见[运行配置](operations.md)。
 
