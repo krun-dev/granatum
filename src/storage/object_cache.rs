@@ -20,8 +20,8 @@ const MAX_ENTRIES: usize = 4096;
 const MAX_CONCURRENT_DOWNLOADS: usize = 16;
 const MTIME_TOUCH_INTERVAL: Duration = Duration::from_secs(60);
 const PARALLEL_DOWNLOAD_THRESHOLD: u64 = 8 * 1024 * 1024;
-const PARALLEL_PART_BYTES: u64 = 8 * 1024 * 1024;
-const PARALLEL_DOWNLOAD_STREAMS: usize = 8;
+const PARALLEL_PART_BYTES: u64 = 4 * 1024 * 1024;
+const PARALLEL_DOWNLOAD_STREAMS: usize = 16;
 
 fn write_all_at(file: &File, mut offset: u64, mut buf: &[u8]) -> std::io::Result<()> {
     #[cfg(unix)]

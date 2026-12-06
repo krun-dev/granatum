@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
 use tokio::sync::Semaphore;
 
-const MAX_D1_JOBS: usize = 32;
+const MAX_D1_JOBS: usize = 256;
 type WriteQueue = Arc<tokio::sync::Mutex<()>>;
 
 const MAX_REQUEST_BYTES: usize = 4 * 1024 * 1024;
