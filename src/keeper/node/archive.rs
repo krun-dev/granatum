@@ -262,14 +262,9 @@ fn publish(
     }
     drop(segment);
     let key = namespace.commit_key(commit.revision)?;
+    // `put_immutable` uses `If-None-Match: *` and verifies byte-for-byte
+    // equality on 412, so an extra read-back on 200 OK only doubles OSS QPS.
     store.put_immutable(&key, &commit_bytes)?;
-    if store
-        .read_optional(&key, journal::MAX_COMMIT_BYTES)?
-        .as_deref()
-        != Some(commit_bytes.as_slice())
-    {
-        return Err("published ArchiveCommit bytes disagree with Raft decision".into());
-    }
     crate::support::failpoint::crash("journal-after-commit");
     let hash = crate::model::objects::digest(&commit_bytes);
     let confirm_timer =

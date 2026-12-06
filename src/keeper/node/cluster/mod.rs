@@ -101,7 +101,8 @@ impl ClusterRuntime {
             self.save(&node)?;
         }
         Ok(Arc::new(RegionService {
-            writer_leases: tokio::sync::Mutex::default(),
+            writer_leases: Mutex::default(),
+            read_index_barrier: service::ReadIndexBarrier::default(),
             node_id: self.config.node_id,
             journal_maintenance,
             ready: AtomicBool::new(false),

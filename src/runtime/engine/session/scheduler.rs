@@ -7,8 +7,8 @@ pub(super) const RENEW_INTERVAL_NS: u64 = 1_000_000_000;
 const RETRY_INTERVAL_NS: u64 = 100_000_000;
 const COALESCE_NS: u64 = 100_000_000;
 const POLL: Duration = Duration::from_millis(50);
-const RPC_TIMEOUT: Duration = Duration::from_millis(250);
-const RENEW_WORKERS: usize = 4;
+const RPC_TIMEOUT: Duration = Duration::from_millis(500);
+const RENEW_WORKERS: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct RegionKey {

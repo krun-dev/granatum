@@ -1,6 +1,7 @@
 use super::*;
 mod admission;
 mod multi;
+mod session;
 use crate::keeper::client::{AppendCommitRequest, CommitStatus, KeeperTransport};
 use crate::keeper::rpc::{RpcClient, TcpKeeperTransport};
 use std::sync::atomic::{AtomicU64, Ordering};

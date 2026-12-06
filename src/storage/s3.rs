@@ -13,11 +13,14 @@ mod transport;
 
 const RETRY_DELAYS_MS: [u64; 5] = [50, 100, 200, 400, 800];
 const MAX_READ_RACE_RETRIES: usize = 3;
+const SMALL_DIRECT_GET_LIMIT: u64 = 1024 * 1024;
+const MAX_CAS_ETAG_ENTRIES: usize = 1024;
 
 struct StoreInner {
     namespace: String,
     // Drop the blocking operator before the runtime it uses.
     op: BlockingOperator,
+    cas_etags: Mutex<HashMap<String, (Vec<u8>, String)>>,
     _runtime: tokio::runtime::Runtime,
 }
 
@@ -155,6 +158,7 @@ impl S3Store {
         let inner = Arc::new(StoreInner {
             namespace,
             op,
+            cas_etags: Mutex::new(HashMap::new()),
             _runtime: runtime,
         });
         pool.lock()
@@ -179,12 +183,8 @@ impl S3Store {
         }
     }
 
-    /// Read at most `max_bytes`, using both HEAD and a `max + 1` range GET.
-    ///
-    /// HEAD keeps normal oversized objects off the data path. The bounded
-    /// range is still mandatory because an overwriteable object can change
-    /// between HEAD and GET, and an S3-compatible server must not be trusted
-    /// to allocate on our behalf from metadata alone.
+    /// Read at most `max_bytes` with a bounded suffix GET. For larger limits,
+    /// check the size with HEAD first to keep oversized objects off the data path.
     pub fn read_bounded(&self, key: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
         self.read_bounded_inner(key, max_bytes, None, false)?
             .ok_or_else(|| format!("OpenDAL GET {key}: object disappeared"))
@@ -316,6 +316,34 @@ impl S3Store {
             return Ok(Some(bytes));
         }
         let range_end = checked_range_end(max_bytes)?;
+        // For small bounded reads (<= 1 MiB, e.g. ArchiveCommit, RecoveryRoot,
+        // pointers), skip HEAD and issue a single bounded suffix GET of
+        // `max_bytes + 1` bytes. Only fall back to HEAD on RangeNotSatisfied
+        // (empty 0-byte object).
+        if expected_bytes.is_none() && max_bytes <= SMALL_DIRECT_GET_LIMIT {
+            match self.retry_temporary(|| {
+                let reader = self.inner.op.reader(key)?;
+                reader.read(BytesRange::suffix(range_end))
+            }) {
+                Ok(buffer) => {
+                    let bytes = buffer.to_vec();
+                    let observed = u64::try_from(bytes.len())
+                        .map_err(|_| format!("OpenDAL GET {key}: response length overflow"))?;
+                    if observed > max_bytes {
+                        return Err(format!(
+                            "OpenDAL GET {key}: object exceeds read limit {max_bytes}"
+                        ));
+                    }
+                    return Ok(Some(bytes));
+                }
+                Err(error) if optional_not_found(optional, &error) => return Ok(None),
+                Err(error) if error.kind() == ErrorKind::RangeNotSatisfied => {
+                    // Empty (0-byte) objects reject suffix ranges with 416;
+                    // fall through to HEAD verification below.
+                }
+                Err(error) => return Err(format!("OpenDAL bounded GET {key}: {error}")),
+            }
+        }
         for attempt in 0..MAX_READ_RACE_RETRIES {
             let metadata = match self.retry_temporary(|| self.inner.op.stat(key)) {
                 Ok(metadata) => metadata,
@@ -565,11 +593,67 @@ impl ObjectStore for crate::storage::s3::S3Store {
         if bytes.len() > (1024 * 1024) || expected.is_some_and(|v| v.len() > (1024 * 1024)) {
             return Err("conditional metadata exceeds 1 MiB".into());
         }
+        let cache_etag = |value: &[u8], etag: Option<&str>| {
+            let mut cache = self
+                .inner
+                .cas_etags
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(etag) = etag {
+                if cache.len() >= MAX_CAS_ETAG_ENTRIES && !cache.contains_key(key) {
+                    cache.clear();
+                }
+                cache.insert(key.to_owned(), (value.to_vec(), etag.to_owned()));
+            } else {
+                cache.remove(key);
+            }
+        };
+        let conditional_put = |options| {
+            match self.inner.op.write_options(key, bytes.to_vec(), options) {
+                Ok(meta) => {
+                    cache_etag(bytes, meta.etag());
+                    Ok(true)
+                }
+                Err(e) if e.kind() == ErrorKind::ConditionNotMatch => {
+                    cache_etag(bytes, None);
+                    Ok(false)
+                }
+                Err(e) => {
+                    // A timed-out PUT can have succeeded. Resolve its exact bytes.
+                    cache_etag(bytes, None);
+                    if self.read_optional_bounded(key, 1024 * 1024)?.as_deref() == Some(bytes) {
+                        Ok(true)
+                    } else {
+                        Err(format!("write CAS pointer: {e}"))
+                    }
+                }
+            }
+        };
+        let Some(expected) = expected else {
+            return conditional_put(WriteOptions {
+                if_not_exists: true,
+                ..Default::default()
+            });
+        };
+        // Release the cache lock before I/O and before updating the cache.
+        let cached_etag = self
+            .inner
+            .cas_etags
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+            .and_then(|(value, etag)| (value == expected).then(|| etag.clone()));
+        if let Some(etag) = cached_etag {
+            if conditional_put(WriteOptions {
+                if_match: Some(etag),
+                ..Default::default()
+            })? {
+                return Ok(true);
+            }
+            // A stale ETag can still refer to the expected bytes. Verify afresh.
+        }
         let options = match self.inner.op.stat(key) {
             Ok(metadata) => {
-                if expected.is_none() {
-                    return Ok(false);
-                }
                 if metadata.content_length() > (1024 * 1024) {
                     return Err("conditional metadata exceeds 1 MiB".into());
                 }
@@ -585,7 +669,8 @@ impl ObjectStore for crate::storage::s3::S3Store {
                     Err(e) if e.kind() == ErrorKind::ConditionNotMatch => return Ok(false),
                     Err(e) => return Err(format!("read CAS pointer: {e}")),
                 };
-                if Some(old.as_slice()) != expected {
+                if old != expected {
+                    cache_etag(&old, Some(&etag));
                     return Ok(false);
                 }
                 WriteOptions {
@@ -593,29 +678,10 @@ impl ObjectStore for crate::storage::s3::S3Store {
                     ..Default::default()
                 }
             }
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                if expected.is_some() {
-                    return Ok(false);
-                }
-                WriteOptions {
-                    if_not_exists: true,
-                    ..Default::default()
-                }
-            }
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(format!("stat CAS pointer: {e}")),
         };
-        // A timed-out PUT can have succeeded. Resolve its exact bytes before reporting failure.
-        match self.inner.op.write_options(key, bytes.to_vec(), options) {
-            Ok(_) => Ok(true),
-            Err(e) if e.kind() == ErrorKind::ConditionNotMatch => Ok(false),
-            Err(e) => {
-                if self.read_optional_bounded(key, 1024 * 1024)?.as_deref() == Some(bytes) {
-                    Ok(true)
-                } else {
-                    Err(format!("write CAS pointer: {e}"))
-                }
-            }
-        }
+        conditional_put(options)
     }
 
     fn read_range(
