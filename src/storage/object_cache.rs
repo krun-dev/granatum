@@ -19,6 +19,35 @@ pub(crate) const MAX_OBJECT_BYTES: u64 = 64 * 1024 * 1024 + 64;
 const MAX_ENTRIES: usize = 4096;
 const MAX_CONCURRENT_DOWNLOADS: usize = 16;
 const MTIME_TOUCH_INTERVAL: Duration = Duration::from_secs(60);
+const PARALLEL_DOWNLOAD_THRESHOLD: u64 = 8 * 1024 * 1024;
+const PARALLEL_PART_BYTES: u64 = 8 * 1024 * 1024;
+const PARALLEL_DOWNLOAD_STREAMS: usize = 4;
+
+fn write_all_at(file: &File, mut offset: u64, mut buf: &[u8]) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt;
+        while !buf.is_empty() {
+            let n = file.write_at(buf, offset)?;
+            if n == 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "zero-byte pwrite writing cached object",
+                ));
+            }
+            buf = &buf[n..];
+            offset += n as u64;
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        use std::io::{Seek, SeekFrom};
+        let mut handle = file.try_clone()?;
+        handle.seek(SeekFrom::Start(offset))?;
+        handle.write_all(buf)
+    }
+}
 
 fn read_exact_at(file: &File, mut offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
     #[cfg(unix)]
@@ -78,6 +107,8 @@ struct DownloadProgress {
     result: Option<Result<(), String>>,
 }
 
+pub(super) const FOREGROUND_RANGE_THRESHOLD: u64 = 2 * 1024 * 1024;
+
 struct Download {
     name: String,
     progress: Mutex<DownloadProgress>,
@@ -114,6 +145,38 @@ impl Download {
             return Err("Page Bundle chunk digest mismatch".into());
         }
         Ok(bytes)
+    }
+
+    fn try_read_ready(
+        &self,
+        offset: u64,
+        length: u64,
+        checksum: Option<[u8; 16]>,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let file = {
+            let progress = self.progress.lock().unwrap();
+            let ready = if checksum.is_some() && progress.bytes >= offset + length {
+                true
+            } else if let Some(result) = &progress.result {
+                result.clone()?;
+                true
+            } else {
+                false
+            };
+            if !ready {
+                return Ok(None);
+            }
+            match progress.file.clone() {
+                Some(file) => file,
+                None => return Ok(None),
+            }
+        };
+        let mut bytes = vec![0; length as usize];
+        read_exact_at(&file, offset, &mut bytes).map_err(|e| e.to_string())?;
+        if checksum.is_some_and(|expected| crate::model::objects::checksum(&bytes) != expected) {
+            return Err("Page Bundle chunk digest mismatch".into());
+        }
+        Ok(Some(bytes))
     }
 }
 
@@ -532,6 +595,86 @@ impl ObjectCache {
         transfer.read(offset, length, checksum)
     }
 
+    /// Non-blocking cache lookup + background download trigger for large bundles.
+    ///
+    /// Returns `Ok(Some(bytes))` if the requested range is already on disk or
+    /// already written to an in-progress `.part` file. Otherwise triggers a
+    /// background whole-object download (if slots/capacity allow) and returns
+    /// `Ok(None)` immediately so the caller can satisfy the foreground query
+    /// with a narrow S3 Range GET (~10 ms) instead of blocking hundreds of ms
+    /// waiting for a 64 MiB linear stream to reach `offset`.
+    pub(super) fn try_read_or_start_background(
+        self: &Arc<Self>,
+        store: Arc<dyn ObjectStore>,
+        object: &ObjectRef,
+        offset: u64,
+        length: u64,
+        checksum: Option<[u8; 16]>,
+    ) -> Result<Option<Vec<u8>>, String> {
+        if !self.accepts(object)
+            || length == 0
+            || offset
+                .checked_add(length)
+                .is_none_or(|end| end > object.size)
+        {
+            return Ok(None);
+        }
+        let name = self.name(object);
+        if let Some(bytes) = self.cached(object, &name, offset, length)? {
+            return Ok(Some(bytes));
+        }
+        let existing = {
+            let mut active = self.download.active.lock().unwrap();
+            if !self.accepts(object) {
+                return Ok(None);
+            }
+            if let Some(bytes) = self.cached(object, &name, offset, length)? {
+                return Ok(Some(bytes));
+            }
+            if let Some(transfer) = active.get(&name) {
+                Some(transfer.clone())
+            } else {
+                let can_start = if active.len() >= MAX_CONCURRENT_DOWNLOADS {
+                    false
+                } else {
+                    let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if state.reserved_bytes.saturating_add(object.size) <= self.capacity {
+                        self.make_room(&mut state, object.size)?;
+                        state.reserved_bytes += object.size;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if can_start {
+                    let transfer = Arc::new(Download {
+                        name: name.clone(),
+                        progress: Mutex::default(),
+                        changed: Condvar::new(),
+                    });
+                    active.insert(name.clone(), transfer.clone());
+                    let reserved_size = object.size;
+                    let (cache, job, object) = (self.clone(), transfer, object.clone());
+                    if std::thread::Builder::new()
+                        .name("base-object-download".into())
+                        .spawn(move || cache.download_object(store.as_ref(), &object, &job))
+                        .is_err()
+                    {
+                        active.remove(&name);
+                        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                        state.reserved_bytes = state.reserved_bytes.saturating_sub(reserved_size);
+                        self.download.available.notify_all();
+                    }
+                }
+                None
+            }
+        };
+        if let Some(transfer) = existing {
+            return transfer.try_read_ready(offset, length, checksum);
+        }
+        Ok(None)
+    }
+
     fn download_object(
         self: Arc<Self>,
         store: &dyn ObjectStore,
@@ -574,41 +717,46 @@ impl ObjectCache {
         let read_file = Arc::new(File::open(temp).map_err(disk_error)?);
         job.progress.lock().unwrap().file = Some(read_file.clone());
         self.downloads.fetch_add(1, Ordering::Relaxed);
-        let mut hasher = Fingerprint::new();
-        let mut checksums = Vec::with_capacity(object.size.div_ceil(65536) as usize);
-        let mut block = Vec::with_capacity(65536);
-        let mut written = 0;
-        store.stream_immutable(object, &mut |chunk| {
-            if chunk.len() as u64 > object.size - written - block.len() as u64 {
-                return Err("oversize object download".into());
-            }
-            hasher.update(chunk);
-            for bytes in chunk.chunks(65536) {
-                block.extend_from_slice(bytes);
-                if block.len() >= 65536 {
-                    checksums.push(crate::model::objects::checksum(&block[..65536]));
-                    file.write_all(&block[..65536]).map_err(disk_error)?;
-                    block.drain(..65536);
-                    written += 65536;
+        let checksums = if object.size >= PARALLEL_DOWNLOAD_THRESHOLD {
+            self.fill_object_parallel(store, object, &file, &read_file, job)?
+        } else {
+            let mut hasher = Fingerprint::new();
+            let mut checksums = Vec::with_capacity(object.size.div_ceil(65536) as usize);
+            let mut block = Vec::with_capacity(65536);
+            let mut written = 0;
+            store.stream_immutable(object, &mut |chunk| {
+                if chunk.len() as u64 > object.size - written - block.len() as u64 {
+                    return Err("oversize object download".into());
                 }
+                hasher.update(chunk);
+                for bytes in chunk.chunks(65536) {
+                    block.extend_from_slice(bytes);
+                    if block.len() >= 65536 {
+                        checksums.push(crate::model::objects::checksum(&block[..65536]));
+                        file.write_all(&block[..65536]).map_err(disk_error)?;
+                        block.drain(..65536);
+                        written += 65536;
+                    }
+                }
+                self.download_bytes
+                    .fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                // Readers with a trusted Page Index checksum may use this prefix.
+                let mut progress = job.progress.lock().unwrap();
+                if written > progress.bytes {
+                    progress.bytes = written;
+                    job.changed.notify_all();
+                }
+                Ok(())
+            })?;
+            if written + block.len() as u64 != object.size || hasher.finalize() != object.digest {
+                return Err("downloaded object size/digest mismatch".into());
             }
-            self.download_bytes
-                .fetch_add(chunk.len() as u64, Ordering::Relaxed);
-            // Readers with a trusted Page Index checksum may use this prefix.
-            let mut progress = job.progress.lock().unwrap();
-            if written > progress.bytes {
-                progress.bytes = written;
-                job.changed.notify_all();
+            if !block.is_empty() {
+                checksums.push(crate::model::objects::checksum(&block));
+                file.write_all(&block).map_err(disk_error)?;
             }
-            Ok(())
-        })?;
-        if written + block.len() as u64 != object.size || hasher.finalize() != object.digest {
-            return Err("downloaded object size/digest mismatch".into());
-        }
-        if !block.is_empty() {
-            checksums.push(crate::model::objects::checksum(&block));
-            file.write_all(&block).map_err(disk_error)?;
-        }
+            checksums
+        };
         // Cache is disposable; crash or incomplete file is caught by revalidation.
         file.flush().map_err(disk_error)?;
         fs::rename(temp, self.root.join(&job.name)).map_err(disk_error)?;
@@ -622,6 +770,120 @@ impl ObjectCache {
             last_touch: Instant::now(),
         });
         Ok(())
+    }
+
+    fn fill_object_parallel(
+        &self,
+        store: &dyn ObjectStore,
+        object: &ObjectRef,
+        file: &File,
+        read_file: &File,
+        job: &Download,
+    ) -> Result<Vec<[u8; 16]>, String> {
+        let disk_error = |error: std::io::Error| {
+            self.install_failures.fetch_add(1, Ordering::Relaxed);
+            error.to_string()
+        };
+        file.set_len(object.size).map_err(disk_error)?;
+        let num_parts = object.size.div_ceil(PARALLEL_PART_BYTES) as usize;
+        let part_results: Mutex<Vec<Option<Vec<[u8; 16]>>>> = Mutex::new(vec![None; num_parts]);
+        let first_err: Mutex<Option<String>> = Mutex::new(None);
+        let next_part = std::sync::atomic::AtomicUsize::new(0);
+        let workers = PARALLEL_DOWNLOAD_STREAMS.min(num_parts);
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| loop {
+                    if first_err.lock().unwrap().is_some() {
+                        break;
+                    }
+                    let idx = next_part.fetch_add(1, Ordering::Relaxed);
+                    if idx >= num_parts {
+                        break;
+                    }
+                    let part_offset = idx as u64 * PARALLEL_PART_BYTES;
+                    let part_len = (object.size - part_offset).min(PARALLEL_PART_BYTES);
+                    let mut local_checksums = Vec::with_capacity(part_len.div_ceil(65536) as usize);
+                    let mut block = Vec::with_capacity(65536);
+                    let mut written = 0u64;
+                    let res = store.stream_range(
+                        &object.key,
+                        object.size,
+                        part_offset,
+                        part_len,
+                        &mut |chunk| {
+                            if chunk.len() as u64 > part_len - written - block.len() as u64 {
+                                return Err("oversize object part download".into());
+                            }
+                            for bytes in chunk.chunks(65536) {
+                                block.extend_from_slice(bytes);
+                                if block.len() >= 65536 {
+                                    local_checksums
+                                        .push(crate::model::objects::checksum(&block[..65536]));
+                                    write_all_at(file, part_offset + written, &block[..65536])
+                                        .map_err(disk_error)?;
+                                    block.drain(..65536);
+                                    written += 65536;
+                                }
+                            }
+                            self.download_bytes
+                                .fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                            if idx == 0 {
+                                let mut progress = job.progress.lock().unwrap();
+                                if written > progress.bytes {
+                                    progress.bytes = written;
+                                    job.changed.notify_all();
+                                }
+                            }
+                            Ok(())
+                        },
+                    );
+                    match res {
+                        Ok(()) => {
+                            if written + block.len() as u64 != part_len {
+                                *first_err.lock().unwrap() =
+                                    Some("short object part download".into());
+                                break;
+                            }
+                            if !block.is_empty() {
+                                local_checksums.push(crate::model::objects::checksum(&block));
+                                if let Err(e) = write_all_at(file, part_offset + written, &block)
+                                    .map_err(disk_error)
+                                {
+                                    *first_err.lock().unwrap() = Some(e);
+                                    break;
+                                }
+                            }
+                            part_results.lock().unwrap()[idx] = Some(local_checksums);
+                        }
+                        Err(e) => {
+                            *first_err.lock().unwrap() = Some(e);
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        if let Some(err) = first_err.into_inner().unwrap() {
+            return Err(err);
+        }
+        // Verify full-object digest from hot OS page cache (~4 ms for 32 MiB).
+        let mut hasher = Fingerprint::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut pos = 0u64;
+        while pos < object.size {
+            let n = (object.size - pos).min(buf.len() as u64) as usize;
+            read_exact_at(read_file, pos, &mut buf[..n]).map_err(disk_error)?;
+            hasher.update(&buf[..n]);
+            pos += n as u64;
+        }
+        if hasher.finalize() != object.digest {
+            return Err("downloaded object size/digest mismatch".into());
+        }
+        let mut checksums = Vec::with_capacity(object.size.div_ceil(65536) as usize);
+        for part in part_results.into_inner().unwrap() {
+            checksums.extend(part.ok_or("missing downloaded object part")?);
+        }
+        Ok(checksums)
     }
     pub(super) fn wait_for_download(&self) {
         let active = self.download.active.lock().unwrap();
