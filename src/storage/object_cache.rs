@@ -21,7 +21,7 @@ const MAX_CONCURRENT_DOWNLOADS: usize = 16;
 const MTIME_TOUCH_INTERVAL: Duration = Duration::from_secs(60);
 const PARALLEL_DOWNLOAD_THRESHOLD: u64 = 8 * 1024 * 1024;
 const PARALLEL_PART_BYTES: u64 = 8 * 1024 * 1024;
-const PARALLEL_DOWNLOAD_STREAMS: usize = 4;
+const PARALLEL_DOWNLOAD_STREAMS: usize = 8;
 
 fn write_all_at(file: &File, mut offset: u64, mut buf: &[u8]) -> std::io::Result<()> {
     #[cfg(unix)]
@@ -104,7 +104,33 @@ pub struct CacheStats {
 struct DownloadProgress {
     file: Option<Arc<File>>,
     bytes: u64,
+    part_written: Vec<u64>,
     result: Option<Result<(), String>>,
+}
+
+impl DownloadProgress {
+    fn range_ready(&self, offset: u64, length: u64) -> bool {
+        let end = offset + length;
+        if self.bytes >= end {
+            return true;
+        }
+        if self.part_written.is_empty() {
+            return false;
+        }
+        let first_part = (offset / PARALLEL_PART_BYTES) as usize;
+        let last_part = ((end - 1) / PARALLEL_PART_BYTES) as usize;
+        if last_part >= self.part_written.len() {
+            return false;
+        }
+        for part in first_part..=last_part {
+            let part_start = part as u64 * PARALLEL_PART_BYTES;
+            let needed = end.min(part_start + PARALLEL_PART_BYTES) - part_start;
+            if self.part_written[part] < needed {
+                return false;
+            }
+        }
+        true
+    }
 }
 
 pub(super) const FOREGROUND_RANGE_THRESHOLD: u64 = 2 * 1024 * 1024;
@@ -155,7 +181,7 @@ impl Download {
     ) -> Result<Option<Vec<u8>>, String> {
         let file = {
             let progress = self.progress.lock().unwrap();
-            let ready = if checksum.is_some() && progress.bytes >= offset + length {
+            let ready = if checksum.is_some() && progress.range_ready(offset, length) {
                 true
             } else if let Some(result) = &progress.result {
                 result.clone()?;
@@ -786,6 +812,10 @@ impl ObjectCache {
         };
         file.set_len(object.size).map_err(disk_error)?;
         let num_parts = object.size.div_ceil(PARALLEL_PART_BYTES) as usize;
+        {
+            let mut progress = job.progress.lock().unwrap();
+            progress.part_written = vec![0u64; num_parts];
+        }
         let part_results: Mutex<Vec<Option<Vec<[u8; 16]>>>> = Mutex::new(vec![None; num_parts]);
         let first_err: Mutex<Option<String>> = Mutex::new(None);
         let next_part = std::sync::atomic::AtomicUsize::new(0);
@@ -827,12 +857,13 @@ impl ObjectCache {
                             }
                             self.download_bytes
                                 .fetch_add(chunk.len() as u64, Ordering::Relaxed);
-                            if idx == 0 {
-                                let mut progress = job.progress.lock().unwrap();
-                                if written > progress.bytes {
+                            let mut progress = job.progress.lock().unwrap();
+                            if written > progress.part_written[idx] {
+                                progress.part_written[idx] = written;
+                                if idx == 0 && written > progress.bytes {
                                     progress.bytes = written;
-                                    job.changed.notify_all();
                                 }
+                                job.changed.notify_all();
                             }
                             Ok(())
                         },
@@ -851,6 +882,15 @@ impl ObjectCache {
                                 {
                                     *first_err.lock().unwrap() = Some(e);
                                     break;
+                                }
+                                let final_written = written + block.len() as u64;
+                                let mut progress = job.progress.lock().unwrap();
+                                if final_written > progress.part_written[idx] {
+                                    progress.part_written[idx] = final_written;
+                                    if idx == 0 && final_written > progress.bytes {
+                                        progress.bytes = final_written;
+                                    }
+                                    job.changed.notify_all();
                                 }
                             }
                             part_results.lock().unwrap()[idx] = Some(local_checksums);
