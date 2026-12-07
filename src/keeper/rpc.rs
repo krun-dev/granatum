@@ -1,3 +1,4 @@
+pub mod auth;
 mod transport;
 use crate::keeper::client::{
     AppendCommitRequest, ClusterMap, CommitReceipt, CommitStatus, KeeperTransport, NodeId,
@@ -116,6 +117,9 @@ pub enum RpcRequest<C = AppendCommitRequest> {
         region_id: u64,
         incarnation: u64,
         sessions: Vec<WriterRenewal>,
+    },
+    Authenticate {
+        token: String,
     },
 }
 
@@ -237,6 +241,7 @@ pub enum RpcResponse {
     Pages(Vec<ReadPageEntry>),
     Diagnostic(String),
     WriterSessionsRenewed(Vec<Result<(), RpcError>>),
+    Authenticated,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -266,11 +271,21 @@ pub trait RpcHandler: Send + Sync + fmt::Debug + 'static {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RpcClient {
     timeout: Duration,
     pool: Arc<transport::ConnectionPool>,
     router: Option<Arc<crate::keeper::client::KeeperClient>>,
+    auth_token: Option<String>,
+}
+
+impl fmt::Debug for RpcClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RpcClient")
+            .field("timeout", &self.timeout)
+            .field("authenticated", &self.auth_token.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for RpcClient {
@@ -285,7 +300,15 @@ impl RpcClient {
             timeout,
             pool: Arc::default(),
             router: None,
+            auth_token: auth::RpcAuthClient::from_env()
+                .expect("invalid Keeper RPC auth configuration"),
         }
+    }
+
+    pub fn with_auth_token(mut self, token: String) -> Self {
+        self.auth_token = Some(token);
+        self.pool = Arc::default();
+        self
     }
 
     pub(crate) fn with_timeout(&self, timeout: Duration) -> Self {
@@ -293,6 +316,7 @@ impl RpcClient {
             timeout,
             pool: self.pool.clone(),
             router: self.router.clone(),
+            auth_token: self.auth_token.clone(),
         }
     }
     pub(crate) fn routed(&self, router: Arc<crate::keeper::client::KeeperClient>) -> Self {
@@ -300,6 +324,7 @@ impl RpcClient {
             timeout: self.timeout,
             pool: self.pool.clone(),
             router: Some(router),
+            auth_token: self.auth_token.clone(),
         }
     }
 
@@ -316,7 +341,8 @@ impl RpcClient {
     ) -> Result<RpcResponse, RpcError> {
         if let Some(router) = &self.router {
             let region = match &request {
-                RpcRequest::RaftPeer { .. }
+                RpcRequest::Authenticate { .. }
+                | RpcRequest::RaftPeer { .. }
                 | RpcRequest::RaftAdmin { .. }
                 | RpcRequest::Diagnostic { .. }
                 | RpcRequest::GetClusterMap { .. } => None,
@@ -339,6 +365,7 @@ impl RpcClient {
                     timeout: self.timeout,
                     pool: self.pool.clone(),
                     router: None,
+                    auth_token: self.auth_token.clone(),
                 };
                 let renewal = matches!(request, RpcRequest::RenewWriterSessions { .. });
                 let refresh = || {
@@ -605,8 +632,7 @@ impl TcpKeeperTransport {
         Self {
             client: RpcClient {
                 pool: Arc::new(transport::ConnectionPool::new(MAX_IDLE)),
-                timeout: DEFAULT_RPC_TIMEOUT,
-                router: None,
+                ..RpcClient::default()
             },
         }
     }

@@ -238,13 +238,34 @@ fn command_status(root: &str) -> Result<(), String> {
 
 fn usage(program: &str) {
     eprintln!(
-        "usage:\n  {program} run ROOT SQL_FILE\n  {program} checkpoint ROOT\n  {program} status ROOT\n  {program} journal-archive ROOT\n  {program} journal-inspect\n  {program} compact ROOT\n  {program} request-key\n  {program} sql-request ROOT REQUEST_JSON\n  {program} recovery-checkpoint ROOT\n  {program} restore-region ROOT SOURCE_CLUSTER [UNIX_MICROS]\n  {program} recover-open ROOT\n  {program} keeper-node ROOT CLUSTER CONFIG_JSON\n  {program} raft-admin ENDPOINT CLUSTER ADMIN_JSON\n  {program} serve-http ROOT LISTEN [SEEDS_JSON]\n  {program} remote-run ROOT SEEDS_JSON SQL_FILE\n  {program} diagnostic ENDPOINT CLUSTER GROUP_JSON OPERATION"
+        "usage:\n  {program} run ROOT SQL_FILE\n  {program} checkpoint ROOT\n  {program} status ROOT\n  {program} journal-archive ROOT\n  {program} journal-inspect\n  {program} compact ROOT\n  {program} request-key\n  {program} rpc-token <cluster|tenant:TENANT_ID> [TTL_SECS]\n  {program} sql-request ROOT REQUEST_JSON\n  {program} recovery-checkpoint ROOT\n  {program} restore-region ROOT SOURCE_CLUSTER [UNIX_MICROS]\n  {program} recover-open ROOT\n  {program} keeper-node ROOT CLUSTER CONFIG_JSON\n  {program} raft-admin ENDPOINT CLUSTER ADMIN_JSON\n  {program} serve-http ROOT LISTEN [SEEDS_JSON]\n  {program} remote-run ROOT SEEDS_JSON SQL_FILE\n  {program} diagnostic ENDPOINT CLUSTER GROUP_JSON OPERATION"
     );
 }
 
 fn real_main() -> Result<(), String> {
     let args: Vec<String> = env::args().collect();
     match args.get(1).map(String::as_str) {
+        Some("rpc-token") if args.len() == 3 || args.len() == 4 => {
+            use crate::keeper::rpc::auth::{RpcAuthKeys, RpcAuthScope};
+            let scope = if args[2] == "cluster" {
+                RpcAuthScope::Cluster
+            } else if let Some(id) = args[2].strip_prefix("tenant:").filter(|id| !id.is_empty()) {
+                RpcAuthScope::Tenant(id.to_owned())
+            } else {
+                return Err("invalid RPC token scope".into());
+            };
+            let ttl = args
+                .get(3)
+                .map(|s| {
+                    s.parse::<u64>()
+                        .map_err(|_| "invalid token TTL".to_string())
+                })
+                .transpose()?;
+            let keys =
+                RpcAuthKeys::from_env()?.ok_or("GRANATUM_KEEPER_RPC_AUTH_KEYS is required")?;
+            println!("{}", keys.mint(scope, ttl)?);
+            Ok(())
+        }
         Some("keeper-node") if args.len() == 5 => {
             let config: crate::keeper::node::KeeperNodeConfig =
                 serde_json::from_slice(&fs::read(&args[4]).map_err(|e| e.to_string())?)

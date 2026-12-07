@@ -23,6 +23,8 @@ subtle = "2.6"
 bincode = "1.3.3"
 bytes = { version = "1.12.1", features = ["serde"] }
 hex = "0.4.3"
+hmac = "0.13.0"
+sha2 = "0.11.1"
 http = "1.5"
 libsqlite3-sys = { version = "=0.39.0", features = ["in_gecko"] }
 libc = "0.2.191"
