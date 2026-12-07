@@ -1,10 +1,9 @@
-//! Persistent, bounded idle connections and an async Tokio listener (with sync fallback).
+//! Persistent, bounded idle connections and an async Tokio listener.
 use super::*;
 use std::collections::VecDeque;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, TcpListener};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::net::TcpListener;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::thread::{self, JoinHandle};
 use std::time::Instant;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -146,22 +145,13 @@ pub(super) fn exchange(
     }
 }
 
-enum ServerBackend {
-    Blocking {
-        wake: SocketAddr,
-        shutdown: Arc<AtomicBool>,
-        accept_thread: Option<JoinHandle<()>>,
-    },
-    Async {
-        shutdown: Option<tokio::sync::watch::Sender<bool>>,
-        handle: tokio::runtime::Handle,
-        accept_task: Option<tokio::task::JoinHandle<()>>,
-    },
-}
-
 pub struct RpcServer {
     endpoint: String,
-    backend: ServerBackend,
+    shutdown: tokio::sync::watch::Sender<bool>,
+    handle: tokio::runtime::Handle,
+    accept_task: tokio::task::JoinHandle<()>,
+    // Standalone servers own their runtime. Keeper nodes supply their own handle.
+    owned_runtime: Option<tokio::runtime::Runtime>,
 }
 impl fmt::Debug for RpcServer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -190,35 +180,18 @@ impl RpcServer {
     pub fn bind(address: &str, handler: Arc<dyn RpcHandler>) -> Result<Self, String> {
         let listener =
             TcpListener::bind(address).map_err(|e| format!("bind Keeper RPC at {address}: {e}"))?;
-        Self::from_listener(listener, handler)
-    }
-    pub(crate) fn from_listener(
-        listener: TcpListener,
-        handler: Arc<dyn RpcHandler>,
-    ) -> Result<Self, String> {
-        let max_connections = parse_max_connections()?;
-        let address = listener.local_addr().map_err(|e| e.to_string())?;
-        let mut wake = address;
-        if wake.ip().is_unspecified() {
-            wake.set_ip(match wake.ip() {
-                IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
-                IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::LOCALHOST),
-            });
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .map_err(|e| format!("start Keeper RPC runtime: {e}"))?;
+        let mut server =
+            Self::from_listener_on_runtime(listener, handler, runtime.handle().clone());
+        match &mut server {
+            Ok(server) => server.owned_runtime = Some(runtime),
+            Err(_) => runtime.shutdown_background(),
         }
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let flag = shutdown.clone();
-        let accept_thread = thread::Builder::new()
-            .name("granatum-keeper-rpc".into())
-            .spawn(move || accept_loop(listener, handler, flag, max_connections))
-            .map_err(|e| e.to_string())?;
-        Ok(Self {
-            endpoint: format!("tcp://{address}"),
-            backend: ServerBackend::Blocking {
-                wake,
-                shutdown,
-                accept_thread: Some(accept_thread),
-            },
-        })
+        server
     }
 
     /// Run the RPC listener directly on the Keeper's Tokio runtime so hundreds
@@ -248,11 +221,10 @@ impl RpcServer {
         ));
         Ok(Self {
             endpoint: format!("tcp://{address}"),
-            backend: ServerBackend::Async {
-                shutdown: Some(shutdown_tx),
-                handle,
-                accept_task: Some(accept_task),
-            },
+            shutdown: shutdown_tx,
+            handle,
+            accept_task,
+            owned_runtime: None,
         })
     }
 
@@ -262,37 +234,16 @@ impl RpcServer {
 }
 impl Drop for RpcServer {
     fn drop(&mut self) {
-        match &mut self.backend {
-            ServerBackend::Blocking {
-                wake,
-                shutdown,
-                accept_thread,
-            } => {
-                shutdown.store(true, Ordering::Release);
-                // Wake blocking accept without periodic polling or a per-request timer.
-                let _ = TcpStream::connect_timeout(wake, Duration::from_secs(1));
-                if let Some(thread) = accept_thread.take() {
-                    let _ = thread.join();
-                }
+        let _ = self.shutdown.send(true);
+        if tokio::runtime::Handle::try_current().is_ok() {
+            self.accept_task.abort();
+            if let Some(runtime) = self.owned_runtime.take() {
+                runtime.shutdown_background();
             }
-            ServerBackend::Async {
-                shutdown,
-                handle,
-                accept_task,
-            } => {
-                if let Some(tx) = shutdown.take() {
-                    let _ = tx.send(true);
-                }
-                if let Some(task) = accept_task.take() {
-                    if tokio::runtime::Handle::try_current().is_ok() {
-                        task.abort();
-                    } else {
-                        handle.block_on(async {
-                            let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
-                        });
-                    }
-                }
-            }
+        } else {
+            self.handle.block_on(async {
+                let _ = tokio::time::timeout(Duration::from_secs(2), &mut self.accept_task).await;
+            });
         }
     }
 }
@@ -451,129 +402,6 @@ async fn handle_connection_async(
         #[cfg(feature = "benchmarks")]
         let handled_at = crate::support::commit_trace::now();
         let written = write_response_async(&mut stream, response).await;
-        #[cfg(feature = "benchmarks")]
-        if let Some(key) = trace {
-            use crate::support::commit_trace::{self, RequestPhase};
-            let end = commit_trace::now();
-            commit_trace::request(
-                key,
-                RequestPhase::ServerDecode,
-                received_at,
-                decoded_at,
-                None,
-            );
-            commit_trace::request(
-                key,
-                RequestPhase::ServerHandle,
-                decoded_at,
-                handled_at,
-                None,
-            );
-            commit_trace::request(key, RequestPhase::ServerWrite, handled_at, end, None);
-        }
-        if written.is_err() {
-            return;
-        }
-    }
-}
-
-fn accept_loop(
-    listener: TcpListener,
-    handler: Arc<dyn RpcHandler>,
-    shutdown: Arc<AtomicBool>,
-    max_connections: usize,
-) {
-    let mut connections: Vec<(TcpStream, JoinHandle<()>)> = Vec::new();
-    while !shutdown.load(Ordering::Acquire) {
-        let stream = match listener.accept() {
-            Ok((stream, _)) => stream,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => break,
-        };
-        if shutdown.load(Ordering::Acquire) {
-            break;
-        }
-        let mut i = 0;
-        while i < connections.len() {
-            if connections[i].1.is_finished() {
-                let (_, worker) = connections.swap_remove(i);
-                let _ = worker.join();
-            } else {
-                i += 1;
-            }
-        }
-        if connections.len() >= max_connections {
-            continue;
-        }
-        let control = match stream.try_clone() {
-            Ok(stream) => stream,
-            Err(_) => continue,
-        };
-        let handler = handler.clone();
-        match thread::Builder::new()
-            .name("granatum-keeper-rpc-connection".into())
-            .spawn(move || handle_connection(stream, handler))
-        {
-            Ok(worker) => connections.push((control, worker)),
-            Err(_) => break,
-        }
-    }
-    // Persistent idle connections must not delay shutdown until their deadline.
-    for (stream, _) in &connections {
-        let _ = stream.shutdown(Shutdown::Both);
-    }
-    for (_, worker) in connections {
-        let _ = worker.join();
-    }
-}
-fn handle_connection(mut stream: TcpStream, handler: Arc<dyn RpcHandler>) {
-    if stream.set_nonblocking(false).is_err() || stream.set_nodelay(true).is_err() {
-        return;
-    }
-    let _ = stream.set_read_timeout(Some(DEFAULT_RPC_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(DEFAULT_RPC_TIMEOUT));
-    loop {
-        let bytes = match read_frame(&mut stream) {
-            Ok(bytes) => bytes,
-            Err(e) => {
-                if e.kind() == io::ErrorKind::InvalidData {
-                    let _ = write_response(&mut stream, Err(RpcError::Protocol(e.to_string())));
-                }
-                return;
-            }
-        };
-        #[cfg(feature = "benchmarks")]
-        let received_at = crate::support::commit_trace::now();
-        let request = match decode::<RequestEnvelope>(&bytes) {
-            Ok(e) if e.version == RPC_PROTOCOL_VERSION => e.request,
-            Ok(e) => {
-                let _ = write_response(
-                    &mut stream,
-                    Err(RpcError::Protocol(format!(
-                        "unsupported request version {}",
-                        e.version
-                    ))),
-                );
-                return;
-            }
-            Err(e) => {
-                let _ = write_response(&mut stream, Err(RpcError::Protocol(e)));
-                return;
-            }
-        };
-        #[cfg(feature = "benchmarks")]
-        let trace = match &request {
-            RpcRequest::AppendCommit { request, .. } => {
-                Some((request.region_id, request.request_id))
-            }
-            _ => None,
-        };
-        #[cfg(feature = "benchmarks")]
-        let decoded_at = crate::support::commit_trace::now();
-        let response = handler.handle(request);
-        #[cfg(feature = "benchmarks")]
-        let handled_at = crate::support::commit_trace::now();
-        let written = write_response(&mut stream, response);
         #[cfg(feature = "benchmarks")]
         if let Some(key) = trace {
             use crate::support::commit_trace::{self, RequestPhase};

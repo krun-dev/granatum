@@ -78,7 +78,7 @@ mod tests {
             Ok(Response::builder()
                 .status(self.0)
                 .body(HttpBody::new(
-                    futures::stream::iter([Ok(body)]),
+                    futures_util::stream::iter([Ok(body)]),
                     Some(length),
                 ))
                 .unwrap())

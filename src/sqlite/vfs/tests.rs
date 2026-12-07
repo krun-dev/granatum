@@ -115,6 +115,41 @@ fn later_commit_decodes_from_only_the_new_wal_frames() {
 }
 
 #[test]
+fn capture_checks_physical_size_before_reading_the_written_tail() {
+    let (header_bytes, header) = wal_header(512);
+    let mut checksum = header.checksum;
+    let frame = wal_frame(header, &mut checksum, 1, 1, 7);
+    let mut wal = header_bytes.to_vec();
+    wal.extend_from_slice(&frame);
+    let written_end = wal.len();
+    wal.extend_from_slice(&[0xff; 32]); // Retained bytes from an older WAL.
+    let capture = WalCapture {
+        written_end: written_end as u64,
+        max_size: wal.len() as u64,
+        last_frame: 0,
+        prior_salt: [0; 8],
+        prior_checksum: [0; 2],
+    };
+    let no_read = |_, _| -> Result<&[u8], c_int> { panic!("unexpected WAL read") };
+    assert_eq!(capture.capture_tail(0, no_read), Ok(None));
+    for size in [31, capture.written_end - 1, capture.max_size + 1] {
+        assert_eq!(
+            capture.capture_tail(size, no_read),
+            Err(ffi::SQLITE_IOERR_DATA)
+        );
+    }
+    let (offset, commit) = capture
+        .capture_tail(wal.len() as u64, |offset, length| {
+            let start = offset as usize;
+            Ok(&wal[start..start + length])
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(offset, 32);
+    assert_eq!(commit.payload, wal[..written_end]);
+}
+
+#[test]
 fn capture_read_range_is_constant_when_the_old_wal_grows() {
     let frame_size = 24 + 4096;
     let one_old_frame = new_wal_tail_range(32 + 2 * frame_size as u64, frame_size, 1)

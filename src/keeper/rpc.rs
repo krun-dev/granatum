@@ -698,15 +698,6 @@ fn encode_response_framed(response: Result<RpcResponse, RpcError>) -> io::Result
     }
 }
 
-fn write_response(
-    stream: &mut TcpStream,
-    response: Result<RpcResponse, RpcError>,
-) -> io::Result<()> {
-    let framed = encode_response_framed(response)?;
-    stream.write_all(&framed)?;
-    stream.flush()
-}
-
 fn connect(endpoint: &str, timeout: Duration) -> Result<TcpStream, RpcError> {
     let address = endpoint.strip_prefix("tcp://").unwrap_or(endpoint);
     let addresses: Vec<SocketAddr> = address

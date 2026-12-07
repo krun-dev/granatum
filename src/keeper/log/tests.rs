@@ -194,7 +194,7 @@ fn pending_entries_are_readable_but_apply_waits_for_local_flush() {
         {
             let commit = store.save_committed(Some(log_id(1)));
             tokio::pin!(commit);
-            assert!(futures::poll!(&mut commit).is_pending());
+            assert!(futures_util::poll!(&mut commit).is_pending());
             let outcome = pending.sync().unwrap();
             reader.log.lock().unwrap().finish_append(outcome);
             drop(slot);
