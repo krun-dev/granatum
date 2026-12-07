@@ -52,7 +52,7 @@ impl Sessions {
         baton: Option<String>,
         requests: Vec<StreamRequest>,
     ) -> Result<(Option<String>, Vec<Value>), StreamError> {
-        let lease = &service.lease;
+        let lease = &service.databases.lease;
         // Common SDK autocommit calls send execute + close in one request.
         // Reuse the blocking pool when the connection need not outlive the request.
         if baton.is_none() && requests.iter().any(|r| matches!(r, StreamRequest::Close)) {

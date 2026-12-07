@@ -233,6 +233,22 @@ impl RuntimeLease {
         &self.inner.runtime
     }
 
+    pub(super) fn status(&self) -> crate::runtime::engine::Status {
+        self.runtime().status()
+    }
+
+    pub(super) fn local_file_sizes(&self) -> (u64, u64, u64, u64) {
+        self.runtime().local_file_sizes()
+    }
+
+    pub(super) fn archive_read_stats(&self) -> crate::storage::reader::ReadStats {
+        self.runtime().archive_read_stats()
+    }
+
+    pub(super) fn keeper_metrics(&self) -> Result<crate::keeper::rpc::KeeperMetrics, String> {
+        self.runtime().keeper_metrics()
+    }
+
     pub fn same_instance(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.inner, &other.inner)
     }

@@ -42,7 +42,7 @@ async fn run(
     bytes: Bytes,
     raw: bool,
 ) -> Response {
-    let identity = service.lease.identity();
+    let identity = service.databases.lease.identity();
     let (routed, writer) = if account == identity.tenant_id && database == identity.db_id {
         (None, &service.bootstrap_writer)
     } else if let Some(route) = service.routes.get(&(account, database)) {
@@ -80,10 +80,11 @@ async fn run(
         let _slot = slot;
         let lease = match routed {
             Some(identity) => service
+                .databases
                 .manager
                 .acquire_owner(identity)
                 .map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e.to_string()))?,
-            None => service.lease.clone(),
+            None => service.databases.lease.clone(),
         };
         let results = execute_d1(&lease, &inputs, !raw)?;
         drop(owner);

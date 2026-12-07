@@ -1,5 +1,6 @@
 mod d1;
 mod hrana;
+mod metrics;
 mod routes;
 
 use super::manager::{RuntimeLease, RuntimeManager};
@@ -22,20 +23,44 @@ type WriteQueue = Arc<tokio::sync::Mutex<()>>;
 
 const MAX_REQUEST_BYTES: usize = 4 * 1024 * 1024;
 
-struct Service {
-    routes: routes::Routes,
+struct Databases {
     manager: RuntimeManager,
     lease: RuntimeLease,
-    token: String,
+}
+
+struct Service<D = Databases> {
+    databases: D,
+    routes: routes::Routes,
     sessions: hrana::Sessions,
-    d1_jobs: Arc<Semaphore>,
     bootstrap_writer: WriteQueue,
     waiting_writers: Semaphore,
+    ready_slot: Arc<Semaphore>,
+    token: String,
+    d1_jobs: Arc<Semaphore>,
+    http_requests_total: AtomicU64,
+    http_errors_total: AtomicU64,
     started_at: Instant,
     last_activity_ms: AtomicU64,
 }
 
-impl Service {
+impl<D> Service<D> {
+    fn new(databases: D, routes: routes::Routes, token: String) -> Self {
+        Self {
+            databases,
+            routes,
+            sessions: hrana::Sessions::new(),
+            bootstrap_writer: Default::default(),
+            waiting_writers: Semaphore::new(MAX_D1_JOBS),
+            ready_slot: Arc::new(Semaphore::new(1)),
+            token,
+            d1_jobs: Arc::new(Semaphore::new(MAX_D1_JOBS)),
+            http_requests_total: AtomicU64::new(0),
+            http_errors_total: AtomicU64::new(0),
+            started_at: Instant::now(),
+            last_activity_ms: AtomicU64::new(0),
+        }
+    }
+
     #[inline]
     fn touch_activity(&self) {
         let ms = self.started_at.elapsed().as_millis().min(u64::MAX as u128) as u64;
@@ -48,6 +73,9 @@ impl Service {
         let last_ms = self.last_activity_ms.load(Ordering::Relaxed);
         Duration::from_millis(now_ms.saturating_sub(last_ms))
     }
+}
+
+impl Service {
     // Park contenders before taking a blocking worker or an execution permit.
     // Dropping a waiting HTTP future also removes it from Tokio's FIFO mutex.
     async fn queue_write(&self, queue: &WriteQueue) -> Option<tokio::sync::OwnedMutexGuard<()>> {
@@ -69,38 +97,10 @@ pub(super) fn serve(
         return Err("GRANATUM_HTTP_TOKEN must contain a nonempty bearer token".into());
     }
     // Keeper and the Compute lease are initialized on the caller's thread.
-    let service = Arc::new(Service {
-        manager,
-        routes: routes::load(lease.identity())?,
-        lease,
-        token,
-        sessions: hrana::Sessions::new(),
-        d1_jobs: Arc::new(Semaphore::new(MAX_D1_JOBS)),
-        bootstrap_writer: Default::default(),
-        waiting_writers: Semaphore::new(MAX_D1_JOBS),
-        started_at: Instant::now(),
-        last_activity_ms: AtomicU64::new(0),
-    });
-    let app = Router::new()
-        .route("/v2", get(|| async { StatusCode::OK }))
-        .route("/v3", get(|| async { StatusCode::OK }))
-        .route("/v2/pipeline", post(hrana::pipeline))
-        .route("/v3/pipeline", post(hrana::pipeline))
-        .route("/v3/cursor", post(hrana::cursor))
-        .route(
-            "/client/v4/accounts/{account}/d1/database/{database}/query",
-            post(d1::query),
-        )
-        .route(
-            "/client/v4/accounts/{account}/d1/database/{database}/raw",
-            post(d1::raw),
-        )
-        .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
-        .route_layer(middleware::from_fn_with_state(
-            service.clone(),
-            authenticate,
-        ))
-        .with_state(service.clone());
+    let routes = routes::load(lease.identity())?;
+    let service = Arc::new(Service::new(Databases { manager, lease }, routes, token));
+    let metrics_public = std::env::var("GRANATUM_METRICS_PUBLIC").as_deref() == Ok("1");
+    let app = router(service.clone(), metrics_public);
 
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -121,13 +121,16 @@ pub(super) fn serve(
                             break;
                         };
                         let idle_for = service.idle_duration();
-                        if let Err(error) = service.lease.maintain_wal(&mut bootstrap_db, idle_for)
+                        if let Err(error) = service
+                            .databases
+                            .lease
+                            .maintain_wal(&mut bootstrap_db, idle_for)
                         {
                             eprintln!("SQL HTTP WAL maintenance: {error}");
                         }
                         if !service.routes.is_empty() {
-                            for lease in service.manager.resident_leases() {
-                                if !service.lease.same_instance(&lease) {
+                            for lease in service.databases.manager.resident_leases() {
+                                if !service.databases.lease.same_instance(&lease) {
                                     if let Err(error) = lease.maintain_wal(&mut None, idle_for) {
                                         eprintln!(
                                             "SQL HTTP WAL maintenance {}: {error}",
@@ -148,8 +151,50 @@ pub(super) fn serve(
         })
 }
 
-async fn authenticate(
-    State(service): State<Arc<Service>>,
+fn router(service: Arc<Service>, metrics_public: bool) -> Router {
+    let sql = Router::new()
+        .route("/v2/pipeline", post(hrana::pipeline))
+        .route("/v3/pipeline", post(hrana::pipeline))
+        .route("/v3/cursor", post(hrana::cursor))
+        .route(
+            "/client/v4/accounts/{account}/d1/database/{database}/query",
+            post(d1::query),
+        )
+        .route(
+            "/client/v4/accounts/{account}/d1/database/{database}/raw",
+            post(d1::raw),
+        )
+        .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES));
+    http_router(sql, service, metrics_public)
+}
+
+fn http_router<D: metrics::Source>(
+    sql: Router<Arc<Service<D>>>,
+    service: Arc<Service<D>>,
+    metrics_public: bool,
+) -> Router {
+    let api = sql
+        .route("/v2", get(|| async { StatusCode::OK }))
+        .route("/v3", get(|| async { StatusCode::OK }))
+        .route_layer(middleware::from_fn_with_state(
+            service.clone(),
+            authenticate::<D, true>,
+        ));
+    let mut metrics = get(metrics::scrape::<D>);
+    if !metrics_public {
+        metrics = metrics.layer(middleware::from_fn_with_state(
+            service.clone(),
+            authenticate::<D, false>,
+        ));
+    }
+    api.route("/metrics", metrics)
+        .route("/healthz", get(metrics::healthz::<D>))
+        .route("/readyz", get(metrics::readyz::<D>))
+        .with_state(service)
+}
+
+async fn authenticate<D: metrics::Source, const SQL_ACTIVITY: bool>(
+    State(service): State<Arc<Service<D>>>,
     request: Request,
     next: Next,
 ) -> Response {
@@ -161,9 +206,17 @@ async fn authenticate(
             scheme.eq_ignore_ascii_case("Bearer").then_some(token)
         });
     if token.is_some_and(|token| bool::from(token.as_bytes().ct_eq(service.token.as_bytes()))) {
-        service.touch_activity();
+        service.http_requests_total.fetch_add(1, Ordering::Relaxed);
+        if SQL_ACTIVITY {
+            service.touch_activity();
+        }
         let response = next.run(request).await;
-        service.touch_activity();
+        if SQL_ACTIVITY {
+            service.touch_activity();
+        }
+        if response.status().is_client_error() || response.status().is_server_error() {
+            service.http_errors_total.fetch_add(1, Ordering::Relaxed);
+        }
         return response;
     }
     if request.uri().path().starts_with("/client/v4/") {

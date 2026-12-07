@@ -228,6 +228,7 @@ pub struct Runtime {
     _keeper_connection: Arc<KeeperConnection>,
 }
 
+#[cfg_attr(test, derive(Default))]
 #[derive(Debug, Clone)]
 pub struct Status {
     pub writer_epoch: u64,
@@ -881,13 +882,14 @@ impl Runtime {
     }
 
     pub fn status(&self) -> Status {
-        let state = self.lock_state();
+        // Finish filesystem and Keeper reads before taking the SQL state lock.
         let usage = self.page_cache.usage().ok();
         let logical_db_bytes = self
             .region_view()
             .ok()
             .map(|view| u64::from(view.page_size) * u64::from(view.logical_page_count))
             .unwrap_or_else(|| self.main_logical_size());
+        let state = self.lock_state();
         Status {
             writer_epoch: state.writer_epoch,
             generation: state.generation,
