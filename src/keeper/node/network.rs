@@ -200,37 +200,7 @@ impl RaftNetwork<RaftTypeConfig> for PeerNetwork {
                 }
             }
         }
-        #[cfg(not(feature = "benchmarks"))]
         let result = self.send(PeerRequest::Append(rpc), option, bulk).await;
-        #[cfg(feature = "benchmarks")]
-        let result = {
-            use crate::support::commit_trace;
-            let trace = match (self.factory.group, rpc.entries.first(), rpc.entries.last()) {
-                (
-                    RaftGroup::Region {
-                        region_id,
-                        incarnation,
-                    },
-                    Some(first),
-                    Some(last),
-                ) => commit_trace::now().map(|start| {
-                    (
-                        (region_id, incarnation),
-                        (first.log_id.index, last.log_id.index),
-                        start,
-                    )
-                }),
-                _ => None,
-            };
-            let result = self.send(PeerRequest::Append(rpc), option, bulk).await;
-            if let (Some((region, indexes, start)), Ok(AppendEntriesResponse::Success)) =
-                (trace, &result)
-            {
-                let end = commit_trace::now().unwrap_or(start);
-                commit_trace::append_ack(region, indexes, self.target, start, end);
-            }
-            result
-        };
         if bulk {
             self.probe_next_bulk = result.is_err();
         }

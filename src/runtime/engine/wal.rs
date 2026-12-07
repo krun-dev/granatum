@@ -1,7 +1,5 @@
 //! Local WAL session rotation and durable transaction admission.
 use super::*;
-#[cfg(feature = "benchmarks")]
-use crate::support::commit_trace::{self, RequestPhase};
 impl Runtime {
     /// Only one connection drives optional PASSIVE + reset for this WAL.
     /// A losing opener or maintenance tick can proceed and try again later.
@@ -116,8 +114,6 @@ impl Runtime {
         db_pages: u32,
         payload: &[u8],
     ) -> Result<(), AppendRecordError> {
-        #[cfg(feature = "benchmarks")]
-        let trace_start = commit_trace::now();
         self.check_session().map_err(AppendRecordError::Fatal)?;
         let prepare_timer =
             crate::support::timing::Timer::start(crate::support::timing::Phase::ComputePrepare);
@@ -207,14 +203,6 @@ impl Runtime {
         )?;
         drop(state);
         drop(prepare_timer);
-        #[cfg(feature = "benchmarks")]
-        let trace_rpc = {
-            let key = (request.region_id, request.request_id);
-            commit_trace::sql_request(key);
-            let now = commit_trace::now();
-            commit_trace::request(key, RequestPhase::ComputePrepare, trace_start, now, None);
-            now
-        };
         let receipt = match self.keeper.append_commit(&request) {
             Err(crate::keeper::client::ClientError::Rejected(message))
                 if message == crate::model::page_codec::BASE_EXPIRED =>
@@ -235,18 +223,6 @@ impl Runtime {
             result => result,
         }
         .map_err(|error| AppendRecordError::Fatal(error.to_string()))?;
-        #[cfg(feature = "benchmarks")]
-        let trace_publish = {
-            let now = commit_trace::now();
-            commit_trace::request(
-                (request.region_id, request.request_id),
-                RequestPhase::ComputeRpc,
-                trace_rpc,
-                now,
-                None,
-            );
-            now
-        };
         if receipt.commit_lsn != lsn {
             return Err("Keeper acknowledged an unexpected commit LSN".into());
         }
@@ -277,14 +253,6 @@ impl Runtime {
         let _publish_timer =
             crate::support::timing::Timer::start(crate::support::timing::Phase::ComputePublish);
         self.register_committed_frames(&record);
-        #[cfg(feature = "benchmarks")]
-        commit_trace::request(
-            (request.region_id, request.request_id),
-            RequestPhase::ComputePublish,
-            trace_publish,
-            commit_trace::now(),
-            None,
-        );
         Ok(())
     }
 }

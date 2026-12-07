@@ -1,6 +1,4 @@
 mod archive;
-#[cfg(feature = "benchmarks")]
-mod benchmark;
 mod cluster;
 mod compaction;
 mod config;
@@ -956,8 +954,6 @@ async fn open_region(
         ));
     }
     let log = FileLogStore::open(&path)?;
-    #[cfg(feature = "benchmarks")]
-    log.set_commit_trace_region((seed.storage_shard_id, seed.shard_incarnation));
     let state = if exists {
         PersistentStateMachine::open_existing(log.database(), NODE_ID)?
     } else if let Some((state, root)) = recovered {

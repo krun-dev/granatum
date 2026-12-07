@@ -946,25 +946,7 @@ impl openraft_legacy::network_v1::SnapshotReceiverFactory<RaftTypeConfig>
 
 impl PersistentStateMachine {
     async fn apply_entry(&self, entry: Entry) -> Result<Vec<u8>, StorageError<RaftTypeConfig>> {
-        #[cfg(feature = "benchmarks")]
-        let lock_start = crate::support::commit_trace::now();
         let mut current = self.state.write().await;
-        #[cfg(feature = "benchmarks")]
-        let trace = match &current.group {
-            GroupState::Region(region) => crate::support::commit_trace::now()
-                .map(|start| ((region.region_id, region.shard_incarnation), start)),
-            GroupState::Meta { .. } => None,
-        };
-        #[cfg(feature = "benchmarks")]
-        if let (Some(start), Some((region, end))) = (lock_start, trace) {
-            crate::support::commit_trace::record(
-                region,
-                crate::support::commit_trace::Phase::ApplyLock,
-                (entry.log_id.index, entry.log_id.index),
-                start,
-                end,
-            );
-        }
         // Each Raft entry is an atomic application transaction. Later
         // entries must observe all earlier table updates during replay.
         // Memory commits need no fsync, so there is no durability cost to
@@ -991,21 +973,9 @@ impl PersistentStateMachine {
         let encoded = encode_response(&response).map_err(|error| {
             storage_error(ErrorSubject::Apply(entry.log_id), ErrorVerb::Write, error)
         })?;
-        #[cfg(feature = "benchmarks")]
-        if let (Some((region, start)), Some(end)) = (trace, crate::support::commit_trace::now()) {
-            crate::support::commit_trace::record(
-                region,
-                crate::support::commit_trace::Phase::ApplyCommand,
-                (entry.log_id.index, entry.log_id.index),
-                start,
-                end,
-            );
-        }
         let gc_needed =
             !changes.gc_history_through.is_empty() || changes.gc_journal_through.is_some();
         self.persist_state_and_changes(&state, &changes)?;
-        #[cfg(feature = "benchmarks")]
-        let persisted_at = crate::support::commit_trace::now();
         *current = state;
         if let GroupState::Region(region) = &current.group {
             self.unarchived_bytes
@@ -1016,32 +986,6 @@ impl PersistentStateMachine {
         }
         if gc_needed {
             self.schedule_gc();
-        }
-        #[cfg(feature = "benchmarks")]
-        if let Some((region, start)) = trace {
-            use crate::support::commit_trace::{self, Phase};
-            let end = commit_trace::now().unwrap_or(start);
-            if let Some(persisted) = persisted_at {
-                commit_trace::record(
-                    region,
-                    Phase::ApplyComplete,
-                    (entry.log_id.index, entry.log_id.index),
-                    persisted,
-                    end,
-                );
-            }
-            let phase = match response {
-                RaftAppResponse::ArchiveDecision(_) => Phase::ArchiveDecision,
-                RaftAppResponse::ArchiveConfirmed(_) => Phase::ArchiveConfirm,
-                _ => Phase::Apply,
-            };
-            commit_trace::record(
-                region,
-                phase,
-                (entry.log_id.index, entry.log_id.index),
-                start,
-                end,
-            );
         }
         Ok(encoded)
     }

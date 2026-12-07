@@ -252,8 +252,6 @@ impl RegionService {
         mut required: u64,
         deadline: tokio::time::Instant,
     ) -> Result<RaftAppResponse, RpcError> {
-        #[cfg(feature = "benchmarks")]
-        let trace_entry = crate::support::commit_trace::now();
         loop {
             if required > 0 {
                 let mut waiting = None;
@@ -367,11 +365,7 @@ impl RegionService {
                     }
                 }
             }
-            #[cfg(feature = "benchmarks")]
-            let admitted_at = crate::support::commit_trace::now();
             let bytes = encode_request(&request).map_err(RpcError::Protocol)?;
-            #[cfg(feature = "benchmarks")]
-            let trace_start = crate::support::commit_trace::now();
             let timing =
                 crate::support::timing::Timer::start(crate::support::timing::Phase::RaftWait);
             let response = tokio::time::timeout(
@@ -383,65 +377,6 @@ impl RegionService {
             self.client_writes.fetch_add(1, Ordering::Relaxed);
             let mut result = decode_response(&response.data).map_err(RpcError::Protocol)?;
             drop(timing);
-            #[cfg(feature = "benchmarks")]
-            if let (Some(entered), Some(start)) = (trace_entry, trace_start) {
-                let end = crate::support::commit_trace::now().unwrap_or(start);
-                let requests: &[AppendCommitRequest] = match &request {
-                    RaftAppRequest::Commit { request } => std::slice::from_ref(request),
-                    RaftAppRequest::CommitBatch { requests } => requests,
-                    _ => &[],
-                };
-                for request in requests {
-                    use crate::support::commit_trace::{self, RequestPhase};
-                    let key = (self.region_id, request.request_id);
-                    commit_trace::request(
-                        key,
-                        RequestPhase::Admission,
-                        Some(entered),
-                        admitted_at,
-                        Some(response.log_id.index),
-                    );
-                    commit_trace::request(
-                        key,
-                        RequestPhase::RaftEncode,
-                        admitted_at,
-                        Some(start),
-                        Some(response.log_id.index),
-                    );
-                    crate::support::commit_trace::request(
-                        (self.region_id, request.request_id),
-                        crate::support::commit_trace::RequestPhase::Proposal,
-                        Some(entered),
-                        Some(end),
-                        Some(response.log_id.index),
-                    );
-                }
-                let lsns = match &result {
-                    RaftAppResponse::Commit(Ok(receipt)) => {
-                        Some((receipt.commit_lsn, receipt.commit_lsn))
-                    }
-                    RaftAppResponse::CommitBatch(results) => {
-                        let mut committed = results.iter().filter_map(|r| r.as_ref().ok());
-                        committed.next().map(|first| {
-                            (
-                                first.commit_lsn,
-                                committed.next_back().unwrap_or(first).commit_lsn,
-                            )
-                        })
-                    }
-                    _ => None,
-                };
-                if let Some(lsns) = lsns {
-                    crate::support::commit_trace::commit(
-                        (self.region_id, self.incarnation),
-                        response.log_id.index,
-                        lsns,
-                        entered,
-                        start,
-                        end,
-                    );
-                }
-            }
             if let Some((pending, attempted, limit)) = result.archive_backpressure() {
                 if matches!(&result, RaftAppResponse::CommitBatch(results) if results.iter().any(|r| !matches!(r, Err(RpcError::ArchiveBackpressure { .. }))))
                 {
@@ -726,6 +661,135 @@ impl RegionService {
                 }))
             }
         }
+    }
+}
+
+#[cfg(feature = "benchmarks")]
+impl KeeperService {
+    fn benchmark_operation(
+        &self,
+        cluster: &str,
+        group: RaftGroup,
+        operation: &str,
+    ) -> Result<RpcResponse, RpcError> {
+        if cluster != self.cluster_id {
+            return Err(RpcError::Protocol("benchmark cluster mismatch".into()));
+        }
+        let RaftGroup::Region {
+            region_id,
+            incarnation,
+        } = group
+        else {
+            return Err(RpcError::Rejected("benchmark requires a Region".into()));
+        };
+        let region = self.region(region_id)?;
+        if incarnation != region.incarnation {
+            return Err(RpcError::Rejected("benchmark incarnation mismatch".into()));
+        }
+        let identity = WalIdentityV1 {
+            tenant_id: "benchmark".into(),
+            db_id: "kv".into(),
+            timeline_id: "main".into(),
+            storage_shard_id: region_id,
+            shard_incarnation: incarnation,
+            placement_epoch: 1,
+        };
+        let payload = match operation {
+            "journal" => serde_json::to_value(
+                self.handle
+                    .block_on(region.region_state.journal_state())
+                    .map_err(RpcError::Protocol)?,
+            )
+            .map_err(|e| RpcError::Protocol(e.to_string()))?,
+            "stats" => {
+                let metrics = region.region_raft.metrics().borrow_watched().clone();
+                let reader = self
+                    .archive_reader
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                serde_json::json!({"node_id":self.node_id,"leader":metrics.current_leader,"term":metrics.current_term,"applied_index":metrics.last_applied.map(|l|l.index),"process_usage":crate::support::timing::process_usage(),"timing":crate::support::timing::snapshot(),
+                    "state_memory_bytes":region.region_state.memory_usage(),
+                    "s3_http":crate::storage::s3::S3Store::benchmark_http_stats(),
+                    "archive_reads":reader.as_ref().map(|r|r.stats()),
+                    "journal":self.handle.block_on(region.region_state.journal_state()).map_err(RpcError::Protocol)?,
+                    "journal_local_bytes":region.region_state.journal_local_bytes().map_err(RpcError::Protocol)?,
+                    "archiver":region.archive_status.lock().unwrap_or_else(|e|e.into_inner()).clone(),
+                    "compactor":region.compaction_status.lock().unwrap_or_else(|e|e.into_inner()).clone()})
+            }
+            "archive" => {
+                let reader = self
+                    .archive_reader
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+                    .ok_or_else(|| RpcError::Rejected("benchmark requires S3".into()))?;
+                let namespace = crate::formats::journal::Namespace {
+                    cluster_id: self.cluster_id.clone(),
+                    region_id,
+                    incarnation,
+                };
+                let mut batches = 0;
+                while archive_region(
+                    self,
+                    &self.handle,
+                    namespace.clone(),
+                    reader.object_store().as_ref(),
+                    archive::ArchiveMode::One,
+                )
+                .map_err(RpcError::OutcomeUnknown)?
+                .is_some()
+                {
+                    batches += 1;
+                }
+                serde_json::json!({"batches":batches})
+            }
+            "gc" => {
+                let reader = self
+                    .archive_reader
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+                    .ok_or_else(|| RpcError::Rejected("GC requires S3".into()))?;
+                let namespace = crate::formats::journal::Namespace {
+                    cluster_id: self.cluster_id.clone(),
+                    region_id,
+                    incarnation,
+                };
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(|e| RpcError::Protocol(e.to_string()))?
+                    .as_micros() as i64;
+                let (deleted, complete) = history_gc::collect_history(
+                    self,
+                    &self.handle,
+                    &namespace,
+                    reader.object_store().as_ref(),
+                    now,
+                    crate::storage::recovery::retention_secs_from_env()
+                        .map_err(RpcError::Protocol)?,
+                )
+                .map_err(RpcError::OutcomeUnknown)?;
+                serde_json::json!({"deleted":deleted,"complete":complete})
+            }
+            "compact" => {
+                let reader = self
+                    .archive_reader
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+                    .ok_or_else(|| RpcError::Rejected("benchmark requires S3".into()))?;
+                serde_json::to_value(
+                    compact_database(self, &self.handle, &identity, reader.object_store(), None)
+                        .map_err(RpcError::OutcomeUnknown)?,
+                )
+                .map_err(|e| RpcError::Protocol(e.to_string()))?
+            }
+            _ => return Err(RpcError::Rejected("unknown benchmark operation".into())),
+        };
+        Ok(RpcResponse::Diagnostic(
+            serde_json::to_string(&payload).map_err(|e| RpcError::Protocol(e.to_string()))?,
+        ))
     }
 }
 

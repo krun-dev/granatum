@@ -431,8 +431,6 @@ async fn handle_connection_async(
                 return;
             }
         };
-        #[cfg(feature = "benchmarks")]
-        let received_at = crate::support::commit_trace::now();
         let request = match decode::<RequestEnvelope>(&buf[..len]) {
             Ok(e) if e.version == RPC_PROTOCOL_VERSION => e.request,
             Ok(e) => {
@@ -454,15 +452,6 @@ async fn handle_connection_async(
         if buf.capacity() > 1024 * 1024 {
             buf = Vec::with_capacity(8192);
         }
-        #[cfg(feature = "benchmarks")]
-        let trace = match &request {
-            RpcRequest::AppendCommit { request, .. } => {
-                Some((request.region_id, request.request_id))
-            }
-            _ => None,
-        };
-        #[cfg(feature = "benchmarks")]
-        let decoded_at = crate::support::commit_trace::now();
         let response = match request {
             RpcRequest::Authenticate { token } => {
                 if let Some(keys) = &keys {
@@ -495,29 +484,7 @@ async fn handle_connection_async(
                 }
             }
         };
-        #[cfg(feature = "benchmarks")]
-        let handled_at = crate::support::commit_trace::now();
         let written = write_response_async(&mut stream, response).await;
-        #[cfg(feature = "benchmarks")]
-        if let Some(key) = trace {
-            use crate::support::commit_trace::{self, RequestPhase};
-            let end = commit_trace::now();
-            commit_trace::request(
-                key,
-                RequestPhase::ServerDecode,
-                received_at,
-                decoded_at,
-                None,
-            );
-            commit_trace::request(
-                key,
-                RequestPhase::ServerHandle,
-                decoded_at,
-                handled_at,
-                None,
-            );
-            commit_trace::request(key, RequestPhase::ServerWrite, handled_at, end, None);
-        }
         if written.is_err() {
             return;
         }

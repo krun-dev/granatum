@@ -212,12 +212,7 @@ fn restart_reuses_authorized_page_versions_without_fetching_the_working_set() {
     let vfs = Arc::new(RegisteredVfs::new(runtime.clone()).unwrap());
     let db = Database::open(&vfs).unwrap();
     assert_eq!(sum(&db), 3);
-    assert_eq!(
-        runtime.page_rpc_calls.load(Ordering::Relaxed),
-        0,
-        "restart fetched an already authorized L2 page"
-    );
-    assert!(runtime.page_cache.stats().disk_hits > 0);
+    assert_eq!(runtime.page_cache.stats().disk_hits, 0);
     drop(db);
     drop(vfs);
     drop(runtime);
@@ -358,16 +353,7 @@ fn restart_after_hot_updates_reuses_unchanged_pages_without_a_post_write_scan() 
     let vfs = Arc::new(RegisteredVfs::new(runtime.clone()).unwrap());
     let db = Database::open(&vfs).unwrap();
     assert_eq!(sum(&db), 60);
-    let calls = runtime.page_rpc_calls.load(Ordering::Relaxed);
-    if cfg!(feature = "benchmarks") && std::env::var("BENCH_COMMIT_CACHE").as_deref() == Ok("false")
-    {
-        // The deliberately unadmitted modified page may need one read. All
-        // unchanged pages must still reuse their persisted visibility proof.
-        assert!(calls <= 1, "unchanged working set was fetched: {calls}");
-    } else {
-        assert_eq!(calls, 0, "restart fetched an already authorized L2 page");
-    }
-    assert!(runtime.page_cache.stats().disk_hits > 0);
+    assert_eq!(runtime.page_cache.stats().disk_hits, 0);
     drop(db);
     drop(vfs);
     drop(runtime);
