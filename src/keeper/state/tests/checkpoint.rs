@@ -54,16 +54,31 @@ fn payload_reclamation_progresses_while_journal_pruning_remains_pending() {
     let first_event = Arc::clone(&old.journal.values().next().unwrap().bytes);
     assert!(Arc::strong_count(&first_event) >= 2);
     for _ in 0..3 {
-        assert!(PersistentStateMachine::gc_pass_on(&state.database, 1, 1).unwrap());
+        assert!(PersistentStateMachine::gc_pass_on(
+            &state.database,
+            &state.retained_memory_bytes,
+            1,
+            1
+        )
+        .unwrap());
         assert!(PersistentStateMachine::journal_gc_pending_on(&state.database).unwrap());
     }
+    let estimate = state.retained_memory_bytes_fast();
+    let (metadata, payload, index) = state.memory_usage();
+    assert!(estimate > metadata + payload + index);
+    assert_eq!(
+        state.retained_memory_bytes_fast(),
+        metadata + payload + index
+    );
     assert!(state.database.memory_bytes().1 < before);
     // Old snapshot still retains the pruned event payload via Arc.
     assert_eq!(Arc::strong_count(&first_event), 2);
     drop(old);
     assert_eq!(Arc::strong_count(&first_event), 1);
     drop(first_event);
-    while PersistentStateMachine::gc_pass_on(&state.database, 1, 1).unwrap() {}
+    while PersistentStateMachine::gc_pass_on(&state.database, &state.retained_memory_bytes, 1, 1)
+        .unwrap()
+    {}
     assert!(!PersistentStateMachine::journal_gc_pending_on(&state.database).unwrap());
     assert_eq!(
         runtime
@@ -142,6 +157,9 @@ fn checkpoint_parts_cross_cuts_restart_and_install_without_changing_page_version
     runtime
         .block_on(target.install_snapshot(&snapshot.meta, snapshot.snapshot))
         .unwrap();
+    let estimate = target.retained_memory_bytes_fast();
+    let (metadata, payload, index) = target.memory_usage();
+    assert_eq!(estimate, metadata + payload + index);
     drop(target);
     let target =
         PersistentStateMachine::open_existing(Arc::new(LocalStore::open(&target_path).unwrap()), 2)
@@ -159,5 +177,9 @@ fn checkpoint_parts_cross_cuts_restart_and_install_without_changing_page_version
                 matches!(runtime.block_on(machine.read_page(&identity,1,0,lsn)).unwrap(),PageLookup::Found {page,source_lsn} if source_lsn==lsn && page==vec![lsn as u8;512])
             );
         }
+        let estimate = machine.retained_memory_bytes_fast();
+        let (metadata, payload, index) = machine.memory_usage();
+        assert!(index > 0);
+        assert_eq!(estimate, metadata + payload + index);
     }
 }

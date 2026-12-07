@@ -75,6 +75,7 @@ impl PersistentStateMachine {
         let mut machine = Self {
             database,
             state: Arc::new(RwLock::new(state)),
+            retained_memory_bytes: Arc::new(AtomicU64::new(0)),
             unarchived_bytes: Arc::new(AtomicU64::new(initial_unarchived)),
             current_snapshot: Arc::new(RwLock::new(snapshot.as_ref().map(|s| s.meta.clone()))),
             snapshot_index: Arc::new(AtomicU64::new(0)),
@@ -101,6 +102,7 @@ impl PersistentStateMachine {
             machine
                 .persist_snapshot(&meta, &mut payload)
                 .map_err(|e| e.to_string())?;
+            machine.memory_usage();
             machine.current_snapshot = Arc::new(RwLock::new(Some(meta)));
         }
         machine.validate_opened_state(&validation_state)?;

@@ -822,7 +822,16 @@ impl PersistentStateMachine {
             let receipt: CommitReceipt = w!(bincode::deserialize(bytes));
             mem.receipts.entry(stream).or_default().insert(lsn, receipt);
         }
-        *self.database.write() = mem;
+        let (metadata, payload) = mem.memory_bytes();
+        let mut store = self.database.write();
+        *store = mem;
+        let pages = self
+            .page_indexes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .memory_bytes();
+        self.retained_memory_bytes
+            .store(metadata + payload as u64 + pages as u64, Ordering::Relaxed);
         Ok(())
     }
 }

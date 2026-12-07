@@ -343,6 +343,23 @@ impl RegionService {
                     )
                     .await;
                 }
+                let limit = self.journal_maintenance.max_region_memory_bytes;
+                if self
+                    .region_state
+                    .retained_memory_bytes_fast()
+                    .saturating_add(required)
+                    > limit
+                {
+                    let (metadata, payload, pages) = self.region_state.memory_usage();
+                    if metadata
+                        .saturating_add(payload)
+                        .saturating_add(pages)
+                        .saturating_add(required)
+                        > limit
+                    {
+                        return Err(RpcError::Rejected("region memory limit exceeded".into()));
+                    }
+                }
             }
             #[cfg(feature = "benchmarks")]
             let admitted_at = crate::support::commit_trace::now();

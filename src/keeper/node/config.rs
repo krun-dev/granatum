@@ -1,6 +1,8 @@
 //! Background maintenance settings and status values.
 use std::time::Duration;
 
+const DEFAULT_MAX_REGION_MEMORY_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
 /// Admission waits retain the original RPC and transaction identity. Keep the
 /// deadline below the transport deadline, so stalled storage fails explicitly.
 #[derive(Debug, Clone)]
@@ -9,6 +11,7 @@ pub(super) struct JournalMaintenanceConfig {
     pub admission_poll: Duration,
     pub recovery_catchup_batches: usize,
     pub backlog_bytes: u64,
+    pub max_region_memory_bytes: u64,
     pub batch_bytes: usize,
     pub recovery_interval: Duration,
     pub recovery_checkpoint_interval: Duration,
@@ -20,6 +23,7 @@ impl Default for JournalMaintenanceConfig {
             admission_wait: Duration::from_secs(20),
             admission_poll: Duration::from_millis(25),
             recovery_catchup_batches: 2,
+            max_region_memory_bytes: DEFAULT_MAX_REGION_MEMORY_BYTES,
             backlog_bytes: crate::formats::journal::MAX_UNARCHIVED_JOURNAL_BYTES,
             batch_bytes: crate::formats::journal::TARGET_SEGMENT_BYTES,
             recovery_interval: Duration::from_millis(250),
@@ -45,6 +49,13 @@ impl JournalMaintenanceConfig {
             "GRANATUM_JOURNAL_BACKLOG_BYTES",
             crate::formats::journal::MAX_UNARCHIVED_JOURNAL_BYTES,
         )?;
+        let max_region_memory_bytes = parse(
+            "GRANATUM_KEEPER_MAX_REGION_MEMORY_BYTES",
+            DEFAULT_MAX_REGION_MEMORY_BYTES,
+        )?;
+        if max_region_memory_bytes < 1024 * 1024 {
+            return Err("GRANATUM_KEEPER_MAX_REGION_MEMORY_BYTES must be at least 1 MiB".into());
+        }
         let batch = parse(
             "GRANATUM_ARCHIVE_BATCH_BYTES",
             crate::formats::journal::TARGET_SEGMENT_BYTES as u64,
@@ -72,6 +83,7 @@ impl JournalMaintenanceConfig {
             admission_poll: Duration::from_millis(poll),
             recovery_catchup_batches: batches as usize,
             backlog_bytes: backlog,
+            max_region_memory_bytes,
             batch_bytes: batch as usize,
             recovery_interval: Duration::from_millis(interval),
             recovery_checkpoint_interval: Duration::from_millis(checkpoint),
@@ -176,6 +188,7 @@ mod tests {
             ("GRANATUM_JOURNAL_BACKLOG_BYTES", 129 * 1024 * 1024),
             ("GRANATUM_JOURNAL_BACKLOG_BYTES", 32 * 1024 * 1024),
             ("GRANATUM_ARCHIVE_BATCH_BYTES", 0),
+            ("GRANATUM_KEEPER_MAX_REGION_MEMORY_BYTES", 1024 * 1024 - 1),
             ("GRANATUM_RECOVERY_INTERVAL_MS", 0),
             ("GRANATUM_RECOVERY_CHECKPOINT_INTERVAL_MS", 0),
             ("GRANATUM_RECOVERY_QUEUE_BYTES", 257 * 1024 * 1024),
@@ -200,5 +213,12 @@ mod tests {
         .unwrap();
         assert_eq!(config.backlog_bytes, 32 * 1024 * 1024);
         assert_eq!(config.batch_bytes, 8 * 1024 * 1024);
+        assert_eq!(config.max_region_memory_bytes, 2 * 1024 * 1024 * 1024);
+        assert_eq!(
+            parse("GRANATUM_KEEPER_MAX_REGION_MEMORY_BYTES", 1024 * 1024)
+                .unwrap()
+                .max_region_memory_bytes,
+            1024 * 1024
+        );
     }
 }

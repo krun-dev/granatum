@@ -26,7 +26,11 @@ pub(super) struct SnapshotAnchor {
 }
 
 impl PersistentStateMachine {
-    pub(super) fn prune_anchors_on(database: &LocalStore, limit: usize) -> Result<bool, String> {
+    pub(super) fn prune_anchors_on(
+        database: &LocalStore,
+        retained: &AtomicU64,
+        limit: usize,
+    ) -> Result<bool, String> {
         let mut store = database.write();
         // Until local Journal pruning completes, readers can still select
         // an archived record from the local index in the same read snapshot.
@@ -49,13 +53,20 @@ impl PersistentStateMachine {
         if remove.is_empty() {
             return Ok(false);
         }
+        let mut released = 0;
         for k in remove {
-            store.anchors.remove(&k);
+            let anchor = store.anchors.remove(&k).expect("selected anchor");
+            released += crate::keeper::files::ANCHOR_ROW_BYTES + anchor.decoded_bytes();
+            if Arc::strong_count(&anchor.event) == 1 {
+                released += anchor.event.capacity();
+            }
         }
+        retained.fetch_sub(released as u64, Ordering::Relaxed);
         Ok(true)
     }
 
     pub(super) fn anchor_decoded_on(
+        &self,
         store: &MemStore,
         source_seq: u64,
         page: u32,
@@ -65,7 +76,7 @@ impl PersistentStateMachine {
         if anchor.stream != stream {
             return Err("page delta base belongs to another stream".into());
         }
-        anchor.decoded_image()
+        anchor.decoded_image(&self.retained_memory_bytes)
     }
 
     pub(super) fn archive_anchors_on(
@@ -143,15 +154,14 @@ impl PersistentStateMachine {
                         .map_err(RpcError::Protocol)?,
                 )
             } else {
-                Self::anchor_decoded_on(store, block.base_seq, frame.page_no, stream).map_err(
-                    |e| {
+                self.anchor_decoded_on(store, block.base_seq, frame.page_no, stream)
+                    .map_err(|e| {
                         if e == BASE_EXPIRED {
                             RpcError::Rejected(e)
                         } else {
                             RpcError::Protocol(e)
                         }
-                    },
-                )?
+                    })?
             };
             images.push((k, image));
         }

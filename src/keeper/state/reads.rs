@@ -49,13 +49,26 @@ impl crate::storage::reader::ExtentCursor for ArchiveExtentCursor {
 }
 
 impl PersistentStateMachine {
+    pub fn retained_memory_bytes_fast(&self) -> u64 {
+        self.retained_memory_bytes.load(Ordering::Relaxed)
+    }
+
     pub fn memory_usage(&self) -> (u64, u64, u64) {
-        let (metadata, payload) = self.database.memory_bytes();
+        // Readers can populate decoded anchors. Exclude them as well as apply/GC
+        // while replacing the estimate, so the census cannot erase a newer delta.
+        let store = self.database.write();
+        let (metadata, payload) = store.memory_bytes();
         let pages = self
             .page_indexes
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .memory_bytes();
+        self.retained_memory_bytes.store(
+            metadata
+                .saturating_add(payload as u64)
+                .saturating_add(pages as u64),
+            Ordering::Relaxed,
+        );
         (metadata, payload as u64, pages as u64)
     }
 
@@ -258,7 +271,7 @@ impl PersistentStateMachine {
                                         None
                                     } else {
                                         Some(
-                                            Self::anchor_decoded_on(
+                                            self.anchor_decoded_on(
                                                 &store,
                                                 block.base_seq,
                                                 page_no,

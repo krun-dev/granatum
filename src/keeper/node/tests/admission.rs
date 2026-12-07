@@ -1,5 +1,98 @@
 use super::*;
 
+#[tokio::test]
+async fn region_memory_ceiling_rejects_before_raft_and_recovers_after_gc() {
+    let root = test_root();
+    let id = identity();
+    let (meta_path, _) = prepare_keeper_paths(&root, id.storage_shard_id).unwrap();
+    let log = FileLogStore::open(meta_path).unwrap();
+    let meta = PersistentStateMachine::create(log.database(), NODE_ID, GroupState::meta()).unwrap();
+    let node = EmbeddedNode {
+        root: &root,
+        cluster_id: "keeper-node-test",
+        endpoint: "tcp://127.0.0.1:1",
+    };
+    let mut region = open_region(node, &id, false, None, meta).await.unwrap();
+    region
+        .dispatch(RpcRequest::InitializeBase {
+            identity: id.clone(),
+        })
+        .await
+        .unwrap();
+    for lsn in 0..16 {
+        region
+            .commit_through_gateway(commit_request(&id, lsn, 1, lsn as u32 + 1))
+            .await
+            .unwrap();
+    }
+
+    let request = commit_request(&id, 16, 1, 17);
+    let required = request.command.len() as u64 + 1024;
+    let fast = region.region_state.retained_memory_bytes_fast();
+    let (metadata, payload, pages) = region.region_state.memory_usage();
+    assert_eq!(fast, metadata + payload + pages);
+    let limit = fast + required - 1;
+    Arc::get_mut(&mut region)
+        .unwrap()
+        .journal_maintenance
+        .max_region_memory_bytes = limit;
+    let writes = region.client_writes.load(Ordering::Relaxed);
+    assert_eq!(
+        region
+            .commit_through_gateway(request.clone())
+            .await
+            .unwrap_err(),
+        RpcError::Rejected("region memory limit exceeded".into())
+    );
+    assert_eq!(region.client_writes.load(Ordering::Relaxed), writes);
+
+    let batch = region.region_state.journal_batch().await.unwrap();
+    let (_, prepared) = crate::formats::journal::prepare_archive_with_anchors(
+        &indexed_namespace(&id),
+        &batch.state,
+        &batch.events,
+        &batch.anchors,
+    )
+    .unwrap();
+    let commit_bytes = prepared.commit.encode().unwrap();
+    let decision_digest = crate::model::objects::digest(&commit_bytes);
+    region.region_state.stage_archive(prepared);
+    assert!(matches!(
+        region
+            .write_region(RaftAppRequest::DecideArchive { commit_bytes })
+            .await
+            .unwrap(),
+        RaftAppResponse::ArchiveDecision(Ok(_))
+    ));
+    assert!(matches!(
+        region
+            .write_region(RaftAppRequest::ConfirmArchiveCommit { decision_digest })
+            .await
+            .unwrap(),
+        RaftAppResponse::ArchiveConfirmed(Ok(_))
+    ));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while region.region_state.journal_local_bytes().unwrap() != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(region.region_state.retained_memory_bytes_fast() + required <= limit);
+    let RpcResponse::CommitReceipt(receipt) = region
+        .commit_through_gateway(request.clone())
+        .await
+        .unwrap()
+    else {
+        panic!("expected a committed retry");
+    };
+    receipt.validate_for(&request).unwrap();
+    region.region_raft.shutdown().await.unwrap();
+    drop(region);
+    drop(log);
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn archive_pressure_waits_without_proposing_then_commits_the_original_request() {
     let root = test_root();
