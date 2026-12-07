@@ -89,13 +89,19 @@ impl AnchorValue {
         &self.event[self.offset..self.offset + self.len]
     }
 
-    /// Decode and cache the full 4 KiB base image lazily on first delta validation.
-    pub fn decoded_image(&self) -> Result<Arc<[u8]>, String> {
+    pub(crate) fn decoded_bytes(&self) -> usize {
+        self.decoded.get().map_or(0, |image| image.len())
+    }
+
+    /// Decode and cache the full base image on first use.
+    pub fn decoded_image(&self, retained: &AtomicU64) -> Result<Arc<[u8]>, String> {
         if let Some(image) = self.decoded.get() {
             return Ok(Arc::clone(image));
         }
         let image: Arc<[u8]> = Arc::from(PageBlock::parse(self.as_slice())?.decode_image()?);
-        let _ = self.decoded.set(Arc::clone(&image));
+        if self.decoded.set(Arc::clone(&image)).is_ok() {
+            retained.fetch_add(image.len() as u64, Ordering::Relaxed);
+        }
         Ok(image)
     }
 }
@@ -113,6 +119,10 @@ impl BaseEntry {
             installed,
             manifest,
         })
+    }
+
+    pub(crate) fn memory_bytes(&self) -> usize {
+        self.installed.bytes.capacity() + 256
     }
 }
 
@@ -136,7 +146,22 @@ pub(crate) struct MemStore {
     pub gc_receipts_through: BTreeMap<StreamKeyV1, u64>,
 }
 
+// Keep incremental admission accounting in the same units as the full census.
+pub(crate) const RECEIPT_BYTES: usize = 128;
+pub(crate) const RECORD_BYTES: usize = 64;
+pub(crate) const EXTENT_BYTES: usize = 512;
+pub(crate) const JOURNAL_ROW_BYTES: usize = 96;
+pub(crate) const ANCHOR_ROW_BYTES: usize = 96;
+
 impl MemStore {
+    pub(crate) fn flat_metadata_bytes(&self) -> usize {
+        self.heads.len() * 256
+            + self.receipt_floors.len() * 64
+            + self.journal.len() * JOURNAL_ROW_BYTES
+            + self.anchors.len() * ANCHOR_ROW_BYTES
+            + self.compaction_plans.len() * 256
+    }
+
     pub fn clear(&mut self) {
         self.heads.clear();
         self.receipt_floors.clear();
@@ -176,9 +201,7 @@ impl MemStore {
         }
         for anchor in self.anchors.values() {
             track(&anchor.event);
-            if let Some(decoded) = anchor.decoded.get() {
-                decoded_bytes = decoded_bytes.saturating_add(decoded.len());
-            }
+            decoded_bytes = decoded_bytes.saturating_add(anchor.decoded_bytes());
         }
         payload_bytes = payload_bytes.saturating_add(decoded_bytes);
         let receipt_count: usize = self.receipts.values().map(BTreeMap::len).sum();
@@ -188,21 +211,17 @@ impl MemStore {
             .page_bases
             .values()
             .flat_map(|m| m.values())
-            .map(|b| b.installed.bytes.capacity() + 256)
+            .map(|b| b.memory_bytes())
             .sum();
         let client_bytes: usize = self
             .client_receipts
             .iter()
             .map(|(k, v)| k.capacity() + v.capacity() + 64)
             .sum();
-        let metadata_bytes = (self.heads.len() * 256
-            + self.receipt_floors.len() * 64
-            + receipt_count * 128
-            + self.journal.len() * 96
-            + record_count * 64
-            + self.anchors.len() * 96
-            + extent_count * 512
-            + self.compaction_plans.len() * 256
+        let metadata_bytes = (self.flat_metadata_bytes()
+            + receipt_count * RECEIPT_BYTES
+            + record_count * RECORD_BYTES
+            + extent_count * EXTENT_BYTES
             + base_bytes
             + client_bytes) as u64;
         (metadata_bytes, payload_bytes)

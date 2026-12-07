@@ -899,6 +899,7 @@ fn dropping_last_state_machine_joins_gc_before_immediate_reopen() {
         }
         store.gc_receipts_through.insert(stream, 4096);
     }
+    state.memory_usage(); // Account the directly seeded receipts before starting GC.
     state.schedule_gc();
     drop(state);
 
@@ -1298,7 +1299,13 @@ fn confirmed_journal_pruning_preserves_live_tail_and_replays_an_older_snapshot()
     );
     let before = state.journal_local_bytes().unwrap();
     assert!(before > pending.events[0].len() as u64);
-    assert!(PersistentStateMachine::prune_journal_batch_on(&state.database, 1, 1).unwrap());
+    assert!(PersistentStateMachine::prune_journal_batch_on(
+        &state.database,
+        &state.retained_memory_bytes,
+        1,
+        1
+    )
+    .unwrap());
     let partial = state.journal_local_bytes().unwrap();
     assert!(partial < before && partial > pending.events[0].len() as u64);
     // Snapshot omits the adopted prefix even while its physical deletion is incomplete.
@@ -1456,10 +1463,13 @@ fn journal_gc_rechecks_its_cut_after_snapshot_installation() {
     runtime
         .block_on(state.install_snapshot(&old.meta, old.snapshot))
         .unwrap();
-    assert!(
-        PersistentStateMachine::prune_journal_batch_on(&state.database, 256, 4 * 1024 * 1024)
-            .unwrap()
-    );
+    assert!(PersistentStateMachine::prune_journal_batch_on(
+        &state.database,
+        &state.retained_memory_bytes,
+        256,
+        4 * 1024 * 1024
+    )
+    .unwrap());
     assert_eq!(
         runtime
             .block_on(state.storage_stats(&identity))

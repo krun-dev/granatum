@@ -42,6 +42,54 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     #[test]
+    fn pending_limits_reject_and_recover_after_flush() {
+        let mut bytes = Vec::new();
+        let entry = Entry {
+            log_id: LogId::new(CommittedLeaderId::new(1, 1), 1),
+            payload: EntryPayload::Normal(vec![1; 16].into()),
+        };
+        encode_shared_frame(&mut bytes, 41, &Mutation::Entry(entry)).unwrap();
+        // Isolate each bound. A single oversized entry can lead an empty queue.
+        for (count, budget) in [
+            (1, usize::MAX),
+            (2, 2 * bytes.len() - 1),
+            (2, bytes.len() - 1),
+        ] {
+            let dir = std::env::temp_dir()
+                .join(format!("granatum-wal-limit-{}-{count}", std::process::id()));
+            let wal = SharedWal::open_with_limits(dir.clone(), count, budget).unwrap();
+            let first = Arc::new(Waiter {
+                bytes: bytes.clone(),
+                baseline_update: None,
+                #[cfg(feature = "benchmarks")]
+                trace: None,
+                result: Mutex::default(),
+                ready: Condvar::new(),
+            });
+            // Pause the elected leader before it takes its first wave.
+            assert!(wal.enqueue(&first).unwrap());
+            let commit = || {
+                wal.commit_batch(
+                    bytes.clone(),
+                    None,
+                    #[cfg(feature = "benchmarks")]
+                    None,
+                )
+            };
+            assert_eq!(
+                wal.enqueue(&first).unwrap_err(),
+                "shared Raft WAL pending queue limit exceeded"
+            );
+            wal.run_leader_loop();
+            assert!(first.result.lock().unwrap().as_ref().unwrap().is_ok());
+            assert_eq!(wal.queue.lock().unwrap().pending_bytes, 0);
+            assert!(commit().is_ok());
+            drop(wal);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
     fn shared_wal_lazy_preallocation_and_recovery() {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         for enabled in [false, true] {
@@ -205,6 +253,7 @@ struct Waiter {
 #[derive(Default)]
 struct QueueState {
     pending: VecDeque<Arc<Waiter>>,
+    pending_bytes: usize,
     flushing: bool,
 }
 
@@ -219,6 +268,8 @@ pub(crate) struct SharedWal {
     dir: PathBuf,
     preallocate: bool,
     queue: Mutex<QueueState>,
+    max_pending_waiters: usize,
+    max_pending_bytes: usize,
     io: Mutex<WalIo>,
     files: RwLock<BTreeMap<u64, Arc<File>>>,
     recovered: Mutex<HashMap<u64, Vec<RecoveredEntry>>>,
@@ -358,6 +409,14 @@ impl SharedWal {
         Ok(Arc::new(Self {
             dir,
             preallocate,
+            max_pending_waiters: crate::keeper::queue_limit(
+                "GRANATUM_SHARED_WAL_MAX_PENDING_WAITERS",
+                4096,
+            ),
+            max_pending_bytes: crate::keeper::queue_limit(
+                "GRANATUM_SHARED_WAL_MAX_PENDING_BYTES",
+                128 * 1024 * 1024,
+            ),
             queue: Mutex::default(),
             io: Mutex::new(WalIo {
                 active,
@@ -370,6 +429,19 @@ impl SharedWal {
             group_baselines: Mutex::new(baselines),
             group_min_segment: Mutex::default(),
         }))
+    }
+
+    #[cfg(test)]
+    fn open_with_limits(
+        dir: PathBuf,
+        max_pending_waiters: usize,
+        max_pending_bytes: usize,
+    ) -> Result<Arc<Self>, String> {
+        let mut wal = Self::open_with_options(dir, false)?;
+        let inner = Arc::get_mut(&mut wal).expect("new WAL has a single owner");
+        inner.max_pending_waiters = max_pending_waiters;
+        inner.max_pending_bytes = max_pending_bytes;
+        Ok(wal)
     }
 
     fn recover_frame(
@@ -464,17 +536,7 @@ impl SharedWal {
             result: Mutex::new(None),
             ready: Condvar::new(),
         });
-        let is_leader = {
-            let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-            q.pending.push_back(Arc::clone(&waiter));
-            if !q.flushing {
-                q.flushing = true;
-                true
-            } else {
-                false
-            }
-        };
-        if is_leader {
+        if self.enqueue(&waiter)? {
             self.run_leader_loop();
         }
         let mut guard = waiter.result.lock().unwrap_or_else(|e| e.into_inner());
@@ -482,6 +544,20 @@ impl SharedWal {
             guard = waiter.ready.wait(guard).unwrap_or_else(|e| e.into_inner());
         }
         guard.take().unwrap()
+    }
+
+    fn enqueue(&self, waiter: &Arc<Waiter>) -> Result<bool, String> {
+        let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        let entry_bytes = waiter.bytes.len();
+        if q.pending.len() >= self.max_pending_waiters
+            || (!q.pending.is_empty()
+                && q.pending_bytes.saturating_add(entry_bytes) > self.max_pending_bytes)
+        {
+            return Err("shared Raft WAL pending queue limit exceeded".into());
+        }
+        q.pending_bytes += entry_bytes;
+        q.pending.push_back(Arc::clone(waiter));
+        Ok(!std::mem::replace(&mut q.flushing, true))
     }
 
     fn run_leader_loop(&self) {
@@ -502,6 +578,7 @@ impl SharedWal {
                     wave_bytes += w.bytes.len();
                     wave.push(w);
                 }
+                q.pending_bytes -= wave_bytes;
                 wave
             };
             let outcome = self.flush_wave(&wave);

@@ -1,5 +1,6 @@
 //! Atomic command application and in-memory state publication.
 use super::*;
+use crate::keeper::files::{EXTENT_BYTES, RECEIPT_BYTES, RECORD_BYTES};
 
 impl PersistentStateMachine {
     pub(super) fn persist_state_and_changes(
@@ -85,28 +86,42 @@ impl PersistentStateMachine {
             None
         };
 
+        // Account only changed rows. Journal blobs shared by records and anchors
+        // are charged once, at their allocated capacity.
+        let flat_before = store.flat_metadata_bytes();
+        let mut added = 0usize;
+        let mut removed = 0usize;
         if !changes.client_receipts.is_empty() {
             for (key, value) in &changes.client_receipts {
                 if let Some(value) = value {
-                    store.client_receipts.insert(key.clone(), value.clone());
-                } else {
-                    store.client_receipts.remove(key);
+                    added += value.len();
+                    if let Some(old) = store.client_receipts.insert(key.clone(), value.clone()) {
+                        removed += old.capacity();
+                    } else {
+                        added += key.len() + 64;
+                    }
+                } else if let Some((key, old)) = store.client_receipts.remove_entry(key) {
+                    removed += key.capacity() + old.capacity() + 64;
                 }
             }
         }
         if !changes.events.is_empty() {
             for (&seq, event) in &changes.events {
+                added += event.bytes.capacity();
                 if let Some((stream, lsn, offset)) = &event.record {
                     let slice = w!(RecordSlice::new(
                         Arc::clone(&event.bytes),
                         *offset,
                         event.bytes.len() - *offset,
                     ));
-                    store
+                    let old = store
                         .records
                         .entry(stream.clone())
                         .or_default()
                         .insert(*lsn, slice);
+                    if old.is_none() {
+                        added += RECORD_BYTES;
+                    }
                 }
                 store.journal.insert(
                     seq,
@@ -134,20 +149,27 @@ impl PersistentStateMachine {
         }
         if !changes.archive_extents.is_empty() {
             for (stream, extent) in &changes.archive_extents {
-                store
+                let old = store
                     .archive_extents
                     .entry(stream.clone())
                     .or_default()
                     .insert(extent.first_lsn, Arc::new(extent.clone()));
+                if old.is_none() {
+                    added += EXTENT_BYTES;
+                }
             }
         }
         if !changes.page_bases.is_empty() {
             for (stream, lsn, base) in &changes.page_bases {
-                store
+                added += base.memory_bytes();
+                let old = store
                     .page_bases
                     .entry(stream.clone())
                     .or_default()
                     .insert(*lsn, Arc::clone(base));
+                if let Some(old) = old {
+                    removed += old.memory_bytes();
+                }
             }
         }
         if !changes.compaction_plans.is_empty() {
@@ -166,11 +188,14 @@ impl PersistentStateMachine {
         }
         if !changes.commits.is_empty() {
             for ((stream, lsn), effect) in &changes.commits {
-                store
+                let old = store
                     .receipts
                     .entry(stream.clone())
                     .or_default()
                     .insert(*lsn, effect.clone());
+                if old.is_none() {
+                    added += RECEIPT_BYTES;
+                }
             }
         }
         if !changes.receipt_floors.is_empty() {
@@ -182,6 +207,7 @@ impl PersistentStateMachine {
                     while let Some(first) = map.first_key_value().map(|(&k, _)| k) {
                         if first <= floor {
                             map.pop_first();
+                            removed += RECEIPT_BYTES;
                         } else {
                             break;
                         }
@@ -214,6 +240,13 @@ impl PersistentStateMachine {
             store.archive_projection = Some(Arc::clone(projection));
         }
 
+        // All other mutations of the estimate also hold a MemStore guard.
+        // The exclusive writer can publish the delta without an atomic RMW.
+        let retained = self.retained_memory_bytes_fast()
+            + (added + store.flat_metadata_bytes()) as u64
+            - (removed + flat_before) as u64;
+        self.retained_memory_bytes
+            .store(retained, Ordering::Relaxed);
         #[cfg(feature = "benchmarks")]
         let commit_at = crate::support::commit_trace::now();
         drop(store);

@@ -29,18 +29,43 @@ struct Waiter {
 #[derive(Default)]
 struct GatewayState {
     queue: VecDeque<Waiter>,
+    queued_bytes: usize,
     flushing: bool,
 }
 
-#[derive(Default)]
+fn request_payload_bytes(request: &AppendCommitRequest) -> usize {
+    // The wire request keeps the entire WAL command in a single encoded buffer.
+    request.command.len() + 256
+}
+
 pub struct CommitGateway {
     state: Mutex<GatewayState>,
     batch_ready: Notify,
+    max_queued_requests: usize,
+    max_queued_bytes: usize,
+}
+
+impl Default for CommitGateway {
+    fn default() -> Self {
+        Self::with_limits(
+            crate::keeper::queue_limit("GRANATUM_GATEWAY_MAX_QUEUED_REQUESTS", 1024),
+            crate::keeper::queue_limit("GRANATUM_GATEWAY_MAX_QUEUED_BYTES", 128 * 1024 * 1024),
+        )
+    }
 }
 
 impl CommitGateway {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_limits(max_queued_requests: usize, max_queued_bytes: usize) -> Self {
+        Self {
+            state: Mutex::default(),
+            batch_ready: Notify::new(),
+            max_queued_requests,
+            max_queued_bytes,
+        }
     }
 
     pub async fn submit(
@@ -51,9 +76,19 @@ impl CommitGateway {
     ) -> CommitResult {
         #[cfg(feature = "benchmarks")]
         let enqueued_at = crate::support::commit_trace::now();
+        let req_bytes = request_payload_bytes(&request);
         let (tx, rx) = oneshot::channel();
         let (launch, batch_ready) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.queue.len() >= self.max_queued_requests
+                || (!state.queue.is_empty()
+                    && state.queued_bytes.saturating_add(req_bytes) > self.max_queued_bytes)
+            {
+                return Err(RpcError::Rejected(
+                    "commit gateway queue limit exceeded".into(),
+                ));
+            }
+            state.queued_bytes += req_bytes;
             state.queue.push_back(Waiter {
                 stream,
                 request,
@@ -99,7 +134,22 @@ impl CommitGateway {
                                 .take(take)
                                 .all(|w| !active_streams.contains(&w.stream)))
                     {
-                        state.queue.drain(..take).collect::<Vec<_>>()
+                        let GatewayState {
+                            queue,
+                            queued_bytes,
+                            ..
+                        } = &mut *state;
+                        if take == queue.len() {
+                            *queued_bytes = 0;
+                            queue.drain(..take).collect::<Vec<_>>()
+                        } else {
+                            queue
+                                .drain(..take)
+                                .inspect(|w| {
+                                    *queued_bytes -= request_payload_bytes(&w.request);
+                                })
+                                .collect()
+                        }
                     } else {
                         Vec::new()
                     }
@@ -181,6 +231,43 @@ mod tests {
     use std::time::Duration;
     use tokio::sync::mpsc;
 
+    fn request(stream: usize, id: u8) -> (StreamKeyV1, AppendCommitRequest) {
+        let stream = StreamKeyV1 {
+            tenant_id: "t".into(),
+            db_id: stream.to_string(),
+            timeline_id: "main".into(),
+        };
+        let request = AppendCommitRequest {
+            region_id: 1,
+            placement_epoch: 1,
+            writer_epoch: 1,
+            previous_lsn: 0,
+            commit_lsn: 1,
+            request_id: [id; 16],
+            request_digest: [id; 32],
+            command_digest: [id; 32],
+            command: Vec::new(),
+        };
+        (stream, request)
+    }
+
+    fn receipts(requests: Vec<AppendCommitRequest>) -> Vec<CommitResult> {
+        requests
+            .into_iter()
+            .map(|request| {
+                Ok(CommitReceipt {
+                    region_seq: 1,
+                    region_id: request.region_id,
+                    commit_lsn: request.commit_lsn,
+                    request_id: request.request_id,
+                    request_digest: request.request_digest,
+                    leader_id: 1,
+                    term: 1,
+                })
+            })
+            .collect()
+    }
+
     fn submit(
         gateway: &Arc<CommitGateway>,
         flush: &FlushFn,
@@ -190,24 +277,38 @@ mod tests {
         let gateway = gateway.clone();
         let flush = flush.clone();
         tokio::spawn(async move {
-            let stream = StreamKeyV1 {
-                tenant_id: "t".into(),
-                db_id: stream.to_string(),
-                timeline_id: "main".into(),
-            };
-            let request = AppendCommitRequest {
-                region_id: 1,
-                placement_epoch: 1,
-                writer_epoch: 1,
-                previous_lsn: 0,
-                commit_lsn: 1,
-                request_id: [id; 16],
-                request_digest: [id; 32],
-                command_digest: [id; 32],
-                command: Vec::new(),
-            };
+            let (stream, request) = request(stream, id);
             gateway.submit(stream, request, flush).await
         })
+    }
+
+    #[tokio::test]
+    async fn queue_limits_reject_and_recover_after_drain() {
+        let flush: FlushFn = Arc::new(|requests| Box::pin(async move { receipts(requests) }));
+        let payload = 17;
+        for (count, budget) in [(2, usize::MAX), (3, 2 * (256 + payload))] {
+            let gateway = Arc::new(CommitGateway::with_limits(count, budget));
+            let submit = || {
+                let (stream, mut req) = request(0, 1);
+                req.command.resize(payload, 1);
+                gateway.submit(stream, req, flush.clone())
+            };
+            for _ in 0..2 {
+                let first = submit();
+                let second = submit();
+                tokio::pin!(first, second);
+                assert!(futures_util::poll!(&mut first).is_pending());
+                assert!(futures_util::poll!(&mut second).is_pending());
+                assert_eq!(
+                    submit().await.unwrap_err(),
+                    RpcError::Rejected("commit gateway queue limit exceeded".into())
+                );
+                for reply in [first.await, second.await] {
+                    assert_eq!(reply.unwrap().request_id, [1; 16]);
+                }
+                assert_eq!(gateway.state.lock().unwrap().queued_bytes, 0);
+            }
+        }
     }
 
     #[tokio::test]
@@ -219,20 +320,7 @@ mod tests {
             events.send(applied).unwrap();
             Box::pin(async move {
                 wait.await.unwrap();
-                requests
-                    .into_iter()
-                    .map(|request| {
-                        Ok(CommitReceipt {
-                            region_seq: 1,
-                            region_id: request.region_id,
-                            commit_lsn: request.commit_lsn,
-                            request_id: request.request_id,
-                            request_digest: request.request_digest,
-                            leader_id: 1,
-                            term: 1,
-                        })
-                    })
-                    .collect()
+                receipts(requests)
             })
         });
         let first = submit(&gateway, &flush, 0, 1);

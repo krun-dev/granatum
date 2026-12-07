@@ -59,6 +59,7 @@ impl PersistentStateMachine {
         if used <= MAX_BYTES {
             let mut cache = self.page_indexes.lock().unwrap_or_else(|e| e.into_inner());
             if !cache.entries.contains_key(&key) {
+                let previous = cache.used;
                 while cache.used + used > MAX_BYTES || cache.entries.len() >= MAX_ENTRIES {
                     let Some(oldest) = cache
                         .entries
@@ -75,6 +76,13 @@ impl PersistentStateMachine {
                 let clock = cache.clock;
                 cache.used += used;
                 cache.entries.insert(key, (index.clone(), clock));
+                if cache.used >= previous {
+                    self.retained_memory_bytes
+                        .fetch_add((cache.used - previous) as u64, Ordering::Relaxed);
+                } else {
+                    self.retained_memory_bytes
+                        .fetch_sub((previous - cache.used) as u64, Ordering::Relaxed);
+                }
             }
         }
         Ok(index)

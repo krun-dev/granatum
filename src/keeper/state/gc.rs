@@ -1,5 +1,6 @@
 //! Restartable bounded local garbage collection over MemStore.
 use super::*;
+use crate::keeper::files::{EXTENT_BYTES, JOURNAL_ROW_BYTES, RECEIPT_BYTES, RECORD_BYTES};
 impl PersistentStateMachine {
     pub fn resume_journal_pruning(&self) -> Result<(), String> {
         if self.database.read().journal_gc_through.is_some() {
@@ -21,6 +22,7 @@ impl PersistentStateMachine {
     /// Reclaim confirmed Journal events and their derived record entries atomically.
     pub(super) fn prune_journal_batch_on(
         database: &LocalStore,
+        retained: &AtomicU64,
         max_rows: usize,
         max_bytes: usize,
     ) -> Result<bool, StorageError<RaftTypeConfig>> {
@@ -68,16 +70,25 @@ impl PersistentStateMachine {
                     )
                 })?;
             let mut dropped = Vec::with_capacity(keys.len());
+            let mut released = 0;
             for seq in keys {
                 if let Some(blob) = store.journal.remove(&seq) {
                     if let Some((stream, lsn, _)) = &blob.record {
                         if let Some(records) = store.records.get_mut(stream) {
-                            records.remove(lsn);
+                            if records.remove(lsn).is_some() {
+                                released += RECORD_BYTES;
+                            }
                         }
+                    }
+                    released += JOURNAL_ROW_BYTES;
+                    // Anchors and older views can still hold this allocation.
+                    if Arc::strong_count(&blob.bytes) == 1 {
+                        released += blob.bytes.capacity();
                     }
                     dropped.push(blob);
                 }
             }
+            retained.fetch_sub(released as u64, Ordering::Relaxed);
             store.journal_local_bytes = remaining;
             if exhausted {
                 store.journal_gc_through = None;
@@ -92,6 +103,7 @@ impl PersistentStateMachine {
 
     pub(super) fn gc_pass_on(
         database: &LocalStore,
+        retained: &AtomicU64,
         max_records: usize,
         max_bytes: usize,
     ) -> Result<bool, StorageError<RaftTypeConfig>> {
@@ -106,7 +118,8 @@ impl PersistentStateMachine {
         for _ in 0..8 {
             let mut metadata = false;
             if Self::journal_gc_pending_on(database)? {
-                metadata |= Self::prune_journal_batch_on(database, max_records, max_bytes)?;
+                metadata |=
+                    Self::prune_journal_batch_on(database, retained, max_records, max_bytes)?;
             }
             let next_history = {
                 let store = database.read();
@@ -117,11 +130,17 @@ impl PersistentStateMachine {
                     .map(|(s, &f)| (s.clone(), f))
             };
             if let Some((stream, floor)) = next_history {
-                metadata |=
-                    Self::gc_history_batch_on(database, stream, floor, max_records, max_bytes)?;
+                metadata |= Self::gc_history_batch_on(
+                    database,
+                    retained,
+                    stream,
+                    floor,
+                    max_records,
+                    max_bytes,
+                )?;
             }
-            metadata |= Self::gc_receipts_batch_on(database, max_records)?;
-            metadata |= Self::prune_anchors_on(database, max_records)
+            metadata |= Self::gc_receipts_batch_on(database, retained, max_records)?;
+            metadata |= Self::prune_anchors_on(database, retained, max_records)
                 .map_err(|e| storage_error(ErrorSubject::StateMachine, ErrorVerb::Delete, e))?;
             if !metadata {
                 break;
@@ -134,6 +153,7 @@ impl PersistentStateMachine {
 
     fn gc_receipts_batch_on(
         database: &LocalStore,
+        retained: &AtomicU64,
         max_records: usize,
     ) -> Result<bool, StorageError<RaftTypeConfig>> {
         let mut store = database.write();
@@ -159,6 +179,7 @@ impl PersistentStateMachine {
                 map.pop_first();
                 removed += 1;
             }
+            retained.fetch_sub((removed * RECEIPT_BYTES) as u64, Ordering::Relaxed);
         }
         if exhausted {
             store.gc_receipts_through.remove(&stream);
@@ -168,6 +189,7 @@ impl PersistentStateMachine {
 
     fn gc_history_batch_on(
         database: &LocalStore,
+        retained: &AtomicU64,
         stream: StreamKeyV1,
         floor: u64,
         max_rows: usize,
@@ -180,6 +202,7 @@ impl PersistentStateMachine {
         let mut complete = true;
         let mut total_rows = 0usize;
         let mut total_bytes = 0usize;
+        let mut released = 0usize;
         if let Some(bases) = store.page_bases.get_mut(&stream) {
             let mut remove = Vec::new();
             for (&lsn, entry) in bases.range(..floor) {
@@ -195,7 +218,7 @@ impl PersistentStateMachine {
                 remove.push(lsn);
             }
             for lsn in remove {
-                bases.remove(&lsn);
+                released += bases.remove(&lsn).expect("selected base").memory_bytes();
             }
         }
         if complete {
@@ -218,9 +241,11 @@ impl PersistentStateMachine {
                 }
                 for lsn in remove {
                     extents.remove(&lsn);
+                    released += EXTENT_BYTES;
                 }
             }
         }
+        retained.fetch_sub(released as u64, Ordering::Relaxed);
         if complete {
             store.gc_history_through.remove(&stream);
         }
@@ -228,12 +253,13 @@ impl PersistentStateMachine {
     }
 
     pub(super) fn schedule_gc(&self) {
-        self.gc.schedule(self.database.clone());
+        self.gc
+            .schedule(self.database.clone(), self.retained_memory_bytes.clone());
     }
 }
 
 impl GcController {
-    pub(crate) fn schedule(&self, database: Arc<LocalStore>) {
+    fn schedule(&self, database: Arc<LocalStore>, retained: Arc<AtomicU64>) {
         let mut worker_slot = self
             .worker
             .lock()
@@ -260,7 +286,8 @@ impl GcController {
                 if signals.cancelled.load(Ordering::Acquire) {
                     return;
                 }
-                match PersistentStateMachine::gc_pass_on(&database, 256, 4 * 1024 * 1024) {
+                match PersistentStateMachine::gc_pass_on(&database, &retained, 256, 4 * 1024 * 1024)
+                {
                     Ok(true) => {}
                     Ok(false) => {
                         signals.running.store(false, Ordering::Release);
