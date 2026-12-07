@@ -17,7 +17,10 @@ const SHARED_WAL_MAGIC: &[u8; 8] = b"GRSWAL01";
 const SHARED_FRAME_MAGIC: &[u8; 8] = b"GRSWF001";
 pub(super) const SHARED_FRAME_HEADER: usize = 40;
 const SHARED_SEGMENT_HEADER: u64 = 8;
+#[cfg(not(test))]
 const SHARED_SEGMENT_BYTES: u64 = 128 * 1024 * 1024;
+#[cfg(test)]
+const SHARED_SEGMENT_BYTES: u64 = 128 * 1024;
 const LAZY_PREALLOCATE_THRESHOLD: u64 = 64 * 1024;
 const BASELINE_GROUP_ID: u64 = u64::MAX;
 const MAX_WAVE_BYTES: usize = 16 * 1024 * 1024;
@@ -87,6 +90,71 @@ mod tests {
             drop(wal);
             std::fs::remove_dir_all(dir).unwrap();
         }
+    }
+
+    #[test]
+    fn unopened_recovered_group_blocks_reclamation() {
+        use crate::keeper::log::durable::DurableLog;
+        let dir = std::env::temp_dir().join(format!("granatum-wal-groups-{}", std::process::id()));
+        let wal = SharedWal::open_with_options(dir.clone(), false).unwrap();
+        let mut first = DurableLog::open_shared(Arc::clone(&wal), 1, false).unwrap();
+        let mut second = DurableLog::open_shared(Arc::clone(&wal), 2, false).unwrap();
+        let make_entry = |index| Entry {
+            log_id: LogId::new(CommittedLeaderId::new(1, 1), index),
+            payload: EntryPayload::Normal(vec![index as u8; 64 * 1024].into()),
+        };
+        second.append_entries(&[make_entry(1)]).unwrap();
+        for i in 1..=5 {
+            first.append_entries(&[make_entry(i)]).unwrap();
+        }
+        drop(first);
+        drop(second);
+        drop(wal);
+        let wal = SharedWal::open_with_options(dir.clone(), false).unwrap();
+        let mut first = DurableLog::open_shared(Arc::clone(&wal), 1, true).unwrap();
+        first.purge(make_entry(5).log_id).unwrap();
+        drop(first);
+        drop(wal);
+        let wal = SharedWal::open_with_options(dir.clone(), false).unwrap();
+        let mut second = DurableLog::open_shared(Arc::clone(&wal), 2, true).unwrap();
+        assert_eq!(second.read(..).unwrap(), vec![make_entry(1)]);
+        drop(second);
+        drop(wal);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn preallocated_torn_tail_is_discarded_before_reappend() {
+        let dir = std::env::temp_dir().join(format!("granatum-wal-torn-{}", std::process::id()));
+        let wal = SharedWal::open_with_options(dir.clone(), true).unwrap();
+        let first = Entry {
+            log_id: LogId::new(CommittedLeaderId::new(1, 1), 1),
+            payload: EntryPayload::Normal(vec![1; 64 * 1024].into()),
+        };
+        let mut frame = Vec::new();
+        encode_shared_frame(&mut frame, 0, &Mutation::Entry(first.clone())).unwrap();
+        wal.commit_batch(
+            frame,
+            None,
+            #[cfg(feature = "benchmarks")]
+            None,
+        )
+        .unwrap();
+        let end = wal.io.lock().unwrap().active_offset;
+        let file = Arc::clone(wal.files.read().unwrap().get(&1).unwrap());
+        assert_eq!(file.metadata().unwrap().len(), SHARED_SEGMENT_BYTES);
+        let mut torn = Vec::new();
+        encode_shared_frame(&mut torn, 0, &Mutation::Entry(first)).unwrap();
+        *torn.last_mut().unwrap() ^= 1;
+        write_all_at(&file, &torn, end).unwrap();
+        drop(file);
+        drop(wal);
+        let wal = SharedWal::open_with_options(dir.clone(), true).unwrap();
+        assert_eq!(wal.take_recovered(0).2.len(), 1);
+        assert_eq!(wal.io.lock().unwrap().active_offset, end);
+        assert_eq!(std::fs::metadata(segment_path(&dir, 1)).unwrap().len(), end);
+        drop(wal);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -266,6 +334,7 @@ struct WalIo {
 
 pub(crate) struct SharedWal {
     dir: PathBuf,
+    owner: File,
     preallocate: bool,
     queue: Mutex<QueueState>,
     max_pending_waiters: usize,
@@ -275,6 +344,12 @@ pub(crate) struct SharedWal {
     recovered: Mutex<HashMap<u64, Vec<RecoveredEntry>>>,
     group_baselines: Mutex<HashMap<u64, GroupBaseline>>,
     group_min_segment: Mutex<HashMap<u64, Option<u64>>>,
+}
+
+impl Drop for SharedWal {
+    fn drop(&mut self) {
+        let _ = self.owner.unlock();
+    }
 }
 
 impl std::fmt::Debug for SharedWal {
@@ -292,8 +367,25 @@ impl SharedWal {
 
     pub(crate) fn open_with_options(dir: PathBuf, preallocate: bool) -> Result<Arc<Self>, String> {
         reject_symlink_components(&dir, "shared Raft WAL directory", true)?;
+        let created = !dir.exists();
         std::fs::create_dir_all(&dir).map_err(|e| format!("create shared Raft WAL dir: {e}"))?;
+        if created {
+            sync_parent(&dir)?;
+        }
         reject_symlink_components(&dir, "shared Raft WAL directory", false)?;
+
+        let lock_path = dir.join("owner.lock");
+        reject_symlink_components(&lock_path, "shared Raft WAL lock", true)?;
+        let owner = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(lock_path)
+            .map_err(|e| format!("open shared Raft WAL lock: {e}"))?;
+        owner
+            .try_lock()
+            .map_err(|e| format!("lock shared Raft WAL: {e}"))?;
 
         let mut ids = Vec::new();
         for entry in std::fs::read_dir(&dir).map_err(|e| e.to_string())? {
@@ -303,6 +395,9 @@ impl SharedWal {
                 .into_string()
                 .map_err(|_| "invalid shared Raft WAL filename")?;
             let Some(stem) = name.strip_suffix(".swal") else {
+                if name.ends_with(".segment") {
+                    return Err("legacy Raft WAL segments are not supported".into());
+                }
                 continue;
             };
             let id = stem
@@ -311,6 +406,12 @@ impl SharedWal {
             ids.push(id);
         }
         ids.sort_unstable();
+        if ids
+            .windows(2)
+            .any(|pair| pair[0].checked_add(1) != Some(pair[1]))
+        {
+            return Err("invalid shared Raft WAL segment sequence".into());
+        }
 
         let mut files = BTreeMap::new();
         let mut recovered: HashMap<u64, Vec<RecoveredEntry>> = HashMap::new();
@@ -406,8 +507,13 @@ impl SharedWal {
             (last_id, active_offset, active_allocated)
         };
 
+        let group_min_segment = recovered
+            .iter()
+            .map(|(&group, records)| (group, records.first().map(|record| record.0)))
+            .collect();
         Ok(Arc::new(Self {
             dir,
+            owner,
             preallocate,
             max_pending_waiters: crate::keeper::queue_limit(
                 "GRANATUM_SHARED_WAL_MAX_PENDING_WAITERS",
@@ -427,7 +533,7 @@ impl SharedWal {
             files: RwLock::new(files),
             recovered: Mutex::new(recovered),
             group_baselines: Mutex::new(baselines),
-            group_min_segment: Mutex::default(),
+            group_min_segment: Mutex::new(group_min_segment),
         }))
     }
 
@@ -748,6 +854,9 @@ impl SharedWal {
         if to_remove.is_empty() {
             return Ok(());
         }
+        let _timer =
+            crate::support::timing::Timer::start(crate::support::timing::Phase::RaftReclaim);
+        crate::support::failpoint::crash("raft-log-before-replace");
         {
             let mut files = self.files.write().unwrap_or_else(|e| e.into_inner());
             for &id in &to_remove {
@@ -765,6 +874,7 @@ impl SharedWal {
         File::open(&self.dir)
             .and_then(|d| d.sync_all())
             .map_err(|e| format!("sync shared Raft WAL directory: {e}"))?;
+        crate::support::failpoint::crash("raft-log-after-replace");
         Ok(())
     }
 }
