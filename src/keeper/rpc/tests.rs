@@ -9,6 +9,9 @@ struct LoopbackHandler {
 impl RpcHandler for LoopbackHandler {
     fn handle(&self, request: RpcRequest) -> Result<RpcResponse, RpcError> {
         match request {
+            RpcRequest::Authenticate { .. } => {
+                Err(RpcError::Rejected("unexpected authentication".into()))
+            }
             RpcRequest::RetainView { .. }
             | RpcRequest::WriterSession { .. }
             | RpcRequest::RenewWriterSessions { .. } => Err(RpcError::Protocol(
@@ -420,4 +423,178 @@ fn borrowed_commit_payload_roundtrips_and_rejects_truncated_envelopes() {
             assert!(decode::<RequestEnvelope>(&trailing).is_err());
         }
     }
+}
+
+#[test]
+fn auth_scope_authorization_matrix() {
+    use crate::keeper::node::{RaftAdminAction, RaftGroup};
+    use auth::{authorize, RpcAuthScope};
+    let mut a = rpc_identity();
+    a.tenant_id = "a".into();
+    let mut b = a.clone();
+    b.tenant_id = "b".into();
+    let data = |identity: WalIdentityV1| -> Vec<RpcRequest> {
+        vec![
+            RpcRequest::AppendCommit {
+                identity: identity.clone(),
+                request: request(),
+            },
+            RpcRequest::GetCommitStatus {
+                identity: identity.clone(),
+                request: request(),
+            },
+            RpcRequest::ReadPages {
+                identity: identity.clone(),
+                retention_token: [0; 32],
+                page_nos: vec![1],
+                base_lsn: 0,
+                at_lsn: 0,
+            },
+            RpcRequest::RegionView {
+                identity: identity.clone(),
+            },
+            RpcRequest::WriterSession {
+                identity: identity.clone(),
+                owner: [0; 32],
+                release: false,
+                expected_epoch: None,
+            },
+            RpcRequest::RetainView {
+                identity: identity.clone(),
+                token: [0; 32],
+                owner: [0; 32],
+                floor: None,
+            },
+            RpcRequest::RotateWalSession {
+                identity: identity.clone(),
+                expected_writer_epoch: 0,
+                expected_head_lsn: 0,
+                expected_head_commit_digest: [0; 32],
+            },
+            RpcRequest::Metrics {
+                identity: identity.clone(),
+            },
+            RpcRequest::InitializeBase {
+                identity: identity.clone(),
+            },
+            RpcRequest::CheckRequest {
+                identity: identity.clone(),
+                token: crate::model::request::RequestToken {
+                    id: [0; 16],
+                    digest: [0; 32],
+                },
+            },
+            RpcRequest::CompleteRequest {
+                identity: identity.clone(),
+                token: crate::model::request::RequestToken {
+                    id: [0; 16],
+                    digest: [0; 32],
+                },
+                error: None,
+            },
+            RpcRequest::ExpireRequests { identity },
+        ]
+    };
+    let tenant = RpcAuthScope::Tenant("a".into());
+    for req in data(a.clone()) {
+        assert!(authorize(&tenant, &req).is_ok());
+        assert!(authorize(&RpcAuthScope::Cluster, &req).is_ok());
+    }
+    for req in data(b.clone()) {
+        assert!(authorize(&tenant, &req).is_err());
+        assert!(authorize(&RpcAuthScope::Cluster, &req).is_ok());
+    }
+    let renewal = |identity| WriterRenewal {
+        identity,
+        owner: [0; 32],
+        epoch: 1,
+    };
+    let requests: Vec<RpcRequest> = vec![
+        RpcRequest::RaftPeer {
+            cluster_id: "c".into(),
+            target: 1,
+            group: RaftGroup::Meta,
+            payload: vec![],
+        },
+        RpcRequest::RaftAdmin {
+            cluster_id: "c".into(),
+            group: RaftGroup::Meta,
+            action: RaftAdminAction::Status,
+        },
+        RpcRequest::Diagnostic {
+            cluster_id: "c".into(),
+            group: RaftGroup::Meta,
+            operation: "stats".into(),
+        },
+        RpcRequest::RenewWriterSessions {
+            region_id: 1,
+            incarnation: 1,
+            sessions: vec![renewal(a.clone()), renewal(b)],
+        },
+    ];
+    for req in requests {
+        assert!(authorize(&tenant, &req).is_err());
+        assert!(authorize(&RpcAuthScope::Cluster, &req).is_ok());
+    }
+    assert!(authorize(
+        &tenant,
+        &RpcRequest::<AppendCommitRequest>::GetClusterMap {
+            cluster_id: "c".into()
+        }
+    )
+    .is_ok());
+    assert!(authorize(
+        &tenant,
+        &RpcRequest::<AppendCommitRequest>::RenewWriterSessions {
+            region_id: 1,
+            incarnation: 1,
+            sessions: vec![renewal(a)]
+        }
+    )
+    .is_ok());
+}
+
+#[test]
+fn authenticated_tcp_reuses_connection_and_enforces_tenant() {
+    use auth::{RpcAuthKeys, RpcAuthScope};
+    let keys = Arc::new(RpcAuthKeys::parse("k:secret").unwrap().unwrap());
+    let map = ClusterMap {
+        format_version: 1,
+        cluster_id: "c".into(),
+        meta_revision: 1,
+        keepers: vec![],
+        regions: vec![],
+    };
+    let server = RpcServer::start_with_auth(
+        Arc::new(LoopbackHandler { cluster_map: map }),
+        Some(keys.clone()),
+    )
+    .unwrap();
+    let mut a = rpc_identity();
+    a.tenant_id = "a".into();
+    let plain = RpcClient {
+        auth_token: None,
+        ..RpcClient::default()
+    };
+    assert!(
+        matches!(plain.call(server.endpoint(), RpcRequest::RegionView { identity: a.clone() }), Err(RpcError::Rejected(ref s)) if s == "RPC authentication required")
+    );
+    let client = RpcClient::default()
+        .with_auth_token(keys.mint(RpcAuthScope::Tenant("a".into()), None).unwrap());
+    for _ in 0..2 {
+        assert!(client
+            .call(
+                server.endpoint(),
+                RpcRequest::RegionView {
+                    identity: a.clone()
+                }
+            )
+            .is_ok());
+    }
+    assert_eq!(client.stats().connects, 1);
+    assert_eq!(client.stats().reused, 1);
+    a.tenant_id = "b".into();
+    assert!(
+        matches!(client.call(server.endpoint(), RpcRequest::RegionView { identity: a }), Err(RpcError::Rejected(ref s)) if s == "RPC authorization denied")
+    );
 }

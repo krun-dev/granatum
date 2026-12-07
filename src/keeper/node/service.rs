@@ -21,6 +21,11 @@ impl KeeperService {
 
     pub(super) async fn dispatch(&self, request: RpcRequest) -> Result<RpcResponse, RpcError> {
         let request = match request {
+            RpcRequest::Authenticate { .. } => {
+                return Err(RpcError::Rejected(
+                    "RPC authentication must be handled by transport".into(),
+                ))
+            }
             RpcRequest::RaftPeer {
                 cluster_id,
                 target,
@@ -54,7 +59,8 @@ impl KeeperService {
             return Ok(RpcResponse::ClusterMap(map));
         }
         let region_id = match &request {
-            RpcRequest::GetClusterMap { .. }
+            RpcRequest::Authenticate { .. }
+            | RpcRequest::GetClusterMap { .. }
             | RpcRequest::RaftPeer { .. }
             | RpcRequest::Diagnostic { .. }
             | RpcRequest::RaftAdmin { .. } => unreachable!(),
@@ -471,6 +477,9 @@ impl RegionService {
 
     pub(super) async fn dispatch(&self, request: RpcRequest) -> Result<RpcResponse, RpcError> {
         match request {
+            RpcRequest::Authenticate { .. } => Err(RpcError::Rejected(
+                "RPC authentication must be handled by transport".into(),
+            )),
             RpcRequest::RetainView {
                 identity,
                 token,

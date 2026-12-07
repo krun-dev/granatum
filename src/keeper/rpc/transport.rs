@@ -113,7 +113,7 @@ pub(super) fn exchange(
     }
     let (mut stream, mut current_timeout) = match cached {
         Some((stream, timeout)) => (stream, timeout),
-        None => (connect(endpoint, client.timeout)?, client.timeout),
+        None => (connect_authenticated(client, endpoint)?, client.timeout),
     };
     let transfer = |stream: &mut TcpStream,
                     current_timeout: &mut Duration|
@@ -136,13 +136,43 @@ pub(super) fn exchange(
         // Mutations retain OutcomeUnknown and use the existing receipt protocol.
         Err(_) if reused && !mutation => {
             client.pool.connects.fetch_add(1, Ordering::Relaxed);
-            let mut stream = connect(endpoint, client.timeout)?;
+            let mut stream = connect_authenticated(client, endpoint)?;
             let mut timeout = client.timeout;
             let bytes = transfer(&mut stream, &mut timeout)?;
             Ok((stream, bytes))
         }
         Err(error) => Err(error),
     }
+}
+
+fn connect_authenticated(client: &RpcClient, endpoint: &str) -> Result<TcpStream, RpcError> {
+    let mut stream = connect(endpoint, client.timeout)?;
+    if let Some(token) = &client.auth_token {
+        let framed = encode_framed(&RequestEnvelope {
+            version: RPC_PROTOCOL_VERSION,
+            request: RpcRequest::<AppendCommitRequest>::Authenticate {
+                token: token.clone(),
+            },
+        })
+        .map_err(RpcError::Protocol)?;
+        stream.write_all(&framed).map_err(|e| {
+            RpcError::Unavailable(format!("write authentication to {endpoint}: {e}"))
+        })?;
+        let bytes = read_frame(&mut stream).map_err(|e| {
+            RpcError::Unavailable(format!("read authentication from {endpoint}: {e}"))
+        })?;
+        let response: ResponseEnvelope = decode(&bytes).map_err(RpcError::Protocol)?;
+        if response.version != RPC_PROTOCOL_VERSION {
+            return Err(RpcError::Protocol(
+                "unsupported authentication response version".into(),
+            ));
+        }
+        match response.response? {
+            RpcResponse::Authenticated => {}
+            _ => return Err(RpcError::Protocol("invalid authentication response".into())),
+        }
+    }
+    Ok(stream)
 }
 
 pub struct RpcServer {
@@ -178,6 +208,23 @@ impl RpcServer {
         Self::bind("127.0.0.1:0", handler)
     }
     pub fn bind(address: &str, handler: Arc<dyn RpcHandler>) -> Result<Self, String> {
+        Self::bind_with_auth(
+            address,
+            handler,
+            auth::RpcAuthKeys::from_env()?.map(Arc::new),
+        )
+    }
+    pub fn start_with_auth(
+        handler: Arc<dyn RpcHandler>,
+        keys: Option<Arc<auth::RpcAuthKeys>>,
+    ) -> Result<Self, String> {
+        Self::bind_with_auth("127.0.0.1:0", handler, keys)
+    }
+    pub fn bind_with_auth(
+        address: &str,
+        handler: Arc<dyn RpcHandler>,
+        keys: Option<Arc<auth::RpcAuthKeys>>,
+    ) -> Result<Self, String> {
         let listener =
             TcpListener::bind(address).map_err(|e| format!("bind Keeper RPC at {address}: {e}"))?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -186,7 +233,7 @@ impl RpcServer {
             .build()
             .map_err(|e| format!("start Keeper RPC runtime: {e}"))?;
         let mut server =
-            Self::from_listener_on_runtime(listener, handler, runtime.handle().clone());
+            Self::from_listener_with_auth(listener, handler, runtime.handle().clone(), keys);
         match &mut server {
             Ok(server) => server.owned_runtime = Some(runtime),
             Err(_) => runtime.shutdown_background(),
@@ -201,6 +248,19 @@ impl RpcServer {
         listener: TcpListener,
         handler: Arc<dyn RpcHandler>,
         handle: tokio::runtime::Handle,
+    ) -> Result<Self, String> {
+        Self::from_listener_with_auth(
+            listener,
+            handler,
+            handle,
+            auth::RpcAuthKeys::from_env()?.map(Arc::new),
+        )
+    }
+    fn from_listener_with_auth(
+        listener: TcpListener,
+        handler: Arc<dyn RpcHandler>,
+        handle: tokio::runtime::Handle,
+        keys: Option<Arc<auth::RpcAuthKeys>>,
     ) -> Result<Self, String> {
         let max_connections = parse_max_connections()?;
         let address = listener.local_addr().map_err(|e| e.to_string())?;
@@ -218,6 +278,7 @@ impl RpcServer {
             handler,
             shutdown_rx,
             max_connections,
+            keys,
         ));
         Ok(Self {
             endpoint: format!("tcp://{address}"),
@@ -253,6 +314,7 @@ async fn async_accept_loop(
     handler: Arc<dyn RpcHandler>,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
     max_connections: usize,
+    keys: Option<Arc<auth::RpcAuthKeys>>,
 ) {
     let permits = Arc::new(tokio::sync::Semaphore::new(max_connections));
     let mut tasks = tokio::task::JoinSet::new();
@@ -279,9 +341,10 @@ async fn async_accept_loop(
                 };
                 let handler = handler.clone();
                 let conn_shutdown = shutdown.clone();
+                let keys = keys.clone();
                 tasks.spawn(async move {
                     let _permit = permit;
-                    handle_connection_async(stream, handler, conn_shutdown).await;
+                    handle_connection_async(stream, handler, conn_shutdown, keys).await;
                 });
             }
         }
@@ -348,7 +411,9 @@ async fn handle_connection_async(
     mut stream: tokio::net::TcpStream,
     handler: Arc<dyn RpcHandler>,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
+    keys: Option<Arc<auth::RpcAuthKeys>>,
 ) {
+    let mut conn_scope = None;
     if stream.set_nodelay(true).is_err() {
         return;
     }
@@ -398,7 +463,38 @@ async fn handle_connection_async(
         };
         #[cfg(feature = "benchmarks")]
         let decoded_at = crate::support::commit_trace::now();
-        let response = handler.clone().handle_async(request).await;
+        let response = match request {
+            RpcRequest::Authenticate { token } => {
+                if let Some(keys) = &keys {
+                    match auth::now_secs().and_then(|now| keys.verify(&token, now)) {
+                        Ok(scope) => {
+                            conn_scope = Some(scope);
+                            Ok(RpcResponse::Authenticated)
+                        }
+                        Err(_) => {
+                            conn_scope = None;
+                            Err(RpcError::Rejected("RPC authentication failed".into()))
+                        }
+                    }
+                } else {
+                    Ok(RpcResponse::Authenticated)
+                }
+            }
+            request => {
+                let authorization = if keys.is_some() {
+                    match &conn_scope {
+                        Some(scope) => auth::authorize(scope, &request),
+                        None => Err(RpcError::Rejected("RPC authentication required".into())),
+                    }
+                } else {
+                    Ok(())
+                };
+                match authorization {
+                    Ok(()) => handler.clone().handle_async(request).await,
+                    Err(error) => Err(error),
+                }
+            }
+        };
         #[cfg(feature = "benchmarks")]
         let handled_at = crate::support::commit_trace::now();
         let written = write_response_async(&mut stream, response).await;
