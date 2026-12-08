@@ -3,6 +3,7 @@ use crate::model::request::{SqlStatement, SqlValue};
 use crate::sqlite::connection::QueryResult;
 use axum::body::Bytes;
 use axum::extract::Path;
+use axum::Extension;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -23,29 +24,64 @@ struct Statement {
 pub(super) async fn query(
     State(service): State<Arc<Service>>,
     Path(path): Path<(String, String)>,
+    Extension(scope): Extension<RpcAuthScope>,
     bytes: Bytes,
 ) -> Response {
-    run(service, path, bytes, false).await
+    run(service, path, scope, bytes, false).await
 }
 
 pub(super) async fn raw(
     State(service): State<Arc<Service>>,
     Path(path): Path<(String, String)>,
+    Extension(scope): Extension<RpcAuthScope>,
     bytes: Bytes,
 ) -> Response {
-    run(service, path, bytes, true).await
+    run(service, path, scope, bytes, true).await
+}
+
+pub(super) type GuardError = (StatusCode, u16, &'static str);
+
+pub(super) fn guard_failure((status, code, message): GuardError) -> Response {
+    failure(status, code, message.into())
+}
+
+pub(super) fn authorize_tenant(scope: &RpcAuthScope, account: &str) -> Result<(), GuardError> {
+    if matches!(scope, RpcAuthScope::Tenant(tenant) if tenant != account) {
+        return Err((StatusCode::FORBIDDEN, 10000, "Tenant authorization denied"));
+    }
+    Ok(())
+}
+
+pub(super) fn tenant_permit<D>(
+    service: &Service<D>,
+    account: &str,
+) -> Result<tokio::sync::OwnedSemaphorePermit, GuardError> {
+    service
+        .tenant_semaphore(account)
+        .try_acquire_owned()
+        .map_err(|_| {
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                7500,
+                "Tenant concurrency limit exceeded",
+            )
+        })
 }
 
 async fn run(
     service: Arc<Service>,
     (account, database): (String, String),
+    scope: RpcAuthScope,
     bytes: Bytes,
     raw: bool,
 ) -> Response {
+    if let Err(error) = authorize_tenant(&scope, &account) {
+        return guard_failure(error);
+    }
     let identity = service.databases.lease.identity();
     let (routed, writer) = if account == identity.tenant_id && database == identity.db_id {
         (None, &service.bootstrap_writer)
-    } else if let Some(route) = service.routes.get(&(account, database)) {
+    } else if let Some(route) = service.routes.get(&(account.clone(), database)) {
         (Some(route.identity.clone()), &route.writer)
     } else {
         return failure(StatusCode::NOT_FOUND, 7404, "Database not found".into());
@@ -53,6 +89,10 @@ async fn run(
     let inputs = match parse(&bytes) {
         Ok(inputs) => inputs,
         Err(error) => return failure(StatusCode::BAD_REQUEST, 7500, error),
+    };
+    let tenant_slot = match tenant_permit(&service, &account) {
+        Ok(slot) => slot,
+        Err(error) => return guard_failure(error),
     };
     // Multi-statement requests already amortize a commit. Let SQLite schedule
     // those transactions so the next batch can prepare while its peer finishes.
@@ -78,6 +118,7 @@ async fn run(
     };
     let result = tokio::task::spawn_blocking(move || {
         let _slot = slot;
+        let _tenant_slot = tenant_slot;
         let lease = match routed {
             Some(identity) => service
                 .databases

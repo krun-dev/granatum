@@ -21,6 +21,7 @@ const MAX_STEPS: usize = 1024;
 pub(super) struct Sessions {
     active: Mutex<HashMap<String, Session>>,
     slots: Arc<Semaphore>,
+    workers: Mutex<Vec<std::thread::JoinHandle<()>>>,
 }
 
 struct Session {
@@ -43,6 +44,14 @@ impl Sessions {
         Self {
             active: Mutex::new(HashMap::new()),
             slots: Arc::new(Semaphore::new(32)),
+            workers: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub(super) fn shutdown(&self) {
+        self.active.lock().unwrap().clear();
+        for worker in self.workers.lock().unwrap().drain(..) {
+            let _ = worker.join();
         }
     }
 
@@ -141,7 +150,7 @@ impl Sessions {
     fn start(&self, lease: RuntimeLease) -> Result<mpsc::Sender<Job>, StreamError> {
         let slot = self.acquire_slot()?;
         let (send, receive) = mpsc::channel::<Job>();
-        std::thread::Builder::new()
+        let worker = std::thread::Builder::new()
             .name("granatum-sql-stream".into())
             .spawn(move || {
                 let _slot = slot;
@@ -170,6 +179,9 @@ impl Sessions {
                     error.to_string(),
                 )
             })?;
+        let mut workers = self.workers.lock().unwrap();
+        workers.retain(|worker| !worker.is_finished());
+        workers.push(worker);
         Ok(send)
     }
 }

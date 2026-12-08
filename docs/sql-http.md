@@ -51,7 +51,7 @@ curl "$GRANATUM_HTTP_URL/client/v4/accounts/$TENANT_ID/d1/database/$DB_ID/query"
 
 ### 在一个 Compute 上承载多个库
 
-设置 `GRANATUM_COMPUTE_ID` 和 `GRANATUM_HTTP_ROUTES_DIR`。Compute 启动时读取该目录下的 JSON 文件，按 account ID 和 database ID 精确匹配分配给自己的路由。请求使用此监听器的同一个 Bearer token，持有该 token 的调用方可访问分配给它的全部库。每个库的目标 Region 须先在 Keeper 注册。修改静态路由后需要重启相关 Compute。
+设置 `GRANATUM_COMPUTE_ID` 和 `GRANATUM_HTTP_ROUTES_DIR`。Compute 启动时读取该目录下的 JSON 文件，按 account ID 和 database ID 精确匹配分配给自己的路由。静态 `GRANATUM_HTTP_TOKEN` 可访问分配给此监听器的全部库。可选的 `GRANATUM_HTTP_AUTH_KEYS` 使用与 Keeper RPC 相同的 `kid:secret,...` 或单个 secret 格式，验证签名 token：Cluster scope 可访问全部库，Tenant scope 只能访问 account ID 相同的 D1 库，且不能访问 Hrana 或受保护的指标接口。`GRANATUM_MAX_D1_JOBS_PER_TENANT` 限制每个 account 的并发请求，默认 64，范围为 1 至 256；超过时返回 HTTP 429。每个库的目标 Region 须先在 Keeper 注册。修改静态路由后需要重启相关 Compute。
 
 ```json
 {"databases":[{"compute":"compute-1","identity":{"tenant_id":"my-account","db_id":"orders","timeline_id":"main","storage_shard_id":1,"shard_incarnation":1,"placement_epoch":1}}]}
