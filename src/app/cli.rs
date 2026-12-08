@@ -307,6 +307,7 @@ fn real_main() -> Result<(), String> {
             }
             let archive = crate::keeper::node::ArchiveConfig::from_env()?;
             archive.validate()?;
+            super::shutdown::install()?;
             let mut host = crate::keeper::node::KeeperHost::start_node(
                 Path::new(&args[2]),
                 args[3].clone(),
@@ -319,9 +320,10 @@ fn real_main() -> Result<(), String> {
                 "{}",
                 json!({"command":"keeper-node","node_id":host.node_id(),"endpoint":host.endpoint()})
             );
-            loop {
-                std::thread::park();
-            }
+            super::shutdown::wait();
+            drop(host);
+            eprintln!("Keeper node shutdown complete");
+            Ok(())
         }
         Some("diagnostic") if args.len() == 6 => {
             let group = serde_json::from_str(&args[4]).map_err(|e| e.to_string())?;

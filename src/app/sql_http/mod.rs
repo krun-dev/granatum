@@ -1,9 +1,12 @@
+#[cfg(test)]
+mod auth_tests;
 mod d1;
 mod hrana;
 mod metrics;
 mod routes;
 
 use super::manager::{RuntimeLease, RuntimeManager};
+use crate::keeper::rpc::auth::{now_secs, RpcAuthKeys, RpcAuthScope};
 use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
@@ -11,9 +14,10 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::json;
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
 use tokio::sync::Semaphore;
@@ -36,6 +40,9 @@ struct Service<D = Databases> {
     waiting_writers: Semaphore,
     ready_slot: Arc<Semaphore>,
     token: String,
+    auth_keys: Option<RpcAuthKeys>,
+    tenant_limit: usize,
+    tenant_jobs: Mutex<HashMap<String, Arc<Semaphore>>>,
     d1_jobs: Arc<Semaphore>,
     http_requests_total: AtomicU64,
     http_errors_total: AtomicU64,
@@ -53,12 +60,24 @@ impl<D> Service<D> {
             waiting_writers: Semaphore::new(MAX_D1_JOBS),
             ready_slot: Arc::new(Semaphore::new(1)),
             token,
+            auth_keys: None,
+            tenant_limit: 64,
+            tenant_jobs: Mutex::new(HashMap::new()),
             d1_jobs: Arc::new(Semaphore::new(MAX_D1_JOBS)),
             http_requests_total: AtomicU64::new(0),
             http_errors_total: AtomicU64::new(0),
             started_at: Instant::now(),
             last_activity_ms: AtomicU64::new(0),
         }
+    }
+
+    fn tenant_semaphore(&self, account: &str) -> Arc<Semaphore> {
+        let mut jobs = self.tenant_jobs.lock().unwrap_or_else(|e| e.into_inner());
+        // Remove idle accounts so arbitrary account names cannot grow this map forever.
+        jobs.retain(|_, semaphore| Arc::strong_count(semaphore) > 1);
+        jobs.entry(account.to_owned())
+            .or_insert_with(|| Arc::new(Semaphore::new(self.tenant_limit)))
+            .clone()
     }
 
     #[inline]
@@ -98,57 +117,90 @@ pub(super) fn serve(
     }
     // Keeper and the Compute lease are initialized on the caller's thread.
     let routes = routes::load(lease.identity())?;
-    let service = Arc::new(Service::new(Databases { manager, lease }, routes, token));
+    let mut service = Service::new(Databases { manager, lease }, routes, token);
+    service.auth_keys = match std::env::var("GRANATUM_HTTP_AUTH_KEYS") {
+        Ok(value) => RpcAuthKeys::parse(&value)?,
+        Err(std::env::VarError::NotPresent) => None,
+        Err(error) => return Err(format!("read HTTP auth keys: {error}")),
+    };
+    service.tenant_limit = match std::env::var("GRANATUM_MAX_D1_JOBS_PER_TENANT") {
+        Ok(value) => value
+            .parse::<usize>()
+            .map_err(|e| format!("invalid tenant concurrency limit: {e}"))?
+            .clamp(1, MAX_D1_JOBS),
+        Err(std::env::VarError::NotPresent) => 64,
+        Err(error) => return Err(format!("read tenant concurrency limit: {error}")),
+    };
+    super::shutdown::install()?;
+    let service = Arc::new(service);
     let metrics_public = std::env::var("GRANATUM_METRICS_PUBLIC").as_deref() == Ok("1");
     let app = router(service.clone(), metrics_public);
 
-    tokio::runtime::Builder::new_multi_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
-        .map_err(|error| error.to_string())?
-        .block_on(async move {
-            let listener = tokio::net::TcpListener::bind(listen)
-                .await
-                .map_err(|e| e.to_string())?;
-            let maintenance = Arc::downgrade(&service);
-            std::thread::Builder::new()
-                .name("granatum-sql-wal".into())
-                .spawn(move || {
-                    let mut bootstrap_db = None;
-                    loop {
-                        std::thread::sleep(Duration::from_millis(250));
-                        let Some(service) = maintenance.upgrade() else {
-                            break;
-                        };
-                        let idle_for = service.idle_duration();
-                        if let Err(error) = service
-                            .databases
-                            .lease
-                            .maintain_wal(&mut bootstrap_db, idle_for)
-                        {
-                            eprintln!("SQL HTTP WAL maintenance: {error}");
-                        }
-                        if !service.routes.is_empty() {
-                            for lease in service.databases.manager.resident_leases() {
-                                if !service.databases.lease.same_instance(&lease) {
-                                    if let Err(error) = lease.maintain_wal(&mut None, idle_for) {
-                                        eprintln!(
-                                            "SQL HTTP WAL maintenance {}: {error}",
-                                            lease.identity().db_id
-                                        );
-                                    }
+        .map_err(|error| error.to_string())?;
+    let result = runtime.block_on(async {
+        let listener = tokio::net::TcpListener::bind(listen)
+            .await
+            .map_err(|e| e.to_string())?;
+        let maintenance = Arc::downgrade(&service);
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+        let worker = std::thread::Builder::new()
+            .name("granatum-sql-wal".into())
+            .spawn(move || {
+                let mut bootstrap_db = None;
+                loop {
+                    if !matches!(
+                        stop_rx.recv_timeout(Duration::from_millis(250)),
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                    ) {
+                        break;
+                    }
+                    let Some(service) = maintenance.upgrade() else {
+                        break;
+                    };
+                    let idle_for = service.idle_duration();
+                    if let Err(error) = service
+                        .databases
+                        .lease
+                        .maintain_wal(&mut bootstrap_db, idle_for)
+                    {
+                        eprintln!("SQL HTTP WAL maintenance: {error}");
+                    }
+                    if !service.routes.is_empty() {
+                        for lease in service.databases.manager.resident_leases() {
+                            if !service.databases.lease.same_instance(&lease) {
+                                if let Err(error) = lease.maintain_wal(&mut None, idle_for) {
+                                    eprintln!(
+                                        "SQL HTTP WAL maintenance {}: {error}",
+                                        lease.identity().db_id
+                                    );
                                 }
                             }
                         }
                     }
-                })
-                .map_err(|e| e.to_string())?;
-            eprintln!(
-                "Granatum SQL HTTP listening on {}",
-                listener.local_addr().map_err(|e| e.to_string())?
-            );
-            axum::serve(listener, app).await.map_err(|e| e.to_string())
-        })
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        eprintln!(
+            "Granatum SQL HTTP listening on {}",
+            listener.local_addr().map_err(|e| e.to_string())?
+        );
+        let result = axum::serve(listener, app)
+            .with_graceful_shutdown(super::shutdown::wait_async())
+            .await
+            .map_err(|e| e.to_string());
+        let _ = stop_tx.send(());
+        worker
+            .join()
+            .map_err(|_| "WAL maintenance thread panicked".to_string())?;
+        result
+    });
+    drop(runtime);
+    service.sessions.shutdown();
+    drop(service);
+    result
 }
 
 fn router(service: Arc<Service>, metrics_public: bool) -> Router {
@@ -195,7 +247,7 @@ fn http_router<D: metrics::Source>(
 
 async fn authenticate<D: metrics::Source, const SQL_ACTIVITY: bool>(
     State(service): State<Arc<Service<D>>>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
     let token = request
@@ -205,7 +257,28 @@ async fn authenticate<D: metrics::Source, const SQL_ACTIVITY: bool>(
             let (scheme, token) = value.to_str().ok()?.split_once(' ')?;
             scheme.eq_ignore_ascii_case("Bearer").then_some(token)
         });
-    if token.is_some_and(|token| bool::from(token.as_bytes().ct_eq(service.token.as_bytes()))) {
+    let scope = token.and_then(|token| {
+        if bool::from(token.as_bytes().ct_eq(service.token.as_bytes())) {
+            Some(RpcAuthScope::Cluster)
+        } else {
+            service
+                .auth_keys
+                .as_ref()?
+                .verify(token, now_secs().ok()?)
+                .ok()
+        }
+    });
+    if let Some(scope) = scope {
+        if matches!(scope, RpcAuthScope::Tenant(_))
+            && !request.uri().path().starts_with("/client/v4/accounts/")
+        {
+            return failure(
+                StatusCode::FORBIDDEN,
+                "FORBIDDEN",
+                "Tenant authorization denied".into(),
+            );
+        }
+        request.extensions_mut().insert(scope);
         service.http_requests_total.fetch_add(1, Ordering::Relaxed);
         if SQL_ACTIVITY {
             service.touch_activity();
