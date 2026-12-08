@@ -9,7 +9,7 @@ struct LoopbackHandler {
 impl RpcHandler for LoopbackHandler {
     fn handle(&self, request: RpcRequest) -> Result<RpcResponse, RpcError> {
         match request {
-            RpcRequest::Authenticate { .. } => {
+            RpcRequest::Hello { .. } | RpcRequest::Authenticate { .. } => {
                 Err(RpcError::Rejected("unexpected authentication".into()))
             }
             RpcRequest::RetainView { .. }
@@ -303,9 +303,11 @@ fn a_lost_mutation_response_is_not_retried_by_the_connection_pool() {
         let worker = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let _ = read_frame(&mut stream).unwrap();
-            let response =
-                encode_response_framed(Err(RpcError::Protocol("seed idle connection".into())))
-                    .unwrap();
+            let response = encode_response_framed(
+                RPC_PROTOCOL_VERSION,
+                Err(RpcError::Protocol("seed idle connection".into())),
+            )
+            .unwrap();
             stream.write_all(&response).unwrap();
             let request: RequestEnvelope = decode(&read_frame(&mut stream).unwrap()).unwrap();
             assert!(request.request.may_have_mutated_remote_state());
@@ -597,4 +599,61 @@ fn authenticated_tcp_reuses_connection_and_enforces_tenant() {
     assert!(
         matches!(client.call(server.endpoint(), RpcRequest::RegionView { identity: a }), Err(RpcError::Rejected(ref s)) if s == "RPC authorization denied")
     );
+}
+
+#[test]
+fn version_negotiation_matrix() {
+    for (client_min, client_max, server_min, server_max, expected) in [
+        (1, 1, 1, 1, 1),
+        (1, 1, 1, 2, 1),
+        (1, 2, 1, 1, 1),
+        (1, 2, 1, 2, 2),
+    ] {
+        assert_eq!(
+            negotiate_version(client_min, client_max, server_min, server_max),
+            Ok(expected)
+        );
+    }
+    for (a, b, c, d) in [(3, 4, 1, 2), (2, 1, 1, 2), (1, 2, 2, 1)] {
+        assert!(matches!(
+            negotiate_version(a, b, c, d),
+            Err(RpcError::Protocol(_))
+        ));
+    }
+}
+
+#[test]
+fn rolling_upgrade_versions_reuse_tcp_connection() {
+    for (client_max, server_max, expected) in [(2, 1, 1), (1, 2, 1), (2, 2, 2)] {
+        let map = ClusterMap {
+            format_version: 1,
+            cluster_id: "c".into(),
+            meta_revision: 1,
+            keepers: vec![],
+            regions: vec![],
+        };
+        let server = RpcServer::start_with_versions(
+            Arc::new(LoopbackHandler { cluster_map: map }),
+            1,
+            server_max,
+        )
+        .unwrap();
+        let mut client = RpcClient::default().with_version_range(1, client_max);
+        client.auth_token = None;
+        for _ in 0..2 {
+            assert!(matches!(
+                client.call(
+                    server.endpoint(),
+                    RpcRequest::GetClusterMap {
+                        cluster_id: "c".into()
+                    }
+                ),
+                Ok(RpcResponse::ClusterMap(_))
+            ));
+        }
+        assert_eq!(client.stats().connects, 1);
+        assert_eq!(client.stats().reused, 1);
+        let (_, _, version) = client.pool.take(server.endpoint()).unwrap();
+        assert_eq!(version, expected);
+    }
 }

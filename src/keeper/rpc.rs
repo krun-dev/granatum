@@ -27,7 +27,26 @@ pub(crate) const MAX_RAFT_APPEND_BYTES: u64 = MAX_RAFT_PEER_BYTES - 64 * 1024;
 pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 // Build features never change normal request/response layouts. Optional
 // diagnostics have their own payload and are rejected by non-benchmark nodes.
-const RPC_PROTOCOL_VERSION: u16 = 35;
+pub const RPC_MIN_PROTOCOL_VERSION: u16 = 1;
+pub const RPC_MAX_PROTOCOL_VERSION: u16 = 1;
+const RPC_PROTOCOL_VERSION: u16 = RPC_MAX_PROTOCOL_VERSION;
+
+pub(crate) fn negotiate_version(
+    client_min: u16,
+    client_max: u16,
+    server_min: u16,
+    server_max: u16,
+) -> Result<u16, RpcError> {
+    if client_min <= client_max
+        && server_min <= server_max
+        && client_min <= server_max
+        && server_min <= client_max
+    {
+        Ok(client_max.min(server_max))
+    } else {
+        Err(RpcError::Protocol(format!("incompatible RPC protocol version range client=[{client_min},{client_max}] server=[{server_min},{server_max}]")))
+    }
+}
 pub(crate) const MAX_WRITER_RENEWALS: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,6 +139,11 @@ pub enum RpcRequest<C = AppendCommitRequest> {
     },
     Authenticate {
         token: String,
+    },
+    Hello {
+        min_version: u16,
+        max_version: u16,
+        token: Option<String>,
     },
 }
 
@@ -242,6 +266,11 @@ pub enum RpcResponse {
     Diagnostic(String),
     WriterSessionsRenewed(Vec<Result<(), RpcError>>),
     Authenticated,
+    Hello {
+        version: u16,
+        min_version: u16,
+        max_version: u16,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -277,6 +306,8 @@ pub struct RpcClient {
     pool: Arc<transport::ConnectionPool>,
     router: Option<Arc<crate::keeper::client::KeeperClient>>,
     auth_token: Option<String>,
+    min_version: u16,
+    max_version: u16,
 }
 
 impl fmt::Debug for RpcClient {
@@ -298,11 +329,21 @@ impl RpcClient {
     pub fn new(timeout: Duration) -> Self {
         Self {
             timeout,
+            min_version: RPC_MIN_PROTOCOL_VERSION,
+            max_version: RPC_PROTOCOL_VERSION,
             pool: Arc::default(),
             router: None,
             auth_token: auth::RpcAuthClient::from_env()
                 .expect("invalid Keeper RPC auth configuration"),
         }
+    }
+
+    #[cfg(test)]
+    fn with_version_range(mut self, min_version: u16, max_version: u16) -> Self {
+        self.min_version = min_version;
+        self.max_version = max_version;
+        self.pool = Arc::default();
+        self
     }
 
     pub fn with_auth_token(mut self, token: String) -> Self {
@@ -317,6 +358,8 @@ impl RpcClient {
             pool: self.pool.clone(),
             router: self.router.clone(),
             auth_token: self.auth_token.clone(),
+            min_version: self.min_version,
+            max_version: self.max_version,
         }
     }
     pub(crate) fn routed(&self, router: Arc<crate::keeper::client::KeeperClient>) -> Self {
@@ -325,6 +368,8 @@ impl RpcClient {
             pool: self.pool.clone(),
             router: Some(router),
             auth_token: self.auth_token.clone(),
+            min_version: self.min_version,
+            max_version: self.max_version,
         }
     }
 
@@ -341,7 +386,8 @@ impl RpcClient {
     ) -> Result<RpcResponse, RpcError> {
         if let Some(router) = &self.router {
             let region = match &request {
-                RpcRequest::Authenticate { .. }
+                RpcRequest::Hello { .. }
+                | RpcRequest::Authenticate { .. }
                 | RpcRequest::RaftPeer { .. }
                 | RpcRequest::RaftAdmin { .. }
                 | RpcRequest::Diagnostic { .. }
@@ -366,6 +412,8 @@ impl RpcClient {
                     pool: self.pool.clone(),
                     router: None,
                     auth_token: self.auth_token.clone(),
+                    min_version: self.min_version,
+                    max_version: self.max_version,
                 };
                 let renewal = matches!(request, RpcRequest::RenewWriterSessions { .. });
                 let refresh = || {
@@ -420,12 +468,7 @@ impl RpcClient {
         }
         let _timing = crate::support::timing::Timer::start(crate::support::timing::Phase::Rpc);
         let mutation = request.may_have_mutated_remote_state();
-        let framed = encode_framed(&RequestEnvelope {
-            version: RPC_PROTOCOL_VERSION,
-            request,
-        })
-        .map_err(RpcError::Protocol)?;
-        let (stream, response) = transport::exchange(self, endpoint, &framed, mutation)?;
+        let (stream, version, response) = transport::exchange(self, endpoint, request, mutation)?;
         let envelope: ResponseEnvelope = decode(&response).map_err(|error| {
             if mutation {
                 RpcError::OutcomeUnknown(format!("decode response from {endpoint}: {error}"))
@@ -433,7 +476,7 @@ impl RpcClient {
                 RpcError::Protocol(format!("decode response from {endpoint}: {error}"))
             }
         })?;
-        if envelope.version != RPC_PROTOCOL_VERSION {
+        if envelope.version != version {
             return Err(if mutation {
                 RpcError::OutcomeUnknown(format!(
                     "unsupported response version {} from {endpoint}",
@@ -446,7 +489,8 @@ impl RpcClient {
                 ))
             });
         }
-        self.pool.put_with_timeout(endpoint, stream, self.timeout);
+        self.pool
+            .put_with_timeout(endpoint, stream, self.timeout, version);
         envelope.response
     }
 
@@ -675,16 +719,16 @@ pub(crate) fn request_identity(request: &AppendCommitRequest) -> Result<WalIdent
 
 pub use transport::{RpcServer, RpcStats};
 
-fn encode_response_framed(response: Result<RpcResponse, RpcError>) -> io::Result<Vec<u8>> {
-    let envelope = ResponseEnvelope {
-        version: RPC_PROTOCOL_VERSION,
-        response,
-    };
+fn encode_response_framed(
+    version: u16,
+    response: Result<RpcResponse, RpcError>,
+) -> io::Result<Vec<u8>> {
+    let envelope = ResponseEnvelope { version, response };
     match encode_framed(&envelope) {
         Ok(framed) => Ok(framed),
         Err(error) => {
             let fallback = ResponseEnvelope {
-                version: RPC_PROTOCOL_VERSION,
+                version,
                 response: Err(RpcError::Protocol(format!(
                     "encode Keeper RPC response: {error}"
                 ))),

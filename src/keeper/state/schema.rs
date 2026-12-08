@@ -4,7 +4,8 @@ use super::*;
 pub(super) const STATE_MACHINE_SNAPSHOT_MAGIC: [u8; 8] = *b"GRSM0022";
 pub(super) const SNAPSHOT_DATA_MAGIC: [u8; 8] = *b"GRSD0022";
 pub(super) const SNAPSHOT_DATA_HEADER_BYTES: usize = 8 + 4 + 8 + 32 + 16;
-pub(super) const STATE_MACHINE_SNAPSHOT_VERSION: u32 = 22;
+pub(super) const STATE_MACHINE_SNAPSHOT_VERSION: u32 = 1;
+pub(super) const STATE_MACHINE_SNAPSHOT_MIN_VERSION: u32 = 1;
 #[cfg(not(test))]
 pub(super) const RECEIPT_RETENTION_LSNS: u64 = 4096;
 #[cfg(test)]

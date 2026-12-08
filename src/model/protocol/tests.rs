@@ -180,7 +180,7 @@ fn wal_record_and_command_round_trip_are_stable() {
     let encoded = record.encode().unwrap();
     assert_eq!(
         hex::encode(Fingerprint::digest(&encoded)),
-        "1b53cd99109a49c7243edeb085aca55a47522d585848332d3132382d56310000"
+        "efc2e6a912fb6fe0660061117a7b768e47522d585848332d3132382d56310000"
     );
     assert_eq!(WalTxnRecordV1::decode(&encoded).unwrap(), record);
     assert_eq!(
