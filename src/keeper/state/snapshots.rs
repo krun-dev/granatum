@@ -10,7 +10,8 @@ pub(super) fn snapshot_data_payload(bytes: &[u8]) -> Result<(&[u8], [u8; 32]), S
     ensure_snapshot_budget(bytes.len())?;
     if bytes.len() < SNAPSHOT_DATA_HEADER_BYTES
         || bytes[..8] != SNAPSHOT_DATA_MAGIC
-        || u32::from_be_bytes(bytes[8..12].try_into().unwrap()) != STATE_MACHINE_SNAPSHOT_VERSION
+        || !(STATE_MACHINE_SNAPSHOT_MIN_VERSION..=STATE_MACHINE_SNAPSHOT_VERSION)
+            .contains(&u32::from_be_bytes(bytes[8..12].try_into().unwrap()))
     {
         return Err("unsupported Raft snapshot data envelope".to_string());
     }
@@ -158,9 +159,11 @@ pub(super) fn validate_region_registry(
 
 pub(super) fn validate_snapshot_payload(payload: &StateMachineSnapshot) -> Result<(), String> {
     if payload.magic != STATE_MACHINE_SNAPSHOT_MAGIC
-        || payload.format_version != STATE_MACHINE_SNAPSHOT_VERSION
+        || !(STATE_MACHINE_SNAPSHOT_MIN_VERSION..=STATE_MACHINE_SNAPSHOT_VERSION)
+            .contains(&payload.format_version)
         || payload.state.magic != PERSISTENT_STATE_MAGIC
-        || payload.state.format_version != STATE_MACHINE_SNAPSHOT_VERSION
+        || !(STATE_MACHINE_SNAPSHOT_MIN_VERSION..=STATE_MACHINE_SNAPSHOT_VERSION)
+            .contains(&payload.state.format_version)
     {
         return Err("unsupported state-machine snapshot envelope".to_string());
     }

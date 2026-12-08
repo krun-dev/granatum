@@ -11,7 +11,7 @@ pub const MAX_CHECKPOINT_GENERATION_BYTES: u64 = 128 * 1024 * 1024;
 pub const MAX_LOGICAL_DATABASE_BYTES: u64 = 100 * 1024 * 1024 * 1024;
 const WAL_RECORD_MAGIC: [u8; 8] = *b"WALTXN1\0";
 const SNAPSHOT_MAGIC: [u8; 8] = *b"SHARDSN3";
-const FORMAT_VERSION: u32 = 5;
+const FORMAT_VERSION: u32 = 1;
 
 pub fn validate_logical_database_size(page_size: u32, page_count: u32) -> Result<(), String> {
     if !(512..=65_536).contains(&page_size) || !page_size.is_power_of_two() {

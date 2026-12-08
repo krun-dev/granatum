@@ -138,7 +138,8 @@ pub fn authorize<C>(scope: &RpcAuthScope, request: &RpcRequest<C>) -> Result<(),
         RpcAuthScope::Cluster => true,
         RpcAuthScope::Tenant(tid) => match request {
             RpcRequest::GetClusterMap { .. } => true,
-            RpcRequest::Authenticate { .. }
+            RpcRequest::Hello { .. }
+            | RpcRequest::Authenticate { .. }
             | RpcRequest::RaftPeer { .. }
             | RpcRequest::RaftAdmin { .. }
             | RpcRequest::Diagnostic { .. } => false,

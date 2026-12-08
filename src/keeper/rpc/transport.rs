@@ -18,6 +18,7 @@ struct PooledStream {
     used: Instant,
     timeout: Duration,
     stream: TcpStream,
+    negotiated_version: u16,
 }
 
 #[derive(Debug)]
@@ -60,7 +61,7 @@ impl ConnectionPool {
         }
     }
 
-    fn take(&self, endpoint: &str) -> Option<(TcpStream, Duration)> {
+    pub(super) fn take(&self, endpoint: &str) -> Option<(TcpStream, Duration, u16)> {
         let now = Instant::now();
         let mut pool = self.idle.lock().unwrap_or_else(|e| e.into_inner());
         while let Some(front) = pool.front() {
@@ -75,15 +76,21 @@ impl ConnectionPool {
         if now.saturating_duration_since(entry.used) >= IDLE_LIFETIME {
             return None;
         }
-        Some((entry.stream, entry.timeout))
+        Some((entry.stream, entry.timeout, entry.negotiated_version))
     }
 
     #[cfg(test)]
     pub(super) fn put(&self, endpoint: &str, stream: TcpStream) {
-        self.put_with_timeout(endpoint, stream, DEFAULT_RPC_TIMEOUT);
+        self.put_with_timeout(endpoint, stream, DEFAULT_RPC_TIMEOUT, RPC_PROTOCOL_VERSION);
     }
 
-    pub(super) fn put_with_timeout(&self, endpoint: &str, stream: TcpStream, timeout: Duration) {
+    pub(super) fn put_with_timeout(
+        &self,
+        endpoint: &str,
+        stream: TcpStream,
+        timeout: Duration,
+        negotiated_version: u16,
+    ) {
         let mut pool = self.idle.lock().unwrap_or_else(|e| e.into_inner());
         while pool.len() >= self.max_idle {
             pool.pop_front();
@@ -93,16 +100,17 @@ impl ConnectionPool {
             used: Instant::now(),
             timeout,
             stream,
+            negotiated_version,
         });
     }
 }
 
-pub(super) fn exchange(
+pub(super) fn exchange<C: Serialize>(
     client: &RpcClient,
     endpoint: &str,
-    framed_payload: &[u8],
+    request: &RpcRequest<C>,
     mutation: bool,
-) -> Result<(TcpStream, Vec<u8>), RpcError> {
+) -> Result<(TcpStream, u16, Vec<u8>), RpcError> {
     client.pool.calls.fetch_add(1, Ordering::Relaxed);
     let cached = client.pool.take(endpoint);
     let reused = cached.is_some();
@@ -111,12 +119,16 @@ pub(super) fn exchange(
     } else {
         client.pool.connects.fetch_add(1, Ordering::Relaxed);
     }
-    let (mut stream, mut current_timeout) = match cached {
-        Some((stream, timeout)) => (stream, timeout),
-        None => (connect_authenticated(client, endpoint)?, client.timeout),
+    let (mut stream, mut current_timeout, version) = match cached {
+        Some(entry) => entry,
+        None => {
+            let (stream, version) = connect_authenticated(client, endpoint)?;
+            (stream, client.timeout, version)
+        }
     };
     let transfer = |stream: &mut TcpStream,
-                    current_timeout: &mut Duration|
+                    current_timeout: &mut Duration,
+                    version: u16|
      -> Result<Vec<u8>, RpcError> {
         if *current_timeout != client.timeout {
             stream
@@ -125,54 +137,73 @@ pub(super) fn exchange(
                 .map_err(|e| RpcError::Unavailable(format!("configure {endpoint}: {e}")))?;
             *current_timeout = client.timeout;
         }
+        let framed_payload =
+            encode_framed(&RequestEnvelope { version, request }).map_err(RpcError::Protocol)?;
         stream
-            .write_all(framed_payload)
+            .write_all(&framed_payload)
             .map_err(|e| post_connect_error(endpoint, mutation, "write request", e))?;
         read_frame(stream).map_err(|e| post_connect_error(endpoint, mutation, "read response", e))
     };
-    match transfer(&mut stream, &mut current_timeout) {
-        Ok(bytes) => Ok((stream, bytes)),
+    match transfer(&mut stream, &mut current_timeout, version) {
+        Ok(bytes) => Ok((stream, version, bytes)),
         // Only reads can be transparently retried after an idle socket closes.
         // Mutations retain OutcomeUnknown and use the existing receipt protocol.
         Err(_) if reused && !mutation => {
             client.pool.connects.fetch_add(1, Ordering::Relaxed);
-            let mut stream = connect_authenticated(client, endpoint)?;
+            let (mut stream, version) = connect_authenticated(client, endpoint)?;
             let mut timeout = client.timeout;
-            let bytes = transfer(&mut stream, &mut timeout)?;
-            Ok((stream, bytes))
+            let bytes = transfer(&mut stream, &mut timeout, version)?;
+            Ok((stream, version, bytes))
         }
         Err(error) => Err(error),
     }
 }
 
-fn connect_authenticated(client: &RpcClient, endpoint: &str) -> Result<TcpStream, RpcError> {
+fn connect_authenticated(client: &RpcClient, endpoint: &str) -> Result<(TcpStream, u16), RpcError> {
+    if client.min_version > client.max_version {
+        return Err(RpcError::Protocol(
+            "invalid client RPC protocol version range".into(),
+        ));
+    }
     let mut stream = connect(endpoint, client.timeout)?;
-    if let Some(token) = &client.auth_token {
+    let mut version = client.min_version;
+    if client.auth_token.is_some() || client.min_version != client.max_version {
         let framed = encode_framed(&RequestEnvelope {
-            version: RPC_PROTOCOL_VERSION,
-            request: RpcRequest::<AppendCommitRequest>::Authenticate {
-                token: token.clone(),
+            version: client.min_version,
+            request: RpcRequest::<AppendCommitRequest>::Hello {
+                min_version: client.min_version,
+                max_version: client.max_version,
+                token: client.auth_token.clone(),
             },
         })
         .map_err(RpcError::Protocol)?;
-        stream.write_all(&framed).map_err(|e| {
-            RpcError::Unavailable(format!("write authentication to {endpoint}: {e}"))
-        })?;
-        let bytes = read_frame(&mut stream).map_err(|e| {
-            RpcError::Unavailable(format!("read authentication from {endpoint}: {e}"))
-        })?;
+        stream
+            .write_all(&framed)
+            .map_err(|e| RpcError::Unavailable(format!("write hello to {endpoint}: {e}")))?;
+        let bytes = read_frame(&mut stream)
+            .map_err(|e| RpcError::Unavailable(format!("read hello from {endpoint}: {e}")))?;
         let response: ResponseEnvelope = decode(&bytes).map_err(RpcError::Protocol)?;
-        if response.version != RPC_PROTOCOL_VERSION {
-            return Err(RpcError::Protocol(
-                "unsupported authentication response version".into(),
-            ));
-        }
         match response.response? {
-            RpcResponse::Authenticated => {}
-            _ => return Err(RpcError::Protocol("invalid authentication response".into())),
+            RpcResponse::Hello {
+                version: selected,
+                min_version,
+                max_version,
+            } => {
+                let expected = negotiate_version(
+                    client.min_version,
+                    client.max_version,
+                    min_version,
+                    max_version,
+                )?;
+                if selected != expected || response.version != selected {
+                    return Err(RpcError::Protocol("invalid hello response version".into()));
+                }
+                version = selected;
+            }
+            _ => return Err(RpcError::Protocol("invalid hello response".into())),
         }
     }
-    Ok(stream)
+    Ok((stream, version))
 }
 
 pub struct RpcServer {
@@ -225,6 +256,32 @@ impl RpcServer {
         handler: Arc<dyn RpcHandler>,
         keys: Option<Arc<auth::RpcAuthKeys>>,
     ) -> Result<Self, String> {
+        Self::bind_with_versions(
+            address,
+            handler,
+            keys,
+            RPC_MIN_PROTOCOL_VERSION,
+            RPC_MAX_PROTOCOL_VERSION,
+        )
+    }
+    #[cfg(test)]
+    pub(super) fn start_with_versions(
+        handler: Arc<dyn RpcHandler>,
+        min: u16,
+        max: u16,
+    ) -> Result<Self, String> {
+        Self::bind_with_versions("127.0.0.1:0", handler, None, min, max)
+    }
+    fn bind_with_versions(
+        address: &str,
+        handler: Arc<dyn RpcHandler>,
+        keys: Option<Arc<auth::RpcAuthKeys>>,
+        min: u16,
+        max: u16,
+    ) -> Result<Self, String> {
+        if min > max {
+            return Err("invalid server RPC protocol version range".into());
+        }
         let listener =
             TcpListener::bind(address).map_err(|e| format!("bind Keeper RPC at {address}: {e}"))?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -232,8 +289,14 @@ impl RpcServer {
             .enable_all()
             .build()
             .map_err(|e| format!("start Keeper RPC runtime: {e}"))?;
-        let mut server =
-            Self::from_listener_with_auth(listener, handler, runtime.handle().clone(), keys);
+        let mut server = Self::from_listener_with_auth(
+            listener,
+            handler,
+            runtime.handle().clone(),
+            keys,
+            min,
+            max,
+        );
         match &mut server {
             Ok(server) => server.owned_runtime = Some(runtime),
             Err(_) => runtime.shutdown_background(),
@@ -254,6 +317,8 @@ impl RpcServer {
             handler,
             handle,
             auth::RpcAuthKeys::from_env()?.map(Arc::new),
+            RPC_MIN_PROTOCOL_VERSION,
+            RPC_MAX_PROTOCOL_VERSION,
         )
     }
     fn from_listener_with_auth(
@@ -261,6 +326,8 @@ impl RpcServer {
         handler: Arc<dyn RpcHandler>,
         handle: tokio::runtime::Handle,
         keys: Option<Arc<auth::RpcAuthKeys>>,
+        min: u16,
+        max: u16,
     ) -> Result<Self, String> {
         let max_connections = parse_max_connections()?;
         let address = listener.local_addr().map_err(|e| e.to_string())?;
@@ -279,6 +346,8 @@ impl RpcServer {
             shutdown_rx,
             max_connections,
             keys,
+            min,
+            max,
         ));
         Ok(Self {
             endpoint: format!("tcp://{address}"),
@@ -315,6 +384,8 @@ async fn async_accept_loop(
     mut shutdown: tokio::sync::watch::Receiver<bool>,
     max_connections: usize,
     keys: Option<Arc<auth::RpcAuthKeys>>,
+    min: u16,
+    max: u16,
 ) {
     let permits = Arc::new(tokio::sync::Semaphore::new(max_connections));
     let mut tasks = tokio::task::JoinSet::new();
@@ -344,7 +415,7 @@ async fn async_accept_loop(
                 let keys = keys.clone();
                 tasks.spawn(async move {
                     let _permit = permit;
-                    handle_connection_async(stream, handler, conn_shutdown, keys).await;
+                    handle_connection_async(stream, handler, conn_shutdown, keys, min, max).await;
                 });
             }
         }
@@ -397,9 +468,10 @@ async fn read_frame_async(
 
 async fn write_response_async(
     stream: &mut tokio::net::TcpStream,
+    version: u16,
     response: Result<RpcResponse, RpcError>,
 ) -> io::Result<()> {
-    let framed = encode_response_framed(response)?;
+    let framed = encode_response_framed(version, response)?;
     match tokio::time::timeout(DEFAULT_RPC_TIMEOUT, stream.write_all(&framed)).await {
         Ok(Ok(())) => Ok(()),
         Ok(Err(e)) => Err(e),
@@ -412,7 +484,10 @@ async fn handle_connection_async(
     handler: Arc<dyn RpcHandler>,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
     keys: Option<Arc<auth::RpcAuthKeys>>,
+    min: u16,
+    max: u16,
 ) {
+    let mut negotiated_version = None;
     let mut conn_scope = None;
     if stream.set_nodelay(true).is_err() {
         return;
@@ -424,18 +499,25 @@ async fn handle_connection_async(
             Ok(None) => return,
             Err(e) => {
                 if e.kind() == io::ErrorKind::InvalidData {
-                    let _ =
-                        write_response_async(&mut stream, Err(RpcError::Protocol(e.to_string())))
-                            .await;
+                    let _ = write_response_async(
+                        &mut stream,
+                        negotiated_version.unwrap_or(min),
+                        Err(RpcError::Protocol(e.to_string())),
+                    )
+                    .await;
                 }
                 return;
             }
         };
         let request = match decode::<RequestEnvelope>(&buf[..len]) {
-            Ok(e) if e.version == RPC_PROTOCOL_VERSION => e.request,
+            Ok(e) if (min..=max).contains(&e.version) => {
+                negotiated_version.get_or_insert(e.version);
+                e.request
+            }
             Ok(e) => {
                 let _ = write_response_async(
                     &mut stream,
+                    negotiated_version.unwrap_or(min),
                     Err(RpcError::Protocol(format!(
                         "unsupported request version {}",
                         e.version
@@ -445,7 +527,12 @@ async fn handle_connection_async(
                 return;
             }
             Err(e) => {
-                let _ = write_response_async(&mut stream, Err(RpcError::Protocol(e))).await;
+                let _ = write_response_async(
+                    &mut stream,
+                    negotiated_version.unwrap_or(min),
+                    Err(RpcError::Protocol(e)),
+                )
+                .await;
                 return;
             }
         };
@@ -453,6 +540,43 @@ async fn handle_connection_async(
             buf = Vec::with_capacity(8192);
         }
         let response = match request {
+            RpcRequest::Hello {
+                min_version,
+                max_version,
+                token,
+            } => match negotiate_version(min_version, max_version, min, max) {
+                Err(error) => Err(error),
+                Ok(version) => {
+                    let scope = if let Some(keys) = &keys {
+                        token
+                            .as_deref()
+                            .and_then(|token| {
+                                auth::now_secs()
+                                    .ok()
+                                    .and_then(|now| keys.verify(token, now).ok())
+                            })
+                            .map(Some)
+                            .ok_or_else(|| RpcError::Rejected("RPC authentication failed".into()))
+                    } else {
+                        Ok(None)
+                    };
+                    match scope {
+                        Ok(scope) => {
+                            conn_scope = scope;
+                            negotiated_version = Some(version);
+                            Ok(RpcResponse::Hello {
+                                version,
+                                min_version: min,
+                                max_version: max,
+                            })
+                        }
+                        Err(error) => {
+                            conn_scope = None;
+                            Err(error)
+                        }
+                    }
+                }
+            },
             RpcRequest::Authenticate { token } => {
                 if let Some(keys) = &keys {
                     match auth::now_secs().and_then(|now| keys.verify(&token, now)) {
@@ -484,7 +608,8 @@ async fn handle_connection_async(
                 }
             }
         };
-        let written = write_response_async(&mut stream, response).await;
+        let written =
+            write_response_async(&mut stream, negotiated_version.unwrap_or(min), response).await;
         if written.is_err() {
             return;
         }
