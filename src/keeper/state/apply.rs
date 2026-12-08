@@ -16,19 +16,6 @@ impl PersistentStateMachine {
             };
         }
         let _timing = crate::support::timing::Timer::start(crate::support::timing::Phase::Apply);
-        #[cfg(feature = "benchmarks")]
-        let trace = match (
-            &state.group,
-            state.last_applied_log,
-            crate::support::commit_trace::now(),
-        ) {
-            (GroupState::Region(region), Some(id), Some(start)) => Some((
-                (region.region_id, region.shard_incarnation),
-                (id.index, id.index),
-                start,
-            )),
-            _ => None,
-        };
 
         if !changes.commits.is_empty() {
             crate::support::failpoint::crash("state-before-commit");
@@ -39,8 +26,6 @@ impl PersistentStateMachine {
         let mut store = self.database.write();
         let _meta_timing =
             crate::support::timing::Timer::start(crate::support::timing::Phase::ApplyMetadata);
-        #[cfg(feature = "benchmarks")]
-        let ready_at = crate::support::commit_trace::now();
 
         if !changes.archive_extents.is_empty() {
             for (stream, extent) in &changes.archive_extents {
@@ -247,21 +232,7 @@ impl PersistentStateMachine {
             - (removed + flat_before) as u64;
         self.retained_memory_bytes
             .store(retained, Ordering::Relaxed);
-        #[cfg(feature = "benchmarks")]
-        let commit_at = crate::support::commit_trace::now();
         drop(store);
-        #[cfg(feature = "benchmarks")]
-        if let (Some((region, indexes, start)), Some(ready), Some(commit), Some(end)) = (
-            trace,
-            ready_at,
-            commit_at,
-            crate::support::commit_trace::now(),
-        ) {
-            use crate::support::commit_trace::{self, Phase};
-            commit_trace::record(region, Phase::MetadataWait, indexes, start, ready);
-            commit_trace::record(region, Phase::MetadataUpdate, indexes, ready, commit);
-            commit_trace::record(region, Phase::MetadataCommit, indexes, commit, end);
-        }
         if !changes.commits.is_empty() {
             crate::support::failpoint::crash("state-after-commit");
         }

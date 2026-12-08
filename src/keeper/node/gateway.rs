@@ -22,8 +22,6 @@ struct Waiter {
     stream: StreamKeyV1,
     request: AppendCommitRequest,
     response: oneshot::Sender<CommitResult>,
-    #[cfg(feature = "benchmarks")]
-    enqueued_at: Option<u64>,
 }
 
 #[derive(Default)]
@@ -74,8 +72,6 @@ impl CommitGateway {
         request: AppendCommitRequest,
         flush: FlushFn,
     ) -> CommitResult {
-        #[cfg(feature = "benchmarks")]
-        let enqueued_at = crate::support::commit_trace::now();
         let req_bytes = request_payload_bytes(&request);
         let (tx, rx) = oneshot::channel();
         let (launch, batch_ready) = {
@@ -93,8 +89,6 @@ impl CommitGateway {
                 stream,
                 request,
                 response: tx,
-                #[cfg(feature = "benchmarks")]
-                enqueued_at,
             });
             let launch = !state.flushing;
             state.flushing = true;
@@ -176,34 +170,15 @@ impl CommitGateway {
         let mut requests = Vec::with_capacity(waiters.len());
         let mut replies = Vec::with_capacity(waiters.len());
         let mut streams = Vec::with_capacity(waiters.len());
-        #[cfg(feature = "benchmarks")]
-        let now = crate::support::commit_trace::now();
         for waiter in waiters {
-            #[cfg(feature = "benchmarks")]
-            let key = (waiter.request.region_id, waiter.request.request_id);
-            #[cfg(feature = "benchmarks")]
-            crate::support::commit_trace::request(
-                key,
-                crate::support::commit_trace::RequestPhase::GatewayQueue,
-                waiter.enqueued_at,
-                now,
-                None,
-            );
-            #[cfg(feature = "benchmarks")]
-            replies.push((waiter.response, key));
-            #[cfg(not(feature = "benchmarks"))]
             replies.push(waiter.response);
             requests.push(waiter.request);
             streams.push(waiter.stream);
         }
         let receipts = flush(requests).await;
         let complete = receipts.len() == replies.len();
-        #[cfg(feature = "benchmarks")]
-        let ready_at = crate::support::commit_trace::now();
         let mut receipts = receipts.into_iter();
         for reply in replies {
-            #[cfg(feature = "benchmarks")]
-            let (reply, key) = reply;
             let receipt = if complete {
                 receipts.next().expect("validated batch result count")
             } else {
@@ -211,14 +186,6 @@ impl CommitGateway {
                     "commit batch returned the wrong number of results".into(),
                 ))
             };
-            #[cfg(feature = "benchmarks")]
-            crate::support::commit_trace::request(
-                key,
-                crate::support::commit_trace::RequestPhase::GatewayReply,
-                ready_at,
-                crate::support::commit_trace::now(),
-                None,
-            );
             let _ = reply.send(receipt);
         }
         streams

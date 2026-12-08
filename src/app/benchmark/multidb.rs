@@ -153,9 +153,7 @@ fn txn(session: &mut Session, index: usize, workload: &Workload) -> Result<[f64;
     session.db().exec(&sql)?;
     let updated = update.elapsed();
     let commit = Instant::now();
-    let trace_start = crate::support::commit_trace::sql_begin();
     session.db().exec("COMMIT;")?;
-    crate::support::commit_trace::sql_end(trace_start);
     Ok([started.elapsed(), maintained, updated, commit.elapsed()]
         .map(|time| time.as_secs_f64() * 1000.0))
 }
@@ -366,7 +364,6 @@ pub(super) fn run(backend: &str, root: &Path) -> Result<(), String> {
     let before = region_stats(remote.as_ref(), regions)?;
     let before_cpu = crate::support::timing::process_usage();
     let timing_before = crate::support::timing::snapshot();
-    let trace_window_start = crate::support::commit_trace::now();
     measure.schedule(seconds);
     for _ in 0..writers {
         arrived
@@ -374,7 +371,6 @@ pub(super) fn run(backend: &str, root: &Path) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
     }
     let timing_after = crate::support::timing::snapshot();
-    let trace_window_end = crate::support::commit_trace::now();
     let after_cpu = crate::support::timing::process_usage();
     let after = region_stats(remote.as_ref(), regions)?;
     validation.wait();
@@ -422,9 +418,7 @@ pub(super) fn run(backend: &str, root: &Path) -> Result<(), String> {
         "frontend_cpu_ns":cpu,"client_process_before":before_cpu,"client_process_after":after_cpu,
         "page_rpcs":rpcs,"rotations":rotations,"txns_by_second":seconds_counts,"worst_txns":tail,
         "keeper_before":before,"keeper_after":after,
-        "compute_timing_before":timing_before,"compute_timing_after":timing_after,"validation":true,
-        "commit_trace":crate::support::commit_trace::snapshot((1,1)),
-        "trace_window_ns":[trace_window_start,trace_window_end]})
+        "compute_timing_before":timing_before,"compute_timing_after":timing_after,"validation":true})
     );
     Ok(())
 }

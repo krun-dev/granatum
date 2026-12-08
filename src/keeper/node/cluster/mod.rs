@@ -71,8 +71,6 @@ impl ClusterRuntime {
         } else {
             FileLogStore::open(&path)?
         };
-        #[cfg(feature = "benchmarks")]
-        log.set_commit_trace_region((seed.storage_shard_id, seed.shard_incarnation));
         let state = if exists {
             PersistentStateMachine::open_existing(log.database(), self.config.node_id)?
         } else {

@@ -154,13 +154,6 @@ impl FileLogStore {
             parallel_append: std::env::var("GRANATUM_RAFT_PARALLEL_APPEND").as_deref() != Ok("0"),
         })
     }
-    #[cfg(feature = "benchmarks")]
-    pub(crate) fn set_commit_trace_region(&self, region: crate::support::commit_trace::Region) {
-        self.log
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .trace_region = Some(region);
-    }
 
     pub(crate) fn database(&self) -> Arc<LocalStore> {
         self.database.clone()
@@ -229,16 +222,12 @@ impl RaftLogStorage<RaftTypeConfig> for FileLogStore {
         I: IntoIterator<Item = Entry> + openraft::OptionalSend,
         I::IntoIter: openraft::OptionalSend,
     {
-        #[cfg(feature = "benchmarks")]
-        let trace_start = crate::support::commit_trace::now();
         let slot = self
             .write_slot
             .clone()
             .acquire_owned()
             .await
             .map_err(io::Error::other)?;
-        #[cfg(feature = "benchmarks")]
-        let slot_at = crate::support::commit_trace::now();
         let timing =
             crate::support::timing::Timer::start(crate::support::timing::Phase::RaftAppend);
         let batch: Vec<Entry> = entries.into_iter().collect();
@@ -249,17 +238,6 @@ impl RaftLogStorage<RaftTypeConfig> for FileLogStore {
             .unwrap_or_else(|e| e.into_inner())
             .prepare_entries(batch)
             .map_err(io::Error::other)?;
-        #[cfg(feature = "benchmarks")]
-        if let (Some((region, indexes)), Some(start), Some(slot), Some(end)) = (
-            flush.trace(),
-            trace_start,
-            slot_at,
-            crate::support::commit_trace::now(),
-        ) {
-            use crate::support::commit_trace::{self, Phase};
-            commit_trace::record(region, Phase::AppendQueue, indexes, start, slot);
-            commit_trace::record(region, Phase::Append, indexes, slot, end);
-        }
         let log = self.log.clone();
         let durable_index = self.durable_index.clone();
         let poisoned = self.poisoned.clone();

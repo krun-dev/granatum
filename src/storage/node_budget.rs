@@ -47,6 +47,7 @@ pub struct NodeBudget {
     owner_path: PathBuf,
     pub limits: Limits,
     local: Mutex<Local>,
+    #[cfg(test)]
     disk_control: Mutex<File>,
     retired: AtomicBool,
 }
@@ -143,6 +144,7 @@ impl NodeBudget {
             owner_path,
             limits,
             retired: AtomicBool::new(false),
+            #[cfg(test)]
             disk_control: Mutex::new(
                 OpenOptions::new()
                     .create(true)
@@ -289,6 +291,7 @@ impl NodeBudget {
         })
     }
 
+    #[cfg(test)]
     pub fn with_disk_lock<T>(
         &self,
         work: impl FnOnce(&Path) -> Result<T, String>,

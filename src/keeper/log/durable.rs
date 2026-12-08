@@ -73,8 +73,6 @@ pub(super) struct DurableLog {
     vote: Option<Vote>,
     purged: Option<LogId>,
     poisoned: bool,
-    #[cfg(feature = "benchmarks")]
-    pub(super) trace_region: Option<crate::support::commit_trace::Region>,
 }
 pub(super) struct SyncOutcome {
     segment: u64,
@@ -88,23 +86,11 @@ pub(super) struct PendingFlush {
     bytes: Vec<u8>,
     baseline_update: Option<GroupBaselineUpdate>,
     rel_locations: Vec<(u64, u64)>,
-    #[cfg(feature = "benchmarks")]
-    trace: Option<(crate::support::commit_trace::Region, (u64, u64))>,
 }
 
 impl PendingFlush {
-    #[cfg(feature = "benchmarks")]
-    pub(super) fn trace(&self) -> Option<(crate::support::commit_trace::Region, (u64, u64))> {
-        self.trace
-    }
-
     pub(super) fn sync(self) -> Result<SyncOutcome, String> {
-        let (segment, base_offset) = self.wal.commit_batch(
-            self.bytes,
-            self.baseline_update,
-            #[cfg(feature = "benchmarks")]
-            self.trace,
-        )?;
+        let (segment, base_offset) = self.wal.commit_batch(self.bytes, self.baseline_update)?;
         Ok(SyncOutcome {
             segment,
             base_offset,
@@ -150,8 +136,6 @@ impl DurableLog {
             vote,
             purged,
             poisoned: false,
-            #[cfg(feature = "benchmarks")]
-            trace_region: None,
         };
         for (segment, offset, bytes, mutation) in recovered {
             log.install(
@@ -237,13 +221,6 @@ impl DurableLog {
             return Err("Raft append log requires restart after an uncertain write".into());
         }
         self.poisoned = true;
-        #[cfg(feature = "benchmarks")]
-        let trace = match (self.trace_region, mutations.first(), mutations.last()) {
-            (Some(region), Some(Mutation::Entry(first)), Some(Mutation::Entry(last))) => {
-                Some((region, (first.log_id.index, last.log_id.index)))
-            }
-            _ => None,
-        };
         let wal = Arc::clone(&self.wal);
         let group_id = self.group_id;
         let mut bytes = Vec::with_capacity(mutations.len() * 256);
@@ -285,8 +262,6 @@ impl DurableLog {
             bytes,
             baseline_update,
             rel_locations,
-            #[cfg(feature = "benchmarks")]
-            trace,
         })
     }
 

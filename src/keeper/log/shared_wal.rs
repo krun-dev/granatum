@@ -64,21 +64,12 @@ mod tests {
             let first = Arc::new(Waiter {
                 bytes: bytes.clone(),
                 baseline_update: None,
-                #[cfg(feature = "benchmarks")]
-                trace: None,
                 result: Mutex::default(),
                 ready: Condvar::new(),
             });
             // Pause the elected leader before it takes its first wave.
             assert!(wal.enqueue(&first).unwrap());
-            let commit = || {
-                wal.commit_batch(
-                    bytes.clone(),
-                    None,
-                    #[cfg(feature = "benchmarks")]
-                    None,
-                )
-            };
+            let commit = || wal.commit_batch(bytes.clone(), None);
             assert_eq!(
                 wal.enqueue(&first).unwrap_err(),
                 "shared Raft WAL pending queue limit exceeded"
@@ -133,13 +124,7 @@ mod tests {
         };
         let mut frame = Vec::new();
         encode_shared_frame(&mut frame, 0, &Mutation::Entry(first.clone())).unwrap();
-        wal.commit_batch(
-            frame,
-            None,
-            #[cfg(feature = "benchmarks")]
-            None,
-        )
-        .unwrap();
+        wal.commit_batch(frame, None).unwrap();
         let end = wal.io.lock().unwrap().active_offset;
         let file = Arc::clone(wal.files.read().unwrap().get(&1).unwrap());
         assert_eq!(file.metadata().unwrap().len(), SHARED_SEGMENT_BYTES);
@@ -175,13 +160,7 @@ mod tests {
             let write_entry = |wal: &SharedWal, entry: Entry| {
                 let mut bytes = Vec::new();
                 encode_shared_frame(&mut bytes, 41, &Mutation::Entry(entry)).unwrap();
-                wal.commit_batch(
-                    bytes,
-                    None,
-                    #[cfg(feature = "benchmarks")]
-                    None,
-                )
-                .unwrap();
+                wal.commit_batch(bytes, None).unwrap();
             };
             let first = make_entry(1, 16);
             write_entry(&wal, first.clone());
@@ -312,8 +291,6 @@ fn create_segment(
 struct Waiter {
     bytes: Vec<u8>,
     baseline_update: Option<(u64, GroupBaseline)>,
-    #[cfg(feature = "benchmarks")]
-    trace: Option<(crate::support::commit_trace::Region, (u64, u64))>,
     result: Mutex<Option<Result<(u64, u64), String>>>,
     ready: Condvar,
 }
@@ -629,16 +606,10 @@ impl SharedWal {
         &self,
         bytes: Vec<u8>,
         baseline_update: Option<(u64, GroupBaseline)>,
-        #[cfg(feature = "benchmarks")] trace: Option<(
-            crate::support::commit_trace::Region,
-            (u64, u64),
-        )>,
     ) -> Result<(u64, u64), String> {
         let waiter = Arc::new(Waiter {
             bytes,
             baseline_update,
-            #[cfg(feature = "benchmarks")]
-            trace,
             result: Mutex::new(None),
             ready: Condvar::new(),
         });
@@ -743,30 +714,12 @@ impl SharedWal {
         {
             let _timer =
                 crate::support::timing::Timer::start(crate::support::timing::Phase::PayloadSync);
-            #[cfg(feature = "benchmarks")]
-            let trace_start = crate::support::commit_trace::now();
             let res = if sync_data_only {
                 active_file.sync_data()
             } else {
                 active_file.sync_all()
             };
             res.map_err(|e| format!("sync shared Raft WAL: {e}"))?;
-            #[cfg(feature = "benchmarks")]
-            if let Some(start) = trace_start {
-                if let Some(end) = crate::support::commit_trace::now() {
-                    for waiter in wave {
-                        if let Some((region, indexes)) = waiter.trace {
-                            crate::support::commit_trace::record(
-                                region,
-                                crate::support::commit_trace::Phase::Sync,
-                                indexes,
-                                start,
-                                end,
-                            );
-                        }
-                    }
-                }
-            }
         }
         crate::support::failpoint::crash("raft-log-after-sync");
         io.active_offset = new_offset;

@@ -80,15 +80,20 @@ with tempfile.TemporaryDirectory(prefix='granatum-recovery-crashes-') as tempora
         checkpoint = storage / 'state.checkpoint'
         raft_segments = storage / 'state.raft.d'
         shared_wal = source / 'keeper' / 'shared-raft-wal.d'
-        def raft_bytes():
-            return sum(p.stat().st_size for p in raft_segments.glob('*.segment')) + sum(
-                p.stat().st_size for p in shared_wal.glob('*.swal'))
+        def raft_state():
+            files = sorted(
+                list(raft_segments.glob('*.segment'))
+                + list(raft_segments.glob('*.swal'))
+                + list(shared_wal.glob('*.swal'))
+            )
+            return [(p.name, p.read_bytes()) for p in files]
         original_checkpoint = checkpoint.read_bytes()
-        original_log_size = raft_bytes()
+        original_log = raft_state()
         path = request(case, env, ['CREATE TABLE data(value INTEGER)', 'INSERT INTO data VALUES(2)'])
         run(['sql-request', source, path], dict(env, GRANATUM_FAILPOINT=point), 86)
         assert checkpoint.read_bytes() == original_checkpoint
-        assert raft_bytes() > original_log_size
+        updated_log = raft_state()
+        assert updated_log and updated_log != original_log
         # Copy only Keeper state into a clean root, so neither Compute WAL nor
         # its cached pages can satisfy the replay or the verification query.
         restarted = case / 'restarted'
