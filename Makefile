@@ -12,7 +12,7 @@ test: check-structure
 	$(CARGO) build --locked --features test-failpoints
 	./scripts/test-integration.sh
 	python3 tests/sql_http.py target/debug/granatum
-	python3 tests/d1_management.py target/debug/granatum
+	python3 tests/d1_management.py target/debug/granatum --failpoints
 	./scripts/test-failpoints.sh
 	./scripts/test-native-checkpoint-failpoints.sh
 	python3 tests/multinode_process.py target/debug/granatum

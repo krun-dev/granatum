@@ -221,6 +221,10 @@ fn router(service: Arc<Service>, metrics_public: bool) -> Router {
             "/client/v4/accounts/{account}/d1/database/{database}/raw",
             post(d1::raw),
         )
+        .route(
+            "/client/v4/accounts/{account}/d1/database/{database}/request-status",
+            post(d1::request_status),
+        )
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES));
     let admin = service
         .catalog

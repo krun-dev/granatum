@@ -1,8 +1,11 @@
+mod idempotency;
+
 use super::*;
 use crate::model::request::{SqlStatement, SqlValue};
 use crate::sqlite::connection::QueryResult;
 use axum::body::Bytes;
 use axum::extract::Path;
+use axum::http::HeaderMap;
 use axum::Extension;
 use serde::Deserialize;
 use serde_json::Value;
@@ -21,22 +24,41 @@ struct Statement {
     params: Option<Vec<Value>>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Operation {
+    Query,
+    Raw,
+    Status,
+}
+
+pub(super) async fn request_status(
+    State(service): State<Arc<Service>>,
+    Path(path): Path<(String, String)>,
+    Extension(scope): Extension<HttpScope>,
+    headers: HeaderMap,
+    bytes: Bytes,
+) -> Response {
+    run(service, path, scope, headers, bytes, Operation::Status).await
+}
+
 pub(super) async fn query(
     State(service): State<Arc<Service>>,
     Path(path): Path<(String, String)>,
     Extension(scope): Extension<HttpScope>,
+    headers: HeaderMap,
     bytes: Bytes,
 ) -> Response {
-    run(service, path, scope, bytes, false).await
+    run(service, path, scope, headers, bytes, Operation::Query).await
 }
 
 pub(super) async fn raw(
     State(service): State<Arc<Service>>,
     Path(path): Path<(String, String)>,
     Extension(scope): Extension<HttpScope>,
+    headers: HeaderMap,
     bytes: Bytes,
 ) -> Response {
-    run(service, path, scope, bytes, true).await
+    run(service, path, scope, headers, bytes, Operation::Raw).await
 }
 
 pub(super) type GuardError = (StatusCode, u16, &'static str);
@@ -85,8 +107,9 @@ async fn run(
     service: Arc<Service>,
     (account, database): (String, String),
     scope: HttpScope,
+    headers: HeaderMap,
     bytes: Bytes,
-    raw: bool,
+    operation: Operation,
 ) -> Response {
     if let Err(error) = authorize_database(&scope, &account, &database) {
         return guard_failure(error);
@@ -102,7 +125,9 @@ async fn run(
     } else {
         return failure(StatusCode::NOT_FOUND, 7404, "Database not found".into());
     };
-    let inputs = match parse(&bytes) {
+    let (inputs, token) = match parse(&bytes)
+        .and_then(|inputs| idempotency::prepare(&headers, inputs, operation == Operation::Status))
+    {
         Ok(inputs) => inputs,
         Err(error) => return failure(StatusCode::BAD_REQUEST, 7500, error),
     };
@@ -110,9 +135,11 @@ async fn run(
         Ok(slot) => slot,
         Err(error) => return guard_failure(error),
     };
-    // Multi-statement requests already amortize a commit. Let SQLite schedule
-    // those transactions so the next batch can prepare while its peer finishes.
-    let owner = if matches!(inputs.as_slice(), [s] if crate::sqlite::connection::starts_with_dml(&s.sql))
+    // Keyed execution also serializes at the runtime request gate. Queue it
+    // before taking a blocking thread, but let status checks bypass the queue.
+    let owner = if operation != Operation::Status
+        && (token.is_some()
+            || matches!(inputs.as_slice(), [s] if crate::sqlite::connection::starts_with_dml(&s.sql)))
     {
         let Some(owner) = service.queue_write(&writer).await else {
             return failure(
@@ -146,20 +173,19 @@ async fn run(
                 .map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e.to_string()))?,
             None => service.databases.lease.clone(),
         };
+        if let Some(token) = token {
+            let response = idempotency::run(&lease, token, &inputs, operation);
+            drop(owner);
+            return response;
+        }
+        let raw = operation == Operation::Raw;
         let results = execute_d1(&lease, &inputs, !raw)?;
         drop(owner);
-        let body = serialize_d1_response(&results, raw)
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
-        Ok::<_, (StatusCode, String)>(body)
+        success(&results, raw, None)
     })
     .await;
     match result {
-        Ok(Ok(body)) => (
-            StatusCode::OK,
-            [(header::CONTENT_TYPE, "application/json")],
-            body,
-        )
-            .into_response(),
+        Ok(Ok(response)) => response,
         Ok(Err((StatusCode::NOT_FOUND, error))) => failure(StatusCode::NOT_FOUND, 7404, error),
         Ok(Err((status, error))) => failure(status, 7500, error),
         Err(_) => failure(
@@ -355,9 +381,15 @@ struct D1ResponseEnvelope<'a> {
     errors: [(); 0],
     messages: [(); 0],
     result: Vec<D1Item<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    receipt: Option<idempotency::Receipt>,
 }
 
-fn serialize_d1_response(results: &[QueryResult], raw: bool) -> Result<Vec<u8>, String> {
+fn success(
+    results: &[QueryResult],
+    raw: bool,
+    receipt: Option<idempotency::Receipt>,
+) -> Result<Response, (StatusCode, String)> {
     let items: Vec<D1Item<'_>> = results
         .iter()
         .map(|result| D1Item {
@@ -370,13 +402,20 @@ fn serialize_d1_response(results: &[QueryResult], raw: bool) -> Result<Vec<u8>, 
             },
         })
         .collect();
-    serde_json::to_vec(&D1ResponseEnvelope {
+    let body = serde_json::to_vec(&D1ResponseEnvelope {
         success: true,
         errors: [],
         messages: [],
         result: items,
+        receipt,
     })
-    .map_err(|e| e.to_string())
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok((
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json")],
+        body,
+    )
+        .into_response())
 }
 
 pub(super) fn failure(status: StatusCode, code: u16, message: String) -> Response {

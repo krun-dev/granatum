@@ -1,7 +1,9 @@
 //! 服务拥有事务边界，查重覆盖全部 SQL 及类型化参数。
 use super::pragmas::{describe_authorizer, request_authorizer};
 use super::*;
-use crate::model::request::{RequestOutcome, SqlRequest, SqlValue, StatementResult};
+use crate::model::request::{
+    RequestOutcome, RequestToken, SqlRequest, SqlStatement, SqlValue, StatementResult,
+};
 
 struct Context<'a>(&'a Runtime);
 impl Drop for Context<'_> {
@@ -40,7 +42,23 @@ impl Drop for Authorizer<'_> {
 }
 impl Database {
     pub fn execute_request(&self, request: &SqlRequest) -> Result<RequestOutcome, String> {
-        let token = request.token()?;
+        self.execute_once(request.token()?, || self.request_statements(request))
+    }
+
+    pub(crate) fn execute_d1_once(
+        &self,
+        token: RequestToken,
+        inputs: &[SqlStatement],
+        object_rows: bool,
+    ) -> Result<RequestOutcome<QueryResult>, String> {
+        self.execute_once(token, || self.http_batch_statements(inputs, object_rows))
+    }
+
+    fn execute_once<T>(
+        &self,
+        token: RequestToken,
+        run: impl FnOnce() -> Result<Vec<T>, String>,
+    ) -> Result<RequestOutcome<T>, String> {
         let runtime = &*self._runtime;
         let _gate = runtime
             .request_gate
@@ -60,27 +78,16 @@ impl Database {
             .unwrap_or_else(|e| e.into_inner()) =
             Some((std::thread::current().id(), token.clone()));
         let _context = Context(runtime);
-        let results = match self.request_statements(request) {
+        let results = match run() {
             Ok(results) => results,
-            Err(error) => {
-                self.exec("ROLLBACK")
-                    .map_err(|e| format!("OutcomeUnknown: rollback failed: {e}"))?;
-                let mut end = error.len().min(2048);
-                while !error.is_char_boundary(end) {
-                    end -= 1;
-                }
-                let receipt = runtime
-                    .client_request_rpc(token, Some(Some(error[..end].to_owned())))?
-                    .ok_or("missing rejected request receipt")?;
-                crate::support::failpoint::crash("request-after-receipt");
-                return Ok(RequestOutcome {
-                    replayed: false,
-                    receipt,
-                    results: Vec::new(),
-                });
-            }
+            Err(error) => return self.reject_request(token, &error),
         };
         if let Err(error) = self.exec("COMMIT") {
+            // A deferred foreign-key violation leaves the transaction open.
+            // Only record rejection when SQLite definitively refused COMMIT.
+            if !self.is_autocommit() && self.http_error_code() == "SQLITE_CONSTRAINT_FOREIGNKEY" {
+                return self.reject_request(token, &error);
+            }
             let _ = self.exec("ROLLBACK");
             return Err(format!(
                 "OutcomeUnknown: commit failed; retry the same key: {error}"
@@ -100,6 +107,33 @@ impl Database {
             results,
         })
     }
+
+    fn reject_request<T>(
+        &self,
+        token: RequestToken,
+        error: &str,
+    ) -> Result<RequestOutcome<T>, String> {
+        // A ROLLBACK conflict policy may already have ended the transaction.
+        if !self.is_autocommit() {
+            self.exec("ROLLBACK")
+                .map_err(|e| format!("OutcomeUnknown: rollback failed: {e}"))?;
+        }
+        let mut end = error.len().min(2048);
+        while !error.is_char_boundary(end) {
+            end -= 1;
+        }
+        let receipt = self
+            ._runtime
+            .client_request_rpc(token, Some(Some(error[..end].to_owned())))?
+            .ok_or("missing rejected request receipt")?;
+        crate::support::failpoint::crash("request-after-receipt");
+        Ok(RequestOutcome {
+            replayed: false,
+            receipt,
+            results: Vec::new(),
+        })
+    }
+
     fn request_statements(&self, request: &SqlRequest) -> Result<Vec<StatementResult>, String> {
         let sql_text = request
             .statements
@@ -369,49 +403,7 @@ impl Database {
         object_rows: bool,
     ) -> Result<Vec<QueryResult>, String> {
         self.exec("BEGIN")?;
-        let results = (|| {
-            let _authorizer = self.with_authorizer(batch_authorizer);
-            let mut budget = ResultBudget {
-                object_rows,
-                ..ResultBudget::default()
-            };
-            let mut results = Vec::new();
-            for input in inputs {
-                let _execution = self.execution_guard(&input.sql)?;
-                let sql = CString::new(input.sql.as_str()).map_err(|_| "SQL contains NUL")?;
-                let mut tail = sql.as_ptr();
-                let mut bound = 0;
-                while unsafe { *tail } != 0 {
-                    let (statement, next) = self.prepare_at(tail)?;
-                    tail = next;
-                    if !statement.0.is_null() {
-                        if results.len() >= 1024 {
-                            return Err("request exceeds 1024 SQL statements".into());
-                        }
-                        let end = bound + statement.parameter_count();
-                        let params = input
-                            .params
-                            .get(bound..end)
-                            .ok_or("SQL parameter count mismatch")?;
-                        results.push(self.run_prepared(
-                            &statement,
-                            params,
-                            &[],
-                            true,
-                            &mut budget,
-                        )?);
-                        bound = end;
-                    }
-                }
-                if bound != input.params.len() {
-                    return Err("SQL parameter count mismatch".into());
-                }
-            }
-            if results.is_empty() {
-                return Err("request contains no SQL statements".into());
-            }
-            Ok(results)
-        })();
+        let results = self.http_batch_statements(inputs, object_rows);
         match results.and_then(|results| {
             self.exec("COMMIT")?;
             Ok(results)
@@ -424,6 +416,48 @@ impl Database {
                 Err(error)
             }
         }
+    }
+
+    fn http_batch_statements(
+        &self,
+        inputs: &[SqlStatement],
+        object_rows: bool,
+    ) -> Result<Vec<QueryResult>, String> {
+        let _authorizer = self.with_authorizer(batch_authorizer);
+        let mut budget = ResultBudget {
+            object_rows,
+            ..ResultBudget::default()
+        };
+        let mut results = Vec::new();
+        for input in inputs {
+            let _execution = self.execution_guard(&input.sql)?;
+            let sql = CString::new(input.sql.as_str()).map_err(|_| "SQL contains NUL")?;
+            let mut tail = sql.as_ptr();
+            let mut bound = 0;
+            while unsafe { *tail } != 0 {
+                let (statement, next) = self.prepare_at(tail)?;
+                tail = next;
+                if !statement.0.is_null() {
+                    if results.len() >= 1024 {
+                        return Err("request exceeds 1024 SQL statements".into());
+                    }
+                    let end = bound + statement.parameter_count();
+                    let params = input
+                        .params
+                        .get(bound..end)
+                        .ok_or("SQL parameter count mismatch")?;
+                    results.push(self.run_prepared(&statement, params, &[], true, &mut budget)?);
+                    bound = end;
+                }
+            }
+            if bound != input.params.len() {
+                return Err("SQL parameter count mismatch".into());
+            }
+        }
+        if results.is_empty() {
+            return Err("request contains no SQL statements".into());
+        }
+        Ok(results)
     }
 
     fn run_prepared(

@@ -1,5 +1,6 @@
 """Exercise D1 management against a real serve-http process and embedded Keeper."""
 from concurrent.futures import ThreadPoolExecutor
+import http.client
 import json
 import os
 from pathlib import Path
@@ -16,10 +17,15 @@ import urllib.error
 import urllib.request
 
 BIN = str(Path(sys.argv.pop(1)).resolve())
+FAILPOINTS = "--failpoints" in sys.argv
+if FAILPOINTS:
+    sys.argv.remove("--failpoints")
 ADMIN = "/admin/v1/databases"
 DB = ADMIN + "/alpha/orders"
 QUERY = "/client/v4/accounts/alpha/d1/database/orders/query"
 SELECT = {"sql": "SELECT 1 AS n"}
+STATUS = QUERY.replace("/query", "/request-status")
+RAW = QUERY.replace("/query", "/raw")
 
 
 class Management(unittest.TestCase):
@@ -94,10 +100,12 @@ class Management(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(message, result.stderr)
 
-    def call(self, path, data=None, *, token=None, method=None, expect=200):
+    def call(self, path, data=None, *, token=None, method=None, expect=200, key=None):
         if token is None:
             token = self.admin if path.startswith(ADMIN) else self.sql
         headers = {"Content-Type": "application/json", "Authorization": "Bearer " + token}
+        if key is not None:
+            headers["Idempotency-Key"] = key
         req = urllib.request.Request(self.origin + path, method=method, headers=headers,
                                      data=None if data is None else json.dumps(data).encode())
         try:
@@ -114,6 +122,122 @@ class Management(unittest.TestCase):
 
     def create(self, db="orders", tenant="alpha", expect=201):
         return self.call(ADMIN, {"tenant_id": tenant, "db_id": db}, expect=expect)
+
+    def key(self):
+        return subprocess.check_output([BIN, "request-key"], env=self.env, text=True).strip()
+
+    def test_status_and_replay_are_scoped_by_database(self):
+        self.start()
+        self.create()
+        self.create(tenant="beta")
+        self.create("other")
+        token = subprocess.check_output([BIN, "d1-token", "alpha", "orders", "60"],
+                                        env=self.env, text=True).strip()
+        key = self.key()
+        batch = {"batch": [{"sql": "CREATE TABLE t(v BLOB)"},
+                           {"sql": "INSERT INTO t VALUES(?); SELECT v FROM t", "params": [[0, 255]]}]}
+        unknown = self.call(STATUS, batch, key=key, token=token, expect=202)
+        self.assertEqual(unknown["receipt"]["state"], "unknown")
+        first = self.call(RAW, batch, key=key, token=token)
+        self.assertEqual(first["result"][2]["results"]["rows"], [[[0, 255]]])
+        self.assertTrue(first["receipt"]["had_wal"])
+        self.assertFalse(first["receipt"]["replayed"])
+        self.assertEqual(self.call(STATUS, batch, key=key, token=token)["receipt"], first["receipt"])
+        retry = self.call(QUERY, batch, key=key)
+        self.assertTrue(retry["receipt"]["replayed"])
+        self.assertEqual(retry["result"], [])
+        for other in (STATUS.replace("alpha", "beta"), STATUS.replace("orders", "other")):
+            self.call(other, batch, key=key, token=token, expect=403)
+            self.call(other, batch, key=key, expect=202)
+            self.assertFalse(self.call(other.replace("request-status", "query"), batch,
+                                       key=key)["receipt"]["replayed"])
+        self.call(DB, method="DELETE")
+        self.call(STATUS, batch, key=key, expect=404)
+        self.call(DB + "/enable", method="POST")
+        self.assertTrue(self.call(QUERY, batch, key=key)["receipt"]["replayed"])
+
+    def test_bad_expired_and_conflicting_keys(self):
+        self.start()
+        self.create()
+        self.call(STATUS, SELECT, expect=400)
+        for key in ["invalid", "z" * 32, "0" * 32]:
+            self.call(QUERY, SELECT, key=key, expect=400)
+        for delta, code in [(-3700, 410), (120, 400)]:
+            key = int((time.time() + delta) * 1e6).to_bytes(8, "big").hex() + "01" * 8
+            self.call(QUERY, SELECT, key=key, expect=code)
+            self.call(STATUS, SELECT, key=key, expect=code)
+        key = self.key()
+        original = {"sql": "SELECT ?", "params": [1]}
+        first = self.call(QUERY, original, key=key)
+        self.assertFalse(first["receipt"]["had_wal"])
+        for body in [SELECT, dict(original, params=["1"]), dict(original, params=[1.0])]:
+            for path in (QUERY, STATUS):
+                error = self.call(path, body, key=key, expect=409)
+                self.assertEqual(error["errors"][0]["message"], "IdempotencyConflict")
+        self.assertTrue(self.call(RAW, original, key=key)["receipt"]["replayed"])
+        self.assertNotIn("receipt", self.call(QUERY, original))
+
+    def test_simultaneous_retries_only_apply_once(self):
+        self.start()
+        self.create()
+        self.call(QUERY, {"sql": "CREATE TABLE t(v); INSERT INTO t VALUES(0)"})
+        key = self.key()
+        body = {"sql": "UPDATE t SET v=v+1 RETURNING v"}
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            replies = list(pool.map(lambda _: self.call(QUERY, body, key=key), range(16)))
+        self.assertEqual(sum(not r["receipt"]["replayed"] for r in replies), 1)
+        self.assertEqual(len({r["receipt"]["commit_lsn"] for r in replies}), 1)
+        self.assertEqual(self.call(QUERY, {"sql": "SELECT v FROM t"})["result"][0]["results"], [{"v": 1}])
+
+    def test_deferred_foreign_key_rejection_is_final(self):
+        self.start()
+        self.create()
+        self.call(QUERY, {"sql": "CREATE TABLE p(id INTEGER PRIMARY KEY); "
+                                "CREATE TABLE c(id REFERENCES p(id) DEFERRABLE INITIALLY DEFERRED)"})
+        key = self.key()
+        body = {"sql": "INSERT INTO c VALUES(17)"}
+        rejected = self.call(QUERY, body, key=key, expect=400)
+        self.assertIn("FOREIGN KEY", rejected["errors"][0]["message"])
+        self.assertEqual(self.call(STATUS, body, key=key)["receipt"]["state"], "rejected")
+        self.call(QUERY, {"sql": "INSERT INTO p VALUES(17)"})
+        replay = self.call(QUERY, body, key=key, expect=400)
+        self.assertTrue(replay["receipt"]["replayed"])
+        self.assertEqual(self.call(QUERY, {"sql": "SELECT * FROM c"})["result"][0]["results"], [])
+
+    def test_rollback_and_rejection_survive_restart(self):
+        self.start()
+        self.create()
+        self.call(QUERY, {"sql": "CREATE TABLE t(v PRIMARY KEY); INSERT INTO t VALUES(2)"})
+        body = {"batch": [{"sql": "INSERT INTO t VALUES(1)"}, {"sql": "INSERT OR ROLLBACK INTO t VALUES(2)"}]}
+        key = self.key()
+        error = self.call(QUERY, body, key=key, expect=400)
+        self.assertEqual(error["receipt"]["state"], "rejected")
+        self.call(QUERY, {"sql": "DELETE FROM t"})
+        self.stop(crash=True)
+        self.start()
+        self.assertEqual(self.call(STATUS, body, key=key)["error"], error["errors"][0]["message"])
+        replay = self.call(QUERY, body, key=key, expect=400)
+        self.assertTrue(replay["receipt"]["replayed"])
+        self.assertEqual(self.call(QUERY, {"sql": "SELECT * FROM t"})["result"][0]["results"], [])
+
+    @unittest.skipUnless(FAILPOINTS, "requires --features test-failpoints and --failpoints")
+    def test_lost_response_after_raft_commit(self):
+        self.env["GRANATUM_FAILPOINT"] = "request-after-commit"
+        self.start()
+        self.create()
+        self.call(QUERY, {"sql": "CREATE TABLE t(v)"})
+        key = self.key()
+        body = {"sql": "INSERT INTO t VALUES(42)"}
+        with self.assertRaises((http.client.RemoteDisconnected, ConnectionResetError)):
+            self.call(QUERY, body, key=key)
+        self.assertEqual(self.process.wait(timeout=10), 86)
+        del self.env["GRANATUM_FAILPOINT"]
+        self.start()
+        known = self.call(STATUS, body, key=key)["receipt"]
+        self.assertEqual(known["state"], "completed")
+        self.assertTrue(known["had_wal"])
+        self.assertTrue(self.call(QUERY, body, key=key)["receipt"]["replayed"])
+        self.assertEqual(self.call(QUERY, {"sql": "SELECT v FROM t"})["result"][0]["results"], [{"v": 42}])
 
     def test_lifecycle_and_durability(self):
         self.start()

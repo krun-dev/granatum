@@ -49,6 +49,39 @@ curl "$GRANATUM_HTTP_URL/client/v4/accounts/$TENANT_ID/d1/database/$DB_ID/query"
 
 `/query` 返回按列名组织的对象，`/raw` 返回列名和数组行。可以传 `{ "batch": [...] }` 或以分号分隔的多条 SQL；多条 SQL 共用一个事务，任一条失败时整批回滚。默认启用外键检查，批处理中可以使用 `PRAGMA defer_foreign_keys = ON` 延迟到提交时检查。多条 SQL 共用同一数组时，按各条语句的参数位置依次消费参数。D1 REST 请求不支持跨请求保留事务，也不提供 Cloudflare Workers 的 `env.DB` 绑定或 Cloudflare 的 D1 管理 API。Granatum 自有的管理接口见下文。
 
+### 幂等写入和结果确认
+
+D1 的 `/query` 和 `/raw` 支持可选的 `Idempotency-Key` 请求头。未提供该头时沿用普通 D1 路径。以下扩展适合写入结果不确定时确认是否已提交。客户端应在发送前保存数据库身份、键和完整请求体，每个新的业务请求生成一个新键。
+
+```sh
+db_url="$GRANATUM_HTTP_URL/client/v4/accounts/$TENANT_ID/d1/database/$DB_ID"
+key=$(granatum request-key)
+body='{"batch":[{"sql":"CREATE TABLE IF NOT EXISTS events(value TEXT)"},{"sql":"INSERT INTO events VALUES(?)","params":["hello"]}]}'
+call_d1() {
+  curl -sS -w '\nHTTP %{http_code}\n' "$db_url/$1" \
+    -H "Authorization: Bearer $GRANATUM_HTTP_TOKEN" \
+    -H "Idempotency-Key: $key" \
+    -H 'Content-Type: application/json' --data "$body"
+}
+call_d1 query
+call_d1 request-status
+call_d1 query
+```
+
+第一次成功执行返回正常 D1 结果及 `receipt`。上述最后一次请求返回 `receipt.replayed=true`、`result=[]`，表中只增加一行。Keeper 保存回执和错误，不保存原始行、`RETURNING` 结果或语句统计。需要这些数据时应使用可再次读取的业务主键。只读请求也会占用回执额度，通常无需加键。
+
+`POST .../request-status` 使用相同的凭证、键和请求体，校验数据库和请求摘要，不执行提交的 SQL。状态查询本身成功时返回 200 或 202，按 `receipt.state` 判断业务结果。
+
+| 状态 | 含义与客户端处理 |
+| --- | --- |
+| `completed` | 请求成功，`commit_lsn` 为记录的提交位置，`had_wal` 表示此次请求是否写入 WAL |
+| `rejected` | 语句失败且已记录拒绝结果。查状态时读取 `error`，用原键重试 SQL 时仍返回 400 |
+| `unknown`（202） | 尚未查到回执，请求仍可能在执行。稍后查询或使用同一键和请求体重试，不能据此判定回滚 |
+
+请求键由 8 字节大端 Unix 微秒时间和 8 字节非零随机值组成，编码为 32 位十六进制。每个数据库和 timeline 独立去重。`/query`、`/raw` 和 `/request-status` 共享按 SQL 文本、顺序和解析后参数类型计算的摘要。键与请求不匹配返回 409，键格式错误或时间超前超过 5 秒返回 400。回执窗口从键的创建时间起算 1 小时，过期返回 410。每个 Region 共享最多 65536 条、16 MiB 的回执额度，容量不足返回 429。类型化请求序列化后也受 4 MiB 限制。
+
+发生网络超时或 503 时，仍使用原键确认或重试。若窗口已过且未取得确定结果，先核对业务数据，避免用新键重复写入。多版本部署时，先确保所有目标 Compute 均支持此扩展。旧版会忽略该请求头。
+
 ### 在一个 Compute 上承载多个库
 
 设置 `GRANATUM_COMPUTE_ID` 和 `GRANATUM_HTTP_ROUTES_DIR`。Compute 启动时读取该目录下的 JSON 文件，按 account ID 和 database ID 精确匹配分配给自己的路由。静态 `GRANATUM_HTTP_TOKEN` 可访问分配给此监听器的全部库。可选的 `GRANATUM_HTTP_AUTH_KEYS` 使用与 Keeper RPC 相同的 `kid:secret,...` 或单个 secret 格式，验证签名 token：Cluster scope 可访问全部库，Tenant scope 只能访问 account ID 相同的 D1 库，且不能访问 Hrana 或受保护的指标接口。`GRANATUM_MAX_D1_JOBS_PER_TENANT` 限制每个 account 的并发请求，默认 64，范围为 1 至 256；超过时返回 HTTP 429。每个库的目标 Region 须先在 Keeper 注册。修改静态路由后需要重启相关 Compute。
@@ -101,11 +134,11 @@ curl -fsS "$base/client/v4/accounts/acme/d1/database/orders/query" \
 unset db_token
 ```
 
-`d1-token` 在可信签发端使用 `GRANATUM_HTTP_AUTH_KEYS` 的首个签名密钥，TTL 范围为 1–86400 秒。仅把短期令牌交给调用方。令牌只授权该账户和库的 `/query`、`/raw`，也适用于启动库和静态库。跨库访问返回 403，令牌过期返回 401。停用后再启用时，尚未过期的令牌仍可访问原库。令牌不授权管理接口、Hrana、受保护指标或 Keeper RPC。
+`d1-token` 在可信签发端使用 `GRANATUM_HTTP_AUTH_KEYS` 的首个签名密钥，TTL 范围为 1–86400 秒。仅把短期令牌交给调用方。令牌只授权该账户和库的 `/query`、`/raw` 和 `/request-status`，也适用于启动库和静态库。跨库访问返回 403，令牌过期返回 401。停用后再启用时，尚未过期的令牌仍可访问原库。令牌不授权管理接口、Hrana、受保护指标或 Keeper RPC。
 
 ## 验证
 
-在远程开发机使用 Rust stable 和带 sqlite3 模块的 Python 3 运行。下列进程测试使用独立目录和 UnsafeLocal。管理测试按固定随机种子生成 64 批语句，每批与 SQLite 比对全部行，中途强制终止并重启服务。三进程测试在换主前、换主后和集群重启后分别用新 Compute 工作目录重开同一份管理目录，核对已提交的数据。
+在远程开发机使用 Rust stable 和带 sqlite3 模块的 Python 3 运行。下列进程测试使用独立目录和 UnsafeLocal。管理测试按固定随机种子生成 64 批语句，每批与 SQLite 比对全部行，中途强制终止并重启服务。三进程测试在换主前、换主后和集群重启后分别用新 Compute 工作目录重开同一份管理目录，核对已提交的数据和原键回执。
 
 ```sh
 cargo build --locked --release
@@ -113,6 +146,13 @@ export GRANATUM_BASE_DISK_CACHE_BYTES=1073741824
 python3 tests/sql_http.py ./target/release/granatum
 python3 tests/d1_management.py ./target/release/granatum
 python3 tests/multinode_process.py ./target/release/granatum
+```
+
+`make test` 还会启用 `test-failpoints`，在提交后且响应发出前终止进程。单独运行这组测试使用以下命令。
+
+```sh
+cargo build --locked --features test-failpoints
+GRANATUM_BASE_DISK_CACHE_BYTES=1073741824 python3 tests/d1_management.py target/debug/granatum --failpoints
 ```
 
 `tests/sql_http_sdk.cjs` 可对一个新启动的测试数据库验证三个 SDK。设置 `GRANATUM_TEST_HTTP_URL`、`GRANATUM_HTTP_TOKEN`、`TENANT_ID` 和 `DB_ID`，并在 `NODE_PATH` 提供 `@libsql/client`、`@tursodatabase/serverless` 和 `cloudflare`。

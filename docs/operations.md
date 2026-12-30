@@ -32,7 +32,7 @@
 | `status ROOT` | 查看 head、水位、积压、缓存、worker 与资源状态 |
 | `serve-http ROOT LISTEN [SEEDS_JSON]` | 启动 SQL 服务，可选[单 Compute 在线管理](sql-http.md#在线管理数据库) |
 | `d1-token TENANT_ID DB_ID TTL_SECS` | 使用 `GRANATUM_HTTP_AUTH_KEYS` 签发单库 SQL 令牌，TTL 为 1–86400 秒 |
-| `request-key` | 生成请求幂等 key |
+| `request-key` | 生成请求幂等 key，可用于 [D1 写入和结果确认](sql-http.md#幂等写入和结果确认) |
 | `sql-request ROOT REQUEST_JSON` | 执行类型化完整请求；schema 见 `model/request.rs` |
 | `diagnostic ENDPOINT CLUSTER GROUP_JSON OPERATION` | 独立 JSON 管理载荷；仅 benchmarks 构建的服务端执行，普通构建明确拒绝，均不改变正式 RPC 编码 |
 | `journal-archive ROOT` | 手动执行归档流程，不代表等待全部未来积压清空 |

@@ -248,8 +248,8 @@ pub struct StatementResult {
     pub changed_rows: i64,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RequestOutcome {
+pub struct RequestOutcome<T = StatementResult> {
     pub replayed: bool,
     pub receipt: RequestReceipt,
-    pub results: Vec<StatementResult>,
+    pub results: Vec<T>,
 }
