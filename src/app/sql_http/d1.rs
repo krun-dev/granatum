@@ -1,14 +1,17 @@
 mod idempotency;
+mod input;
 
 use super::*;
-use crate::model::request::{SqlStatement, SqlValue};
+use crate::model::protocol::WalIdentityV1;
+use crate::model::request::{RequestToken, SqlStatement, SqlValue};
 use crate::sqlite::connection::QueryResult;
 use axum::body::Bytes;
 use axum::extract::Path;
 use axum::http::HeaderMap;
 use axum::Extension;
-mod input;
 use input::parse;
+use std::sync::RwLock;
+use tokio::sync::{OwnedMutexGuard, OwnedSemaphorePermit};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Operation {
@@ -116,51 +119,105 @@ async fn run(
         Err(error) => return guard_failure(error),
     };
     let Ok(slot) = service.d1_jobs.clone().try_acquire_owned() else {
-        return failure(
-            StatusCode::SERVICE_UNAVAILABLE,
-            7500,
-            "SQL service is busy".into(),
-        );
+        return busy();
     };
-    // Both permits travel with the blocking job, even if the HTTP client
-    // disconnects. Keep decoded requests bounded while waiting for a writer.
-    let prepared = tokio::task::spawn_blocking(move || {
-        let inputs = parse(&bytes)?;
-        idempotency::prepare(&headers, inputs, operation == Operation::Status)
-            .map(|(inputs, token)| (inputs, token, tenant_slot, slot))
+    let worker = service.clone();
+    let queue = writer.clone();
+    // Keep parsing and execution on the same blocking worker unless the
+    // writer is contended. The worker owns both permits through cancellation.
+    let dispatched = tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        let prepared = parse(&bytes).and_then(|inputs| {
+            idempotency::prepare(&headers, inputs, operation == Operation::Status)
+        });
+        drop(bytes);
+        drop(headers);
+        let (inputs, token) = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => return Dispatch::Done(failure(StatusCode::BAD_REQUEST, 7500, error)),
+        };
+        let job = Job {
+            routed,
+            gate,
+            operation,
+            inputs,
+            token,
+            _tenant_slot: tenant_slot,
+        };
+        let owner = if job.needs_writer() {
+            match queue.try_lock_owned() {
+                Ok(owner) => Some(owner),
+                Err(_) => return Dispatch::Waiting(Box::new(job)),
+            }
+        } else {
+            None
+        };
+        Dispatch::Done(job.respond(&worker, owner))
     })
     .await;
-    let (inputs, token, tenant_slot, slot) = match prepared {
-        Ok(Ok(prepared)) => prepared,
-        Ok(Err(error)) => return failure(StatusCode::BAD_REQUEST, 7500, error),
-        Err(_) => {
-            return failure(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                7500,
-                "SQL worker stopped".into(),
-            )
-        }
+    let job = match dispatched {
+        Ok(Dispatch::Done(response)) => return response,
+        Ok(Dispatch::Waiting(job)) => job,
+        Err(_) => return stopped(),
     };
-    // Keyed execution also serializes at the runtime request gate. Queue it
-    // before taking a blocking thread, but let status checks bypass the queue.
-    let owner = if operation != Operation::Status
-        && (token.is_some()
-            || matches!(inputs.as_slice(), [s] if crate::sqlite::connection::starts_with_dml(&s.sql)))
-    {
-        let Some(owner) = service.queue_write(&writer).await else {
-            return failure(
-                StatusCode::SERVICE_UNAVAILABLE,
-                7500,
-                "SQL service is busy".into(),
-            );
-        };
-        Some(owner)
-    } else {
-        None
+    // A parked request holds only its tenant permit and a bounded queue
+    // slot. No worker or global execution permit waits for the writer.
+    let Some(owner) = service.queue_write(&writer).await else {
+        return busy();
     };
-    let result = tokio::task::spawn_blocking(move || {
+    let Ok(slot) = service.d1_jobs.clone().try_acquire_owned() else {
+        return busy();
+    };
+    tokio::task::spawn_blocking(move || {
         let _slot = slot;
-        let _tenant_slot = tenant_slot;
+        job.respond(&service, Some(owner))
+    })
+    .await
+    .unwrap_or_else(|_| stopped())
+}
+
+enum Dispatch {
+    Done(Response),
+    Waiting(Box<Job>),
+}
+
+struct Job {
+    routed: Option<WalIdentityV1>,
+    gate: Option<Arc<RwLock<bool>>>,
+    operation: Operation,
+    inputs: Vec<SqlStatement>,
+    token: Option<RequestToken>,
+    _tenant_slot: OwnedSemaphorePermit,
+}
+
+impl Job {
+    fn needs_writer(&self) -> bool {
+        self.operation != Operation::Status
+            && (self.token.is_some()
+                || matches!(self.inputs.as_slice(), [s] if crate::sqlite::connection::starts_with_dml(&s.sql)))
+    }
+
+    fn respond(self, service: &Service, owner: Option<OwnedMutexGuard<()>>) -> Response {
+        match self.execute(service, owner) {
+            Ok(response) => response,
+            Err((StatusCode::NOT_FOUND, error)) => failure(StatusCode::NOT_FOUND, 7404, error),
+            Err((status, error)) => failure(status, 7500, error),
+        }
+    }
+
+    fn execute(
+        self,
+        service: &Service,
+        owner: Option<OwnedMutexGuard<()>>,
+    ) -> Result<Response, (StatusCode, String)> {
+        let Self {
+            routed,
+            gate,
+            operation,
+            inputs,
+            token,
+            _tenant_slot,
+        } = self;
         // Recheck admission after queueing. A disable drains executing SQL and
         // revokes even queued requests which captured the old route.
         let _access = gate.as_ref().map(|g| catalog::admit(g)).transpose()?;
@@ -191,18 +248,23 @@ async fn run(
         let results = execute_d1(&lease, &inputs, !raw)?;
         drop(owner);
         success(&results, raw, None)
-    })
-    .await;
-    match result {
-        Ok(Ok(response)) => response,
-        Ok(Err((StatusCode::NOT_FOUND, error))) => failure(StatusCode::NOT_FOUND, 7404, error),
-        Ok(Err((status, error))) => failure(status, 7500, error),
-        Err(_) => failure(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            7500,
-            "SQL worker stopped".into(),
-        ),
     }
+}
+
+fn busy() -> Response {
+    failure(
+        StatusCode::SERVICE_UNAVAILABLE,
+        7500,
+        "SQL service is busy".into(),
+    )
+}
+
+fn stopped() -> Response {
+    failure(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        7500,
+        "SQL worker stopped".into(),
+    )
 }
 
 fn unavailable(error: impl std::fmt::Display) -> (StatusCode, String) {
@@ -397,3 +459,6 @@ fn success(
 pub(super) fn failure(status: StatusCode, code: u16, message: String) -> Response {
     (status, Json(json!({"success": false, "errors": [{"code": code, "message": bounded_error(message)}], "messages": [], "result": null}))).into_response()
 }
+
+#[cfg(test)]
+mod tests;
