@@ -176,6 +176,7 @@ impl fmt::Debug for ManagedRuntime {
 struct RuntimeEntry {
     runtime: Arc<ManagedRuntime>,
     last_used: u64,
+    last_activity: std::time::Instant,
 }
 
 #[derive(Debug, Default)]
@@ -527,6 +528,10 @@ impl RuntimeManager {
             .map_err(RuntimeManagerError::Storage)
     }
 
+    pub(crate) fn cluster_id(&self) -> &str {
+        &self.inner.config.cluster_id
+    }
+
     pub fn hosted_regions(&self) -> Vec<u64> {
         self.inner.connection.hosted_regions()
     }
@@ -563,6 +568,12 @@ impl RuntimeManager {
                 "routing fields changed while the logical stream is active".into(),
             ));
         }
+        // Session validity is a local check. An idle, unusable owner must
+        // go through the normal reserved purge before reopening.
+        if Arc::strong_count(&entry.runtime) == 1 && entry.runtime.runtime.requires_reopen() {
+            return Ok(None);
+        }
+        entry.last_activity = std::time::Instant::now();
         entry.last_used = now;
         Ok(Some(RuntimeLease {
             inner: entry.runtime.clone(),
@@ -605,7 +616,11 @@ impl RuntimeManager {
             }
 
             let mut evicted = None;
-            if state.entries.len().saturating_add(state.opening.len())
+            if let Some(stale) = state.entries.remove(&key) {
+                // resident() declines an existing entry only if idle and invalid.
+                state.retiring.insert(key.clone());
+                evicted = Some((key.clone(), stale.runtime));
+            } else if state.entries.len().saturating_add(state.opening.len())
                 >= self.inner.config.max_active_runtimes
             {
                 let candidate = state
@@ -660,6 +675,7 @@ impl RuntimeManager {
                         RuntimeEntry {
                             runtime: runtime.clone(),
                             last_used: now,
+                            last_activity: std::time::Instant::now(),
                         },
                     )
                     .is_some()
@@ -680,19 +696,79 @@ impl RuntimeManager {
         result
     }
 
-    /// Snapshot residents without acquiring new database owners or doing a Region RPC.
-    pub(crate) fn resident_leases(&self) -> Vec<RuntimeLease> {
+    pub(crate) fn node_root(&self) -> &Path {
+        &self.inner.root
+    }
+
+    pub(crate) fn check_request(
+        &self,
+        identity: &WalIdentityV1,
+        token: crate::model::request::RequestToken,
+    ) -> Result<Option<crate::model::request::RequestReceipt>, String> {
+        self.inner.connection.check_request(identity, token)
+    }
+
+    /// Never pin the rest of the LRU while one database checkpoints.
+    pub(crate) fn resident_keys(&self) -> Vec<StreamKeyV1> {
         self.inner
             .state
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .entries
-            .values()
-            .map(|entry| RuntimeLease {
+            .keys()
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn maintenance_lease(
+        &self,
+        key: &StreamKeyV1,
+    ) -> Option<(RuntimeLease, std::time::Duration)> {
+        let state = self.inner.state.lock().unwrap_or_else(|p| p.into_inner());
+        let entry = state.entries.get(key)?;
+        let idle_for = if Arc::strong_count(&entry.runtime) == 1 {
+            entry.last_activity.elapsed()
+        } else {
+            std::time::Duration::ZERO
+        };
+        Some((
+            RuntimeLease {
                 inner: entry.runtime.clone(),
                 _owner: self.inner.clone(),
-            })
-            .collect()
+            },
+            idle_for,
+        ))
+    }
+
+    /// Caller holds the route exclusively, draining SQL, usage and maintenance.
+    pub(crate) fn retire_owner(&self, identity: &WalIdentityV1) -> Result<(), RuntimeManagerError> {
+        let key = StreamKeyV1::from(identity);
+        let mut state = self.inner.state.lock().unwrap_or_else(|p| p.into_inner());
+        while state.retiring.contains(&key) || state.opening.contains(&key) {
+            state = self
+                .inner
+                .changed
+                .wait(state)
+                .unwrap_or_else(|p| p.into_inner());
+        }
+        let Some(entry) = state.entries.get(&key) else {
+            return Ok(());
+        };
+        if entry.runtime.identity != *identity || Arc::strong_count(&entry.runtime) != 1 {
+            return Err(RuntimeManagerError::IdentityConflict(
+                "cannot retire a live or mismatched owner".into(),
+            ));
+        }
+        let entry = state.entries.remove(&key).unwrap();
+        state.retiring.insert(key.clone());
+        drop(state);
+        let scratch = entry.runtime.scratch_root.clone();
+        drop(entry);
+        let result = purge_disposable_scratch(&scratch);
+        let mut state = self.inner.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.retiring.remove(&key);
+        self.inner.changed.notify_all();
+        result
     }
 
     pub fn active_runtimes(&self) -> usize {

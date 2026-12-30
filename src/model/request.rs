@@ -1,6 +1,6 @@
 //! 请求级幂等记录；与按 LSN 管理的内部 WAL 提交回执分开保留。
 use super::codec::{Reader, Writer};
-use super::objects::digest;
+use super::objects::{digest, Fingerprint};
 use super::protocol::{StreamKeyV1, WalIdentityV1};
 use serde::{Deserialize, Serialize};
 
@@ -213,6 +213,27 @@ pub struct SqlRequest {
     pub key: String,
     pub statements: Vec<SqlStatement>,
 }
+#[derive(Default)]
+struct RequestDigestWriter {
+    hash: Fingerprint,
+    len: usize,
+}
+
+impl std::io::Write for RequestDigestWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() > 4 * 1024 * 1024 - self.len {
+            return Err(std::io::Error::other("SQL request exceeds 4 MiB"));
+        }
+        self.hash.update(bytes);
+        self.len += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 impl SqlRequest {
     pub fn token(&self) -> Result<RequestToken, String> {
         if self.statements.is_empty() || self.statements.len() > 1024 {
@@ -226,16 +247,14 @@ impl SqlRequest {
                 return Err("non-finite SQL parameter".into());
             }
         }
-        let bytes = serde_json::to_vec(&self.statements).map_err(|e| e.to_string())?;
-        if bytes.len() > 4 * 1024 * 1024 {
-            return Err("SQL request exceeds 4 MiB".into());
-        }
+        let mut writer = RequestDigestWriter::default();
+        serde_json::to_writer(&mut writer, &self.statements).map_err(|e| e.to_string())?;
         let token = RequestToken {
             id: hex::decode(&self.key)
                 .map_err(|_| "invalid idempotency key")?
                 .try_into()
                 .map_err(|_| "idempotency key must be 16 bytes")?,
-            digest: request_digest(&bytes),
+            digest: writer.hash.finalize(),
         };
         token.validate()?;
         Ok(token)
@@ -248,8 +267,38 @@ pub struct StatementResult {
     pub changed_rows: i64,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RequestOutcome {
+pub struct RequestOutcome<T = StatementResult> {
     pub replayed: bool,
     pub receipt: RequestReceipt,
-    pub results: Vec<StatementResult>,
+    pub results: Vec<T>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn streamed_token_matches_existing_wire_format_and_enforces_inclusive_limit() {
+        let mut request = SqlRequest {
+            key: hex::encode(new_key(now_micros().unwrap()).unwrap()),
+            statements: vec![SqlStatement {
+                sql: "SELECT '中文', ?, ?, ?, ?, ?".into(),
+                params: vec![
+                    SqlValue::Null,
+                    SqlValue::Integer(-42),
+                    SqlValue::Real(0.125),
+                    SqlValue::Text("a\n\"b".into()),
+                    SqlValue::Blob(vec![0, 255]),
+                ],
+            }],
+        };
+        let wire = serde_json::to_vec(&request.statements).unwrap();
+        assert_eq!(request.token().unwrap().digest, request_digest(&wire));
+        request.statements[0]
+            .sql
+            .push_str(&" ".repeat(4 * 1024 * 1024 - wire.len()));
+        request.token().unwrap();
+        request.statements[0].sql.push(' ');
+        assert_eq!(request.token().unwrap_err(), "SQL request exceeds 4 MiB");
+    }
 }

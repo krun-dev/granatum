@@ -1,42 +1,53 @@
+mod idempotency;
+mod input;
+
 use super::*;
-use crate::model::request::{SqlStatement, SqlValue};
+use crate::model::protocol::WalIdentityV1;
+use crate::model::request::{RequestToken, SqlStatement, SqlValue};
 use crate::sqlite::connection::QueryResult;
 use axum::body::Bytes;
 use axum::extract::Path;
+use axum::http::HeaderMap;
 use axum::Extension;
-use serde::Deserialize;
-use serde_json::Value;
+use input::parse;
+use std::sync::RwLock;
+use tokio::sync::{OwnedMutexGuard, OwnedSemaphorePermit};
 
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Input {
-    Batch { batch: Vec<Statement> },
-    Single(Statement),
+#[derive(Clone, Copy, PartialEq)]
+enum Operation {
+    Query,
+    Raw,
+    Status,
 }
 
-#[derive(Deserialize)]
-struct Statement {
-    sql: String,
-    #[serde(default)]
-    params: Option<Vec<Value>>,
+pub(super) async fn request_status(
+    State(service): State<Arc<Service>>,
+    Path(path): Path<(String, String)>,
+    Extension(scope): Extension<HttpScope>,
+    headers: HeaderMap,
+    bytes: Bytes,
+) -> Response {
+    run(service, path, scope, headers, bytes, Operation::Status).await
 }
 
 pub(super) async fn query(
     State(service): State<Arc<Service>>,
     Path(path): Path<(String, String)>,
-    Extension(scope): Extension<RpcAuthScope>,
+    Extension(scope): Extension<HttpScope>,
+    headers: HeaderMap,
     bytes: Bytes,
 ) -> Response {
-    run(service, path, scope, bytes, false).await
+    run(service, path, scope, headers, bytes, Operation::Query).await
 }
 
 pub(super) async fn raw(
     State(service): State<Arc<Service>>,
     Path(path): Path<(String, String)>,
-    Extension(scope): Extension<RpcAuthScope>,
+    Extension(scope): Extension<HttpScope>,
+    headers: HeaderMap,
     bytes: Bytes,
 ) -> Response {
-    run(service, path, scope, bytes, true).await
+    run(service, path, scope, headers, bytes, Operation::Raw).await
 }
 
 pub(super) type GuardError = (StatusCode, u16, &'static str);
@@ -45,11 +56,24 @@ pub(super) fn guard_failure((status, code, message): GuardError) -> Response {
     failure(status, code, message.into())
 }
 
-pub(super) fn authorize_tenant(scope: &RpcAuthScope, account: &str) -> Result<(), GuardError> {
-    if matches!(scope, RpcAuthScope::Tenant(tenant) if tenant != account) {
-        return Err((StatusCode::FORBIDDEN, 10000, "Tenant authorization denied"));
+pub(super) fn authorize_database(
+    scope: &HttpScope,
+    account: &str,
+    database: &str,
+) -> Result<(), GuardError> {
+    match scope {
+        HttpScope::Cluster => Ok(()),
+        HttpScope::Tenant { tenant_id } if tenant_id == account => Ok(()),
+        HttpScope::Database { tenant_id, db_id } if tenant_id == account && db_id == database => {
+            Ok(())
+        }
+        HttpScope::Database { .. } => Err((
+            StatusCode::FORBIDDEN,
+            10000,
+            "Database authorization denied",
+        )),
+        _ => Err((StatusCode::FORBIDDEN, 10000, "Tenant authorization denied")),
     }
-    Ok(())
 }
 
 pub(super) fn tenant_permit<D>(
@@ -71,83 +95,190 @@ pub(super) fn tenant_permit<D>(
 async fn run(
     service: Arc<Service>,
     (account, database): (String, String),
-    scope: RpcAuthScope,
+    scope: HttpScope,
+    headers: HeaderMap,
     bytes: Bytes,
-    raw: bool,
+    operation: Operation,
 ) -> Response {
-    if let Err(error) = authorize_tenant(&scope, &account) {
+    if let Err(error) = authorize_database(&scope, &account, &database) {
         return guard_failure(error);
     }
     let identity = service.databases.lease.identity();
-    let (routed, writer) = if account == identity.tenant_id && database == identity.db_id {
-        (None, &service.bootstrap_writer)
-    } else if let Some(route) = service.routes.get(&(account.clone(), database)) {
-        (Some(route.identity.clone()), &route.writer)
+    let key = (account.clone(), database);
+    let (routed, writer, gate) = if account == identity.tenant_id && key.1 == identity.db_id {
+        (None, service.bootstrap_writer.clone(), None)
+    } else if let Some(route) = service.routes.local.get(&key) {
+        (Some(route.identity.clone()), route.writer.clone(), None)
+    } else if let Some(route) = service.catalog.as_ref().and_then(|c| c.lookup(&key)) {
+        (Some(route.identity), route.writer, Some(route.gate))
     } else {
         return failure(StatusCode::NOT_FOUND, 7404, "Database not found".into());
-    };
-    let inputs = match parse(&bytes) {
-        Ok(inputs) => inputs,
-        Err(error) => return failure(StatusCode::BAD_REQUEST, 7500, error),
     };
     let tenant_slot = match tenant_permit(&service, &account) {
         Ok(slot) => slot,
         Err(error) => return guard_failure(error),
     };
-    // Multi-statement requests already amortize a commit. Let SQLite schedule
-    // those transactions so the next batch can prepare while its peer finishes.
-    let owner = if matches!(inputs.as_slice(), [s] if crate::sqlite::connection::starts_with_dml(&s.sql))
-    {
-        let Some(owner) = service.queue_write(writer).await else {
-            return failure(
-                StatusCode::SERVICE_UNAVAILABLE,
-                7500,
-                "SQL service is busy".into(),
-            );
+    let Ok(slot) = service.d1_jobs.clone().try_acquire_owned() else {
+        return busy();
+    };
+    let worker = service.clone();
+    let queue = writer.clone();
+    // Keep parsing and execution on the same blocking worker unless the
+    // writer is contended. The worker owns both permits through cancellation.
+    let dispatched = tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        let prepared = parse(&bytes).and_then(|inputs| {
+            idempotency::prepare(&headers, inputs, operation == Operation::Status)
+        });
+        drop(bytes);
+        drop(headers);
+        let (inputs, token) = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => return Dispatch::Done(failure(StatusCode::BAD_REQUEST, 7500, error)),
         };
-        Some(owner)
-    } else {
-        None
+        let job = Job {
+            routed,
+            gate,
+            operation,
+            inputs,
+            token,
+            _tenant_slot: tenant_slot,
+        };
+        let owner = if job.needs_writer() {
+            match queue.try_lock_owned() {
+                Ok(owner) => Some(owner),
+                Err(_) => return Dispatch::Waiting(Box::new(job)),
+            }
+        } else {
+            None
+        };
+        Dispatch::Done(job.respond(&worker, owner))
+    })
+    .await;
+    let job = match dispatched {
+        Ok(Dispatch::Done(response)) => return response,
+        Ok(Dispatch::Waiting(job)) => job,
+        Err(_) => return stopped(),
+    };
+    // A parked request holds only its tenant permit and a bounded queue
+    // slot. No worker or global execution permit waits for the writer.
+    let Some(owner) = service.queue_write(&writer).await else {
+        return busy();
     };
     let Ok(slot) = service.d1_jobs.clone().try_acquire_owned() else {
-        return failure(
-            StatusCode::SERVICE_UNAVAILABLE,
-            7500,
-            "SQL service is busy".into(),
-        );
+        return busy();
     };
-    let result = tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         let _slot = slot;
-        let _tenant_slot = tenant_slot;
+        job.respond(&service, Some(owner))
+    })
+    .await
+    .unwrap_or_else(|_| stopped())
+}
+
+enum Dispatch {
+    Done(Response),
+    Waiting(Box<Job>),
+}
+
+struct Job {
+    routed: Option<WalIdentityV1>,
+    gate: Option<Arc<RwLock<bool>>>,
+    operation: Operation,
+    inputs: Vec<SqlStatement>,
+    token: Option<RequestToken>,
+    _tenant_slot: OwnedSemaphorePermit,
+}
+
+impl Job {
+    fn needs_writer(&self) -> bool {
+        self.operation != Operation::Status
+            && (self.token.is_some()
+                || matches!(self.inputs.as_slice(), [s] if crate::sqlite::connection::starts_with_dml(&s.sql)))
+    }
+
+    fn respond(self, service: &Service, owner: Option<OwnedMutexGuard<()>>) -> Response {
+        match self.execute(service, owner) {
+            Ok(response) => response,
+            Err((StatusCode::NOT_FOUND, error)) => failure(StatusCode::NOT_FOUND, 7404, error),
+            Err((status, error)) => failure(status, 7500, error),
+        }
+    }
+
+    fn execute(
+        self,
+        service: &Service,
+        owner: Option<OwnedMutexGuard<()>>,
+    ) -> Result<Response, (StatusCode, String)> {
+        let Self {
+            routed,
+            gate,
+            operation,
+            inputs,
+            token,
+            _tenant_slot,
+        } = self;
+        // Recheck admission after queueing. A disable drains executing SQL and
+        // revokes even queued requests which captured the old route.
+        let _access = gate.as_ref().map(|g| catalog::admit(g)).transpose()?;
+        if operation == Operation::Status {
+            let identity = routed
+                .as_ref()
+                .unwrap_or_else(|| service.databases.lease.identity());
+            let known = service
+                .databases
+                .manager
+                .check_request(identity, token.expect("status requires a key"));
+            return idempotency::status(known);
+        }
         let lease = match routed {
             Some(identity) => service
                 .databases
                 .manager
                 .acquire_owner(identity)
-                .map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e.to_string()))?,
+                .map_err(unavailable)?,
             None => service.databases.lease.clone(),
         };
+        if let Some(token) = token {
+            let outcome = idempotency::execute(&lease, token, &inputs, operation)?;
+            drop(owner);
+            return idempotency::response(outcome, operation);
+        }
+        let raw = operation == Operation::Raw;
         let results = execute_d1(&lease, &inputs, !raw)?;
         drop(owner);
-        let body = serialize_d1_response(&results, raw)
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
-        Ok::<_, (StatusCode, String)>(body)
-    })
-    .await;
-    match result {
-        Ok(Ok(body)) => (
-            StatusCode::OK,
-            [(header::CONTENT_TYPE, "application/json")],
-            body,
-        )
-            .into_response(),
-        Ok(Err((status, error))) => failure(status, 7500, error),
-        Err(_) => failure(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            7500,
-            "SQL worker stopped".into(),
-        ),
+        success(&results, raw, None)
     }
+}
+
+fn busy() -> Response {
+    failure(
+        StatusCode::SERVICE_UNAVAILABLE,
+        7500,
+        "SQL service is busy".into(),
+    )
+}
+
+fn stopped() -> Response {
+    failure(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        7500,
+        "SQL worker stopped".into(),
+    )
+}
+
+fn unavailable(error: impl std::fmt::Display) -> (StatusCode, String) {
+    // These two public session states distinguish a temporary expiry from
+    // a permanent handoff. Never expose arbitrary storage or manager errors.
+    let message = match error.to_string().as_str() {
+        "WriterSession lease expired" => "WriterSession lease expired",
+        "WriterSession fenced" => "WriterSession fenced",
+        _ => {
+            eprintln!("D1 open database: {error}");
+            "Cannot open database"
+        }
+    };
+    (StatusCode::SERVICE_UNAVAILABLE, message.into())
 }
 
 fn execute_d1(
@@ -155,7 +286,6 @@ fn execute_d1(
     inputs: &[SqlStatement],
     object_rows: bool,
 ) -> Result<Vec<QueryResult>, (StatusCode, String)> {
-    let unavailable = |error| (StatusCode::SERVICE_UNAVAILABLE, error);
     let bad_request = |error| (StatusCode::BAD_REQUEST, error);
     if let [input] = inputs {
         let db = lease.take_d1().map_err(unavailable)?;
@@ -171,52 +301,6 @@ fn execute_d1(
     db.exec("PRAGMA foreign_keys = ON").map_err(unavailable)?;
     db.http_atomic_batch(inputs, object_rows)
         .map_err(bad_request)
-}
-
-fn parse(bytes: &[u8]) -> Result<Vec<SqlStatement>, String> {
-    let input: Input = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
-    let inputs = match input {
-        Input::Batch { batch } => batch,
-        Input::Single(statement) => vec![statement],
-    };
-    if inputs.is_empty() || inputs.len() > 1024 {
-        return Err("request requires 1..1024 statements".into());
-    }
-    inputs
-        .into_iter()
-        .map(|input| {
-            let params = input
-                .params
-                .unwrap_or_default()
-                .into_iter()
-                .map(param)
-                .collect::<Result<_, _>>()?;
-            Ok(SqlStatement {
-                sql: input.sql,
-                params,
-            })
-        })
-        .collect()
-}
-
-fn param(value: Value) -> Result<SqlValue, String> {
-    match value {
-        Value::Null => Ok(SqlValue::Null),
-        Value::Bool(value) => Ok(SqlValue::Integer(i64::from(value))),
-        Value::Number(number) if number.is_i64() => Ok(SqlValue::Integer(number.as_i64().unwrap())),
-        Value::Number(number) if number.is_f64() => Ok(SqlValue::Real(number.as_f64().unwrap())),
-        Value::String(value) => Ok(SqlValue::Text(value)),
-        Value::Array(bytes) => bytes
-            .into_iter()
-            .map(|byte| {
-                byte.as_u64()
-                    .and_then(|n| u8::try_from(n).ok())
-                    .ok_or("invalid D1 BLOB byte".to_string())
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .map(SqlValue::Blob),
-        _ => Err("invalid D1 SQL parameter".into()),
-    }
 }
 
 struct D1SqlValue<'a>(&'a SqlValue);
@@ -335,9 +419,15 @@ struct D1ResponseEnvelope<'a> {
     errors: [(); 0],
     messages: [(); 0],
     result: Vec<D1Item<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    receipt: Option<idempotency::Receipt>,
 }
 
-fn serialize_d1_response(results: &[QueryResult], raw: bool) -> Result<Vec<u8>, String> {
+fn success(
+    results: &[QueryResult],
+    raw: bool,
+    receipt: Option<idempotency::Receipt>,
+) -> Result<Response, (StatusCode, String)> {
     let items: Vec<D1Item<'_>> = results
         .iter()
         .map(|result| D1Item {
@@ -350,15 +440,25 @@ fn serialize_d1_response(results: &[QueryResult], raw: bool) -> Result<Vec<u8>, 
             },
         })
         .collect();
-    serde_json::to_vec(&D1ResponseEnvelope {
+    let body = serde_json::to_vec(&D1ResponseEnvelope {
         success: true,
         errors: [],
         messages: [],
         result: items,
+        receipt,
     })
-    .map_err(|e| e.to_string())
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok((
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json")],
+        body,
+    )
+        .into_response())
 }
 
 pub(super) fn failure(status: StatusCode, code: u16, message: String) -> Response {
     (status, Json(json!({"success": false, "errors": [{"code": code, "message": bounded_error(message)}], "messages": [], "result": null}))).into_response()
 }
+
+#[cfg(test)]
+mod tests;

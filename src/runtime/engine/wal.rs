@@ -156,8 +156,8 @@ impl Runtime {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
-            .filter(|(owner, _)| *owner == std::thread::current().id())
-            .map(|(_, token)| token.clone());
+            .filter(|ctx| ctx.owner == std::thread::current().id())
+            .map(|ctx| ctx.token.clone());
         let mut bases = self.delta_bases.lock().unwrap_or_else(|e| e.into_inner());
         bases.advance(lsn);
         let prepared = WalTxnRecordV1::prepare_capture(
@@ -253,6 +253,28 @@ impl Runtime {
         let _publish_timer =
             crate::support::timing::Timer::start(crate::support::timing::Phase::ComputePublish);
         self.register_committed_frames(&record);
+        // AppendCommit atomically persisted this token with the WAL. Use the
+        // same validated sequence, digest and epoch as Keeper's apply path.
+        if let Some(token) = &record.client_request {
+            let mut context = self
+                .request_context
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(ctx) = context
+                .as_mut()
+                .filter(|c| c.owner == std::thread::current().id() && c.token == *token)
+            {
+                ctx.committed = Some(crate::model::request::receipt_for(
+                    &record.identity,
+                    token.clone(),
+                    receipt.region_seq,
+                    receipt.commit_lsn,
+                    receipt.request_digest,
+                    record.writer_epoch,
+                    true,
+                ));
+            }
+        }
         Ok(())
     }
 }

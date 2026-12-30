@@ -92,9 +92,33 @@ impl PersistentStateMachine {
         Ok(())
     }
 
-    pub async fn request_expiry_due(&self, now: i64) -> bool {
+    pub async fn request_expiry_due(
+        &self,
+        identity: &WalIdentityV1,
+        now: i64,
+    ) -> Result<bool, RpcError> {
         let state = self.state.read().await;
-        matches!(&state.group, GroupState::Region(r) if now.saturating_sub(r.requests.expiry_cutoff) >= 60_000_000)
+        let GroupState::Region(region) = &state.group else {
+            return Err(RpcError::Protocol("request check requires Region".into()));
+        };
+        if now.saturating_sub(region.requests.expiry_cutoff) < 60_000_000 {
+            return Ok(false);
+        }
+        // Expiry is region-wide, but the journal entry needs a valid stream.
+        // Never propose a write that a cold or stale route cannot apply.
+        Self::request_stream(&self.database.read(), region, identity)?;
+        Ok(true)
+    }
+
+    fn request_stream(
+        store: &MemStore,
+        region: &RegionState,
+        identity: &WalIdentityV1,
+    ) -> Result<StreamKeyV1, RpcError> {
+        let stream = Self::validate_region_identity(region, identity)?;
+        let head = store.heads.get(&stream).ok_or(RpcError::StreamNotFound)?;
+        validate_stream_placement(head, identity)?;
+        Ok(stream)
     }
 
     pub async fn check_request(
@@ -107,14 +131,8 @@ impl PersistentStateMachine {
         let GroupState::Region(region) = &state.group else {
             return Err(RpcError::Protocol("request check requires Region".into()));
         };
-        let stream = Self::validate_region_identity(region, identity)?;
         let store = self.database.read();
-        let head = store
-            .heads
-            .get(&stream)
-            .cloned()
-            .ok_or(RpcError::StreamNotFound)?;
-        validate_stream_placement(&head, identity)?;
+        let stream = Self::request_stream(&store, region, identity)?;
         self.check_client_request(
             &store,
             region,

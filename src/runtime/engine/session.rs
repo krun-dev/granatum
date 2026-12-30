@@ -179,6 +179,16 @@ impl Drop for WriterSession {
     }
 }
 impl Runtime {
+    /// A missed renewal deadline can recover in place after a partition.
+    /// Only discard owners whose session or runtime has permanently failed.
+    pub(crate) fn requires_reopen(&self) -> bool {
+        self.lock_state().poisoned
+            || self.session.as_ref().is_none_or(|session| {
+                session.clock.failed.load(Ordering::Acquire)
+                    || session.clock.stopped.load(Ordering::Acquire)
+            })
+    }
+
     pub(crate) fn check_session(&self) -> Result<(), String> {
         if self.lock_state().poisoned {
             return Err("Compute runtime is poisoned".into());

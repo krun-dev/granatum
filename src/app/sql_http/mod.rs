@@ -1,12 +1,14 @@
+mod admin;
 #[cfg(test)]
 mod auth_tests;
+mod catalog;
 mod d1;
 mod hrana;
 mod metrics;
 mod routes;
 
 use super::manager::{RuntimeLease, RuntimeManager};
-use crate::keeper::rpc::auth::{now_secs, RpcAuthKeys, RpcAuthScope};
+use crate::keeper::rpc::auth::{now_secs, RpcAuthKeys};
 use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
@@ -35,6 +37,7 @@ struct Databases {
 struct Service<D = Databases> {
     databases: D,
     routes: routes::Routes,
+    catalog: Option<Arc<catalog::Catalog>>,
     sessions: hrana::Sessions,
     bootstrap_writer: WriteQueue,
     waiting_writers: Semaphore,
@@ -55,6 +58,7 @@ impl<D> Service<D> {
         Self {
             databases,
             routes,
+            catalog: None,
             sessions: hrana::Sessions::new(),
             bootstrap_writer: Default::default(),
             waiting_writers: Semaphore::new(MAX_D1_JOBS),
@@ -118,6 +122,7 @@ pub(super) fn serve(
     // Keeper and the Compute lease are initialized on the caller's thread.
     let routes = routes::load(lease.identity())?;
     let mut service = Service::new(Databases { manager, lease }, routes, token);
+    service.catalog = catalog::Catalog::from_env(&service)?;
     service.auth_keys = match std::env::var("GRANATUM_HTTP_AUTH_KEYS") {
         Ok(value) => RpcAuthKeys::parse(&value)?,
         Err(std::env::VarError::NotPresent) => None,
@@ -168,14 +173,32 @@ pub(super) fn serve(
                     {
                         eprintln!("SQL HTTP WAL maintenance: {error}");
                     }
-                    if !service.routes.is_empty() {
-                        for lease in service.databases.manager.resident_leases() {
-                            if !service.databases.lease.same_instance(&lease) {
+                    if service.catalog.is_some() || !service.routes.local.is_empty() {
+                        let manager = &service.databases.manager;
+                        let bootstrap = crate::model::protocol::StreamKeyV1::from(
+                            service.databases.lease.identity(),
+                        );
+                        for key in manager.resident_keys() {
+                            if key == bootstrap {
+                                continue;
+                            }
+                            let route = (key.tenant_id.clone(), key.db_id.clone());
+                            let gate = service
+                                .catalog
+                                .as_ref()
+                                .and_then(|c| c.lookup(&route))
+                                .map(|t| t.gate);
+                            let _access = match &gate {
+                                Some(g) => match catalog::admit(g) {
+                                    Ok(guard) => Some(guard),
+                                    Err(_) => continue,
+                                },
+                                None if service.routes.local.contains_key(&route) => None,
+                                None => continue,
+                            };
+                            if let Some((lease, idle_for)) = manager.maintenance_lease(&key) {
                                 if let Err(error) = lease.maintain_wal(&mut None, idle_for) {
-                                    eprintln!(
-                                        "SQL HTTP WAL maintenance {}: {error}",
-                                        lease.identity().db_id
-                                    );
+                                    eprintln!("SQL HTTP WAL maintenance {}: {error}", key.db_id);
                                 }
                             }
                         }
@@ -216,8 +239,20 @@ fn router(service: Arc<Service>, metrics_public: bool) -> Router {
             "/client/v4/accounts/{account}/d1/database/{database}/raw",
             post(d1::raw),
         )
+        .route(
+            "/client/v4/accounts/{account}/d1/database/{database}/request-status",
+            post(d1::request_status),
+        )
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES));
-    http_router(sql, service, metrics_public)
+    let admin = service
+        .catalog
+        .as_ref()
+        .map(|_| admin::router(service.clone()));
+    let app = http_router(sql, service, metrics_public);
+    match admin {
+        Some(routes) => app.merge(routes),
+        None => app,
+    }
 }
 
 fn http_router<D: metrics::Source>(
@@ -245,31 +280,63 @@ fn http_router<D: metrics::Source>(
         .with_state(service)
 }
 
-async fn authenticate<D: metrics::Source, const SQL_ACTIVITY: bool>(
-    State(service): State<Arc<Service<D>>>,
-    mut request: Request,
-    next: Next,
-) -> Response {
-    let token = request
+fn bearer(request: &Request) -> Option<&str> {
+    request
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|value| {
             let (scheme, token) = value.to_str().ok()?.split_once(' ')?;
             scheme.eq_ignore_ascii_case("Bearer").then_some(token)
-        });
-    let scope = token.and_then(|token| {
+        })
+}
+
+// Keep the existing cluster/tenant claims wire-compatible. Database grants
+// are specific to HTTP and cannot deserialize as a Keeper RPC scope.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum HttpScope {
+    Cluster,
+    Tenant { tenant_id: String },
+    Database { tenant_id: String, db_id: String },
+}
+
+pub(super) fn database_token(tenant_id: String, db_id: String, ttl: u64) -> Result<String, String> {
+    catalog::validate_ids(&tenant_id, &db_id)?;
+    if !(1..=86400).contains(&ttl) {
+        return Err("database token TTL must be 1..86400 seconds".into());
+    }
+    let keys = std::env::var("GRANATUM_HTTP_AUTH_KEYS").map_err(|e| e.to_string())?;
+    RpcAuthKeys::parse(&keys)?
+        .ok_or("GRANATUM_HTTP_AUTH_KEYS is required")?
+        .mint_scoped(HttpScope::Database { tenant_id, db_id }, Some(ttl))
+}
+
+fn verify_http(keys: &RpcAuthKeys, token: &str, now: u64) -> Option<HttpScope> {
+    let claims = keys.verify_claims::<HttpScope>(token, now).ok()?;
+    let skew = crate::model::request::MAX_CLOCK_SKEW_MICROS as u64 / 1_000_000;
+    if matches!(claims.scope, HttpScope::Database { .. })
+        && claims.exp?.saturating_sub(now) > 86400 + skew
+    {
+        return None;
+    }
+    Some(claims.scope)
+}
+
+async fn authenticate<D: metrics::Source, const SQL_ACTIVITY: bool>(
+    State(service): State<Arc<Service<D>>>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let token = bearer(&request);
+    let scope: Option<HttpScope> = token.and_then(|token| {
         if bool::from(token.as_bytes().ct_eq(service.token.as_bytes())) {
-            Some(RpcAuthScope::Cluster)
+            Some(HttpScope::Cluster)
         } else {
-            service
-                .auth_keys
-                .as_ref()?
-                .verify(token, now_secs().ok()?)
-                .ok()
+            verify_http(service.auth_keys.as_ref()?, token, now_secs().ok()?)
         }
     });
     if let Some(scope) = scope {
-        if matches!(scope, RpcAuthScope::Tenant(_))
+        if !matches!(scope, HttpScope::Cluster)
             && !request.uri().path().starts_with("/client/v4/accounts/")
         {
             return failure(

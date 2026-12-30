@@ -8,10 +8,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RpcTokenClaims {
+pub struct RpcTokenClaims<S = RpcAuthScope> {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kid: Option<String>,
-    pub scope: RpcAuthScope,
+    pub scope: S,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exp: Option<u64>,
 }
@@ -58,6 +58,13 @@ impl RpcAuthKeys {
         }
     }
     pub fn mint(&self, scope: RpcAuthScope, ttl_secs: Option<u64>) -> Result<String, String> {
+        self.mint_scoped(scope, ttl_secs)
+    }
+    pub(crate) fn mint_scoped<S: Serialize>(
+        &self,
+        scope: S,
+        ttl_secs: Option<u64>,
+    ) -> Result<String, String> {
         let exp = ttl_secs
             .map(|ttl| {
                 now_secs()?
@@ -82,13 +89,21 @@ impl RpcAuthKeys {
         ))
     }
     pub fn verify(&self, token: &str, now_secs: u64) -> Result<RpcAuthScope, String> {
+        self.verify_claims(token, now_secs)
+            .map(|claims| claims.scope)
+    }
+    pub(crate) fn verify_claims<S: serde::de::DeserializeOwned>(
+        &self,
+        token: &str,
+        now_secs: u64,
+    ) -> Result<RpcTokenClaims<S>, String> {
         let mut parts = token.split('.');
         let (Some("v1"), Some(payload), Some(signature), None) =
             (parts.next(), parts.next(), parts.next(), parts.next())
         else {
             return Err("invalid token".into());
         };
-        let claims: RpcTokenClaims = serde_json::from_slice(
+        let claims: RpcTokenClaims<S> = serde_json::from_slice(
             &URL_SAFE_NO_PAD
                 .decode(payload)
                 .map_err(|_| "invalid token")?,
@@ -111,7 +126,7 @@ impl RpcAuthKeys {
         if !valid || claims.exp.is_some_and(|exp| now_secs >= exp) {
             return Err("invalid or expired token".into());
         }
-        Ok(claims.scope)
+        Ok(claims)
     }
 }
 pub fn now_secs() -> Result<u64, String> {

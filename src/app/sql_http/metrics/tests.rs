@@ -73,7 +73,7 @@ impl Source for Fixture {
 }
 
 fn app(metrics_public: bool, fixture: Fixture) -> (Router, Arc<Service<Fixture>>) {
-    let mut service = Service::new(fixture, routes::Routes::new(), "secret".into());
+    let mut service = Service::new(fixture, routes::Routes::default(), "secret".into());
     service.started_at -= Duration::from_secs(10);
     let service = Arc::new(service);
     let app = http_router(Router::new(), service.clone(), metrics_public);

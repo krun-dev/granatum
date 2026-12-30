@@ -5,7 +5,7 @@ use crate::sqlite::ffi;
 use crate::sqlite::vfs::RegisteredVfs;
 use pragmas::{storage_pragma_authorizer, AuthorizationState};
 pub(crate) use requests::{starts_with_dml, Column, QueryResult, ResultBudget};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::fs;
@@ -196,6 +196,7 @@ pub struct Database {
     progress: Box<ProgressState>,
     authorization: Box<AuthorizationState>,
     limits_enabled: bool,
+    retryable_failure: Cell<bool>,
     d1_stmt_cache: RefCell<VecDeque<(String, *mut ffi::sqlite3_stmt)>>,
 }
 
@@ -487,6 +488,7 @@ impl Database {
             }),
             authorization: Box::new(AuthorizationState::new(raw)),
             limits_enabled: false,
+            retryable_failure: Cell::new(false),
             d1_stmt_cache: RefCell::new(VecDeque::new()),
         };
         check(
@@ -791,7 +793,7 @@ impl Database {
     }
 
     fn execution_guard(&self, sql: &str) -> Result<Option<ExecutionGuard<'_>>, String> {
-        self._runtime.check_session()?;
+        self.check_request_session()?;
         self.authorization.take_error();
         if !self.limits_enabled {
             return Ok(None);

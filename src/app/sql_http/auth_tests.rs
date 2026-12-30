@@ -1,4 +1,5 @@
 use super::*;
+use crate::keeper::rpc::auth::RpcAuthScope;
 use axum::body::{to_bytes, Body};
 use axum::extract::Path;
 use axum::handler::Handler;
@@ -17,10 +18,10 @@ impl metrics::Source for Fixture {
 
 async fn guarded(
     State(service): State<Arc<Service<Fixture>>>,
-    Path((account, _database)): Path<(String, String)>,
-    Extension(scope): Extension<RpcAuthScope>,
+    Path((account, database)): Path<(String, String)>,
+    Extension(scope): Extension<HttpScope>,
 ) -> Response {
-    if let Err(error) = d1::authorize_tenant(&scope, &account) {
+    if let Err(error) = d1::authorize_database(&scope, &account, &database) {
         return d1::guard_failure(error);
     }
     match d1::tenant_permit(&service, &account) {
@@ -49,7 +50,7 @@ fn scoped_auth_and_tenant_quotas() {
         .mint(RpcAuthScope::Tenant("acct-a".into()), None)
         .unwrap();
     let expired = keys.mint(RpcAuthScope::Cluster, Some(0)).unwrap();
-    let mut service = Service::new(Fixture, routes::Routes::new(), "static".into());
+    let mut service = Service::new(Fixture, routes::Routes::default(), "static".into());
     service.auth_keys = Some(keys);
     service.tenant_limit = 1;
     let service = Arc::new(service);
@@ -109,4 +110,32 @@ fn scoped_auth_and_tenant_quotas() {
     drop(app);
     drop(runtime);
     drop(service);
+}
+
+#[test]
+fn database_tokens_require_expiry_and_cannot_authorize_keeper() {
+    let keys = RpcAuthKeys::parse("current:secret").unwrap().unwrap();
+    let scope = HttpScope::Database {
+        tenant_id: "org".into(),
+        db_id: "db".into(),
+    };
+    let full_day = keys.mint_scoped(scope.clone(), Some(86400)).unwrap();
+    let exp = keys
+        .verify_claims::<HttpScope>(&full_day, now_secs().unwrap())
+        .unwrap()
+        .exp
+        .unwrap();
+    assert!(verify_http(&keys, &full_day, exp - 86405).is_some());
+    assert!(verify_http(&keys, &full_day, exp - 86406).is_none());
+    assert!(verify_http(&keys, &full_day, exp).is_none());
+    let token = keys.mint_scoped(scope.clone(), Some(60)).unwrap();
+    let now = now_secs().unwrap();
+    assert!(keys.verify(&token, now).is_err());
+    assert!(verify_http(&keys, &token, now + 60).is_none());
+    assert!(verify_http(&keys, &keys.mint_scoped(scope.clone(), None).unwrap(), now).is_none());
+    assert!(verify_http(&keys, &keys.mint_scoped(scope, Some(90000)).unwrap(), now).is_none());
+    let granted = verify_http(&keys, &token, now).unwrap();
+    assert!(d1::authorize_database(&granted, "org", "db").is_ok());
+    assert!(d1::authorize_database(&granted, "org", "other").is_err());
+    assert!(d1::authorize_database(&granted, "other", "db").is_err());
 }
