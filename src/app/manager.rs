@@ -570,8 +570,7 @@ impl RuntimeManager {
         }
         // Session validity is a local check. An idle, unusable owner must
         // go through the normal reserved purge before reopening.
-        if Arc::strong_count(&entry.runtime) == 1 && entry.runtime.runtime.check_session().is_err()
-        {
+        if Arc::strong_count(&entry.runtime) == 1 && entry.runtime.runtime.requires_reopen() {
             return Ok(None);
         }
         entry.last_activity = std::time::Instant::now();

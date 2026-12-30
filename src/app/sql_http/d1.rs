@@ -206,11 +206,17 @@ async fn run(
 }
 
 fn unavailable(error: impl std::fmt::Display) -> (StatusCode, String) {
-    eprintln!("D1 open database: {error}");
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        "Cannot open database".into(),
-    )
+    // These two public session states distinguish a temporary expiry from
+    // a permanent handoff. Never expose arbitrary storage or manager errors.
+    let message = match error.to_string().as_str() {
+        "WriterSession lease expired" => "WriterSession lease expired",
+        "WriterSession fenced" => "WriterSession fenced",
+        _ => {
+            eprintln!("D1 open database: {error}");
+            "Cannot open database"
+        }
+    };
+    (StatusCode::SERVICE_UNAVAILABLE, message.into())
 }
 
 fn execute_d1(

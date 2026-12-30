@@ -29,6 +29,9 @@ fn expired_compute_cannot_read_hot_pages_and_takeover_starts_at_lazy_head() {
         scheduler::RegionKey::for_stream(&connection.client, &identity),
         scheduler::RegionKey::for_stream(&wrapper.client, &other_db),
     );
+    // A missed deadline alone must leave the owner available for renewal.
+    a.session_clock().deadline.store(0, Ordering::Release);
+    assert!(!a.requires_reopen());
     // Stop renewal without releasing ownership, as a suspended Compute.
     a.session
         .as_ref()
@@ -36,6 +39,7 @@ fn expired_compute_cannot_read_hot_pages_and_takeover_starts_at_lazy_head() {
         .clock
         .stopped
         .store(true, Ordering::Release);
+    assert!(a.requires_reopen());
     assert!(
         adb.query_text("SELECT v FROM t").is_err(),
         "hot pager bypassed lease fence"
