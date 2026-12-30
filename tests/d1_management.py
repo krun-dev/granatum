@@ -180,7 +180,10 @@ class Management(unittest.TestCase):
         scratch = self.root / "data" / "scratch" / "v1"
         before = set(scratch.glob("*/*/identity.json"))
         key = self.key()
-        self.call(STATUS, SELECT, key=key, expect=202)
+        index = self.call("/readyz")["raft_committed_index"]
+        for _ in range(4):
+            self.call(STATUS, SELECT, key=key, expect=202)
+        self.assertEqual(self.call("/readyz")["raft_committed_index"], index)
         self.assertEqual(set(scratch.glob("*/*/identity.json")), before)
         self.call(QUERY, SELECT, key=key)
         marker, = set(scratch.glob("*/*/identity.json")) - before
@@ -213,6 +216,25 @@ class Management(unittest.TestCase):
         key = self.key()
         self.call(QUERY, body, key=key, expect=400)
         self.assertTrue(self.call(QUERY, body, key=key, expect=400)["receipt"]["replayed"])
+
+    def test_keyed_cached_insert_after_trigger_creation(self):
+        self.start()
+        self.create()
+        self.call(QUERY, {"sql": "CREATE TABLE t(v)"})
+        insert = {"sql": "INSERT INTO t VALUES (?)", "params": [7]}
+        self.call(QUERY, insert, key=self.key())
+        # A multi-statement batch uses its own connection, leaving the cached
+        # INSERT on the idle D1 connection for the next keyed operation.
+        self.call(QUERY, {"batch": [{"sql": "CREATE TABLE audit(v)"},
+                                   {"sql": "CREATE TRIGGER log AFTER INSERT ON t BEGIN "
+                                           "INSERT INTO audit VALUES(new.v); END"}]})
+        key = self.key()
+        first = self.call(QUERY, insert, key=key)["receipt"]
+        self.assertEqual(first["state"], "completed")
+        self.assertEqual(self.call(STATUS, insert, key=key)["receipt"], first)
+        self.assertTrue(self.call(QUERY, insert, key=key)["receipt"]["replayed"])
+        check = {"sql": "SELECT (SELECT count(*) FROM t) AS n, (SELECT count(*) FROM audit) AS logs"}
+        self.assertEqual(self.call(QUERY, check)["result"][0]["results"], [{"n": 2, "logs": 1}])
 
     def test_bad_expired_and_conflicting_keys(self):
         self.start()
