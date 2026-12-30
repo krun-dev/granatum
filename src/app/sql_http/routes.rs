@@ -1,6 +1,6 @@
 use crate::model::protocol::WalIdentityV1;
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 #[derive(Deserialize)]
 struct Shard {
@@ -18,10 +18,15 @@ pub(super) struct Target {
     pub writer: super::WriteQueue,
 }
 
-pub(super) type Routes = BTreeMap<(String, String), Target>;
+#[derive(Default)]
+pub(super) struct Routes {
+    pub local: BTreeMap<(String, String), Target>,
+    pub elsewhere: HashSet<(String, String)>,
+}
 
 pub(super) fn load(bootstrap: &WalIdentityV1) -> Result<Routes, String> {
-    let mut routes = Routes::new();
+    let mut routes = Routes::default();
+    let managed = std::env::var_os("GRANATUM_HTTP_CATALOG_DIR").is_some();
     if let Some(dir) = std::env::var_os("GRANATUM_HTTP_ROUTES_DIR") {
         let compute = std::env::var("GRANATUM_COMPUTE_ID").map_err(|e| e.to_string())?;
         for file in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
@@ -37,6 +42,11 @@ pub(super) fn load(bootstrap: &WalIdentityV1) -> Result<Routes, String> {
                         return Err("D1 route conflicts with the bootstrap database".into());
                     }
                     if route.compute != compute {
+                        if managed {
+                            routes
+                                .elsewhere
+                                .insert((route.identity.tenant_id, route.identity.db_id));
+                        }
                         continue;
                     }
 
@@ -46,6 +56,7 @@ pub(super) fn load(bootstrap: &WalIdentityV1) -> Result<Routes, String> {
                         route.identity.db_id.clone(),
                     );
                     if routes
+                        .local
                         .insert(
                             key,
                             Target {

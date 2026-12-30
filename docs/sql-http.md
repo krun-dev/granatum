@@ -47,7 +47,7 @@ curl "$GRANATUM_HTTP_URL/client/v4/accounts/$TENANT_ID/d1/database/$DB_ID/query"
   --data '{"sql":"SELECT value FROM kv WHERE id = ?","params":["1"]}'
 ```
 
-`/query` 返回按列名组织的对象，`/raw` 返回列名和数组行。可以传 `{ "batch": [...] }` 或以分号分隔的多条 SQL；多条 SQL 共用一个事务，任一条失败时整批回滚。默认启用外键检查，批处理中可以使用 `PRAGMA defer_foreign_keys = ON` 延迟到提交时检查。多条 SQL 共用同一数组时，按各条语句的参数位置依次消费参数。D1 REST 请求不支持跨请求保留事务，也不提供 Cloudflare Workers 的 `env.DB` 绑定或 D1 管理 API。
+`/query` 返回按列名组织的对象，`/raw` 返回列名和数组行。可以传 `{ "batch": [...] }` 或以分号分隔的多条 SQL；多条 SQL 共用一个事务，任一条失败时整批回滚。默认启用外键检查，批处理中可以使用 `PRAGMA defer_foreign_keys = ON` 延迟到提交时检查。多条 SQL 共用同一数组时，按各条语句的参数位置依次消费参数。D1 REST 请求不支持跨请求保留事务，也不提供 Cloudflare Workers 的 `env.DB` 绑定或 Cloudflare 的 D1 管理 API。Granatum 自有的管理接口见下文。
 
 ### 在一个 Compute 上承载多个库
 
@@ -61,12 +61,58 @@ curl "$GRANATUM_HTTP_URL/client/v4/accounts/$TENANT_ID/d1/database/$DB_ID/query"
 
 Compute 同时跟踪 SQLite 原生 WAL 文件和当前 WAL generation 累计的逻辑字节。后台到达轮转阈值时尝试 checkpoint。若复用的 D1 连接遇到任一预算已达 75%，会在开始下一条语句前尝试一次 PASSIVE checkpoint，能够立即重置时才截断 WAL。长读事务仍可固定旧快照，写入实际触及硬上限时可能返回 `SQLITE_FULL`。若超出逻辑预算的提交尚未送达 Keeper，Compute 会在 SQLite 写锁内丢弃该次未提交的本地尾帧，之后重开连接可从最后确认帧继续。
 
-## 验证
+### 在线管理数据库
 
-在远程开发机运行：
+管理功能默认关闭。启用后，当前 Compute 可在运行时登记、停用和恢复 D1 路由。账号和数据库 ID 分别为 `tenant_id`、`db_id`，均为 1–255 个 ASCII 字母、数字、点、下划线或连字符，不能是 `.` 或 `..`。登记时继承启动库的 timeline、Region、incarnation 和 placement epoch，首次 SQL 或用量查询时才向 Keeper 打开该库。创建成功仅表示路由已持久化。
+
+按运行文档先配置 S3、缓存及启动库，使用凭据管理系统分别注入 `GRANATUM_HTTP_TOKEN`、`GRANATUM_HTTP_ADMIN_TOKEN` 和 `GRANATUM_HTTP_AUTH_KEYS`。前两个必须不同。管理接口与 SQL 共用监听地址，只应允许受信任管理端访问 `/admin/`。外部入口应限制路径并提供 TLS。
 
 ```sh
-GRANATUM_BASE_DISK_CACHE_BYTES=1073741824 python3 tests/sql_http.py ./target/release/granatum
+export GRANATUM_COMPUTE_ID=compute-1
+export GRANATUM_HTTP_CATALOG_DIR=/var/lib/granatum/d1-compute-1
+install -d -m 700 "$GRANATUM_HTTP_CATALOG_DIR"
+granatum serve-http /var/lib/granatum/node 127.0.0.1:8080
+```
+
+`GRANATUM_HTTP_CATALOG_DIR` 和 `GRANATUM_HTTP_ADMIN_TOKEN` 必须同时配置。每个 Compute 使用独占的持久目录，与静态路由目录分开。服务锁定该目录，校验集群、Compute 和启动库身份。首次启动在空目录初始化 `catalog.json`，更新时写入临时文件、同步、原子替换并同步目录。损坏、身份不匹配或与静态配置冲突会阻止启动。目录最多登记 4096 个库（含停用库），应单独备份。它不随 Keeper Raft 或 S3 数据归档复制。多 Compute 部署仍需上层保证每个库只有一个所有者，防止在不同 Compute 的独立目录里重复登记。
+
+全部请求都使用独立的管理 Bearer 凭证。管理接口只操作动态登记的库。启动库和静态路由（含分给其他 Compute 的路由）保留原配置。
+
+| 方法与路径 | 结果 |
+| --- | --- |
+| `POST /admin/v1/databases` | JSON 提交 `tenant_id` 和 `db_id`。首次返回 201，已启用返回 200，停用或保留的 ID 返回 409 |
+| `GET /admin/v1/databases?tenant_id=acme&after=orders` | 按 ID 升序列出该租户的库，含停用项。每页最多 100 个，第一页省略 `after`，末页 `next_after` 为 null |
+| `GET /admin/v1/databases/{tenant}/{db}` | 返回 `tenant_id`、`db_id` 和 `enabled` |
+| `GET /admin/v1/databases/{tenant}/{db}/usage` | 返回启用库当前的 `logical_db_bytes` 和 `commit_lsn`，可能触发冷启动 |
+| `DELETE /admin/v1/databases/{tenant}/{db}` | 等待该路由正在执行的 SQL 完成，阻止旧队列后续执行。停用后 SQL 返回 404，保留全部数据 |
+| `POST /admin/v1/databases/{tenant}/{db}/enable` | 恢复同一库。重复停用或恢复均返回 200，未知库返回 404 |
+
+以下命令登记一个库并验证查询，成功时响应中的 `ready` 为 1。管理请求若返回 503，先查询登记状态并用相同 ID 重试。SQL 写入响应丢失时不能据此假定写入失败。
+
+```sh
+base=http://127.0.0.1:8080
+curl -fsS "$base/admin/v1/databases" \
+  -H "Authorization: Bearer $GRANATUM_HTTP_ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"tenant_id":"acme","db_id":"orders"}'
+db_token=$(granatum d1-token acme orders 300)
+curl -fsS "$base/client/v4/accounts/acme/d1/database/orders/query" \
+  -H "Authorization: Bearer $db_token" \
+  -H 'Content-Type: application/json' -d '{"sql":"SELECT 1 AS ready"}'
+unset db_token
+```
+
+`d1-token` 在可信签发端使用 `GRANATUM_HTTP_AUTH_KEYS` 的首个签名密钥，TTL 范围为 1–86400 秒。仅把短期令牌交给调用方。令牌只授权该账户和库的 `/query`、`/raw`，也适用于启动库和静态库。跨库访问返回 403，令牌过期返回 401。停用后再启用时，尚未过期的令牌仍可访问原库。令牌不授权管理接口、Hrana、受保护指标或 Keeper RPC。
+
+## 验证
+
+在远程开发机使用 Rust stable 和带 sqlite3 模块的 Python 3 运行。下列进程测试使用独立目录和 UnsafeLocal。管理测试按固定随机种子生成 64 批语句，每批与 SQLite 比对全部行，中途强制终止并重启服务。三进程测试在换主前、换主后和集群重启后分别用新 Compute 工作目录重开同一份管理目录，核对已提交的数据。
+
+```sh
+cargo build --locked --release
+export GRANATUM_BASE_DISK_CACHE_BYTES=1073741824
+python3 tests/sql_http.py ./target/release/granatum
+python3 tests/d1_management.py ./target/release/granatum
+python3 tests/multinode_process.py ./target/release/granatum
 ```
 
 `tests/sql_http_sdk.cjs` 可对一个新启动的测试数据库验证三个 SDK。设置 `GRANATUM_TEST_HTTP_URL`、`GRANATUM_HTTP_TOKEN`、`TENANT_ID` 和 `DB_ID`，并在 `NODE_PATH` 提供 `@libsql/client`、`@tursodatabase/serverless` 和 `cloudflare`。

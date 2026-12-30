@@ -9,7 +9,7 @@ Granatum 使用未修改的 SQLite 执行 SQL，通过 VFS 将 WAL 事务提交�
 - [当前架构和数据模型](docs/architecture.md)介绍组件、持久性、身份、会话和归档。
 - [写入、查询与恢复链路](docs/data-flow.md)逐步说明前台与后台路径及性能观察点。
 - [多节点 Keeper](docs/multi-node-raft.md)介绍启动、路由、成员变更和故障恢复。
-- [SQL HTTP 接入](docs/sql-http.md)介绍 Turso/libSQL 与 Cloudflare D1 接口。
+- [SQL HTTP 接入](docs/sql-http.md)介绍 Turso/libSQL、D1 SQL、按库授权和单 Compute 在线管理。
 - [运行与配置](docs/operations.md)介绍 CLI、环境变量、资源限额和验证入口。
 - [SQLite PRAGMA 支持](docs/sqlite-pragma-support.md)列出可查询、可修改和不开放的项目。
 - [性能测试流程](benchmarks/README.md)与[最新容量报告](benchmarks/latest/README.md)。

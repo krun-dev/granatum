@@ -10,6 +10,8 @@ import tempfile
 import time
 import uuid
 
+from d1_replication import check_managed_d1
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -138,6 +140,8 @@ def main():
                 "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<200) "
                 "INSERT INTO items SELECT x, printf('value-%d',x) FROM n; COMMIT;")
             assert "verified|200|20100" in sql("SELECT 'verified|'||count(*)||'|'||sum(id) FROM items;")
+            if not args.restart_binary:
+                check_managed_d1(binary, root, env, seeds, 0)
             killed = wait_leader()
             children[killed].kill()
             children[killed].wait(timeout=5)
@@ -147,6 +151,8 @@ def main():
             wait_application_ready()
             assert "verified|200|20100" in sql("SELECT 'verified|'||count(*)||'|'||sum(id) FROM items;")
             sql("INSERT INTO items VALUES(201,'after-failover');")
+            if not args.restart_binary:
+                check_managed_d1(binary, root, env, seeds, 1)
             start(killed)
             deadline = time.monotonic() + 25
             while True:
@@ -210,6 +216,8 @@ def main():
             assert "integrity|ok" in sql("SELECT 'integrity|'||integrity_check FROM pragma_integrity_check;")
             if not args.s3:
                 assert "length|94" in sql("SELECT 'length|'||length(value) FROM items WHERE id=201;")
+            if not args.restart_binary:
+                check_managed_d1(binary, root, env, seeds, 2)
             if args.restart_binary:
                 sql("INSERT INTO items VALUES(202,'after-upgrade');")
                 assert "verified|202|20503" in sql(

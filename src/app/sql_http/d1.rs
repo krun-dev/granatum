@@ -24,7 +24,7 @@ struct Statement {
 pub(super) async fn query(
     State(service): State<Arc<Service>>,
     Path(path): Path<(String, String)>,
-    Extension(scope): Extension<RpcAuthScope>,
+    Extension(scope): Extension<HttpScope>,
     bytes: Bytes,
 ) -> Response {
     run(service, path, scope, bytes, false).await
@@ -33,7 +33,7 @@ pub(super) async fn query(
 pub(super) async fn raw(
     State(service): State<Arc<Service>>,
     Path(path): Path<(String, String)>,
-    Extension(scope): Extension<RpcAuthScope>,
+    Extension(scope): Extension<HttpScope>,
     bytes: Bytes,
 ) -> Response {
     run(service, path, scope, bytes, true).await
@@ -45,11 +45,24 @@ pub(super) fn guard_failure((status, code, message): GuardError) -> Response {
     failure(status, code, message.into())
 }
 
-pub(super) fn authorize_tenant(scope: &RpcAuthScope, account: &str) -> Result<(), GuardError> {
-    if matches!(scope, RpcAuthScope::Tenant(tenant) if tenant != account) {
-        return Err((StatusCode::FORBIDDEN, 10000, "Tenant authorization denied"));
+pub(super) fn authorize_database(
+    scope: &HttpScope,
+    account: &str,
+    database: &str,
+) -> Result<(), GuardError> {
+    match scope {
+        HttpScope::Cluster => Ok(()),
+        HttpScope::Tenant { tenant_id } if tenant_id == account => Ok(()),
+        HttpScope::Database { tenant_id, db_id } if tenant_id == account && db_id == database => {
+            Ok(())
+        }
+        HttpScope::Database { .. } => Err((
+            StatusCode::FORBIDDEN,
+            10000,
+            "Database authorization denied",
+        )),
+        _ => Err((StatusCode::FORBIDDEN, 10000, "Tenant authorization denied")),
     }
-    Ok(())
 }
 
 pub(super) fn tenant_permit<D>(
@@ -71,18 +84,21 @@ pub(super) fn tenant_permit<D>(
 async fn run(
     service: Arc<Service>,
     (account, database): (String, String),
-    scope: RpcAuthScope,
+    scope: HttpScope,
     bytes: Bytes,
     raw: bool,
 ) -> Response {
-    if let Err(error) = authorize_tenant(&scope, &account) {
+    if let Err(error) = authorize_database(&scope, &account, &database) {
         return guard_failure(error);
     }
     let identity = service.databases.lease.identity();
-    let (routed, writer) = if account == identity.tenant_id && database == identity.db_id {
-        (None, &service.bootstrap_writer)
-    } else if let Some(route) = service.routes.get(&(account.clone(), database)) {
-        (Some(route.identity.clone()), &route.writer)
+    let key = (account.clone(), database);
+    let (routed, writer, gate) = if account == identity.tenant_id && key.1 == identity.db_id {
+        (None, service.bootstrap_writer.clone(), None)
+    } else if let Some(route) = service.routes.local.get(&key) {
+        (Some(route.identity.clone()), route.writer.clone(), None)
+    } else if let Some(route) = service.catalog.as_ref().and_then(|c| c.lookup(&key)) {
+        (Some(route.identity), route.writer, Some(route.gate))
     } else {
         return failure(StatusCode::NOT_FOUND, 7404, "Database not found".into());
     };
@@ -98,7 +114,7 @@ async fn run(
     // those transactions so the next batch can prepare while its peer finishes.
     let owner = if matches!(inputs.as_slice(), [s] if crate::sqlite::connection::starts_with_dml(&s.sql))
     {
-        let Some(owner) = service.queue_write(writer).await else {
+        let Some(owner) = service.queue_write(&writer).await else {
             return failure(
                 StatusCode::SERVICE_UNAVAILABLE,
                 7500,
@@ -119,6 +135,9 @@ async fn run(
     let result = tokio::task::spawn_blocking(move || {
         let _slot = slot;
         let _tenant_slot = tenant_slot;
+        // Recheck admission after queueing. A disable drains executing SQL and
+        // revokes even queued requests which captured the old route.
+        let _access = gate.as_ref().map(|g| catalog::admit(g)).transpose()?;
         let lease = match routed {
             Some(identity) => service
                 .databases
@@ -141,6 +160,7 @@ async fn run(
             body,
         )
             .into_response(),
+        Ok(Err((StatusCode::NOT_FOUND, error))) => failure(StatusCode::NOT_FOUND, 7404, error),
         Ok(Err((status, error))) => failure(status, 7500, error),
         Err(_) => failure(
             StatusCode::INTERNAL_SERVER_ERROR,

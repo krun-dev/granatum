@@ -238,13 +238,21 @@ fn command_status(root: &str) -> Result<(), String> {
 
 fn usage(program: &str) {
     eprintln!(
-        "usage:\n  {program} run ROOT SQL_FILE\n  {program} checkpoint ROOT\n  {program} status ROOT\n  {program} journal-archive ROOT\n  {program} journal-inspect\n  {program} compact ROOT\n  {program} request-key\n  {program} rpc-token <cluster|tenant:TENANT_ID> [TTL_SECS]\n  {program} sql-request ROOT REQUEST_JSON\n  {program} recovery-checkpoint ROOT\n  {program} restore-region ROOT SOURCE_CLUSTER [UNIX_MICROS]\n  {program} recover-open ROOT\n  {program} keeper-node ROOT CLUSTER CONFIG_JSON\n  {program} raft-admin ENDPOINT CLUSTER ADMIN_JSON\n  {program} serve-http ROOT LISTEN [SEEDS_JSON]\n  {program} remote-run ROOT SEEDS_JSON SQL_FILE\n  {program} diagnostic ENDPOINT CLUSTER GROUP_JSON OPERATION"
+        "usage:\n  {program} run ROOT SQL_FILE\n  {program} checkpoint ROOT\n  {program} status ROOT\n  {program} journal-archive ROOT\n  {program} journal-inspect\n  {program} compact ROOT\n  {program} request-key\n  {program} d1-token TENANT_ID DB_ID TTL_SECS\n  {program} rpc-token <cluster|tenant:TENANT_ID> [TTL_SECS]\n  {program} sql-request ROOT REQUEST_JSON\n  {program} recovery-checkpoint ROOT\n  {program} restore-region ROOT SOURCE_CLUSTER [UNIX_MICROS]\n  {program} recover-open ROOT\n  {program} keeper-node ROOT CLUSTER CONFIG_JSON\n  {program} raft-admin ENDPOINT CLUSTER ADMIN_JSON\n  {program} serve-http ROOT LISTEN [SEEDS_JSON]\n  {program} remote-run ROOT SEEDS_JSON SQL_FILE\n  {program} diagnostic ENDPOINT CLUSTER GROUP_JSON OPERATION"
     );
 }
 
 fn real_main() -> Result<(), String> {
     let args: Vec<String> = env::args().collect();
     match args.get(1).map(String::as_str) {
+        Some("d1-token") if args.len() == 5 => {
+            let ttl = args[4].parse().map_err(|_| "invalid token TTL")?;
+            println!(
+                "{}",
+                super::sql_http::database_token(args[2].clone(), args[3].clone(), ttl)?
+            );
+            Ok(())
+        }
         Some("rpc-token") if args.len() == 3 || args.len() == 4 => {
             use crate::keeper::rpc::auth::{RpcAuthKeys, RpcAuthScope};
             let scope = if args[2] == "cluster" {

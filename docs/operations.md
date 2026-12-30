@@ -30,6 +30,8 @@
 | --- | --- |
 | `run ROOT SQL_FILE` | 嵌入式 Keeper + Compute 执行 SQL 文件，主要用于调试/集成 |
 | `status ROOT` | 查看 head、水位、积压、缓存、worker 与资源状态 |
+| `serve-http ROOT LISTEN [SEEDS_JSON]` | 启动 SQL 服务，可选[单 Compute 在线管理](sql-http.md#在线管理数据库) |
+| `d1-token TENANT_ID DB_ID TTL_SECS` | 使用 `GRANATUM_HTTP_AUTH_KEYS` 签发单库 SQL 令牌，TTL 为 1–86400 秒 |
 | `request-key` | 生成请求幂等 key |
 | `sql-request ROOT REQUEST_JSON` | 执行类型化完整请求；schema 见 `model/request.rs` |
 | `diagnostic ENDPOINT CLUSTER GROUP_JSON OPERATION` | 独立 JSON 管理载荷；仅 benchmarks 构建的服务端执行，普通构建明确拒绝，均不改变正式 RPC 编码 |
@@ -142,7 +144,7 @@ RAM、元数据、在途和 pin 额度分别核算；SQLite pager、Raft、网�
 | `cargo test --locked` | Rust 单元/模块测试；ignored 外部存储或长测须显式运行 |
 | `make check-structure` | 代码分层依赖 |
 | `make fmt clippy` | 格式及 all-targets/all-features 静态检查 |
-| `make test-all` | 常规 SQL 集成、failpoint、多节点进程、混沌及静态检查 |
+| `make test-all` | 常规 SQL 集成、D1 管理与 SQLite 差分、failpoint、多节点进程、混沌及静态检查 |
 | `make test-full` | 另加 SQLTest 与 SQLite upstream 门禁，需对应外部源码/runner |
 | `make test-minio` | 远程开发机上启动 MinIO 的集成与故障路径，环境前提见脚本 |
 | `make test-journal-s3` | 外部对象存储的多库/多 Region 归档恢复 |

@@ -527,6 +527,10 @@ impl RuntimeManager {
             .map_err(RuntimeManagerError::Storage)
     }
 
+    pub(crate) fn cluster_id(&self) -> &str {
+        &self.inner.config.cluster_id
+    }
+
     pub fn hosted_regions(&self) -> Vec<u64> {
         self.inner.connection.hosted_regions()
     }
