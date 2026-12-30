@@ -458,7 +458,7 @@ impl RegionService {
                 self.linearizable_region().await?;
                 let now = crate::model::request::now_micros().map_err(RpcError::Protocol)?;
                 token.validate_at(now, 0).map_err(RpcError::Rejected)?;
-                if self.region_state.request_expiry_due(now).await {
+                if self.region_state.request_expiry_due(&identity, now).await? {
                     match self
                         .write_region(RaftAppRequest::ExpireRequests {
                             identity: identity.clone(),
