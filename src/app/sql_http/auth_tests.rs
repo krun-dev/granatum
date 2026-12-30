@@ -119,6 +119,15 @@ fn database_tokens_require_expiry_and_cannot_authorize_keeper() {
         tenant_id: "org".into(),
         db_id: "db".into(),
     };
+    let full_day = keys.mint_scoped(scope.clone(), Some(86400)).unwrap();
+    let exp = keys
+        .verify_claims::<HttpScope>(&full_day, now_secs().unwrap())
+        .unwrap()
+        .exp
+        .unwrap();
+    assert!(verify_http(&keys, &full_day, exp - 86405).is_some());
+    assert!(verify_http(&keys, &full_day, exp - 86406).is_none());
+    assert!(verify_http(&keys, &full_day, exp).is_none());
     let token = keys.mint_scoped(scope.clone(), Some(60)).unwrap();
     let now = now_secs().unwrap();
     assert!(keys.verify(&token, now).is_err());

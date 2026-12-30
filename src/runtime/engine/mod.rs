@@ -189,6 +189,13 @@ struct MemWal {
 }
 
 #[derive(Debug)]
+pub(crate) struct RequestContext {
+    pub owner: std::thread::ThreadId,
+    pub token: crate::model::request::RequestToken,
+    pub committed: Option<crate::model::request::RequestReceipt>,
+}
+
+#[derive(Debug)]
 pub struct Runtime {
     session: Option<session::WriterSession>,
     pub compute_dir: PathBuf,
@@ -217,8 +224,7 @@ pub struct Runtime {
     delta_bases: Mutex<crate::model::page_codec::Encoder>,
     checkpoint_owner: Mutex<()>,
     pub(crate) request_gate: Mutex<()>,
-    pub(crate) request_context:
-        Mutex<Option<(std::thread::ThreadId, crate::model::request::RequestToken)>>,
+    pub(crate) request_context: Mutex<Option<RequestContext>>,
     keeper: Arc<KeeperClient>,
     keeper_rpc: RpcClient,
     keeper_endpoint: String,

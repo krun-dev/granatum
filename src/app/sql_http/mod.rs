@@ -174,13 +174,31 @@ pub(super) fn serve(
                         eprintln!("SQL HTTP WAL maintenance: {error}");
                     }
                     if service.catalog.is_some() || !service.routes.local.is_empty() {
-                        for lease in service.databases.manager.resident_leases() {
-                            if !service.databases.lease.same_instance(&lease) {
+                        let manager = &service.databases.manager;
+                        let bootstrap = crate::model::protocol::StreamKeyV1::from(
+                            service.databases.lease.identity(),
+                        );
+                        for key in manager.resident_keys() {
+                            if key == bootstrap {
+                                continue;
+                            }
+                            let route = (key.tenant_id.clone(), key.db_id.clone());
+                            let gate = service
+                                .catalog
+                                .as_ref()
+                                .and_then(|c| c.lookup(&route))
+                                .map(|t| t.gate);
+                            let _access = match &gate {
+                                Some(g) => match catalog::admit(g) {
+                                    Ok(guard) => Some(guard),
+                                    Err(_) => continue,
+                                },
+                                None if service.routes.local.contains_key(&route) => None,
+                                None => continue,
+                            };
+                            if let Some((lease, idle_for)) = manager.maintenance_lease(&key) {
                                 if let Err(error) = lease.maintain_wal(&mut None, idle_for) {
-                                    eprintln!(
-                                        "SQL HTTP WAL maintenance {}: {error}",
-                                        lease.identity().db_id
-                                    );
+                                    eprintln!("SQL HTTP WAL maintenance {}: {error}", key.db_id);
                                 }
                             }
                         }
@@ -295,7 +313,9 @@ pub(super) fn database_token(tenant_id: String, db_id: String, ttl: u64) -> Resu
 
 fn verify_http(keys: &RpcAuthKeys, token: &str, now: u64) -> Option<HttpScope> {
     let claims = keys.verify_claims::<HttpScope>(token, now).ok()?;
-    if matches!(claims.scope, HttpScope::Database { .. }) && claims.exp?.saturating_sub(now) > 86400
+    let skew = crate::model::request::MAX_CLOCK_SKEW_MICROS as u64 / 1_000_000;
+    if matches!(claims.scope, HttpScope::Database { .. })
+        && claims.exp?.saturating_sub(now) > 86400 + skew
     {
         return None;
     }

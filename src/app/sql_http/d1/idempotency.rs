@@ -1,6 +1,8 @@
 //! Optional D1 extension. Only the receipt survives a retry, never result rows.
 use super::*;
-use crate::model::request::{request_digest, RequestReceipt, RequestToken, SqlRequest};
+use crate::model::request::{
+    request_digest, RequestOutcome, RequestReceipt, RequestToken, SqlRequest,
+};
 
 pub(super) fn prepare(
     headers: &HeaderMap,
@@ -72,34 +74,40 @@ fn request_error(error: String) -> (StatusCode, String) {
     (status, reason.to_owned())
 }
 
-pub(super) fn run(
+pub(super) fn status(
+    known: Result<Option<RequestReceipt>, String>,
+) -> Result<Response, (StatusCode, String)> {
+    Ok(match known.map_err(request_error)? {
+        Some(r) => Json(json!({"receipt": receipt(&r, false), "error": r.error})).into_response(),
+        // Absence is not proof of rollback: another attempt can still commit.
+        None => (
+            StatusCode::ACCEPTED,
+            Json(json!({"receipt": {"state": "unknown"}})),
+        )
+            .into_response(),
+    })
+}
+
+pub(super) fn execute(
     lease: &RuntimeLease,
     token: RequestToken,
     inputs: &[SqlStatement],
     operation: Operation,
-) -> Result<Response, (StatusCode, String)> {
-    if operation == Operation::Status {
-        let known = lease
-            .runtime()
-            .client_request_rpc(token, None)
-            .map_err(request_error)?;
-        return Ok(match known {
-            Some(r) => {
-                Json(json!({"receipt": receipt(&r, false), "error": r.error})).into_response()
-            }
-            // Absence is not proof of rollback: another attempt can still commit.
-            None => (
-                StatusCode::ACCEPTED,
-                Json(json!({"receipt": {"state": "unknown"}})),
-            )
-                .into_response(),
-        });
-    }
-    let db = lease.open_database().map_err(request_error)?;
-    db.exec("PRAGMA foreign_keys = ON").map_err(request_error)?;
-    let outcome = db
+) -> Result<RequestOutcome<QueryResult>, (StatusCode, String)> {
+    let db = lease.take_d1().map_err(unavailable)?;
+    let (outcome, park) = db
         .execute_d1_once(token, inputs, operation == Operation::Query)
         .map_err(request_error)?;
+    if park {
+        lease.park_d1(db);
+    }
+    Ok(outcome)
+}
+
+pub(super) fn response(
+    outcome: RequestOutcome<QueryResult>,
+    operation: Operation,
+) -> Result<Response, (StatusCode, String)> {
     let summary = receipt(&outcome.receipt, outcome.replayed);
     if let Some(error) = outcome.receipt.error {
         return Ok((

@@ -207,6 +207,25 @@ impl KeeperConnection {
         Ok(())
     }
 
+    /// Check the routed stream directly without initializing a base or a writer.
+    pub(crate) fn check_request(
+        &self,
+        identity: &WalIdentityV1,
+        token: crate::model::request::RequestToken,
+    ) -> Result<Option<crate::model::request::RequestReceipt>, String> {
+        use crate::keeper::rpc::{RpcRequest, RpcResponse};
+        let request = RpcRequest::CheckRequest {
+            identity: identity.clone(),
+            token,
+        };
+        match self.rpc.call(&self.endpoint, request) {
+            Ok(RpcResponse::ClientRequest(receipt)) => Ok(receipt),
+            Err(crate::keeper::client::RpcError::StreamNotFound) => Ok(None),
+            Err(error) => Err(error.to_string()),
+            _ => Err("invalid request response".into()),
+        }
+    }
+
     pub(crate) fn for_region(&self, identity: &WalIdentityV1) -> Result<Arc<Self>, String> {
         identity.validate()?;
         if let Some(host) = &self._host {

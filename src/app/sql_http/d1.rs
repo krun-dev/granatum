@@ -7,22 +7,8 @@ use axum::body::Bytes;
 use axum::extract::Path;
 use axum::http::HeaderMap;
 use axum::Extension;
-use serde::Deserialize;
-use serde_json::Value;
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Input {
-    Batch { batch: Vec<Statement> },
-    Single(Statement),
-}
-
-#[derive(Deserialize)]
-struct Statement {
-    sql: String,
-    #[serde(default)]
-    params: Option<Vec<Value>>,
-}
+mod input;
+use input::parse;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Operation {
@@ -125,15 +111,35 @@ async fn run(
     } else {
         return failure(StatusCode::NOT_FOUND, 7404, "Database not found".into());
     };
-    let (inputs, token) = match parse(&bytes)
-        .and_then(|inputs| idempotency::prepare(&headers, inputs, operation == Operation::Status))
-    {
-        Ok(inputs) => inputs,
-        Err(error) => return failure(StatusCode::BAD_REQUEST, 7500, error),
-    };
     let tenant_slot = match tenant_permit(&service, &account) {
         Ok(slot) => slot,
         Err(error) => return guard_failure(error),
+    };
+    let Ok(slot) = service.d1_jobs.clone().try_acquire_owned() else {
+        return failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            7500,
+            "SQL service is busy".into(),
+        );
+    };
+    // Both permits travel with the blocking job, even if the HTTP client
+    // disconnects. Keep decoded requests bounded while waiting for a writer.
+    let prepared = tokio::task::spawn_blocking(move || {
+        let inputs = parse(&bytes)?;
+        idempotency::prepare(&headers, inputs, operation == Operation::Status)
+            .map(|(inputs, token)| (inputs, token, tenant_slot, slot))
+    })
+    .await;
+    let (inputs, token, tenant_slot, slot) = match prepared {
+        Ok(Ok(prepared)) => prepared,
+        Ok(Err(error)) => return failure(StatusCode::BAD_REQUEST, 7500, error),
+        Err(_) => {
+            return failure(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                7500,
+                "SQL worker stopped".into(),
+            )
+        }
     };
     // Keyed execution also serializes at the runtime request gate. Queue it
     // before taking a blocking thread, but let status checks bypass the queue.
@@ -152,31 +158,34 @@ async fn run(
     } else {
         None
     };
-    let Ok(slot) = service.d1_jobs.clone().try_acquire_owned() else {
-        return failure(
-            StatusCode::SERVICE_UNAVAILABLE,
-            7500,
-            "SQL service is busy".into(),
-        );
-    };
     let result = tokio::task::spawn_blocking(move || {
         let _slot = slot;
         let _tenant_slot = tenant_slot;
         // Recheck admission after queueing. A disable drains executing SQL and
         // revokes even queued requests which captured the old route.
         let _access = gate.as_ref().map(|g| catalog::admit(g)).transpose()?;
+        if operation == Operation::Status {
+            let identity = routed
+                .as_ref()
+                .unwrap_or_else(|| service.databases.lease.identity());
+            let known = service
+                .databases
+                .manager
+                .check_request(identity, token.expect("status requires a key"));
+            return idempotency::status(known);
+        }
         let lease = match routed {
             Some(identity) => service
                 .databases
                 .manager
                 .acquire_owner(identity)
-                .map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e.to_string()))?,
+                .map_err(unavailable)?,
             None => service.databases.lease.clone(),
         };
         if let Some(token) = token {
-            let response = idempotency::run(&lease, token, &inputs, operation);
+            let outcome = idempotency::execute(&lease, token, &inputs, operation)?;
             drop(owner);
-            return response;
+            return idempotency::response(outcome, operation);
         }
         let raw = operation == Operation::Raw;
         let results = execute_d1(&lease, &inputs, !raw)?;
@@ -196,12 +205,19 @@ async fn run(
     }
 }
 
+fn unavailable(error: impl std::fmt::Display) -> (StatusCode, String) {
+    eprintln!("D1 open database: {error}");
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Cannot open database".into(),
+    )
+}
+
 fn execute_d1(
     lease: &RuntimeLease,
     inputs: &[SqlStatement],
     object_rows: bool,
 ) -> Result<Vec<QueryResult>, (StatusCode, String)> {
-    let unavailable = |error| (StatusCode::SERVICE_UNAVAILABLE, error);
     let bad_request = |error| (StatusCode::BAD_REQUEST, error);
     if let [input] = inputs {
         let db = lease.take_d1().map_err(unavailable)?;
@@ -217,52 +233,6 @@ fn execute_d1(
     db.exec("PRAGMA foreign_keys = ON").map_err(unavailable)?;
     db.http_atomic_batch(inputs, object_rows)
         .map_err(bad_request)
-}
-
-fn parse(bytes: &[u8]) -> Result<Vec<SqlStatement>, String> {
-    let input: Input = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
-    let inputs = match input {
-        Input::Batch { batch } => batch,
-        Input::Single(statement) => vec![statement],
-    };
-    if inputs.is_empty() || inputs.len() > 1024 {
-        return Err("request requires 1..1024 statements".into());
-    }
-    inputs
-        .into_iter()
-        .map(|input| {
-            let params = input
-                .params
-                .unwrap_or_default()
-                .into_iter()
-                .map(param)
-                .collect::<Result<_, _>>()?;
-            Ok(SqlStatement {
-                sql: input.sql,
-                params,
-            })
-        })
-        .collect()
-}
-
-fn param(value: Value) -> Result<SqlValue, String> {
-    match value {
-        Value::Null => Ok(SqlValue::Null),
-        Value::Bool(value) => Ok(SqlValue::Integer(i64::from(value))),
-        Value::Number(number) if number.is_i64() => Ok(SqlValue::Integer(number.as_i64().unwrap())),
-        Value::Number(number) if number.is_f64() => Ok(SqlValue::Real(number.as_f64().unwrap())),
-        Value::String(value) => Ok(SqlValue::Text(value)),
-        Value::Array(bytes) => bytes
-            .into_iter()
-            .map(|byte| {
-                byte.as_u64()
-                    .and_then(|n| u8::try_from(n).ok())
-                    .ok_or("invalid D1 BLOB byte".to_string())
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .map(SqlValue::Blob),
-        _ => Err("invalid D1 SQL parameter".into()),
-    }
 }
 
 struct D1SqlValue<'a>(&'a SqlValue);

@@ -409,7 +409,11 @@ fn request_context_does_not_tag_another_threads_debug_transaction() {
         id: new_key(now_micros().unwrap()).unwrap(),
         digest: request_digest(b"owner"),
     };
-    *runtime.request_context.lock().unwrap() = Some((thread::current().id(), token.clone()));
+    *runtime.request_context.lock().unwrap() = Some(crate::runtime::engine::RequestContext {
+        owner: thread::current().id(),
+        token: token.clone(),
+        committed: None,
+    });
     thread::spawn(move || {
         let db = Database::open(&vfs).unwrap();
         db.exec("CREATE TABLE data(value INTEGER)").unwrap();

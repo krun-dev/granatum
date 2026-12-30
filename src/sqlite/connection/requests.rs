@@ -40,7 +40,34 @@ impl Drop for Authorizer<'_> {
         }
     }
 }
+// Capture the original return code before finalize, authorizer teardown or
+// rollback can replace sqlite3_extended_errcode. Unknown failures are retryable.
+fn deterministic_sql_error(rc: c_int) -> bool {
+    matches!(
+        rc & 0xff,
+        ffi::SQLITE_ERROR
+            | ffi::SQLITE_CONSTRAINT
+            | ffi::SQLITE_AUTH
+            | ffi::SQLITE_MISMATCH
+            | ffi::SQLITE_RANGE
+            | ffi::SQLITE_TOOBIG
+    )
+}
+
 impl Database {
+    pub(super) fn check_request_session(&self) -> Result<(), String> {
+        self._runtime
+            .check_session()
+            .inspect_err(|_| self.retryable_failure.set(true))
+    }
+
+    fn statement_error(&self, rc: c_int) -> String {
+        if !deterministic_sql_error(rc) {
+            self.retryable_failure.set(true);
+        }
+        self.authorized_message(sqlite_message(self.raw, rc))
+    }
+
     pub fn execute_request(&self, request: &SqlRequest) -> Result<RequestOutcome, String> {
         self.execute_once(request.token()?, || self.request_statements(request))
     }
@@ -50,8 +77,24 @@ impl Database {
         token: RequestToken,
         inputs: &[SqlStatement],
         object_rows: bool,
-    ) -> Result<RequestOutcome<QueryResult>, String> {
-        self.execute_once(token, || self.http_batch_statements(inputs, object_rows))
+    ) -> Result<(RequestOutcome<QueryResult>, bool), String> {
+        let mut reusable = false;
+        self.reset_d1_counters()?;
+        let outcome = self.execute_once(token, || {
+            if let [input] = inputs {
+                if let Some(results) = self.stateless_d1(input, object_rows, true)? {
+                    reusable = true;
+                    return Ok(results);
+                }
+            }
+            self.http_batch_statements(inputs, object_rows)
+        })?;
+        // A replay ran no SQL. Never cache a connection after arbitrary
+        // session SQL, failed execution, or a rejected deferred constraint.
+        let park = (reusable || outcome.replayed)
+            && outcome.receipt.error.is_none()
+            && self.is_autocommit();
+        Ok((outcome, park))
     }
 
     fn execute_once<T>(
@@ -75,11 +118,21 @@ impl Database {
         *runtime
             .request_context
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) =
-            Some((std::thread::current().id(), token.clone()));
+            .unwrap_or_else(|e| e.into_inner()) = Some(crate::runtime::engine::RequestContext {
+            owner: std::thread::current().id(),
+            token: token.clone(),
+            committed: None,
+        });
         let _context = Context(runtime);
+        self.retryable_failure.set(false);
         let results = match run() {
             Ok(results) => results,
+            Err(error) if self.retryable_failure.get() || runtime.check_session().is_err() => {
+                if !self.is_autocommit() {
+                    let _ = self.exec("ROLLBACK");
+                }
+                return Err(format!("OutcomeUnknown: retry the same key: {error}"));
+            }
             Err(error) => return self.reject_request(token, &error),
         };
         if let Err(error) = self.exec("COMMIT") {
@@ -94,7 +147,13 @@ impl Database {
             ));
         }
         crate::support::failpoint::crash("request-after-commit");
-        let receipt = match runtime.client_request_rpc(token.clone(), None)? {
+        let committed = runtime
+            .request_context
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+            .and_then(|ctx| ctx.committed.take());
+        let receipt = match committed {
             Some(r) => r,
             None => runtime
                 .client_request_rpc(token, Some(None))?
@@ -189,7 +248,7 @@ impl Database {
         let rc = unsafe { ffi::sqlite3_prepare_v2(self.raw, sql, -1, &mut raw, &mut tail) };
         let statement = Statement(raw);
         if rc != ffi::SQLITE_OK {
-            return Err(self.authorized_message(sqlite_message(self.raw, rc)));
+            return Err(self.statement_error(rc));
         }
         Ok((statement, tail))
     }
@@ -293,7 +352,11 @@ impl Database {
         input: &crate::model::request::SqlStatement,
         object_rows: bool,
     ) -> Result<Option<Vec<QueryResult>>, String> {
-        const MAX_CACHED_STMTS: usize = 16;
+        self.reset_d1_counters()?;
+        self.stateless_d1(input, object_rows, false)
+    }
+
+    fn reset_d1_counters(&self) -> Result<(), String> {
         unsafe extern "C" {
             fn granatum_reset_d1_counters(db: *mut ffi::sqlite3) -> c_int;
         }
@@ -301,7 +364,16 @@ impl Database {
             self.raw,
             unsafe { granatum_reset_d1_counters(self.raw) },
             "reset idle D1 counters",
-        )?;
+        )
+    }
+
+    fn stateless_d1(
+        &self,
+        input: &SqlStatement,
+        object_rows: bool,
+        in_request: bool,
+    ) -> Result<Option<Vec<QueryResult>>, String> {
+        const MAX_CACHED_STMTS: usize = 16;
         let stmt = {
             let _execution = self.execution_guard(&input.sql)?;
             let _authorization = self.with_authorizer(stateless_authorizer);
@@ -334,6 +406,9 @@ impl Database {
                     )
                 };
                 let stmt = Statement(raw);
+                if rc != ffi::SQLITE_OK && !deterministic_sql_error(rc) {
+                    return Err(self.statement_error(rc));
+                }
                 if rc != ffi::SQLITE_OK
                     || raw.is_null()
                     || has_sql_tail(unsafe { CStr::from_ptr(tail) }.to_bytes())
@@ -348,7 +423,7 @@ impl Database {
             object_rows,
             ..ResultBudget::default()
         };
-        let result = if readonly {
+        let result = if readonly || in_request {
             let _execution = self.execution_guard(&input.sql)?;
             let _authorization = self.with_authorizer(stateless_authorizer);
             self.run_prepared(&stmt, &input.params, &[], true, &mut budget)
@@ -508,7 +583,7 @@ impl Database {
                 }
             };
             if rc != ffi::SQLITE_OK {
-                return Err(self.authorized_message(sqlite_message(self.raw, rc)));
+                return Err(self.statement_error(rc));
             }
         }
         let columns = unsafe { ffi::sqlite3_column_count(raw) };
@@ -534,7 +609,7 @@ impl Database {
                 break;
             }
             if rc != ffi::SQLITE_ROW {
-                return Err(self.authorized_message(sqlite_message(self.raw, rc)));
+                return Err(self.statement_error(rc));
             }
             if !want_rows {
                 continue;
@@ -566,7 +641,10 @@ impl Database {
                             if len > 8 * 1024 * 1024 {
                                 return Err("request result value exceeds 8 MiB".into());
                             }
-                            if pointer.is_null() && len != 0 {
+                            if pointer.is_null()
+                                && (len != 0 || ffi::sqlite3_errcode(self.raw) == ffi::SQLITE_NOMEM)
+                            {
+                                self.retryable_failure.set(true);
                                 return Err("SQLite result allocation failed".into());
                             }
                             let bytes = if len == 0 {
@@ -597,7 +675,7 @@ impl Database {
         }
 
         if !durable.confirmed() {
-            self._runtime.check_session()?;
+            self.check_request_session()?;
         }
         let changed_rows = unsafe { ffi::sqlite3_total_changes64(self.raw) } - changes_before;
         Ok(QueryResult {
@@ -830,5 +908,29 @@ fn json_value_byte_len(value: &SqlValue) -> usize {
                 len // trailing comma slot equals ']'
             }
         }
+    }
+}
+
+#[test]
+fn only_deterministic_sqlite_failures_are_replayable() {
+    for rc in [
+        ffi::SQLITE_IOERR_READ,
+        ffi::SQLITE_FULL,
+        ffi::SQLITE_BUSY,
+        ffi::SQLITE_LOCKED,
+        ffi::SQLITE_INTERRUPT,
+        ffi::SQLITE_NOMEM,
+        ffi::SQLITE_READONLY,
+        ffi::SQLITE_PROTOCOL,
+    ] {
+        assert!(!deterministic_sql_error(rc), "{rc}");
+    }
+    for rc in [
+        ffi::SQLITE_ERROR,
+        ffi::SQLITE_AUTH,
+        ffi::SQLITE_CONSTRAINT_FOREIGNKEY,
+        ffi::SQLITE_TOOBIG,
+    ] {
+        assert!(deterministic_sql_error(rc), "{rc}");
     }
 }

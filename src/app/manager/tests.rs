@@ -2008,3 +2008,80 @@ fn a_generation_rejection_cannot_enter_a_reopened_sqlite_wal() {
         Some("18")
     );
 }
+
+#[test]
+fn maintenance_snapshot_only_pins_the_current_lru_entry() {
+    let root = TestRoot::new();
+    let first = identity("first");
+    let second = identity("second");
+    let manager = RuntimeManager::open(&root.0, config(2), first.clone()).unwrap();
+    drop(manager.acquire(first).unwrap());
+    drop(manager.acquire(second).unwrap());
+    let keys = manager.resident_keys();
+    assert_eq!(keys.len(), 2);
+    let (working, _) = manager.maintenance_lease(&keys[0]).unwrap();
+    let third = manager.acquire(identity("third")).unwrap();
+    assert_eq!(manager.active_runtimes(), 2);
+    assert!(manager.maintenance_lease(&keys[1]).is_none());
+    assert!(manager
+        .maintenance_lease(&keys[0])
+        .unwrap()
+        .0
+        .same_instance(&working));
+    drop(third);
+}
+
+#[test]
+fn retired_owner_releases_idle_d1_and_can_move_between_computes() {
+    let keeper = TestRoot::new();
+    let a = TestRoot::new();
+    let b = TestRoot::new();
+    let id = identity("migrate");
+    let host = crate::keeper::node::KeeperHost::start(
+        &keeper.0,
+        "manager-test-cluster".into(),
+        id.clone(),
+        KeeperInitialization::New,
+    )
+    .unwrap();
+    let open = |root: &Path| {
+        RuntimeManager::open_remote(
+            root,
+            config(1),
+            id.clone(),
+            vec![host.endpoint().to_owned()],
+        )
+        .unwrap()
+    };
+    let first = open(&a.0);
+    let free = first.inner.idle_d1_budget.available_permits();
+    let lease = first.acquire_owner(id.clone()).unwrap();
+    let db = lease.take_d1().unwrap();
+    db.exec("CREATE TABLE t(v); INSERT INTO t VALUES(1)")
+        .unwrap();
+    lease.park_d1(db);
+    assert_eq!(first.inner.idle_d1_budget.available_permits(), free - 1);
+    assert!(first.retire_owner(&id).is_err());
+    let scratch = lease.inner.scratch_root.clone();
+    drop(lease);
+    first.retire_owner(&id).unwrap();
+    first.retire_owner(&id).unwrap();
+    assert_eq!(first.active_runtimes(), 0);
+    assert_eq!(first.inner.idle_d1_budget.available_permits(), free);
+    assert!(!scratch.join("compute").exists());
+    let second = open(&b.0);
+    second
+        .acquire_owner(id.clone())
+        .unwrap()
+        .open_database()
+        .unwrap()
+        .exec("UPDATE t SET v=2")
+        .unwrap();
+    second.retire_owner(&id).unwrap();
+    let reopened = first.acquire_owner(id).unwrap().open_database().unwrap();
+    assert_eq!(
+        reopened.query_text("SELECT v FROM t").unwrap().as_deref(),
+        Some("2")
+    );
+    reopened.exec("UPDATE t SET v=3").unwrap();
+}

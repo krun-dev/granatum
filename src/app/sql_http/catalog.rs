@@ -1,10 +1,12 @@
 //! Durable, single-Compute D1 registrations. Static routes remain read-only.
 use super::*;
 use crate::model::protocol::WalIdentityV1;
+use crate::support::path_safety::reject_symlink_components;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::{RwLock, RwLockReadGuard};
 
@@ -80,9 +82,25 @@ pub(super) struct Catalog {
     entries: RwLock<Entries>,
     // Only blocking admin jobs take this lock. SQL never waits for disk I/O
     // under the lookup lock, and cancellation cannot interrupt publication.
-    changes: Mutex<()>,
+    changes: Mutex<Publication>,
     pub admin_token: String,
-    pub slots: Arc<Semaphore>,
+    pub change_slots: Arc<Semaphore>,
+    pub usage_slots: Arc<Semaphore>,
+}
+
+#[derive(Default)]
+struct Publication {
+    dir_dirty: bool,
+}
+
+impl Publication {
+    fn sync(&mut self, directory: &File) -> io::Result<()> {
+        if self.dir_dirty {
+            directory.sync_all()?;
+            self.dir_dirty = false;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -139,14 +157,29 @@ impl Catalog {
             cluster: service.databases.manager.cluster_id().to_owned(),
             bootstrap: service.databases.lease.identity().clone(),
         };
-        if std::env::var_os("GRANATUM_HTTP_ROUTES_DIR")
-            .is_some_and(|routes| fs::canonicalize(routes).ok() == fs::canonicalize(&dir).ok())
-        {
-            return Err(
-                "use a dedicated D1 catalog directory outside the static routes directory".into(),
-            );
+        reject_symlink_components(&dir, "D1 catalog directory", false)?;
+        let dir =
+            fs::canonicalize(dir).map_err(|e| format!("resolve D1 catalog directory: {e}"))?;
+        let root = fs::canonicalize(service.databases.manager.node_root())
+            .map_err(|e| format!("resolve node root: {e}"))?;
+        if dir.starts_with(root) {
+            return Err("use a dedicated D1 catalog directory outside the node root".into());
         }
-        let directory = File::open(&dir).map_err(|e| format!("open D1 catalog directory: {e}"))?;
+        if let Some(routes) = std::env::var_os("GRANATUM_HTTP_ROUTES_DIR") {
+            let routes = fs::canonicalize(routes)
+                .map_err(|e| format!("resolve static routes directory: {e}"))?;
+            if dir.starts_with(routes) {
+                return Err(
+                    "use a dedicated D1 catalog directory outside the static routes directory"
+                        .into(),
+                );
+            }
+        }
+        let directory = File::options()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(&dir)
+            .map_err(|e| format!("open D1 catalog directory: {e}"))?;
         directory
             .try_lock()
             .map_err(|e| format!("lock D1 catalog: {e}"))?;
@@ -155,9 +188,10 @@ impl Catalog {
             dir,
             directory,
             entries: RwLock::new(Entries::new()),
-            changes: Mutex::new(()),
+            changes: Mutex::default(),
             admin_token: token,
-            slots: Arc::new(Semaphore::new(16)),
+            change_slots: Arc::new(Semaphore::new(16)),
+            usage_slots: Arc::new(Semaphore::new(16)),
         };
         catalog
             .restore(&service.routes)
@@ -166,7 +200,12 @@ impl Catalog {
     }
 
     fn restore(&self, routes: &routes::Routes) -> io::Result<()> {
-        let file = match File::open(self.dir.join("catalog.json")) {
+        self.check_files()?;
+        let file = match File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(self.dir.join("catalog.json"))
+        {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 self.publish(Vec::new())?;
@@ -243,21 +282,47 @@ impl Catalog {
     pub fn change(
         &self,
         routes: &routes::Routes,
+        manager: &RuntimeManager,
         key: Key,
         change: Change,
     ) -> Result<(Record, bool), Error> {
-        let _writer = self.changes.lock().unwrap();
         if self.reserved(routes, &key) {
             return Err(Error::Conflict);
         }
+        // Drain just this generation. Never wait for SQL or a WriterSession
+        // release while holding the global publication lock.
+        let old = if matches!(change, Change::Disable) {
+            self.lookup(&key)
+        } else {
+            None
+        };
+        let gate = old
+            .as_ref()
+            .map(|t| t.gate.write().unwrap_or_else(|e| e.into_inner()));
+        if let (Some(target), Some(active)) = (&old, &gate) {
+            if **active {
+                manager
+                    .retire_owner(&target.identity)
+                    .map_err(io::Error::other)?;
+            }
+        }
+        let mut publication = self.changes.lock().unwrap();
         let existing = self.entries.read().unwrap().get(&key).cloned();
         let enabled = !matches!(change, Change::Disable);
         match (&existing, change) {
             (None, Change::Enable | Change::Disable) => return Err(Error::Missing),
             (Some(None), Change::Create) => return Err(Error::Conflict),
             (Some(current), _) if current.is_some() == enabled => {
-                self.directory.sync_all()?;
+                publication.sync(&self.directory)?;
                 return Ok((record(&key, enabled), false));
+            }
+            (Some(Some(current)), Change::Disable)
+                if !old
+                    .as_ref()
+                    .is_some_and(|t| Arc::ptr_eq(&current.gate, &t.gate)) =>
+            {
+                // A concurrent create/enable installed a generation we never drained.
+                return Err(Error::Conflict);
             }
             (None, _) if self.entries.read().unwrap().len() >= MAX_DATABASES => {
                 return Err(Error::Full)
@@ -276,24 +341,33 @@ impl Catalog {
         records.push(updated.clone());
         let next = enabled.then(|| self.target(&key));
         let created = existing.is_none();
-        // Hold the per-route gate through publication. Other databases can
-        // continue executing while we drain this one and replace the file.
-        let old = existing.flatten();
-        let gate = old
-            .as_ref()
-            .map(|t| t.gate.write().unwrap_or_else(|e| e.into_inner()));
         self.publish(records)?;
+        publication.dir_dirty = true;
         if let Some(mut active) = gate {
             *active = false;
         }
         self.entries.write().unwrap().insert(key, next);
         // Rename is the visibility point. If the directory sync fails, return
         // an error but keep memory consistent with the visible file.
-        self.directory.sync_all()?;
+        publication.sync(&self.directory)?;
         Ok((updated, created))
     }
 
+    fn check_files(&self) -> io::Result<()> {
+        for name in ["catalog.json", "catalog.json.tmp"] {
+            match fs::symlink_metadata(self.dir.join(name)) {
+                Ok(m) if !m.is_file() => {
+                    return Err(io::Error::other(format!("{name} must be a regular file")))
+                }
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     fn publish(&self, databases: Vec<Record>) -> io::Result<()> {
+        self.check_files()?;
         let bytes = serde_json::to_vec(&Snapshot {
             owner: self.owner.clone(),
             databases,

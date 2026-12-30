@@ -156,6 +156,64 @@ class Management(unittest.TestCase):
         self.call(DB + "/enable", method="POST")
         self.assertTrue(self.call(QUERY, batch, key=key)["receipt"]["replayed"])
 
+    def test_interrupted_write_rolls_back_without_poisoning_key(self):
+        self.start()
+        self.create()
+        self.call(QUERY, {"sql": "CREATE TABLE t(v); CREATE TABLE limits(n); "
+                                 "INSERT INTO limits VALUES(10000000)"})
+        key = self.key()
+        body = {"batch": [{"sql": "INSERT INTO t VALUES(1)"},
+                          {"sql": "WITH RECURSIVE c(i) AS (SELECT n FROM limits UNION ALL "
+                                  "SELECT i-1 FROM c WHERE i>0) SELECT sum(i) FROM c"}]}
+        failed = self.call(QUERY, body, key=key, expect=503)
+        self.assertNotIn("receipt", failed)
+        self.call(STATUS, body, key=key, expect=202)
+        self.call(QUERY, {"sql": "UPDATE limits SET n=5"})
+        first = self.call(QUERY, body, key=key)
+        self.assertFalse(first["receipt"]["replayed"])
+        self.assertTrue(self.call(QUERY, body, key=key)["receipt"]["replayed"])
+        self.assertEqual(self.call(QUERY, {"sql": "SELECT v FROM t"})["result"][0]["results"], [{"v": 1}])
+
+    def test_cold_status_and_disable_do_not_retain_an_owner(self):
+        self.start()
+        self.create()
+        scratch = self.root / "data" / "scratch" / "v1"
+        before = set(scratch.glob("*/*/identity.json"))
+        key = self.key()
+        self.call(STATUS, SELECT, key=key, expect=202)
+        self.assertEqual(set(scratch.glob("*/*/identity.json")), before)
+        self.call(QUERY, SELECT, key=key)
+        marker, = set(scratch.glob("*/*/identity.json")) - before
+        compute = marker.parent / "compute"
+        self.assertTrue(compute.exists())
+        self.call(DB, method="DELETE")
+        self.assertFalse(compute.exists())
+        self.call(DB + "/enable", method="POST")
+        self.assertEqual(self.call(STATUS, SELECT, key=key)["receipt"]["state"], "completed")
+        self.assertFalse(compute.exists())
+        saved = marker.read_bytes()
+        marker.write_text("{}")
+        error = self.call(QUERY, SELECT, expect=503)
+        self.assertEqual(error["errors"][0]["message"], "Cannot open database")
+        marker.write_bytes(saved)
+        self.assertTrue(self.call(QUERY, SELECT, key=key)["receipt"]["replayed"])
+
+    def test_keyed_sql_keeps_session_state_private(self):
+        self.start()
+        self.create()
+        self.call(QUERY, {"sql": "CREATE TABLE t(v)"})
+        for n in range(3):
+            body = {"sql": "INSERT INTO t VALUES(?) RETURNING v", "params": [n]}
+            response = self.call(QUERY, body, key=self.key())
+            self.assertEqual(response["result"][0]["results"], [{"v": n}])
+        self.call(QUERY, {"sql": "CREATE TEMP TABLE secret(v)"}, key=self.key())
+        error = self.call(QUERY, {"sql": "SELECT * FROM secret"}, key=self.key(), expect=400)
+        self.assertEqual(error["receipt"]["state"], "rejected")
+        body = {"sql": "SELECT ?", "params": []}
+        key = self.key()
+        self.call(QUERY, body, key=key, expect=400)
+        self.assertTrue(self.call(QUERY, body, key=key, expect=400)["receipt"]["replayed"])
+
     def test_bad_expired_and_conflicting_keys(self):
         self.start()
         self.create()
@@ -420,6 +478,19 @@ class Management(unittest.TestCase):
         snapshot["databases"][-1] = snapshot["databases"][0]
         catalog.write_text(json.dumps(snapshot))
         self.rejected_start("conflicting D1 catalog entry")
+
+    def test_catalog_requires_an_independent_real_directory_and_files(self):
+        self.rejected_start("outside the node root", GRANATUM_HTTP_CATALOG_DIR=str(self.root / "second"))
+        self.assertFalse((self.root / "second" / "catalog.json").exists())
+        alias = self.root / "alias"
+        alias.symlink_to(self.catalog, target_is_directory=True)
+        self.rejected_start("symbolic-link", GRANATUM_HTTP_CATALOG_DIR=str(alias))
+        for name in ["catalog.json", "catalog.json.tmp"]:
+            link = self.catalog / name
+            link.symlink_to(self.root / "missing")
+            self.rejected_start("regular file")
+            self.assertTrue(link.is_symlink())
+            link.unlink()
 
     def test_catalog_owner_lock_and_conflicts(self):
         self.start()

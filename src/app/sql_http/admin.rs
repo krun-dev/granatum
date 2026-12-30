@@ -105,13 +105,15 @@ async fn change(service: Arc<Service>, key: Key, change: Change) -> Response {
     if let Err(msg) = catalog::validate_ids(&key.0, &key.1) {
         return failure(StatusCode::BAD_REQUEST, "INVALID_ID", msg);
     }
-    blocking(service, move |service| {
-        match service
-            .catalog
-            .as_ref()
-            .unwrap()
-            .change(&service.routes, key, change)
-        {
+    blocking(
+        &service,
+        &service.catalog.as_ref().unwrap().change_slots,
+        move |service| match service.catalog.as_ref().unwrap().change(
+            &service.routes,
+            &service.databases.manager,
+            key,
+            change,
+        ) {
             Ok((record, created)) => {
                 let status = if created {
                     StatusCode::CREATED
@@ -139,13 +141,13 @@ async fn change(service: Arc<Service>, key: Key, change: Change) -> Response {
                     "Cannot persist catalog change".into(),
                 )
             }
-        }
-    })
+        },
+    )
     .await
 }
 
 async fn usage(State(service): State<Arc<Service>>, Path(key): Path<Key>) -> Response {
-    blocking(service, move |service| {
+    blocking(&service, &service.catalog.as_ref().unwrap().usage_slots, move |service| {
         let Some(target) = service.catalog.as_ref().unwrap().lookup(&key) else {
             return missing();
         };
@@ -167,17 +169,12 @@ async fn usage(State(service): State<Arc<Service>>, Path(key): Path<Key>) -> Res
 }
 
 async fn blocking(
-    service: Arc<Service>,
+    service: &Arc<Service>,
+    slots: &Arc<Semaphore>,
     job: impl FnOnce(&Service) -> Response + Send + 'static,
 ) -> Response {
-    let Ok(slot) = service
-        .catalog
-        .as_ref()
-        .unwrap()
-        .slots
-        .clone()
-        .try_acquire_owned()
-    else {
+    let service = service.clone();
+    let Ok(slot) = slots.clone().try_acquire_owned() else {
         return failure(
             StatusCode::SERVICE_UNAVAILABLE,
             "ADMIN_BUSY",
