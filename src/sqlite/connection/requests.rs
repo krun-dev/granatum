@@ -345,8 +345,8 @@ impl Database {
     }
 
     /// A single statement on a clean writer connection. A fallback is possible
-    /// only before the first sqlite3_step. Arbitrary session SQL keeps its
-    /// original fresh-connection semantics, including PRAGMAs and temp tables.
+    /// before execution, including a schema-driven reprepare at first step.
+    /// Arbitrary session SQL keeps its fresh-connection semantics.
     pub(crate) fn try_stateless_d1(
         &self,
         input: &crate::model::request::SqlStatement,
@@ -374,7 +374,7 @@ impl Database {
         in_request: bool,
     ) -> Result<Option<Vec<QueryResult>>, String> {
         const MAX_CACHED_STMTS: usize = 16;
-        let stmt = {
+        let (stmt, cached) = {
             let _execution = self.execution_guard(&input.sql)?;
             let _authorization = self.with_authorizer(stateless_authorizer);
             let cached = {
@@ -390,7 +390,7 @@ impl Database {
                     ffi::sqlite3_reset(raw);
                     ffi::sqlite3_clear_bindings(raw);
                 }
-                Statement(raw)
+                (Statement(raw), true)
             } else {
                 let sql = CString::new(input.sql.as_str()).map_err(|_| "SQL contains NUL")?;
                 let mut raw = ptr::null_mut();
@@ -415,7 +415,7 @@ impl Database {
                 {
                     return Ok(None);
                 }
-                stmt
+                (stmt, false)
             }
         };
         let readonly = unsafe { ffi::sqlite3_stmt_readonly(stmt.0) != 0 };
@@ -423,53 +423,58 @@ impl Database {
             object_rows,
             ..ResultBudget::default()
         };
-        let result = if readonly || in_request {
+        let own_transaction = !readonly && !in_request;
+        if own_transaction {
+            self.exec("BEGIN")?;
+        }
+        let result = (|| {
             let _execution = self.execution_guard(&input.sql)?;
             let _authorization = self.with_authorizer(stateless_authorizer);
-            self.run_prepared(&stmt, &input.params, &[], true, &mut budget)
-                .map(|result| vec![result])
-        } else {
-            self.exec("BEGIN")?;
-            let step_result = {
-                let _execution = self.execution_guard(&input.sql)?;
-                let _authorization = self.with_authorizer(stateless_authorizer);
-                self.run_prepared(&stmt, &input.params, &[], true, &mut budget)
-            };
-            match step_result {
-                Ok(result) => {
-                    self.exec("COMMIT")?;
-                    Ok(vec![result])
-                }
-                Err(error) => {
-                    if !self.is_autocommit() {
-                        let _ = self.exec("ROLLBACK");
-                    }
-                    Err(error)
-                }
+            let before = unsafe { ffi::sqlite3_total_changes64(self.raw) };
+            let result = self.run_prepared(&stmt, &input.params, &[], true, &mut budget);
+            // sqlite3_step can recompile a cached statement after schema
+            // changes. A trigger/view denied by the pool policy must be
+            // compiled under the normal batch policy, never recorded as a
+            // client rejection. Check before authorizer teardown or rollback.
+            if cached
+                && result.is_err()
+                && self.http_error_code() == "SQLITE_AUTH"
+                && budget.rows == 0
+                && unsafe { ffi::sqlite3_total_changes64(self.raw) } == before
+                && (!in_request || !self.is_autocommit())
+            {
+                return Ok(None);
             }
-        };
-        match result {
-            Ok(results) => {
-                // Keep the statement cached for reuse only when execution completed cleanly.
-                unsafe {
-                    ffi::sqlite3_reset(stmt.0);
-                    ffi::sqlite3_clear_bindings(stmt.0);
-                }
-                let raw = stmt.0;
-                std::mem::forget(stmt);
-                let mut cache = self.d1_stmt_cache.borrow_mut();
-                while cache.len() >= MAX_CACHED_STMTS {
-                    if let Some((_, old)) = cache.pop_front() {
-                        unsafe {
-                            ffi::sqlite3_finalize(old);
-                        }
-                    }
-                }
-                cache.push_back((input.sql.clone(), raw));
-                Ok(Some(results))
+            result.map(Some)
+        })();
+        if own_transaction {
+            if matches!(result, Ok(Some(_))) {
+                self.exec("COMMIT")?;
+            } else if !self.is_autocommit() {
+                self.exec("ROLLBACK")?;
             }
-            Err(error) => Err(error),
         }
+        let Some(result) = result? else {
+            // Drop the old statement. The caller owns the one batch retry.
+            return Ok(None);
+        };
+        // Keep the statement cached for reuse only when execution completed cleanly.
+        unsafe {
+            ffi::sqlite3_reset(stmt.0);
+            ffi::sqlite3_clear_bindings(stmt.0);
+        }
+        let raw = stmt.0;
+        std::mem::forget(stmt);
+        let mut cache = self.d1_stmt_cache.borrow_mut();
+        while cache.len() >= MAX_CACHED_STMTS {
+            if let Some((_, old)) = cache.pop_front() {
+                unsafe {
+                    ffi::sqlite3_finalize(old);
+                }
+            }
+        }
+        cache.push_back((input.sql.clone(), raw));
+        Ok(Some(vec![result]))
     }
 
     pub(crate) fn http_atomic_batch(

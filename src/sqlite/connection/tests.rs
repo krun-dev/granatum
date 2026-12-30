@@ -806,3 +806,70 @@ fn pragma_policy_storage_settings_are_readable_but_never_mutable() {
         );
     }
 }
+
+#[test]
+fn cached_d1_insert_reauthorizes_new_trigger_before_recording_receipt() {
+    use crate::model::request::*;
+    let roots = TestRoots::new();
+    let runtime = Arc::new(Runtime::open(&roots.0, runtime_config("cached-trigger", 804)).unwrap());
+    let vfs = Arc::new(RegisteredVfs::new(runtime).unwrap());
+    let db = Database::open(&vfs).unwrap();
+    let ddl = Database::open(&vfs).unwrap();
+    ddl.exec("CREATE TABLE t(v); CREATE TABLE audit(v)")
+        .unwrap();
+    let input = SqlStatement {
+        sql: "INSERT INTO t VALUES (?)".into(),
+        params: vec![SqlValue::Integer(7)],
+    };
+    assert!(db.try_stateless_d1(&input, true).unwrap().is_some());
+    assert_eq!(db.d1_stmt_cache.borrow()[0].0, input.sql);
+    ddl.exec("CREATE TRIGGER log AFTER INSERT ON t BEGIN INSERT INTO audit VALUES(new.v); END")
+        .unwrap();
+    let inputs = [input];
+    let token = RequestToken {
+        id: new_key(now_micros().unwrap()).unwrap(),
+        digest: request_digest(b"cached-trigger"),
+    };
+    let (first, park) = db.execute_d1_once(token.clone(), &inputs, true).unwrap();
+    assert_eq!(first.receipt.error, None);
+    assert!(first.receipt.had_wal && !first.replayed);
+    assert!(!park);
+    assert!(db.d1_stmt_cache.borrow().is_empty());
+    let (second, _) = db.execute_d1_once(token, &inputs, true).unwrap();
+    assert!(second.replayed);
+    assert_eq!(first.receipt, second.receipt);
+    assert_eq!(
+        ddl.query_text("SELECT count(*) FROM t").unwrap().as_deref(),
+        Some("2")
+    );
+    assert_eq!(
+        ddl.query_text("SELECT count(*) FROM audit")
+            .unwrap()
+            .as_deref(),
+        Some("1")
+    );
+}
+
+#[test]
+fn cached_d1_read_falls_back_when_table_becomes_view() {
+    let roots = TestRoots::new();
+    let runtime = Arc::new(Runtime::open(&roots.0, runtime_config("cached-view", 805)).unwrap());
+    let vfs = Arc::new(RegisteredVfs::new(runtime).unwrap());
+    let db = Database::open(&vfs).unwrap();
+    let ddl = Database::open(&vfs).unwrap();
+    ddl.exec("CREATE TABLE t(v); CREATE TABLE source(v); INSERT INTO source VALUES(42)")
+        .unwrap();
+    let input = crate::model::request::SqlStatement {
+        sql: "SELECT v FROM t".into(),
+        params: vec![],
+    };
+    assert!(db.try_stateless_d1(&input, false).unwrap().is_some());
+    ddl.exec("DROP TABLE t; CREATE VIEW t AS SELECT v FROM source")
+        .unwrap();
+    assert!(db.try_stateless_d1(&input, false).unwrap().is_none());
+    let results = db.http_atomic_batch(&[input], false).unwrap();
+    assert_eq!(
+        results[0].rows[0][0],
+        crate::model::request::SqlValue::Integer(42)
+    );
+}
