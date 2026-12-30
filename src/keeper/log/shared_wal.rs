@@ -36,157 +36,6 @@ pub(super) fn shared_frame_checksum(group_id: u64, payload: &[u8]) -> [u8; 16] {
     hasher.digest128().to_le_bytes()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::keeper::log::{CommittedLeaderId, Entry};
-    use openraft::vote::RaftLeaderId;
-    use openraft::EntryPayload;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    #[test]
-    fn pending_limits_reject_and_recover_after_flush() {
-        let mut bytes = Vec::new();
-        let entry = Entry {
-            log_id: LogId::new(CommittedLeaderId::new(1, 1), 1),
-            payload: EntryPayload::Normal(vec![1; 16].into()),
-        };
-        encode_shared_frame(&mut bytes, 41, &Mutation::Entry(entry)).unwrap();
-        // Isolate each bound. A single oversized entry can lead an empty queue.
-        for (count, budget) in [
-            (1, usize::MAX),
-            (2, 2 * bytes.len() - 1),
-            (2, bytes.len() - 1),
-        ] {
-            let dir = std::env::temp_dir()
-                .join(format!("granatum-wal-limit-{}-{count}", std::process::id()));
-            let wal = SharedWal::open_with_limits(dir.clone(), count, budget).unwrap();
-            let first = Arc::new(Waiter {
-                bytes: bytes.clone(),
-                baseline_update: None,
-                result: Mutex::default(),
-                ready: Condvar::new(),
-            });
-            // Pause the elected leader before it takes its first wave.
-            assert!(wal.enqueue(&first).unwrap());
-            let commit = || wal.commit_batch(bytes.clone(), None);
-            assert_eq!(
-                wal.enqueue(&first).unwrap_err(),
-                "shared Raft WAL pending queue limit exceeded"
-            );
-            wal.run_leader_loop();
-            assert!(first.result.lock().unwrap().as_ref().unwrap().is_ok());
-            assert_eq!(wal.queue.lock().unwrap().pending_bytes, 0);
-            assert!(commit().is_ok());
-            drop(wal);
-            std::fs::remove_dir_all(dir).unwrap();
-        }
-    }
-
-    #[test]
-    fn unopened_recovered_group_blocks_reclamation() {
-        use crate::keeper::log::durable::DurableLog;
-        let dir = std::env::temp_dir().join(format!("granatum-wal-groups-{}", std::process::id()));
-        let wal = SharedWal::open_with_options(dir.clone(), false).unwrap();
-        let mut first = DurableLog::open_shared(Arc::clone(&wal), 1, false).unwrap();
-        let mut second = DurableLog::open_shared(Arc::clone(&wal), 2, false).unwrap();
-        let make_entry = |index| Entry {
-            log_id: LogId::new(CommittedLeaderId::new(1, 1), index),
-            payload: EntryPayload::Normal(vec![index as u8; 64 * 1024].into()),
-        };
-        second.append_entries(&[make_entry(1)]).unwrap();
-        for i in 1..=5 {
-            first.append_entries(&[make_entry(i)]).unwrap();
-        }
-        drop(first);
-        drop(second);
-        drop(wal);
-        let wal = SharedWal::open_with_options(dir.clone(), false).unwrap();
-        let mut first = DurableLog::open_shared(Arc::clone(&wal), 1, true).unwrap();
-        first.purge(make_entry(5).log_id).unwrap();
-        drop(first);
-        drop(wal);
-        let wal = SharedWal::open_with_options(dir.clone(), false).unwrap();
-        let mut second = DurableLog::open_shared(Arc::clone(&wal), 2, true).unwrap();
-        assert_eq!(second.read(..).unwrap(), vec![make_entry(1)]);
-        drop(second);
-        drop(wal);
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn preallocated_torn_tail_is_discarded_before_reappend() {
-        let dir = std::env::temp_dir().join(format!("granatum-wal-torn-{}", std::process::id()));
-        let wal = SharedWal::open_with_options(dir.clone(), true).unwrap();
-        let first = Entry {
-            log_id: LogId::new(CommittedLeaderId::new(1, 1), 1),
-            payload: EntryPayload::Normal(vec![1; 64 * 1024].into()),
-        };
-        let mut frame = Vec::new();
-        encode_shared_frame(&mut frame, 0, &Mutation::Entry(first.clone())).unwrap();
-        wal.commit_batch(frame, None).unwrap();
-        let end = wal.io.lock().unwrap().active_offset;
-        let file = Arc::clone(wal.files.read().unwrap().get(&1).unwrap());
-        assert_eq!(file.metadata().unwrap().len(), SHARED_SEGMENT_BYTES);
-        let mut torn = Vec::new();
-        encode_shared_frame(&mut torn, 0, &Mutation::Entry(first)).unwrap();
-        *torn.last_mut().unwrap() ^= 1;
-        write_all_at(&file, &torn, end).unwrap();
-        drop(file);
-        drop(wal);
-        let wal = SharedWal::open_with_options(dir.clone(), true).unwrap();
-        assert_eq!(wal.take_recovered(0).2.len(), 1);
-        assert_eq!(wal.io.lock().unwrap().active_offset, end);
-        assert_eq!(std::fs::metadata(segment_path(&dir, 1)).unwrap().len(), end);
-        drop(wal);
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn shared_wal_lazy_preallocation_and_recovery() {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        for enabled in [false, true] {
-            let dir = std::env::temp_dir().join(format!(
-                "granatum-shared-wal-lazy-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            let wal = SharedWal::open_with_options(dir.clone(), enabled).unwrap();
-            let path = segment_path(&dir, 1);
-            let make_entry = |index, size| Entry {
-                log_id: LogId::new(CommittedLeaderId::new(1, 1), index),
-                payload: EntryPayload::Normal(vec![index as u8; size].into()),
-            };
-            let write_entry = |wal: &SharedWal, entry: Entry| {
-                let mut bytes = Vec::new();
-                encode_shared_frame(&mut bytes, 41, &Mutation::Entry(entry)).unwrap();
-                wal.commit_batch(bytes, None).unwrap();
-            };
-            let first = make_entry(1, 16);
-            write_entry(&wal, first.clone());
-            assert!(std::fs::metadata(&path).unwrap().len() < LAZY_PREALLOCATE_THRESHOLD);
-            drop(wal);
-            let wal = SharedWal::open_with_options(dir.clone(), enabled).unwrap();
-            let (_, _, recovered) = wal.take_recovered(41);
-            assert!(
-                matches!(&recovered[..], [(_, _, _, Mutation::Entry(entry))] if *entry == first)
-            );
-            let second = make_entry(2, LAZY_PREALLOCATE_THRESHOLD as usize);
-            write_entry(&wal, second.clone());
-            let len = std::fs::metadata(&path).unwrap().len();
-            assert_eq!(len == SHARED_SEGMENT_BYTES, enabled);
-            drop(wal);
-            let wal = SharedWal::open_with_options(dir.clone(), enabled).unwrap();
-            let (_, _, recovered) = wal.take_recovered(41);
-            assert!(
-                matches!(&recovered[..], [(_, _, _, Mutation::Entry(a)), (_, _, _, Mutation::Entry(b))] if *a == first && *b == second)
-            );
-            drop(wal);
-            std::fs::remove_dir_all(dir).unwrap();
-        }
-    }
-}
-
 pub(super) fn encode_shared_frame(
     buf: &mut Vec<u8>,
     group_id: u64,
@@ -829,5 +678,156 @@ impl SharedWal {
             .map_err(|e| format!("sync shared Raft WAL directory: {e}"))?;
         crate::support::failpoint::crash("raft-log-after-replace");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keeper::log::{CommittedLeaderId, Entry};
+    use openraft::vote::RaftLeaderId;
+    use openraft::EntryPayload;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn pending_limits_reject_and_recover_after_flush() {
+        let mut bytes = Vec::new();
+        let entry = Entry {
+            log_id: LogId::new(CommittedLeaderId::new(1, 1), 1),
+            payload: EntryPayload::Normal(vec![1; 16].into()),
+        };
+        encode_shared_frame(&mut bytes, 41, &Mutation::Entry(entry)).unwrap();
+        // Isolate each bound. A single oversized entry can lead an empty queue.
+        for (count, budget) in [
+            (1, usize::MAX),
+            (2, 2 * bytes.len() - 1),
+            (2, bytes.len() - 1),
+        ] {
+            let dir = std::env::temp_dir()
+                .join(format!("granatum-wal-limit-{}-{count}", std::process::id()));
+            let wal = SharedWal::open_with_limits(dir.clone(), count, budget).unwrap();
+            let first = Arc::new(Waiter {
+                bytes: bytes.clone(),
+                baseline_update: None,
+                result: Mutex::default(),
+                ready: Condvar::new(),
+            });
+            // Pause the elected leader before it takes its first wave.
+            assert!(wal.enqueue(&first).unwrap());
+            let commit = || wal.commit_batch(bytes.clone(), None);
+            assert_eq!(
+                wal.enqueue(&first).unwrap_err(),
+                "shared Raft WAL pending queue limit exceeded"
+            );
+            wal.run_leader_loop();
+            assert!(first.result.lock().unwrap().as_ref().unwrap().is_ok());
+            assert_eq!(wal.queue.lock().unwrap().pending_bytes, 0);
+            assert!(commit().is_ok());
+            drop(wal);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn unopened_recovered_group_blocks_reclamation() {
+        use crate::keeper::log::durable::DurableLog;
+        let dir = std::env::temp_dir().join(format!("granatum-wal-groups-{}", std::process::id()));
+        let wal = SharedWal::open_with_options(dir.clone(), false).unwrap();
+        let mut first = DurableLog::open_shared(Arc::clone(&wal), 1, false).unwrap();
+        let mut second = DurableLog::open_shared(Arc::clone(&wal), 2, false).unwrap();
+        let make_entry = |index| Entry {
+            log_id: LogId::new(CommittedLeaderId::new(1, 1), index),
+            payload: EntryPayload::Normal(vec![index as u8; 64 * 1024].into()),
+        };
+        second.append_entries(&[make_entry(1)]).unwrap();
+        for i in 1..=5 {
+            first.append_entries(&[make_entry(i)]).unwrap();
+        }
+        drop(first);
+        drop(second);
+        drop(wal);
+        let wal = SharedWal::open_with_options(dir.clone(), false).unwrap();
+        let mut first = DurableLog::open_shared(Arc::clone(&wal), 1, true).unwrap();
+        first.purge(make_entry(5).log_id).unwrap();
+        drop(first);
+        drop(wal);
+        let wal = SharedWal::open_with_options(dir.clone(), false).unwrap();
+        let mut second = DurableLog::open_shared(Arc::clone(&wal), 2, true).unwrap();
+        assert_eq!(second.read(..).unwrap(), vec![make_entry(1)]);
+        drop(second);
+        drop(wal);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn preallocated_torn_tail_is_discarded_before_reappend() {
+        let dir = std::env::temp_dir().join(format!("granatum-wal-torn-{}", std::process::id()));
+        let wal = SharedWal::open_with_options(dir.clone(), true).unwrap();
+        let first = Entry {
+            log_id: LogId::new(CommittedLeaderId::new(1, 1), 1),
+            payload: EntryPayload::Normal(vec![1; 64 * 1024].into()),
+        };
+        let mut frame = Vec::new();
+        encode_shared_frame(&mut frame, 0, &Mutation::Entry(first.clone())).unwrap();
+        wal.commit_batch(frame, None).unwrap();
+        let end = wal.io.lock().unwrap().active_offset;
+        let file = Arc::clone(wal.files.read().unwrap().get(&1).unwrap());
+        assert_eq!(file.metadata().unwrap().len(), SHARED_SEGMENT_BYTES);
+        let mut torn = Vec::new();
+        encode_shared_frame(&mut torn, 0, &Mutation::Entry(first)).unwrap();
+        *torn.last_mut().unwrap() ^= 1;
+        write_all_at(&file, &torn, end).unwrap();
+        drop(file);
+        drop(wal);
+        let wal = SharedWal::open_with_options(dir.clone(), true).unwrap();
+        assert_eq!(wal.take_recovered(0).2.len(), 1);
+        assert_eq!(wal.io.lock().unwrap().active_offset, end);
+        assert_eq!(std::fs::metadata(segment_path(&dir, 1)).unwrap().len(), end);
+        drop(wal);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn shared_wal_lazy_preallocation_and_recovery() {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        for enabled in [false, true] {
+            let dir = std::env::temp_dir().join(format!(
+                "granatum-shared-wal-lazy-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let wal = SharedWal::open_with_options(dir.clone(), enabled).unwrap();
+            let path = segment_path(&dir, 1);
+            let make_entry = |index, size| Entry {
+                log_id: LogId::new(CommittedLeaderId::new(1, 1), index),
+                payload: EntryPayload::Normal(vec![index as u8; size].into()),
+            };
+            let write_entry = |wal: &SharedWal, entry: Entry| {
+                let mut bytes = Vec::new();
+                encode_shared_frame(&mut bytes, 41, &Mutation::Entry(entry)).unwrap();
+                wal.commit_batch(bytes, None).unwrap();
+            };
+            let first = make_entry(1, 16);
+            write_entry(&wal, first.clone());
+            assert!(std::fs::metadata(&path).unwrap().len() < LAZY_PREALLOCATE_THRESHOLD);
+            drop(wal);
+            let wal = SharedWal::open_with_options(dir.clone(), enabled).unwrap();
+            let (_, _, recovered) = wal.take_recovered(41);
+            assert!(
+                matches!(&recovered[..], [(_, _, _, Mutation::Entry(entry))] if *entry == first)
+            );
+            let second = make_entry(2, LAZY_PREALLOCATE_THRESHOLD as usize);
+            write_entry(&wal, second.clone());
+            let len = std::fs::metadata(&path).unwrap().len();
+            assert_eq!(len == SHARED_SEGMENT_BYTES, enabled);
+            drop(wal);
+            let wal = SharedWal::open_with_options(dir.clone(), enabled).unwrap();
+            let (_, _, recovered) = wal.take_recovered(41);
+            assert!(
+                matches!(&recovered[..], [(_, _, _, Mutation::Entry(a)), (_, _, _, Mutation::Entry(b))] if *a == first && *b == second)
+            );
+            drop(wal);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 }
